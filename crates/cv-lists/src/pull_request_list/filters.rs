@@ -108,7 +108,7 @@ pub(crate) fn show(
             changed |=
                 picker(ui, "pull_request_state", state_label, &state_name, STATE_WIDTH, |ui| {
                     STATES.iter().fold(false, |changed, (state, label)| {
-                        ui.selectable_value(&mut filters.state, *state, *label).changed() || changed
+                        choice(ui, &mut filters.state, *state, label).changed() || changed
                     })
                 });
             ui.add_space(style::SPACE_S);

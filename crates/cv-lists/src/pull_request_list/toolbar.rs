@@ -18,8 +18,9 @@ pub const GROUP_BY_REPOSITORY: &str = "Group by repository";
 const OVERVIEW_TOOLS: f32 = 2.0;
 
 /// A drop-down exactly `width` wide whose choice is cut with an ellipsis; `name` is its
-/// accessible name. Its list is at most [`MENU_MAX_WIDTH`] wide (and never wider than the window):
-/// longer choices are cut too, see [`choice`]. True when `menu` reports a change.
+/// accessible name. Its list is as wide as its longest choice, at least `width` and at most
+/// [`MENU_MAX_WIDTH`] (and never wider than the window): longer choices are cut, see [`choice`].
+/// True when `menu` reports a change.
 pub(crate) fn picker(
     ui: &mut egui::Ui,
     id: &str,
@@ -37,9 +38,19 @@ pub(crate) fn picker(
             .width(width)
             .truncate()
             .show_ui(ui, |ui| {
-                ui.set_max_width(menu_width);
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                menu(ui)
+                // The popup's first frame measures its content with room up to the maximum. Its
+                // justified rows would fill all of it and make every list that wide; left-aligned,
+                // each [`choice`] takes only its text, so the list is as wide as its longest one.
+                // Later frames keep that measured width: `set_max_width` sets the width, so
+                // setting the maximum there would widen the list again.
+                if ui.is_sizing_pass() {
+                    ui.set_max_width(menu_width);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), menu).inner
+                } else {
+                    ui.set_max_width(ui.available_width().min(menu_width));
+                    menu(ui)
+                }
             });
         combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
         if combo.response.hovered() && combo.inner.is_none() {
@@ -58,8 +69,15 @@ pub(crate) fn choice<T: PartialEq>(
     label: &str,
 ) -> egui::Response {
     let font = egui::FontId::proportional(style::BODY_SIZE);
-    let full = elide::text_width(ui, label, &font) + 2.0 * ui.spacing().button_padding.x;
+    let padding = ui.spacing().button_padding;
+    let full = elide::text_width(ui, label, &font) + 2.0 * padding.x;
     let room = ui.available_width();
+    if ui.is_sizing_pass() {
+        // A label that may be cut claims all the room it is given; while the popup measures
+        // (and shows nothing), the choice claims only its text.
+        let height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * padding.y;
+        return ui.allocate_response(egui::vec2(full.min(room), height), egui::Sense::hover());
+    }
     let response = ui.selectable_value(current, value, label);
     if full > room { response.on_hover_text(label) } else { response }
 }
@@ -199,7 +217,12 @@ pub(crate) fn header_tools(
 
 #[cfg(test)]
 mod tests {
-    use super::{HeaderLayout, REPOSITORY_MAX, REPOSITORY_MIN};
+    use cv_testkit::Clicks;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::{HeaderLayout, MENU_MAX_WIDTH, REPOSITORY_MAX, REPOSITORY_MIN, choice, picker};
 
     #[test]
     fn the_header_compacts_the_note_before_it_wraps_the_filters() {
@@ -232,5 +255,38 @@ mod tests {
         let repository = HeaderLayout::plan(300.0, title, filters, false);
         assert!(repository.filters_wrap, "{repository:?}");
         assert_eq!(repository.repository_width, 0.0, "a repository's list has no picker");
+    }
+
+    /// The opened list of a [`picker`] 120 wide with `choices`: each choice's width.
+    fn opened_choice_widths(choices: &'static [&'static str]) -> Vec<f32> {
+        let mut harness = Harness::builder()
+            .with_size([1200.0, 400.0])
+            .with_context_setup(cv_base::theme::fonts::install)
+            .build_ui(move |ui| {
+                let mut current = choices[0];
+                picker(ui, "test_picker", current, "Test", 120.0, |ui| {
+                    for label in choices {
+                        choice(ui, &mut current, *label, label);
+                    }
+                    false
+                });
+            });
+        harness.run();
+        harness.click_at(harness.get_by_role(Role::ComboBox).rect());
+        harness.run_steps(2);
+        choices.iter().map(|label| harness.get_by_label(label).rect().width()).collect()
+    }
+
+    #[test]
+    fn a_picker_list_is_as_wide_as_its_longest_choice() {
+        let short = opened_choice_widths(&["Active", "Merged", "Abandoned"]);
+        assert!(short.iter().all(|width| *width < 200.0), "short choices: {short:?}");
+        let long = opened_choice_widths(&[
+            "All repositories",
+            "platform-team/an-uncommonly-long-repository-name-that-never-fits  ·  Work",
+        ]);
+        assert!(long.iter().all(|width| *width <= MENU_MAX_WIDTH), "long choices: {long:?}");
+        assert!(long[0] > 400.0, "rows of a wide list fill it: {long:?}");
+        assert_eq!(long[0], long[1], "every row fills the list: {long:?}");
     }
 }
