@@ -23,7 +23,7 @@ mod viewed;
 
 pub use assistant::chats::{
     AssistantChats, Chat, ChatQuote, ChatStep, ChatStepKind, ChatTurn, ChatUsage, ChatsSnapshot,
-    TurnEnd, TurnKind, agent_checkouts_dir, chats_dir,
+    Stall, TurnEnd, TurnKind, agent_checkouts_dir, chats_dir,
 };
 pub(crate) use assistant::settings::AssistantSettings;
 pub use atomic_file::write_bytes;

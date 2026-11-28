@@ -17,6 +17,7 @@ pub(crate) use crate::agents_fake::FakeAgents;
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::agents_fake::{FakeCli, FakeTerminal};
 use cv_runtime::background::{Background, Task, TaskPoll};
+use cv_runtime::toasts::{ToastAction, WaysOut};
 
 /// A started session and its events, or why it did not start.
 pub type Started = Result<(Session, UnboundedReceiver<AgentEvent>), AgentError>;
@@ -221,5 +222,32 @@ impl AgentDirectory {
             background.spawn(async move { fake.start(config) })
         };
         task
+    }
+}
+
+/// Where a terminal for one of the CLI's own account commands (sign in, update) opens: the app's
+/// cache folder. Never a pull request's checkout, whose settings files the pull request's author
+/// writes and the CLI may read there, and not the temp folder, which other users can write on
+/// Linux.
+pub fn account_dir(paths: &review_store::AppPaths) -> std::path::PathBuf {
+    paths.cache_dir().to_path_buf()
+}
+
+/// Runs `program` with `args` in a terminal in `dir`; when no terminal opens, the error toast
+/// hands over the command and the folder to run it from.
+pub fn run_in_terminal(
+    services: &mut crate::Services,
+    dir: &std::path::Path,
+    program: &str,
+    args: &[String],
+) {
+    if let Err(error) = services.agents.open_terminal(dir, program, args) {
+        let command = std::iter::once(program)
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let ways_out = WaysOut::new(ToastAction::copy("Copy command", command))
+            .and(ToastAction::open_folder(dir));
+        services.toasts.error(format!("Could not open a terminal: {error}"), ways_out);
     }
 }

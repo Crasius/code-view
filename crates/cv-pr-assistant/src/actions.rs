@@ -2,11 +2,10 @@
 //! or model, start over (and undo that), continue in a terminal, sign in, and move the agent to
 //! new commits. [`act`] carries out the [`Action`] a view returned.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cv_pr_session::session::PullRequestSession;
-use cv_runtime::toasts::{ToastAction, WaysOut};
-use cv_services::Services;
+use cv_services::{Services, agents};
 use review_core::short_sha;
 use review_store::{Chat, ChatQuote, TurnEnd, TurnKind};
 
@@ -65,7 +64,7 @@ pub(crate) fn act(
         Action::SignIn => {
             let dir = terminal_dir(assistant, services);
             let (program, args) = review_agent::sign_in_command(assistant.chat.agent);
-            open_terminal(services, &dir, &program, &args);
+            agents::run_in_terminal(services, &dir, &program, &args);
         }
         Action::CheckAgain => {
             services.agents.check_again(assistant.chat.agent);
@@ -178,21 +177,7 @@ fn continue_in_terminal(assistant: &Assistant, services: &mut Services) {
     let session_id = assistant.chat.session_id.as_deref();
     let (program, args) = review_agent::terminal_command(assistant.chat.agent, session_id);
     let dir = terminal_dir(assistant, services);
-    open_terminal(services, &dir, &program, &args);
-}
-
-/// Runs `program` with `args` in a terminal in `dir`; when no terminal opens, the toast hands
-/// over the command and the folder to run it from.
-fn open_terminal(services: &mut Services, dir: &Path, program: &str, args: &[String]) {
-    if let Err(error) = services.agents.open_terminal(dir, program, args) {
-        let command = std::iter::once(program)
-            .chain(args.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let ways_out = WaysOut::new(ToastAction::copy("Copy command", command))
-            .and(ToastAction::open_folder(dir));
-        services.toasts.error(format!("Could not open a terminal: {error}"), ways_out);
-    }
+    agents::run_in_terminal(services, &dir, &program, &args);
 }
 
 /// The prompt for a question about quoted lines.

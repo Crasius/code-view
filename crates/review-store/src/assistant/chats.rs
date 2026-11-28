@@ -113,6 +113,19 @@ pub struct ChatTurn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<ChatUsage>,
     pub end: TurnEnd,
+    /// Why the running turn shows no progress; only while the turn runs.
+    #[serde(skip)]
+    pub stall: Option<Stall>,
+}
+
+/// Why the running turn shows no progress; only while the turn runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stall {
+    /// The CLI retries its request: attempt `attempt` of `of`, the next in `delay_ms`, as far as
+    /// the CLI says, for `reason` in its own words.
+    Retrying { attempt: Option<u32>, of: Option<u32>, delay_ms: Option<u64>, reason: String },
+    /// The CLI wrote nothing for `seconds`.
+    Silent { seconds: u64 },
 }
 
 /// Lines of a file the user asked about.
@@ -303,6 +316,7 @@ What changed?"
                 }],
                 usage: Some(ChatUsage { input: 10, output: 5, cache_read: 900, cache_write: 0 }),
                 end: TurnEnd::Failed("rate limited".into()),
+                stall: None,
             }],
         }
     }

@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use review_agent::{AgentError, AgentEvent, StepKind, StepOutcome, ToolStep};
 use review_store::{
-    Chat, ChatQuote, ChatStep, ChatStepKind, ChatTurn, ChatUsage, TurnEnd, TurnKind,
+    Chat, ChatQuote, ChatStep, ChatStepKind, ChatTurn, ChatUsage, Stall, TurnEnd, TurnKind,
 };
 
 /// What an event meant for the conversation.
@@ -64,13 +64,23 @@ pub(crate) fn apply(chat: &mut Chat, event: AgentEvent) -> Applied {
 fn apply_at(chat: &mut Chat, event: AgentEvent, now: u64) -> Applied {
     if let AgentEvent::Started { session_id, model } = event {
         chat.session_id = Some(session_id);
+        if let Some(turn) = running(chat) {
+            turn.stall = None;
+        }
         return Applied::Started { model };
     }
     let Some(turn) = running(chat) else {
         return without_turn(event);
     };
+    // Any sign of the CLI ends a stall; only a retry or a silence starts one.
+    turn.stall = None;
     match event {
         AgentEvent::Started { model, .. } => return Applied::Started { model },
+        AgentEvent::Retrying { attempt, of, delay_ms, reason } => {
+            turn.stall = Some(Stall::Retrying { attempt, of, delay_ms, reason });
+        }
+        AgentEvent::Silent { seconds } => turn.stall = Some(Stall::Silent { seconds }),
+        AgentEvent::Heard => {}
         AgentEvent::Text(text) => turn.answer.push_str(&text),
         AgentEvent::Thinking(text) => think(turn, &text, now),
         AgentEvent::ThinkingDone => end_thinking(turn, now),
@@ -120,7 +130,10 @@ fn without_turn(event: AgentEvent) -> Applied {
         | AgentEvent::Thinking(_)
         | AgentEvent::ThinkingDone
         | AgentEvent::Tool(_)
-        | AgentEvent::ToolDone { .. } => Applied::Progress,
+        | AgentEvent::ToolDone { .. }
+        | AgentEvent::Retrying { .. }
+        | AgentEvent::Silent { .. }
+        | AgentEvent::Heard => Applied::Progress,
     }
 }
 
@@ -169,9 +182,10 @@ fn chat_kind(kind: StepKind) -> ChatStepKind {
     }
 }
 
-/// Ends the turn as `end`; thinking still open ends with it.
+/// Ends the turn as `end`; thinking still open ends with it, and so does a stall.
 fn end_turn(turn: &mut ChatTurn, end: TurnEnd, now: u64) {
     end_thinking(turn, now);
+    turn.stall = None;
     turn.end = end;
 }
 
@@ -189,9 +203,11 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// A conversation read from disk or shown again: a turn the app closed during counts as stopped.
-/// Its open thinking keeps no length, since the clock ran on while nothing was thinking.
+/// Its open thinking keeps no length, since the clock ran on while nothing was thinking, and its
+/// stall ends with it.
 pub(crate) fn settle_loaded(chat: &mut Chat) {
     if let Some(turn) = running(chat) {
+        turn.stall = None;
         turn.end = TurnEnd::Stopped;
     }
 }
@@ -273,6 +289,45 @@ mod tests {
             ]
         );
         assert_eq!(steps[0].thinking, "The parser branches on the first byte.");
+    }
+
+    /// A retry or a silence is the running turn's stall until the CLI's next event; the turn's end
+    /// leaves none.
+    #[test]
+    fn a_stall_lasts_until_the_next_sign_of_the_cli() {
+        let mut chat = Chat::default();
+        begin(&mut chat, TurnKind::Question, "Why?", None, String::new());
+        let retrying = AgentEvent::Retrying {
+            attempt: Some(2),
+            of: Some(5),
+            delay_ms: Some(4_000),
+            reason: "overloaded".into(),
+        };
+        assert_eq!(apply_at(&mut chat, retrying, 0), Applied::Progress);
+        let retried = Stall::Retrying {
+            attempt: Some(2),
+            of: Some(5),
+            delay_ms: Some(4_000),
+            reason: "overloaded".into(),
+        };
+        assert_eq!(chat.turns[0].stall, Some(retried));
+        apply_at(&mut chat, AgentEvent::Text("It ".into()), 100);
+        assert_eq!(chat.turns[0].stall, None, "the next text ends the retry");
+
+        assert_eq!(apply_at(&mut chat, AgentEvent::Silent { seconds: 45 }, 200), Applied::Progress);
+        assert_eq!(chat.turns[0].stall, Some(Stall::Silent { seconds: 45 }));
+        assert_eq!(apply_at(&mut chat, AgentEvent::Heard, 300), Applied::Progress);
+        assert_eq!(chat.turns[0].stall, None, "the CLI wrote again");
+
+        apply_at(&mut chat, AgentEvent::Silent { seconds: 60 }, 400);
+        stop(&mut chat);
+        assert_eq!(chat.turns[0].stall, None, "a stopped turn has no stall");
+        assert_eq!(apply_at(&mut chat, AgentEvent::Heard, 600), Applied::Progress, "no turn runs");
+
+        begin(&mut chat, TurnKind::Question, "Shown again?", None, String::new());
+        apply_at(&mut chat, AgentEvent::Silent { seconds: 45 }, 700);
+        settle_loaded(&mut chat);
+        assert_eq!(chat.turns[1].stall, None, "a turn settled as stopped has no stall");
     }
 
     #[test]
