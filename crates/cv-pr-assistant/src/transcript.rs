@@ -203,9 +203,11 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// A conversation read from disk or shown again: a turn the app closed during counts as stopped.
-/// Its open thinking keeps no length, since the clock ran on while nothing was thinking.
+/// Its open thinking keeps no length, since the clock ran on while nothing was thinking, and its
+/// stall ends with it.
 pub(crate) fn settle_loaded(chat: &mut Chat) {
     if let Some(turn) = running(chat) {
+        turn.stall = None;
         turn.end = TurnEnd::Stopped;
     }
 }
@@ -318,9 +320,14 @@ mod tests {
         assert_eq!(chat.turns[0].stall, None, "the CLI wrote again");
 
         apply_at(&mut chat, AgentEvent::Silent { seconds: 60 }, 400);
-        apply_at(&mut chat, AgentEvent::TurnDone(Usage::default()), 500);
-        assert_eq!(chat.turns[0].stall, None, "an ended turn has no stall");
+        stop(&mut chat);
+        assert_eq!(chat.turns[0].stall, None, "a stopped turn has no stall");
         assert_eq!(apply_at(&mut chat, AgentEvent::Heard, 600), Applied::Progress, "no turn runs");
+
+        begin(&mut chat, TurnKind::Question, "Shown again?", None, String::new());
+        apply_at(&mut chat, AgentEvent::Silent { seconds: 45 }, 700);
+        settle_loaded(&mut chat);
+        assert_eq!(chat.turns[1].stall, None, "a turn settled as stopped has no stall");
     }
 
     #[test]
