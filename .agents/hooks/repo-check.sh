@@ -13,18 +13,25 @@
 #        shared, all (any case). Messages only: tracked files hold invented paths
 #        (/home/ada/...) on purpose, a message never needs one.
 #      - A message or an added line that holds this machine's user folder name or login name,
-#        as a whole word in any case. The names come from USERPROFILE, HOME, USERNAME, USER and
-#        LOGNAME at run time; names shorter than four characters and generic ones (user, admin,
-#        root, runner, ...) are skipped. The finding never prints the name.
-#      - An author or committer that holds that name and is not this clone's own identity
-#        (git config user.name and user.email). Why: another clone on the same machine commits
-#        under the machine's global identity, and a merge brings its commits here. A
-#        contributor's commits carry the identity their clone is set to, so they pass.
+#        as a whole word (ASCII letters, digits and _ make a word), ASCII letters in any case.
+#        awk runs in the C locale, so a byte outside ASCII is compared as it is and ends a word.
+#        The names come from USERPROFILE, HOME, USERNAME, USER and LOGNAME at run time; names
+#        shorter than four bytes and generic ones (user, admin, root, runner, ...) are skipped.
+#        The finding never prints the name.
+#      - An author or committer that holds that name and equals neither identity this clone
+#        commits under (git var GIT_AUTHOR_IDENT and GIT_COMMITTER_IDENT, what git commit
+#        writes). Why: another clone on the same machine commits under the machine's global
+#        identity, and a merge brings its commits here. A contributor's commits carry the
+#        identity their clone is set to, so they pass. Not seen: a commit made in a clone whose
+#        own identity is the global one passes in that clone, and a commit that a merge on the
+#        host put on origin/main is outside the range.
 #      Local only: with CI set, or without origin/main, it does nothing and prints nothing. Why: a
 #      pushed message cannot change without a history rewrite, and a contributor's pull request
 #      must not fail on its messages. Why it exists: three unpushed messages quoted a log path
 #      with the user folder, and 438 commits had to be rewritten before a push (rule git-flow).
-#      Three processes (git config, git log and awk), however long the range.
+#      Four processes (two git var, git log and awk), however long the range.
+#      Its self-test is .agents/hooks/repo-check-selftest.sh (step hygiene of scripts/check.sh runs
+#      it when this file or the self-test changed).
 # repo-lint runs on its own, as the step repo-lint of scripts/check.sh.
 # POSIX sh; works from any directory inside the repository.
 
@@ -81,20 +88,22 @@ $home
 ${USERNAME:-}
 ${USER:-}
 ${LOGNAME:-}"
+  # The identities this clone commits under, as git itself resolves them for a commit (author.*
+  # and committer.* before user.*, EMAIL, the name's stripped ends), one "Name <mail> <time>
+  # <zone>" line each. stderr is dropped: an identity git cannot resolve names the login there.
+  identity=$(git var GIT_AUTHOR_IDENT 2>/dev/null; git var GIT_COMMITTER_IDENT 2>/dev/null)
   # git log -p shows no diff for a merge, so a merge contributes its message alone; the merged
   # commits are in the range themselves. Without origin/main git prints nothing (stderr dropped).
-  # The identity this clone commits under, as "user.name <value>" and "user.email <value>" lines.
-  identity=$(git config --get-regexp '^user\.(name|email)$' 2>/dev/null)
   published=$(git -c core.quotepath=off log -p -U0 --no-color --no-ext-diff --no-renames \
     --format='%x01%h%n%x03%an <%ae>%n%x03%cn <%ce>%n%B%n%x02' refs/remotes/origin/main..HEAD -- 2>/dev/null |
     OWN_NAMES=$own_names OWN_IDENTITY=$identity LC_ALL=C awk '
       BEGIN {
         n = split(ENVIRON["OWN_IDENTITY"], raw, "\n")
         for (i = 1; i <= n; i++) {
-          if (raw[i] ~ /^user\.name /) id_name = substr(raw[i], 11)
-          if (raw[i] ~ /^user\.email /) id_mail = substr(raw[i], 12)
+          id = raw[i]
+          sub(/ [0-9]+ [-+][0-9][0-9][0-9][0-9]$/, "", id)
+          if (id != "") ids[tolower(id)] = 1
         }
-        identity = tolower(id_name " <" id_mail ">")
         n = split(ENVIRON["OWN_NAMES"], raw, "\n")
         generic = " user users admin administrator root runner default public guest owner home build test vscode ubuntu "
         for (i = 1; i <= n; i++) {
@@ -159,7 +168,7 @@ ${LOGNAME:-}"
       inmsg && /^\002/ { inmsg = 0; next }
       inmsg && /^\003/ {
         who = substr($0, 2)
-        if (tolower(who) != identity && own_name(who)) report("author or committer", "is not the identity of this clone and holds the user folder or login name of this machine")
+        if (!(tolower(who) in ids) && own_name(who)) report("author or committer", "is not the identity of this clone and holds the user folder or login name of this machine")
         next
       }
       inmsg {
