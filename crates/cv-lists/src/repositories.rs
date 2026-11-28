@@ -317,19 +317,60 @@ fn connection_picker(
         }
     }
     let mut picked = Some(connection_id.to_owned());
-    egui::ComboBox::from_id_salt("repository_connection")
+    let combo = egui::ComboBox::from_id_salt("repository_connection")
         .selected_text(selected_name)
         .width(PICKER_WIDTH)
         .show_ui(ui, |ui| {
             for connection in connections {
-                ui.horizontal(|ui| {
-                    provider_icon::show(ui, connection.kind, connection.base_url(), icons::SIZE);
-                    let label = format!("{}  {}", connection.name, connection.kind.label());
-                    ui.selectable_value(&mut picked, Some(connection.id.clone()), label);
-                });
+                if connection_choice(ui, connection, connection.id == connection_id).clicked() {
+                    picked = Some(connection.id.clone());
+                }
             }
         });
+    combo
+        .response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Connection"));
     picked.filter(|picked| picked != connection_id)
+}
+
+/// One row of the connection picker's list: the platform mark and the name across the list's
+/// full width, so hover and selection fill the whole row, not only the text.
+fn connection_choice(
+    ui: &mut egui::Ui,
+    connection: &Connection,
+    is_selected: bool,
+) -> egui::Response {
+    let palette = theme::palette(ui.ctx());
+    let label = format!("{}  {}", connection.name, connection.kind.label());
+    let galley = ui.painter().layout_no_wrap(
+        label.clone(),
+        egui::FontId::proportional(style::BODY_SIZE),
+        palette.text,
+    );
+    let min_width = style::SPACE_S * 2.0 + icons::SIZE + style::SPACE_S + galley.size().x;
+    // The popup's first frame is a sizing pass with egui's default area width as the room; only
+    // the content counts there, and the rows fill the measured width from the next frame on.
+    let width = if ui.is_sizing_pass() { min_width } else { ui.available_width().max(min_width) };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, buttons::SUBTLE_HEIGHT), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), is_selected, &label)
+    });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let on = row::toggle_on(ui, &response, is_selected);
+    row::paint_toggle_fill(ui, &response, rect, on);
+    let icon_center = pos2(rect.left() + style::SPACE_S + icons::SIZE / 2.0, rect.center().y);
+    provider_icon::paint(ui.painter(), &palette, icon_center, icons::SIZE, connection.kind);
+    let text_left = icon_center.x + icons::SIZE / 2.0 + style::SPACE_S;
+    ui.painter().galley(
+        pos2(text_left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        row::toggle_color(&palette, &response, on),
+    );
+    cv_widgets::focus::ring(ui, &response, rect);
+    response
 }
 
 /// The rows of a connection's repositories.
@@ -472,12 +513,13 @@ fn paint_line(
 
 #[cfg(test)]
 mod tests {
+    use cv_testkit::Clicks;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use review_core::RepositoryInfo;
+    use review_core::{Connection, ProviderKind, RepositoryInfo};
 
-    use super::repository_row;
+    use super::{connection_picker, repository_row};
 
     const KEY: &str = "platform-team/an-uncommonly-long-repository-name";
     const DESCRIPTION: &str = "Builds, tests and ships every service of the platform";
@@ -510,5 +552,33 @@ mod tests {
         let full = format!("{KEY}\n{DESCRIPTION}");
         assert!(hovered_row(280.0).query_by_label(&full).is_some(), "a narrow row is cut");
         assert!(hovered_row(1200.0).query_by_label(&full).is_none(), "a wide row shows it all");
+    }
+
+    #[test]
+    fn every_connection_choice_fills_the_list_width() {
+        let connection = |id: &str, name: &str, kind: ProviderKind| Connection {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            base_url: kind.default_base_url().into(),
+            organizations: Vec::new(),
+            token: None,
+        };
+        let connections = vec![
+            connection("az", "Platform/Payments-Service", ProviderKind::AzureDevOps),
+            connection("gl", "acme", ProviderKind::GitLab),
+        ];
+        let mut harness = Harness::builder()
+            .with_size([600.0, 300.0])
+            .with_context_setup(cv_base::theme::fonts::install)
+            .build_ui(move |ui| {
+                ui.horizontal(|ui| connection_picker(ui, &connections, "gl"));
+            });
+        harness.run();
+        harness.click_at(harness.get_by_role(Role::ComboBox).rect());
+        harness.run_steps(2);
+        let long = harness.get_by_label("Platform/Payments-Service  Azure DevOps").rect();
+        let short = harness.get_by_label("acme  GitLab").rect();
+        assert_eq!(long.x_range(), short.x_range(), "a short choice hovers as wide as the longest");
     }
 }
