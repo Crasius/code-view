@@ -1,13 +1,19 @@
 //! One session's loop, shared by both CLIs: start the process, hand questions to the protocol one
 //! turn at a time, turn its stdout lines into events and its replies into stdin lines, and close.
 //! What differs per CLI (the launch, the messages, the stream format) sits behind [`Protocol`].
+//!
+//! A CLI that writes nothing while a turn or the handshake is open is not ended: the loop says so
+//! with [`AgentEvent::Silent`] after [`SILENCE`]'s first notice time and again at its interval,
+//! and with [`AgentEvent::Heard`] at the next line. Any stdout line counts as output.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::process::Command as ProcessCommand;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::process::{AgentProcess, EXIT_GRACE};
 use crate::session::Command;
@@ -81,6 +87,49 @@ pub(crate) struct Launch {
     pub(crate) temporary_file: Option<PathBuf>,
 }
 
+/// When the loop tells that the CLI is silent: `first` after its last line, then every `every`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Notice {
+    pub(crate) first: Duration,
+    pub(crate) every: Duration,
+}
+
+/// 45 s without a line before the first notice, then one every 15 s: both our own budgets, not a
+/// limit of either CLI.
+pub(crate) const SILENCE: Notice =
+    Notice { first: Duration::from_secs(45), every: Duration::from_secs(15) };
+
+/// When the CLI last wrote (or the last prompt went out), and how many notices went out since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Quiet {
+    since: Instant,
+    told: u32,
+}
+
+impl Quiet {
+    fn new(now: Instant) -> Self {
+        Self { since: now, told: 0 }
+    }
+
+    /// The time of the next notice: `first` after `since` for the first, then every `every`.
+    fn due(&self, notice: Notice) -> Instant {
+        self.since + notice.first + notice.every * self.told
+    }
+
+    /// Counts a notice; returns the whole seconds since `since`.
+    fn tell(&mut self, now: Instant) -> u64 {
+        self.told = self.told.saturating_add(1);
+        now.saturating_duration_since(self.since).as_secs()
+    }
+
+    /// The CLI wrote at `now`: starts over. True when a notice was out.
+    fn heard(&mut self, now: Instant) -> bool {
+        let was_told = self.told > 0;
+        *self = Self::new(now);
+        was_told
+    }
+}
+
 /// Why the conversation loop ended.
 #[derive(PartialEq, Eq)]
 enum End {
@@ -108,7 +157,9 @@ pub(crate) async fn run(
     match launch {
         Ok(Launch { command, mut protocol, temporary_file }) => {
             match AgentProcess::spawn(command) {
-                Ok(process) => converse(process, protocol.as_mut(), commands, &emit).await,
+                Ok(process) => {
+                    converse(process, protocol.as_mut(), commands, SILENCE, &emit).await;
+                }
                 Err(error) => emit(AgentEvent::Failed(error)),
             }
             if let Some(file) = temporary_file {
@@ -125,18 +176,23 @@ async fn converse(
     mut process: AgentProcess,
     protocol: &mut dyn Protocol,
     mut commands: mpsc::UnboundedReceiver<Command>,
+    notice: Notice,
     emit: &impl Fn(AgentEvent),
 ) {
     let mut queued: VecDeque<String> = VecDeque::new();
+    let mut quiet = Quiet::new(Instant::now());
     let mut end = send_all(&mut process, protocol.opening()).await;
     while end.is_none() {
-        if protocol.is_ready()
-            && let Some(prompt) = queued.pop_front()
-        {
+        let ready = protocol.is_ready();
+        if ready && let Some(prompt) = queued.pop_front() {
+            quiet = Quiet::new(Instant::now());
             end = send_all(&mut process, protocol.prompt(&prompt)).await;
             continue;
         }
         tokio::select! {
+            () = tokio::time::sleep_until(quiet.due(notice)), if !ready => {
+                emit(AgentEvent::Silent { seconds: quiet.tell(Instant::now()) });
+            },
             command = commands.recv() => match command {
                 None => end = Some(End::Owner),
                 Some(Command::Prompt(prompt)) => queued.push_back(prompt),
@@ -147,6 +203,9 @@ async fn converse(
                     end = Some(End::Process);
                     continue;
                 };
+                if quiet.heard(Instant::now()) {
+                    emit(AgentEvent::Heard);
+                }
                 let reaction = protocol.read(&line);
                 reaction.events.into_iter().for_each(emit);
                 end = send_all(&mut process, reaction.send).await;
@@ -170,4 +229,121 @@ async fn send_all(process: &mut AgentProcess, messages: Vec<Value>) -> Option<En
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+    use tokio::sync::mpsc;
+    use tokio::time::Instant;
+
+    use super::{Notice, Protocol, Quiet, Reaction, SILENCE, converse};
+    use crate::AgentEvent;
+    use crate::process::{AgentProcess, command};
+    use crate::session::Command;
+
+    /// Far above what the silent session needs; a hang fails instead of blocking the run.
+    const WAIT: Duration = Duration::from_secs(30);
+
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn the_first_notice_comes_after_its_own_time_and_the_next_ones_at_the_interval() {
+        let start = Instant::now();
+        let mut quiet = Quiet::new(start);
+        assert_eq!(quiet.due(SILENCE), start + secs(45));
+        assert_eq!(quiet.tell(start + secs(45)), 45);
+        assert_eq!(quiet.due(SILENCE), start + secs(60));
+        assert_eq!(quiet.tell(start + Duration::from_millis(60_700)), 60, "whole seconds");
+        assert_eq!(quiet.due(SILENCE), start + secs(75));
+    }
+
+    #[test]
+    fn a_line_starts_the_quiet_over_and_says_whether_a_notice_was_out() {
+        let start = Instant::now();
+        let mut quiet = Quiet::new(start);
+        assert!(!quiet.heard(start + secs(10)), "no notice was out");
+        assert_eq!(quiet.due(SILENCE), start + secs(55));
+        quiet.tell(start + secs(55));
+        assert!(quiet.heard(start + secs(70)));
+        assert_eq!(quiet, Quiet::new(start + secs(70)));
+        assert!(!quiet.heard(start + secs(71)), "Heard once per silence");
+    }
+
+    /// A protocol that takes one question and is never ready again; its interrupt is one line.
+    #[derive(Default)]
+    struct Script {
+        asked: bool,
+    }
+
+    impl Protocol for Script {
+        fn opening(&mut self) -> Vec<Value> {
+            Vec::new()
+        }
+
+        fn is_ready(&self) -> bool {
+            !self.asked
+        }
+
+        fn prompt(&mut self, text: &str) -> Vec<Value> {
+            self.asked = true;
+            vec![json!({"ask": text})]
+        }
+
+        fn interrupt(&mut self) -> Vec<Value> {
+            vec![json!({"stop": true})]
+        }
+
+        fn read(&mut self, _line: &str) -> Reaction {
+            Reaction::default()
+        }
+    }
+
+    /// A CLI that reads its input and writes nothing until its second line, which it writes back.
+    fn echo_of_the_second_line() -> AgentProcess {
+        let (program, args) = if cfg!(windows) {
+            let script = "$null = [Console]::In.ReadLine(); $line = [Console]::In.ReadLine(); \
+                          [Console]::Out.WriteLine($line); [Console]::Out.Flush(); \
+                          $null = [Console]::In.ReadToEnd()";
+            ("powershell", ["-NoProfile", "-NonInteractive", "-Command", script].to_vec())
+        } else {
+            ("sh", ["-c", "read first; read second; echo \"$second\"; cat > /dev/null"].to_vec())
+        };
+        let command = command(program.as_ref(), args, &std::env::temp_dir());
+        AgentProcess::spawn(command).expect("the shell starts")
+    }
+
+    async fn next(events: &mut mpsc::UnboundedReceiver<AgentEvent>) -> AgentEvent {
+        let event = tokio::time::timeout(WAIT, events.recv()).await.expect("an event in time");
+        event.expect("the loop runs while the test holds the session")
+    }
+
+    #[tokio::test]
+    async fn a_silent_cli_is_told_about_and_heard_again_without_ending_the_session() {
+        let notice = Notice { first: Duration::from_millis(50), every: Duration::from_millis(50) };
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        let (events, mut event_rx) = mpsc::unbounded_channel();
+        let emit = |event: AgentEvent| {
+            let _receiver_outlives_the_loop = events.send(event);
+        };
+        let mut protocol = Script::default();
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, notice, &emit);
+        let check = async move {
+            commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
+            assert!(matches!(next(&mut event_rx).await, AgentEvent::Silent { .. }));
+            assert!(matches!(next(&mut event_rx).await, AgentEvent::Silent { .. }), "repeats");
+            commands.send(Command::Interrupt).expect("the session is still open");
+            let mut event = next(&mut event_rx).await;
+            while matches!(event, AgentEvent::Silent { .. }) {
+                event = next(&mut event_rx).await;
+            }
+            assert_eq!(event, AgentEvent::Heard, "the CLI's line");
+            drop(commands);
+        };
+        tokio::join!(session, check);
+    }
 }

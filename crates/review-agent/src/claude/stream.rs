@@ -16,6 +16,14 @@
 //! at start), so the session id is known from the first answer on; an interrupted turn ends with
 //! a `result` whose `is_error` is true; a missing sign-in is an `assistant` message with
 //! `error: "authentication_failed"` and a `result` with `is_error`.
+//!
+//! A failed turn's kind comes from the `error` value of its last `assistant` message (`rate_limit`,
+//! `model_not_found`, `billing_error`, ...) and the `result`'s `terminal_reason`; a rejected
+//! `rate_limit_event` says when the limit resets. Retries come as `system/api_retry`. These shapes
+//! are the Agent SDK's documented ones (`https://code.claude.com/docs/en/agent-sdk/typescript`,
+//! `.../agent-sdk/python`, `.../headless#handle-api-retries`), not recorded; the wire casing of
+//! `resets_at` is not documented, so `resetsAt` counts too. An `error` value this version does not
+//! know keeps the CLI's own words.
 
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
 
@@ -38,7 +46,10 @@ pub(crate) struct ClaudeStream {
     /// The content block index of the thinking block that is open.
     thinking_block: Option<u64>,
     text: AnswerText,
-    auth_failed: bool,
+    /// The `error` value of the turn's last `assistant` message.
+    last_error: Option<String>,
+    /// When the usage limit resets (Unix seconds), from a rejected `rate_limit_event`.
+    limit_resets_at: Option<u64>,
     interrupting: bool,
 }
 
@@ -53,7 +64,8 @@ impl ClaudeStream {
     }
 
     /// Events and replies for one stdout line. Lines that are not JSON or not for this reader
-    /// (hook and status notices, rate-limit updates) give nothing.
+    /// (hook and status notices) give nothing; a rate-limit update gives nothing either, but a
+    /// rejected one keeps its reset time for the turn's failure.
     pub(crate) fn read(&mut self, line: &str) -> (Vec<AgentEvent>, Vec<Value>) {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return (Vec::new(), Vec::new());
@@ -70,6 +82,7 @@ impl ClaudeStream {
             Some("assistant") => self.assistant(&message, &mut events),
             Some("user") => tool_results(&message, &mut events),
             Some("result") => self.result(&message, &mut events),
+            Some("rate_limit_event") => self.rate_limit(&message),
             Some("control_request") => replies.push(refuse(&message)),
             _ => {}
         }
@@ -77,15 +90,29 @@ impl ClaudeStream {
     }
 
     fn system(&mut self, message: &Value, events: &mut Vec<AgentEvent>) {
-        let is_init = message.get("subtype").and_then(Value::as_str) == Some("init");
-        if !is_init || self.started {
+        match message.get("subtype").and_then(Value::as_str) {
+            Some("init") if !self.started => {
+                self.started = true;
+                events.push(AgentEvent::Started {
+                    session_id: text_field(message, "session_id"),
+                    model: text_field(message, "model"),
+                });
+            }
+            Some("api_retry") => events.push(retrying(message)),
+            _ => {}
+        }
+    }
+
+    /// Keeps the reset time of a rejected limit; any other status keeps nothing.
+    fn rate_limit(&mut self, message: &Value) {
+        let Some(info) = message.get("rate_limit_info") else { return };
+        if info.get("status").and_then(Value::as_str) != Some("rejected") {
             return;
         }
-        self.started = true;
-        events.push(AgentEvent::Started {
-            session_id: text_field(message, "session_id"),
-            model: text_field(message, "model"),
-        });
+        let resets_at = info.get("resets_at").or_else(|| info.get("resetsAt"));
+        if let Some(resets_at) = resets_at.and_then(Value::as_u64) {
+            self.limit_resets_at = Some(resets_at);
+        }
     }
 
     fn stream_event(&mut self, message: &Value, events: &mut Vec<AgentEvent>) {
@@ -140,7 +167,7 @@ impl ClaudeStream {
 
     fn assistant(&mut self, message: &Value, events: &mut Vec<AgentEvent>) {
         if let Some(error) = message.get("error").and_then(Value::as_str) {
-            self.auth_failed |= error == "authentication_failed";
+            self.last_error = Some(error.to_owned());
             return;
         }
         let id = message.pointer("/message/id").and_then(Value::as_str).unwrap_or("");
@@ -169,26 +196,34 @@ impl ClaudeStream {
         *self = Self { workdir: std::mem::take(&mut self.workdir), started, ..Self::default() };
     }
 
+    /// The failed turn's next step: by the last `assistant` error value, then by the `result`'s
+    /// `terminal_reason`; anything this version does not know keeps the CLI's own words.
     fn turn_error(&self, message: &Value) -> AgentError {
         let result = message.get("result").and_then(Value::as_str).unwrap_or("").trim();
-        if self.auth_failed || result.contains("/login") {
+        let error = self.last_error.as_deref();
+        if error == Some("authentication_failed") || result.contains("/login") {
             return AgentError::NotSignedIn(AgentKind::Claude);
         }
-        let errors: Vec<&str> = message
-            .get("errors")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let words = if !result.is_empty() {
-            result.to_owned()
-        } else if !errors.is_empty() {
-            errors.join("; ")
-        } else {
-            text_field(message, "subtype")
-        };
-        AgentError::Turn(words)
+        let kind = AgentKind::Claude;
+        let message_words = failure_words(message, result);
+        let terminal_reason = message.get("terminal_reason").and_then(Value::as_str);
+        let resets_at = self.limit_resets_at;
+        match (error, terminal_reason) {
+            (Some("rate_limit"), _) => {
+                AgentError::UsageLimit { kind, resets_at, message: message_words }
+            }
+            (Some("model_not_found"), _) => {
+                AgentError::ModelUnavailable { kind, message: message_words }
+            }
+            (Some("billing_error" | "account_on_hold" | "oauth_org_not_allowed"), _) => {
+                AgentError::Account { kind, message: message_words }
+            }
+            (Some("overloaded"), _) => AgentError::Overloaded { kind, message: message_words },
+            (_, Some("prompt_too_long")) => {
+                AgentError::ContextFull { kind, message: message_words }
+            }
+            _ => AgentError::Turn(message_words),
+        }
     }
 
     fn tool_step(&self, block: &Value) -> ToolStep {
@@ -259,6 +294,37 @@ fn refuse(request: &Value) -> Value {
         })
     };
     json!({"type": "control_response", "response": response})
+}
+
+/// A failed `result`'s own words: its text (`result`, trimmed), else its joined `errors`, else its
+/// subtype.
+fn failure_words(message: &Value, result: &str) -> String {
+    let errors: Vec<&str> = message
+        .get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !result.is_empty() {
+        result.to_owned()
+    } else if !errors.is_empty() {
+        errors.join("; ")
+    } else {
+        text_field(message, "subtype")
+    }
+}
+
+/// A `system/api_retry` message: numbers that are missing or not numbers stay unknown.
+fn retrying(message: &Value) -> AgentEvent {
+    let number = |key: &str| message.get(key).and_then(Value::as_u64);
+    let small = |key: &str| number(key).and_then(|value| u32::try_from(value).ok());
+    AgentEvent::Retrying {
+        attempt: small("attempt"),
+        of: small("max_retries"),
+        delay_ms: number("retry_delay_ms"),
+        reason: text_field(message, "error"),
+    }
 }
 
 fn usage(result: &Value) -> Usage {

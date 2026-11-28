@@ -14,6 +14,10 @@
 //! [`AgentEvent::Failed`] that says what to do, since its other commands fail alike. Reasoning is a `reasoning`
 //! item: its summary streams as `item/reasoning/summaryTextDelta`, raw reasoning (where the model
 //! shares it) as `item/reasoning/textDelta` (the schema; no recording has one yet).
+//!
+//! While Codex retries a request it sends `error` notifications with `willRetry: true` and its
+//! words ("Reconnecting... 2/5", observed); each is an [`AgentEvent::Retrying`]. What a failed
+//! turn means is in `failure.rs`.
 
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
 
@@ -21,8 +25,9 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
+use super::failure::{not_started_error, not_started_reason, turn_error};
 use crate::driver::AnswerText;
-use crate::{AgentError, AgentEvent, AgentKind, ModelInfo, StepKind, StepOutcome, ToolStep, Usage};
+use crate::{AgentEvent, ModelInfo, StepKind, StepOutcome, ToolStep, Usage};
 
 /// What a session's thread starts with.
 #[derive(Debug, Clone)]
@@ -150,38 +155,6 @@ pub(crate) fn decline(method: &str) -> Option<Value> {
     Some(result)
 }
 
-/// A turn's error (`TurnError`) as the chat's next step: a missing or rejected sign-in, or the
-/// CLI's own words.
-pub(crate) fn turn_error(error: &Value) -> AgentError {
-    let info = error.get("codexErrorInfo").unwrap_or(&Value::Null);
-    let status = [
-        "httpConnectionFailed",
-        "responseStreamConnectionFailed",
-        "responseStreamDisconnected",
-        "responseTooManyFailedAttempts",
-    ]
-    .iter()
-    .find_map(|key| info.pointer(&format!("/{key}/httpStatusCode")).and_then(Value::as_u64));
-    if info.as_str() == Some("unauthorized") || status == Some(401) {
-        return AgentError::NotSignedIn(AgentKind::Codex);
-    }
-    let message = error.get("message").and_then(Value::as_str).unwrap_or("the turn failed");
-    AgentError::Turn(message.to_owned())
-}
-
-/// How the output of a command Codex could not start at all begins, as in `Failed to create
-/// unified exec process: helper_unknown_error: setup refresh had errors` (observed on Windows,
-/// where the sandbox's setup failed).
-const NOT_STARTED: &str = "Failed to create unified exec process: ";
-
-/// The chat's next step after Codex could not start a command, with the CLI's `reason`.
-fn not_started_error(reason: &str) -> AgentError {
-    AgentError::Turn(format!(
-        "Codex could not start a command in its sandbox ({reason}). Run `codex doctor` in a \
-         terminal: its sandbox section names what failed and how to repair it. Then ask again."
-    ))
-}
-
 /// Reads one thread's notifications into events, turn by turn.
 #[derive(Debug, Default)]
 pub(crate) struct TurnReader {
@@ -258,6 +231,16 @@ impl TurnReader {
                 }
                 events.extend(tool_done(item));
             }
+            // A failure Codex gives up on arrives again with `turn/completed`.
+            "error" if params.get("willRetry").and_then(Value::as_bool) == Some(true) => {
+                let reason = params.pointer("/error/message").and_then(Value::as_str);
+                events.push(AgentEvent::Retrying {
+                    attempt: None,
+                    of: None,
+                    delay_ms: None,
+                    reason: reason.unwrap_or("").to_owned(),
+                });
+            }
             "thread/tokenUsage/updated" => {
                 if let Some(total) = params.pointer("/tokenUsage/total") {
                     self.total = usage(total);
@@ -317,16 +300,6 @@ fn tool_done(item: &Value) -> Option<AgentEvent> {
     let failed = matches!(status, Some("failed" | "declined")) || succeeded == Some(false);
     let outcome = if failed { StepOutcome::Failed } else { StepOutcome::Ok };
     Some(AgentEvent::ToolDone { id: step.id, outcome })
-}
-
-/// Why Codex could not start the command `item` at all; `None` for any other item, also for a
-/// command that started and failed.
-fn not_started_reason(item: &Value) -> Option<&str> {
-    if item.get("type").and_then(Value::as_str) != Some("commandExecution") {
-        return None;
-    }
-    let output = item.get("aggregatedOutput").and_then(Value::as_str)?;
-    output.strip_prefix(NOT_STARTED).map(str::trim)
 }
 
 /// The first action Codex parsed out of a command.
