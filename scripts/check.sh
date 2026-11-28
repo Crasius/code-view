@@ -9,10 +9,11 @@
 #   sh scripts/check.sh --list                    every step with its commands
 #
 # Every named step runs, also after one failed; the summary names each step. Exit 1 = a step
-# failed, 2 = a usage error. --base is repo-lint's allowlist base and the fork point `test` and
-# --changed compare the work tree with (committed, uncommitted and untracked files); without it
-# repo-lint and `test` take main when it resolves, else HEAD, and --changed looks at the
-# uncommitted files only.
+# failed, 2 = a usage error. --base is repo-lint's allowlist base and the fork point `test`,
+# `hygiene` and --changed compare the work tree with (committed, uncommitted and untracked
+# files); without it repo-lint, `test` and `hygiene` take main when it resolves, else HEAD, and
+# --changed looks at the uncommitted files only. `hygiene` runs the hook's self-test
+# (.agents/hooks/repo-check-selftest.sh) only when the hook or the self-test differs there.
 # The tools beyond the toolchain (cargo-deny, cargo-shear, cargo-about, cargo-nextest) are the ones
 # ci/install-build-deps.sh pins and installs, the same on a development machine as on a runner; a
 # step puts the pinned one first on PATH (`sh ci/install-build-deps.sh --path <tool>` names it).
@@ -85,6 +86,20 @@ base_rev() {
   fi
 }
 
+# The repo-check hook and its self-test where they differ from the fork point in the work tree
+# (committed, uncommitted or untracked), the fork point found as `test` finds it; empty when
+# neither differs.
+hook_files='.agents/hooks/repo-check.sh .agents/hooks/repo-check-selftest.sh'
+hook_changed() {
+  rev=$(base_rev) || return 1
+  fork=$(git merge-base "$rev" HEAD) || {
+    printf 'check: no common ancestor of %s and HEAD\n' "$rev" >&2
+    return 1
+  }
+  # shellcheck disable=SC2086 # $hook_files is a list of paths without spaces
+  git diff --name-only "$fork" -- $hook_files && git ls-files --others --exclude-standard -- $hook_files
+}
+
 # The tool a step needs beyond the toolchain; empty for none.
 step_tool() {
   case $1 in
@@ -113,7 +128,13 @@ tool_line() {
 step_commands() {
   case $1 in
     fmt) echo 'cargo fmt --all --check' ;;
-    hygiene) echo 'sh .agents/hooks/repo-check.sh' ;;
+    hygiene)
+      echo 'sh .agents/hooks/repo-check.sh'
+      # The self-test starts about a hundred processes, so it runs only when the hook or the
+      # self-test can have changed. When the fork point cannot be found it runs, and the hook
+      # always runs.
+      due=$(hook_changed) || due=x
+      [ -z "$due" ] || echo 'sh .agents/hooks/repo-check-selftest.sh' ;;
     repo-lint)
       if [ -n "${CI:-}" ]; then
         echo 'sh ci/repo-lint-base.sh'
@@ -230,6 +251,12 @@ list() {
     esac
     tool=$(step_tool "$step")
     [ -z "$tool" ] || tool_line "$tool"
+    if [ "$step" = hygiene ]; then
+      printf '  sh .agents/hooks/repo-check.sh\n'
+      printf '  sh .agents/hooks/repo-check-selftest.sh, only when repo-check.sh or the self-test differs from the\n'
+      printf '    fork point of --base in the work tree (committed, uncommitted or untracked)\n'
+      continue
+    fi
     step_commands "$step" | sed 's/^/  /'
     if [ "$step" = repo-lint ] && [ -z "${CI:-}" ]; then
       printf '  (with CI set: sh ci/repo-lint-base.sh)\n'

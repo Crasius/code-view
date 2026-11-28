@@ -1,6 +1,7 @@
-// A window program only as the shipped binary. Its release test harness stays a console program:
-// as a window program it has no console to hand to the `git` its fixtures start, so Windows gave
-// every such call a console host of its own (697 after one run [observed 2026-11-28]).
+// A window program in every non-test build without debug assertions (the shipped binary, the
+// profiling build). Its release test harness stays a console program: as a window program it has
+// no console to hand to the `git` its fixtures start, so Windows gave every such call a console
+// host of its own (697 after one run [observed 2026-11-28]).
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 //! Code View: a native, low-footprint pull request review app for Azure DevOps, GitHub and GitLab.
 //! The binary holds the window's top level (`app`) and the title bar; the pages, widgets and
@@ -120,4 +121,33 @@ fn renderer() -> eframe::Renderer {
         return eframe::Renderer::Wgpu;
     }
     eframe::Renderer::Glow
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::io::Read as _;
+
+    /// The PE optional header's `Subsystem` value of a console program (2 is a window program).
+    const CONSOLE_SUBSYSTEM: u16 = 3;
+
+    // The attribute at the top of this file: a window-program harness gives every `git` a fixture
+    // starts a console host of its own. The release harness (`cargo test --release`) is the one
+    // the attribute could reach.
+    #[test]
+    fn the_test_harness_is_a_console_program() {
+        let mut head = Vec::new();
+        std::fs::File::open(std::env::current_exe().unwrap())
+            .unwrap()
+            .take(4096)
+            .read_to_end(&mut head)
+            .unwrap();
+        // e_lfanew at 0x3C points at the "PE\0\0" signature; Subsystem sits 0x5C bytes after it,
+        // in PE32 and PE32+ alike. All fields are little-endian.
+        let signature =
+            usize::try_from(u32::from_le_bytes(head[0x3C..0x40].try_into().unwrap())).unwrap();
+        assert_eq!(&head[signature..signature + 4], b"PE\0\0");
+        let at = signature + 0x5C;
+        let subsystem = u16::from_le_bytes(head[at..at + 2].try_into().unwrap());
+        assert_eq!(subsystem, CONSOLE_SUBSYSTEM, "the test harness is a window program");
+    }
 }
