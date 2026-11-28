@@ -5,6 +5,9 @@
 //! - git mirrors: gone after 30 days unused; over 10 GB the least recently used go first,
 //!   always whole, never while the open pull request or a git command uses them;
 //! - viewed state and thread read marks/drafts: gone after 90 days unused;
+//! - the assistant's conversations: gone 90 days after they were last opened or saved, also
+//!   those of a finished pull request; "Clear cache" keeps them. The agents' checkouts are not
+//!   retention's (the assistant keeps a few and drops the oldest);
 //! - embedded images: gone after 14 days unread (every read touches the file); over 256 MB the
 //!   least recently read go first;
 //! - everything of a removed connection;
@@ -54,3 +57,6 @@ pub(crate) const THREAD_LIMITS: Limits =
     Limits { max_age: DAY.saturating_mul(90), max_total: None };
 pub(crate) const IMAGE_LIMITS: Limits =
     Limits { max_age: DAY.saturating_mul(14), max_total: Some(GIB / 4) };
+/// The assistant's conversations: our own budget, 90 days after the last open or save, like the
+/// viewed marks; no size limit, the files are small.
+pub const CHAT_LIMITS: Limits = Limits { max_age: DAY.saturating_mul(90), max_total: None };

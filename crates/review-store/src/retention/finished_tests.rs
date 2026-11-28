@@ -1,6 +1,7 @@
 //! A finished pull request (merged, closed, source branch gone) takes its local data with it:
 //! logs, viewed marks and mirror refs, the whole mirror when no live pull request is left. Its
-//! open page (with its drafts) keeps everything until it closes.
+//! open page (with its drafts) keeps everything until it closes. Its assistant conversation stays
+//! until its age limit is over.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -145,6 +146,19 @@ fn a_log_on_screen_makes_the_cleanup_wait() {
     drop(lease);
     assert!(sweeper.forget_pull_request(&finished(MERGED)));
     assert!(!shown.exists());
+}
+
+/// The conversation outlives its pull request until the 90 days are over.
+#[test]
+fn a_merged_pull_request_keeps_its_conversation() {
+    let cache = Cache::new("finished-chats");
+    let conversation = cache.chats(MERGED, 0);
+    let merged_log = log(&cache.paths, MERGED, "job-1");
+
+    let sweeper = cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP);
+    assert!(sweeper.forget_pull_request(&finished(MERGED)));
+    assert!(!merged_log.exists());
+    assert!(conversation.exists());
 }
 
 #[test]

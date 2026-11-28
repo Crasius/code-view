@@ -9,9 +9,10 @@ use super::leases::Leases;
 use super::mirrors::{MirrorGuard, NothingInUse};
 use super::sweep::{CacheLimits, Sweeper};
 use super::{DAY, Limits, MirrorUse, mirror_stamp};
+use crate::assistant::chats::{chat_file, chats_dir};
 use crate::flat_layout::{FlatLayout, pull_request_file};
 use crate::test_support::{TestDir, wait_until, write_connections, write_file};
-use crate::{AppPaths, Draft, ThreadStore, ViewedFiles, stable_hash};
+use crate::{AppPaths, AssistantChats, Draft, ThreadStore, ViewedFiles, stable_hash};
 
 pub(super) fn now() -> SystemTime {
     SystemTime::UNIX_EPOCH + DAY * 20_000
@@ -20,6 +21,11 @@ pub(super) fn now() -> SystemTime {
 /// Writes `bytes` zeros to `path`, last changed `days_ago` before [`now`].
 fn aged_file(path: PathBuf, bytes: usize, days_ago: u32) -> PathBuf {
     write_file(&path, &vec![0u8; bytes]);
+    set_age(path, days_ago)
+}
+
+/// Sets `path` as last changed `days_ago` before [`now`].
+fn set_age(path: PathBuf, days_ago: u32) -> PathBuf {
     let file = std::fs::File::options().write(true).open(&path).unwrap();
     file.set_modified(now() - DAY * days_ago).unwrap();
     path
@@ -51,6 +57,12 @@ impl Cache {
         store.set_draft("reply:t1", Draft { text: "Draft".into(), anchor: None });
         store.save().unwrap();
         pull_request_file(&self.paths.threads_dir(), connection, key)
+    }
+
+    /// The assistant's conversations of `key`, an empty list, last used `days_ago` before [`now`].
+    pub(super) fn chats(&self, key: &str, days_ago: u32) -> PathBuf {
+        let path = write_file(&chat_file(&chats_dir(&self.paths), key), br#"{"chats":[]}"#);
+        set_age(path, days_ago)
     }
 
     pub(super) fn mirror(
@@ -335,4 +347,38 @@ fn clear_cache_keeps_viewed_marks_and_mirrors_in_use() {
     assert!(open.exists());
     assert!(viewed.exists());
     assert_eq!(outcome.kept_in_use, 1);
+}
+
+#[test]
+fn conversations_unused_for_ninety_days_go() {
+    let cache = Cache::new("sweep-chats");
+    let old = cache.chats("gh-1|cli/cli|1", 91);
+    let kept = cache.chats("gh-1|cli/cli|2", 89);
+
+    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(now());
+    assert!(!old.exists());
+    assert!(kept.exists());
+}
+
+/// Opening a conversation counts as use: it ages from the open, not from its last save.
+#[test]
+fn a_conversation_just_opened_stays() {
+    let cache = Cache::new("sweep-chats-opened");
+    let key = "gh-1|cli/cli|1";
+    let opened = cache.chats(key, 91);
+    AssistantChats::load(&chats_dir(&cache.paths), key).unwrap();
+
+    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(SystemTime::now());
+    assert!(opened.exists());
+}
+
+#[test]
+fn clear_cache_keeps_the_conversations() {
+    let cache = Cache::new("sweep-clear-chats");
+    let chats = cache.chats("gh-1|cli/cli|1", 0);
+    let log = cache.log("gh-1", "a.log", 10, 0);
+
+    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).clear();
+    assert!(!log.exists());
+    assert!(chats.exists(), "the conversations are the reviewer's work, not a download");
 }

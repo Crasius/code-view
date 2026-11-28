@@ -3,3 +3,6 @@
 
 pub(crate) mod chats;
 pub(crate) mod settings;
+
+#[cfg(test)]
+mod chats_tests;

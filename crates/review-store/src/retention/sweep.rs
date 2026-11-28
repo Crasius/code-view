@@ -7,6 +7,11 @@
 //! A mirror left without any live pull request goes whole (dropping refs alone frees nothing: the
 //! objects stay in the packs); otherwise only the refs go and the size and age limits reclaim the
 //! rest. The caller keeps the open pull request out (its page holds its drafts); see `worker`.
+//! Its assistant conversation stays until [`CHAT_LIMITS`] is over, like any other: the reviewer
+//! may still read what the agent said about the pull request.
+//!
+//! The agents' checkouts are never touched here: the running session's checkout holds no lease,
+//! and the assistant keeps their number down itself.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -21,8 +26,10 @@ use super::mirrors::{self, MirrorGuard};
 use super::policy::{self, Entry, Outcome};
 use super::trash::Trash;
 use super::{
-    IMAGE_LIMITS, LOG_LIMITS, Limits, MIRROR_LIMITS, THREAD_LIMITS, VIEWED_LIMITS, files, refs,
+    CHAT_LIMITS, IMAGE_LIMITS, LOG_LIMITS, Limits, MIRROR_LIMITS, THREAD_LIMITS, VIEWED_LIMITS,
+    files, refs,
 };
+use crate::assistant::chats::chats_dir;
 use crate::flat_layout::{FlatLayout, pull_request_file};
 use crate::{AppPaths, COLD_CACHE_BUDGET_BYTES, ColdCache, atomic_file, stable_hash};
 
@@ -42,6 +49,8 @@ pub(crate) struct CacheLimits {
     pub viewed: Limits,
     pub threads: Limits,
     pub images: Limits,
+    /// The assistant's conversations.
+    pub chats: Limits,
 }
 
 impl CacheLimits {
@@ -51,6 +60,7 @@ impl CacheLimits {
         viewed: VIEWED_LIMITS,
         threads: THREAD_LIMITS,
         images: IMAGE_LIMITS,
+        chats: CHAT_LIMITS,
     };
 }
 
@@ -108,6 +118,12 @@ impl Sweeper {
             files::scan(&self.paths.images_dir()),
             now,
             self.limits.images,
+            &mut |entry| self.retire_file(entry),
+        ));
+        outcome.add(policy::apply(
+            files::scan(&chats_dir(&self.paths)),
+            now,
+            self.limits.chats,
             &mut |entry| self.retire_file(entry),
         ));
         ColdCache::new(&self.paths, COLD_CACHE_BUDGET_BYTES).enforce_budget();
@@ -172,7 +188,8 @@ impl Sweeper {
     }
 
     /// Settings → Storage → Clear cache: every mirror, log and image not in use. Viewed marks,
-    /// thread read marks and drafts stay; they are the reviewer's work, not a download.
+    /// thread read marks and drafts and the assistant's conversations stay; they are the
+    /// reviewer's work, not a download.
     pub(crate) fn clear(&self) -> Outcome {
         let mut retire_file = |entry: &Entry| self.retire_file(entry);
         let mut outcome = policy::retire_all(files::scan(&self.paths.logs_dir()), &mut retire_file);
@@ -186,8 +203,8 @@ impl Sweeper {
         outcome
     }
 
-    /// Deletes what `pull_request` left (see the module doc). False when something is still in use
-    /// and needs another try.
+    /// Deletes what `pull_request` left (see the module doc); its assistant conversation stays
+    /// until its age limit is over. False when something is still in use and needs another try.
     pub(crate) fn forget_pull_request(&self, pull_request: &FinishedPullRequest) -> bool {
         let mut is_done = self.forget_logs(pull_request);
         let (connection_id, key) = (&pull_request.connection_id, &pull_request.key);

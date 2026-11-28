@@ -5,6 +5,17 @@
 //! transcript, not the CLI's session. Comment drafts, which earlier versions asked for, are
 //! dropped on load: they never show, and the next save leaves them out of the file.
 //!
+//! The file is read so that a later version's file still loads. A field whose value this version
+//! does not know (a turn's end or kind, a chat's model, the agent shown last) takes its default.
+//! A conversation this version cannot read at all, one with an agent it does not know or with a
+//! shape it cannot read, stays unread: it never shows, the other conversations load, and every
+//! save writes it back as it was, so going back to the later version finds it again. It goes only
+//! when a conversation with the same agent name is saved or removed in its place. A file that is
+//! not JSON, or whose conversations are not a list, is still an error.
+//!
+//! Each file ages from its last open or save; retention deletes it after
+//! [`CHAT_LIMITS`](crate::retention::CHAT_LIMITS) (see `retention`).
+//!
 //! The app writes a [`ChatsSnapshot`] away from the UI thread, often while an answer streams in.
 //! Snapshots are numbered as they are taken, and a write never replaces a later snapshot of the
 //! same file: writes that land out of order, or a closing page's last write racing the next
@@ -17,8 +28,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use review_core::{AgentKind, ModelChoice};
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
+use crate::settings::or_default;
 use crate::{AppPaths, atomic_file, stable_hash};
 
 /// Numbers the snapshots in the order they are taken, across every store of the process.
@@ -52,12 +65,77 @@ pub struct ChatsSnapshot {
     number: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+/// The file of a pull request's conversations: `<stable_hash(key)>.json` in `dir`.
+pub(crate) fn chat_file(dir: &Path, pull_request_key: &str) -> PathBuf {
+    dir.join(format!("{}.json", stable_hash(pull_request_key)))
+}
+
+/// The conversations of one file. It stores one `chats` list: the readable conversations, then
+/// the unread ones as they were read.
+#[derive(Debug, Clone, Default)]
 struct StoredChats {
     /// The agent the panel showed last.
     current: Option<AgentKind>,
     chats: Vec<Chat>,
+    /// The conversations this version cannot read (see the module doc); never shown.
+    unread: Vec<serde_json::Value>,
+}
+
+/// The file as it is read: the conversations one value at a time.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct StoredFile {
+    #[serde(deserialize_with = "or_default")]
+    current: Option<AgentKind>,
+    chats: Vec<serde_json::Value>,
+}
+
+impl StoredChats {
+    /// Drops the unread conversations stored under `agent`'s name.
+    fn drop_unread(&mut self, agent: AgentKind) {
+        let Ok(name) = serde_json::to_value(agent) else { return };
+        self.unread.retain(|value| value.get("agent") != Some(&name));
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredChats {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let file = StoredFile::deserialize(deserializer)?;
+        let mut stored = Self { current: file.current, ..Self::default() };
+        for value in file.chats {
+            match Chat::deserialize(&value) {
+                Ok(chat) => stored.chats.push(chat),
+                Err(_) => stored.unread.push(value),
+            }
+        }
+        Ok(stored)
+    }
+}
+
+impl Serialize for StoredChats {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut file = serializer.serialize_struct("StoredChats", 2)?;
+        file.serialize_field("current", &self.current)?;
+        file.serialize_field("chats", &AllChats(self))?;
+        file.end()
+    }
+}
+
+/// The readable conversations, then the unread ones, as one list.
+struct AllChats<'a>(&'a StoredChats);
+
+impl Serialize for AllChats<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let readable = self.0.chats.iter().map(StoredChat::Readable);
+        serializer.collect_seq(readable.chain(self.0.unread.iter().map(StoredChat::Unread)))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum StoredChat<'a> {
+    Readable(&'a Chat),
+    Unread(&'a serde_json::Value),
 }
 
 /// One conversation with one agent.
@@ -65,6 +143,8 @@ struct StoredChats {
 #[serde(default)]
 pub struct Chat {
     pub agent: AgentKind,
+    /// The default for a model of a shape this version does not know.
+    #[serde(deserialize_with = "or_default")]
     pub model: ModelChoice,
     /// The CLI's session id, to continue the conversation.
     pub session_id: Option<String>,
@@ -99,6 +179,8 @@ fn without_old_drafts<'de, D: Deserializer<'de>>(
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatTurn {
+    /// A question for a kind this version does not know.
+    #[serde(deserialize_with = "or_default")]
     pub kind: TurnKind,
     /// What the user asked, as shown.
     pub question: String,
@@ -112,6 +194,9 @@ pub struct ChatTurn {
     pub steps: Vec<ChatStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<ChatUsage>,
+    /// [`TurnEnd::Running`] for an end this version does not know, which a loaded chat shows as
+    /// cut off by the app closing.
+    #[serde(deserialize_with = "or_default")]
     pub end: TurnEnd,
     /// Why the running turn shows no progress; only while the turn runs.
     #[serde(skip)]
@@ -217,10 +302,16 @@ pub enum TurnEnd {
 
 impl AssistantChats {
     /// The conversations of `pull_request_key` (`connection|repository|number`); a missing file
-    /// means none.
+    /// means none. Opening counts as use: the file ages from now.
     pub fn load(dir: &Path, pull_request_key: &str) -> io::Result<Self> {
-        let file = dir.join(format!("{}.json", stable_hash(pull_request_key)));
-        let stored: StoredChats = atomic_file::read_json(&file)?.unwrap_or_default();
+        let file = chat_file(dir, pull_request_key);
+        let stored = match atomic_file::read_json::<StoredChats>(&file)? {
+            Some(stored) => {
+                atomic_file::mark_used(&file);
+                stored
+            }
+            None => StoredChats::default(),
+        };
         Ok(Self { file: Some(file), stored })
     }
 
@@ -238,8 +329,10 @@ impl AssistantChats {
         self.stored.chats.iter().find(|chat| chat.agent == agent)
     }
 
-    /// Keeps `chat` as its agent's conversation, which becomes the one shown.
+    /// Keeps `chat` as its agent's conversation, which becomes the one shown; it replaces an
+    /// unread conversation stored under the same agent name.
     pub fn put(&mut self, chat: Chat) {
+        self.stored.drop_unread(chat.agent);
         self.stored.current = Some(chat.agent);
         match self.stored.chats.iter_mut().find(|kept| kept.agent == chat.agent) {
             Some(kept) => *kept = chat,
@@ -247,8 +340,10 @@ impl AssistantChats {
         }
     }
 
-    /// Forgets the conversation with `agent` ("New conversation").
+    /// Forgets the conversation with `agent` ("New conversation"), also an unread one stored
+    /// under its name.
     pub fn remove(&mut self, agent: AgentKind) {
+        self.stored.drop_unread(agent);
         self.stored.chats.retain(|chat| chat.agent != agent);
     }
 
@@ -277,203 +372,5 @@ impl ChatsSnapshot {
         atomic_file::write_json(&file, &self.stored)?;
         written.insert(file, self.number);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::TestDir;
-
-    fn chat(agent: AgentKind) -> Chat {
-        Chat {
-            agent,
-            model: ModelChoice::Named("claude-haiku-5-5".into()),
-            session_id: Some("s-1".into()),
-            head: Some("a".repeat(40)),
-            turns: vec![ChatTurn {
-                kind: TurnKind::Question,
-                question: "What changed?".into(),
-                prompt: "About src/a.rs …
-
-What changed?"
-                    .into(),
-                quote: Some(ChatQuote {
-                    path: "src/a.rs".into(),
-                    start: 3,
-                    end: 4,
-                    is_old_side: false,
-                    text: "let a = 1;\nlet b = 2;".into(),
-                }),
-                answer: "See `src/a.rs:3`.".into(),
-                steps: vec![ChatStep {
-                    tool: "Read".into(),
-                    detail: "src/a.rs".into(),
-                    kind: Some(ChatStepKind::Read),
-                    duration_ms: Some(1_250),
-                    is_failed: true,
-                    ..ChatStep::default()
-                }],
-                usage: Some(ChatUsage { input: 10, output: 5, cache_read: 900, cache_write: 0 }),
-                end: TurnEnd::Failed("rate limited".into()),
-                stall: None,
-            }],
-        }
-    }
-
-    #[test]
-    fn conversations_survive_a_restart_per_agent() {
-        let temp = TestDir::new("assistant-chats");
-        let mut chats = AssistantChats::load(temp.path(), "gh|acme/widgets|7").unwrap();
-        assert_eq!(chats.current(), None, "a missing file means no conversation");
-        chats.put(chat(AgentKind::Codex));
-        chats.put(chat(AgentKind::Claude));
-        chats.snapshot().write().unwrap();
-
-        let mut loaded = AssistantChats::load(temp.path(), "gh|acme/widgets|7").unwrap();
-        assert_eq!(loaded.current(), Some(AgentKind::Claude), "the agent put last shows");
-        assert_eq!(loaded.chat(AgentKind::Claude), Some(&chat(AgentKind::Claude)));
-        assert_eq!(loaded.chat(AgentKind::Codex), Some(&chat(AgentKind::Codex)));
-        loaded.remove(AgentKind::Codex);
-        assert_eq!(loaded.chat(AgentKind::Codex), None);
-        let other = AssistantChats::load(temp.path(), "gh|acme/widgets|8").unwrap();
-        assert_eq!(other.current(), None, "each pull request has its own file");
-    }
-
-    #[test]
-    fn a_corrupt_file_is_an_error_and_fields_added_later_default() {
-        let temp = TestDir::new("assistant-chats-corrupt");
-        let key = "gh|acme/widgets|7";
-        let file = temp.path().join(format!("{}.json", stable_hash(key)));
-        std::fs::write(&file, b"{ not json").unwrap();
-        assert!(AssistantChats::load(temp.path(), key).is_err());
-        let older = br#"{"chats":[{"agent":"Codex","turns":[
-            {"question":"Why?","steps":[{"tool":"Read","detail":"src/a.rs"}]}]}]}"#;
-        std::fs::write(&file, older).unwrap();
-        let loaded = AssistantChats::load(temp.path(), key).unwrap();
-        let chat = loaded.chat(AgentKind::Codex).unwrap();
-        assert_eq!(chat.model, ModelChoice::Fastest);
-        assert_eq!(chat.turns[0].end, TurnEnd::Running);
-        let step =
-            ChatStep { tool: "Read".into(), detail: "src/a.rs".into(), ..ChatStep::default() };
-        assert_eq!(chat.turns[0].steps, [step], "a step without kind, duration or outcome");
-
-        let thought = ChatStep {
-            kind: Some(ChatStepKind::Thinking),
-            duration_ms: Some(6_000),
-            thinking: "The parser branches on the first byte.".into(),
-            ..ChatStep::default()
-        };
-        let saved = serde_json::to_string(&thought).unwrap();
-        assert_eq!(saved, r#"{"tool":"","detail":"","kind":"thinking","duration_ms":6000}"#);
-    }
-
-    /// Every kind name a chat file holds loads, and a save writes it back unchanged; an empty, an
-    /// unknown or a missing kind loads as none and is left out of the file.
-    #[test]
-    fn step_kinds_load_and_save_under_their_stored_names() {
-        use ChatStepKind::{Edit, Other, Read, Run, Search, Thinking};
-        let temp = TestDir::new("assistant-chats-kinds");
-        let key = "gh|acme/widgets|7";
-        let file = temp.path().join(format!("{}.json", stable_hash(key)));
-        let named = ["thinking", "read", "search", "run", "edit", "other"];
-        let steps: Vec<String> = named
-            .iter()
-            .map(|name| format!(r#"{{"tool":"","detail":"","kind":"{name}"}}"#))
-            .chain([
-                r#"{"tool":"","detail":"","kind":""}"#.to_owned(),
-                r#"{"tool":"","detail":"","kind":"teleport"}"#.to_owned(),
-                r#"{"tool":"","detail":""}"#.to_owned(),
-            ])
-            .collect();
-        let json = format!(
-            r#"{{"chats":[{{"agent":"Claude","turns":[{{"steps":[{}]}}]}}]}}"#,
-            steps.join(",")
-        );
-        std::fs::write(&file, json).unwrap();
-
-        let loaded = AssistantChats::load(temp.path(), key).unwrap();
-        let kinds: Vec<Option<ChatStepKind>> = loaded.chat(AgentKind::Claude).unwrap().turns[0]
-            .steps
-            .iter()
-            .map(|step| step.kind)
-            .collect();
-        let known = [Thinking, Read, Search, Run, Edit, Other].map(Some);
-        assert_eq!(kinds, [known.as_slice(), &[None, None, None]].concat());
-
-        loaded.snapshot().write().unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        let written: Vec<Option<&str>> = saved["chats"][0]["turns"][0]["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|step| step.get("kind").map(|kind| kind.as_str().unwrap()))
-            .collect();
-        let expected: Vec<Option<&str>> =
-            named.iter().copied().map(Some).chain([None, None, None]).collect();
-        assert_eq!(written, expected);
-    }
-
-    /// Comment drafts of earlier versions neither show nor stay in the file.
-    #[test]
-    fn old_comment_drafts_are_dropped_on_load() {
-        let temp = TestDir::new("assistant-chats-drafts");
-        let key = "gh|acme/widgets|7";
-        let file = temp.path().join(format!("{}.json", stable_hash(key)));
-        let turns = r#"[
-            {"kind":"Question","question":"Why?","answer":"Because."},
-            {"kind":"Draft","question":"Draft a review comment from this answer","answer":"Nit."},
-            {"kind":"Question","question":"And then?","answer":"Done."}
-        ]"#;
-        let json = format!(r#"{{"chats":[{{"agent":"Claude","turns":{turns}}}]}}"#);
-        std::fs::write(&file, json).unwrap();
-        let loaded = AssistantChats::load(temp.path(), key).unwrap();
-        let questions: Vec<&str> = loaded
-            .chat(AgentKind::Claude)
-            .unwrap()
-            .turns
-            .iter()
-            .map(|turn| turn.question.as_str())
-            .collect();
-        assert_eq!(questions, ["Why?", "And then?"]);
-        loaded.snapshot().write().unwrap();
-        let saved = std::fs::read_to_string(&file).unwrap();
-        assert!(!saved.contains("Draft"), "{saved}");
-    }
-
-    fn answers(chats: &AssistantChats) -> Vec<&str> {
-        let chat = chats.chat(AgentKind::Claude).unwrap();
-        chat.turns.iter().map(|turn| turn.answer.as_str()).collect()
-    }
-
-    /// Writes landing out of order, also a closing page's last one landing after the next page's
-    /// first, leave the file at the snapshot taken last.
-    #[test]
-    fn a_snapshot_never_replaces_a_later_one_on_disk() {
-        let temp = TestDir::new("assistant-chats-order");
-        let key = "gh|acme/widgets|7";
-        let mut closing = AssistantChats::load(temp.path(), key).unwrap();
-        let mut conversation = chat(AgentKind::Claude);
-        conversation.turns[0].answer = "Partial".into();
-        closing.put(conversation.clone());
-        let partial = closing.snapshot();
-        conversation.turns[0].answer = "Whole".into();
-        closing.put(conversation.clone());
-        let whole = closing.snapshot();
-        let last_of_closing = closing.snapshot();
-        let mut next = AssistantChats::load(temp.path(), key).unwrap();
-        conversation.turns[0].answer = "Next page".into();
-        next.put(conversation);
-        let next_page = next.snapshot();
-
-        whole.write().unwrap();
-        partial.write().unwrap();
-        let loaded = AssistantChats::load(temp.path(), key).unwrap();
-        assert_eq!(answers(&loaded), ["Whole"], "the earlier snapshot landed last");
-        next_page.write().unwrap();
-        last_of_closing.write().unwrap();
-        let loaded = AssistantChats::load(temp.path(), key).unwrap();
-        assert_eq!(answers(&loaded), ["Next page"], "the closed page's write landed last");
     }
 }
