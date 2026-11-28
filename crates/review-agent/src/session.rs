@@ -60,6 +60,8 @@ pub struct Usage {
 /// A turn ends with [`AgentEvent::TurnDone`], also after it failed ([`AgentEvent::Failed`] comes
 /// first) or was interrupted. A failure of the whole session (the CLI is not signed in at the
 /// start, the process could not start or died) ends with [`AgentEvent::Closed`] instead.
+/// [`AgentEvent::Retrying`], [`AgentEvent::Silent`] and [`AgentEvent::Heard`] only say why a
+/// turn shows no progress; none of them ends a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
     /// The CLI is ready: its session id (to continue it later) and the model that answers. Once
@@ -76,6 +78,13 @@ pub enum AgentEvent {
     Tool(ToolStep),
     /// The tool call `id` ([`ToolStep::id`]) finished.
     ToolDone { id: String, outcome: StepOutcome },
+    /// The CLI retries its request (attempt `attempt` of `of`, the next in `delay_ms`, as far as
+    /// the CLI says), for `reason` in its own words; the turn goes on.
+    Retrying { attempt: Option<u32>, of: Option<u32>, delay_ms: Option<u64>, reason: String },
+    /// The CLI wrote nothing for `seconds` while an answer or the handshake is open.
+    Silent { seconds: u64 },
+    /// The CLI wrote again after a [`AgentEvent::Silent`].
+    Heard,
     /// The turn is complete; the next prompt may go.
     TurnDone(Usage),
     /// The turn or the session failed.

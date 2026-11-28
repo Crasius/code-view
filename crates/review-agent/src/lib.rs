@@ -108,6 +108,17 @@ pub fn sign_in_command(kind: AgentKind) -> (String, Vec<String>) {
     }
 }
 
+/// The command that updates the agent's CLI, run in a terminal: program and arguments; `None`
+/// for a CLI without its own update command.
+pub fn update_command(kind: AgentKind) -> Option<(String, Vec<String>)> {
+    match kind {
+        AgentKind::Claude => {
+            Some((locate::program_name(kind).to_owned(), vec!["update".to_owned()]))
+        }
+        AgentKind::Codex => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +130,11 @@ mod tests {
             commands,
             [("claude".to_owned(), Vec::new()), ("codex".to_owned(), vec!["login".to_owned()])]
         );
+    }
+
+    #[test]
+    fn only_claude_updates_itself() {
+        let commands = AgentKind::ALL.map(update_command);
+        assert_eq!(commands, [Some(("claude".to_owned(), vec!["update".to_owned()])), None]);
     }
 }

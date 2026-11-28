@@ -19,6 +19,11 @@ pub enum FakeCli {
         models: Vec<ModelInfo>,
         is_signed_in: bool,
     },
+    /// Installed at version `found`, older than the `needed` the assistant takes.
+    Outdated {
+        found: String,
+        needed: String,
+    },
 }
 
 #[derive(Default)]
@@ -55,6 +60,9 @@ impl FakeAgents {
     pub(crate) fn detect(&self, kind: AgentKind) -> Result<AgentCli, AgentError> {
         match self.cli(kind) {
             FakeCli::Missing => Err(AgentError::NotInstalled(kind)),
+            FakeCli::Outdated { found, needed } => {
+                Err(AgentError::Outdated { kind, found, needed })
+            }
             FakeCli::Installed { .. } => Ok(AgentCli {
                 kind,
                 program: PathBuf::from(kind.label().to_lowercase()),
@@ -64,8 +72,12 @@ impl FakeAgents {
     }
 
     pub(crate) fn list_models(&self, cli: &AgentCli) -> Result<Vec<ModelInfo>, AgentError> {
-        match self.cli(cli.kind) {
-            FakeCli::Missing => Err(AgentError::NotInstalled(cli.kind)),
+        let kind = cli.kind;
+        match self.cli(kind) {
+            FakeCli::Missing => Err(AgentError::NotInstalled(kind)),
+            FakeCli::Outdated { found, needed } => {
+                Err(AgentError::Outdated { kind, found, needed })
+            }
             FakeCli::Installed { models, .. } => Ok(models),
         }
     }
@@ -74,6 +86,9 @@ impl FakeAgents {
         let kind = config.cli.kind;
         match self.cli(kind) {
             FakeCli::Missing => Err(AgentError::NotInstalled(kind)),
+            FakeCli::Outdated { found, needed } => {
+                Err(AgentError::Outdated { kind, found, needed })
+            }
             FakeCli::Installed { is_signed_in: false, .. } => Err(AgentError::NotSignedIn(kind)),
             FakeCli::Installed { is_signed_in: true, .. } => {
                 let (session, events, agent) = Session::fake();

@@ -311,7 +311,13 @@ impl Assistant {
             | AgentError::Protocol(_)
             | AgentError::Turn(_)
             | AgentError::Exited { .. }
-            | AgentError::Timeout(_) => None,
+            | AgentError::Timeout(_)
+            | AgentError::UsageLimit { .. }
+            | AgentError::ModelUnavailable { .. }
+            | AgentError::Account { .. }
+            | AgentError::Overloaded { .. }
+            | AgentError::ContextFull { .. }
+            | AgentError::Outdated { .. } => None,
         };
         if let Some(block) = block {
             self.runner.end();

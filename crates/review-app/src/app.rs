@@ -49,7 +49,13 @@ mod actions_tests;
 #[cfg(test)]
 mod activity_walkthrough;
 #[cfg(test)]
+mod agent_setup_walkthrough;
+#[cfg(test)]
+mod assistant_failures_walkthrough;
+#[cfg(test)]
 mod assistant_script;
+#[cfg(test)]
+mod assistant_turns_walkthrough;
 #[cfg(test)]
 mod assistant_walkthrough;
 #[cfg(test)]
