@@ -131,8 +131,9 @@ step_commands() {
     hygiene)
       echo 'sh .agents/hooks/repo-check.sh'
       # The self-test starts about a hundred processes, so it runs only when the hook or the
-      # self-test can have changed.
-      due=$(hook_changed) || return 1
+      # self-test can have changed. When the fork point cannot be found it runs, and the hook
+      # always runs.
+      due=$(hook_changed) || due=x
       [ -z "$due" ] || echo 'sh .agents/hooks/repo-check-selftest.sh' ;;
     repo-lint)
       if [ -n "${CI:-}" ]; then

@@ -8,8 +8,9 @@
 # and no global config but a scratch file; the login variables name the invented login; no
 # network. Invented names and example.com addresses only.
 # A case holds only what every git from 2.39 strips and every awk (gawk, mawk, BSD awk) matches.
-# Process starts are slow on Windows, so the commits that need a given author only come from one
-# git fast-import, and most cases share one hook run; a real git commit is made where the case
+# Process starts are slow on Windows, so the commits that need a given author only come from
+# git fast-import (one run, and one more for a message with control bytes), and most cases share
+# one hook run; a real git commit is made where the case
 # is about what git itself writes.
 # scripts/check.sh runs it in step hygiene when the hook or this file changed.
 # POSIX sh.
@@ -138,7 +139,12 @@ own_commit() {
 
 # Every commit that needs a given author, from one fast-import. base is origin/main; main holds
 # one commit (or two, or a merge) per case, its subject "case <label>: ...". F is the machine's
-# global identity, holding the login: mariaschulz <mariaschulz@example.com>.
+# global identity, holding the login: mariaschulz <mariaschulz@example.com>. The identity is set
+# first: git writes the reflogs under it, and without one it takes the operating system's account.
+set_identity "[user]
+	name = Northwind Dev
+	email = dev@example.com
+"
 git fast-import --quiet <<'EOF' || exit 1
 commit refs/heads/base
 mark :1
@@ -191,7 +197,7 @@ END
 
 commit refs/heads/main
 mark :7
-author mariaschulzen <xmariaschulz_1@example.com> 1700000600 +0000
+author mariaschulzen mariaschulz_x 2mariaschulz <xmariaschulz@example.com> 1700000600 +0000
 committer Northwind Dev <dev@example.com> 1700000600 +0000
 data <<END
 case e: Change the store
@@ -306,10 +312,13 @@ case l7: Read /home/MariaSchulz/run.log
 END
 
 EOF
-set_identity "[user]
-	name = Northwind Dev
-	email = dev@example.com
-"
+# A message whose lines start with the bytes the hook marks a commit (\001), its end (\002) and
+# an identity line (\003) with: the lines after them are still checked, under the right commit.
+# printf writes the bytes, so this commit comes from a second fast-import.
+printf 'commit refs/heads/main\nauthor Northwind Dev <dev@example.com> 1700001900 +0000
+committer Northwind Dev <dev@example.com> 1700001900 +0000\ndata <<END\ncase l8: Change the parser again
+\n\002x\nRead C:\\Users\\robin\\run.log\n\001y\n\003z\nAsk %s about it\nEND\nfrom refs/heads/main^0\n\n' \
+  "$login" | git fast-import --quiet || exit 1
 
 # (k) Without origin/main the hook prints nothing, although main holds findings.
 run_hook
@@ -366,6 +375,7 @@ l4|line notes.txt:2|l4: an added line with the login: reported with file:line
 l5||l5: an added line with /home/ada/x: silent
 l6||l6: a URL path with /home/: silent
 l7|message-folder;message-name|l7: the login as a user folder: both findings, no name shown
+l8|message-folder;message-name|l8: message lines that start with a marker byte: still checked
 EOF
 unknown=""
 while read -r l tag; do
@@ -397,10 +407,14 @@ run_hook
 summary
 check "h: the clone's own identity holds the login: silent" 'exit 0' "$got"
 
-# (f) The clone's identity in another case.
+# (f) The clone's identity in another case: both sides of the comparison need folding.
+set_identity "[user]
+	name = MariaSchulz
+	email = MariaSchulz@Example.com
+"
 git symbolic-ref HEAD refs/heads/f-case || exit 1
-GIT_AUTHOR_NAME=MariaSchulz GIT_AUTHOR_EMAIL=MariaSchulz@Example.com \
-  GIT_COMMITTER_NAME=MARIASCHULZ GIT_COMMITTER_EMAIL=mariaschulz@EXAMPLE.COM \
+GIT_AUTHOR_NAME=mariaschulz GIT_AUTHOR_EMAIL=mariaschulz@example.com \
+  GIT_COMMITTER_NAME=MARIASCHULZ GIT_COMMITTER_EMAIL=MARIASCHULZ@EXAMPLE.COM \
   git commit -q --allow-empty -m 'case f-case' || exit 1
 run_hook
 summary
@@ -429,6 +443,18 @@ summary
 check 'i: author.name and author.email before user.*: silent' 'exit 0' "$got"
 
 set_identity "[user]
+	name = Northwind Dev
+	email = dev@example.com
+[committer]
+	name = $login
+	email = $login@example.com
+"
+own_commit i-committer || exit 1
+run_hook
+summary
+check 'i: committer.name and committer.email before user.*: silent' 'exit 0' "$got"
+
+set_identity "[user]
 	name = $login
 "
 EMAIL=$login@example.com
@@ -447,6 +473,15 @@ own_commit m || exit 1
 run_hook
 summary
 check 'm: the global identity as the clone'\''s own (the limit): silent' 'exit 0' "$got"
+
+# (n) Login names shorter than four bytes or generic are no names: an author made of them is
+# silent. The variables go on the hook's command, not on a function call.
+git symbolic-ref HEAD refs/heads/n || exit 1
+GIT_AUTHOR_NAME='admin ann' GIT_AUTHOR_EMAIL=x@example.com git commit -q --allow-empty -m 'case n' || exit 1
+out=$(USERNAME=admin USER=ann sh "$hook" 2>&1)
+code=$?
+summary
+check 'n: short and generic login names: silent' 'exit 0' "$got"
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

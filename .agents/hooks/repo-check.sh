@@ -94,8 +94,10 @@ ${LOGNAME:-}"
   identity=$(git var GIT_AUTHOR_IDENT 2>/dev/null; git var GIT_COMMITTER_IDENT 2>/dev/null)
   # git log -p shows no diff for a merge, so a merge contributes its message alone; the merged
   # commits are in the range themselves. Without origin/main git prints nothing (stderr dropped).
+  # %w(0,1,1) puts a space before every message line, so no line of a message starts with the
+  # bytes \001, \002 or \003 that mark a commit, its end and its identity lines.
   published=$(git -c core.quotepath=off log -p -U0 --no-color --no-ext-diff --no-renames \
-    --format='%x01%h%n%x03%an <%ae>%n%x03%cn <%ce>%n%B%n%x02' refs/remotes/origin/main..HEAD -- 2>/dev/null |
+    --format='%x01%h%n%x03%an <%ae>%n%x03%cn <%ce>%n%w(0,1,1)%B%w(0,0,0)%n%x02' refs/remotes/origin/main..HEAD -- 2>/dev/null |
     OWN_NAMES=$own_names OWN_IDENTITY=$identity LC_ALL=C awk '
       BEGIN {
         n = split(ENVIRON["OWN_IDENTITY"], raw, "\n")
