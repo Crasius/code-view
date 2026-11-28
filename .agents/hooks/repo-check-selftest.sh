@@ -10,8 +10,7 @@
 # A case holds only what every git from 2.39 strips and every awk (gawk, mawk, BSD awk) matches.
 # Process starts are slow on Windows, so the commits that need a given author only come from
 # git fast-import (one run, and one more for a message with control bytes), and most cases share
-# one hook run; a real git commit is made where the case
-# is about what git itself writes.
+# one hook run; a real git commit is made where the case is about what git itself writes.
 # scripts/check.sh runs it in step hygiene when the hook or this file changed.
 # POSIX sh.
 
@@ -63,7 +62,6 @@ git init -q || exit 1
 # git init's own settings; each case writes them back with its identity.
 repo_config=""
 while IFS= read -r line; do repo_config=$repo_config$line$nl; done <.git/config
-own='Northwind Dev <dev@example.com>'
 set_identity() {
   printf '%s%s' "$repo_config" "$1" >.git/config
 }
