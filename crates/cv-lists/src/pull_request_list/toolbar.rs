@@ -69,14 +69,17 @@ pub(crate) fn choice<T: PartialEq>(
     label: &str,
 ) -> egui::Response {
     let font = egui::FontId::proportional(style::BODY_SIZE);
-    let padding = ui.spacing().button_padding;
-    let full = elide::text_width(ui, label, &font) + 2.0 * padding.x;
+    let full = elide::text_width(ui, label, &font) + 2.0 * ui.spacing().button_padding.x;
     let room = ui.available_width();
     if ui.is_sizing_pass() {
-        // A label that may be cut claims all the room it is given; while the popup measures
-        // (and shows nothing), the choice claims only its text.
-        let height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * padding.y;
-        return ui.allocate_response(egui::vec2(full.min(room), height), egui::Sense::hover());
+        // A label that may be cut claims all the room it is given; while the popup measures, the
+        // choice gets only its text's width, and its own height.
+        return ui
+            .scope(|ui| {
+                ui.set_max_width(full.min(room));
+                ui.selectable_value(current, value, label)
+            })
+            .inner;
     }
     let response = ui.selectable_value(current, value, label);
     if full > room { response.on_hover_text(label) } else { response }
@@ -257,11 +260,16 @@ mod tests {
         assert_eq!(repository.repository_width, 0.0, "a repository's list has no picker");
     }
 
-    /// The opened list of a [`picker`] 120 wide with `choices`: each choice's width.
-    fn opened_choice_widths(choices: &'static [&'static str]) -> Vec<f32> {
+    /// The opened list of a [`picker`] 120 wide with `choices`: each choice's width, and whether
+    /// the list is tall enough to show its last choice whole.
+    fn opened_list(choices: &'static [&'static str]) -> (Vec<f32>, bool) {
         let mut harness = Harness::builder()
             .with_size([1200.0, 400.0])
-            .with_context_setup(cv_base::theme::fonts::install)
+            .with_context_setup(|ctx| {
+                // The app's style: its rows are taller than egui's, which the list must allow for.
+                cv_base::theme::fonts::install(ctx);
+                cv_base::theme::activate(ctx, review_store::ThemePreference::Dark);
+            })
             .build_ui(move |ui| {
                 let mut current = choices[0];
                 picker(ui, "test_picker", current, "Test", 120.0, |ui| {
@@ -274,14 +282,27 @@ mod tests {
         harness.run();
         harness.click_at(harness.get_by_role(Role::ComboBox).rect());
         harness.run_steps(2);
-        choices.iter().map(|label| harness.get_by_label(label).rect().width()).collect()
+        let widths =
+            choices.iter().map(|label| harness.get_by_label(label).rect().width()).collect();
+        let list = harness
+            .ctx
+            .memory(|memory| {
+                memory
+                    .layer_ids()
+                    .filter(|layer| layer.order == egui::Order::Foreground)
+                    .find_map(|layer| memory.area_rect(layer.id))
+            })
+            .expect("the open list");
+        let last = harness.get_by_label(choices[choices.len() - 1]).rect();
+        (widths, list.bottom() >= last.bottom())
     }
 
     #[test]
     fn a_picker_list_is_as_wide_as_its_longest_choice() {
-        let short = opened_choice_widths(&["Active", "Merged", "Abandoned"]);
+        let (short, shows_all) = opened_list(&["Active", "Merged", "Abandoned"]);
         assert!(short.iter().all(|width| *width < 200.0), "short choices: {short:?}");
-        let long = opened_choice_widths(&[
+        assert!(shows_all, "the list is tall enough for every choice");
+        let (long, _) = opened_list(&[
             "All repositories",
             "platform-team/an-uncommonly-long-repository-name-that-never-fits  ·  Work",
         ]);
