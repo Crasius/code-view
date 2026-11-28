@@ -332,6 +332,7 @@ fn indicators_fit_a_narrow_window() {
 }
 
 /// The top edge of a finding's first rect, written `[x,y w×h]`.
+#[cfg(debug_assertions)]
 fn finding_top(finding: &str) -> Option<f32> {
     let (_, rect) = finding.split_once('[')?;
     let (corner, _) = rect.split_once(' ')?;
@@ -380,6 +381,7 @@ impl Row {
             .find_map(|node| node.value().filter(|text| text.starts_with(&self.status)))
     }
 
+    #[cfg(debug_assertions)]
     fn checks_width(&self, harness: &Harness<'_, ReviewApp>) -> f32 {
         let label = self.checks(harness).expect("the checks indicator");
         let bounds = harness

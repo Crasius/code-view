@@ -16,11 +16,15 @@
 #        as a whole word in any case. The names come from USERPROFILE, HOME, USERNAME, USER and
 #        LOGNAME at run time; names shorter than four characters and generic ones (user, admin,
 #        root, runner, ...) are skipped. The finding never prints the name.
+#      - An author or committer that holds that name and is not this clone's own identity
+#        (git config user.name and user.email). Why: another clone on the same machine commits
+#        under the machine's global identity, and a merge brings its commits here. A
+#        contributor's commits carry the identity their clone is set to, so they pass.
 #      Local only: with CI set, or without origin/main, it does nothing and prints nothing. Why: a
 #      pushed message cannot change without a history rewrite, and a contributor's pull request
 #      must not fail on its messages. Why it exists: three unpushed messages quoted a log path
 #      with the user folder, and 438 commits had to be rewritten before a push (rule git-flow).
-#      Two processes (git log and awk), however long the range.
+#      Three processes (git config, git log and awk), however long the range.
 # repo-lint runs on its own, as the step repo-lint of scripts/check.sh.
 # POSIX sh; works from any directory inside the repository.
 
@@ -79,10 +83,18 @@ ${USER:-}
 ${LOGNAME:-}"
   # git log -p shows no diff for a merge, so a merge contributes its message alone; the merged
   # commits are in the range themselves. Without origin/main git prints nothing (stderr dropped).
+  # The identity this clone commits under, as "user.name <value>" and "user.email <value>" lines.
+  identity=$(git config --get-regexp '^user\.(name|email)$' 2>/dev/null)
   published=$(git -c core.quotepath=off log -p -U0 --no-color --no-ext-diff --no-renames \
-    --format='%x01%h%n%B%n%x02' refs/remotes/origin/main..HEAD -- 2>/dev/null |
-    OWN_NAMES=$own_names LC_ALL=C awk '
+    --format='%x01%h%n%x03%an <%ae>%n%x03%cn <%ce>%n%B%n%x02' refs/remotes/origin/main..HEAD -- 2>/dev/null |
+    OWN_NAMES=$own_names OWN_IDENTITY=$identity LC_ALL=C awk '
       BEGIN {
+        n = split(ENVIRON["OWN_IDENTITY"], raw, "\n")
+        for (i = 1; i <= n; i++) {
+          if (raw[i] ~ /^user\.name /) id_name = substr(raw[i], 11)
+          if (raw[i] ~ /^user\.email /) id_mail = substr(raw[i], 12)
+        }
+        identity = tolower(id_name " <" id_mail ">")
         n = split(ENVIRON["OWN_NAMES"], raw, "\n")
         generic = " user users admin administrator root runner default public guest owner home build test vscode ubuntu "
         for (i = 1; i <= n; i++) {
@@ -92,7 +104,7 @@ ${LOGNAME:-}"
           names[++nn] = w
         }
         placeholder = " you me user username name runner runneradmin public default shared all "
-        todo = "Reword the commit before it is merged: a sole writer whose HEAD is that commit may amend it with the shell comment # history-rewrite-ok: <reason> (rule git-flow, Always); otherwise stop and tell the owner."
+        todo = "Fix the commit before it is merged, by rewording it or by resetting its author: a sole writer whose HEAD is that commit may amend it with the shell comment # history-rewrite-ok: <reason> (rule git-flow, Always); otherwise stop and tell the owner."
       }
       function word(c) { return c ~ /[a-z0-9_]/ }
       function own_name(line,    l, i, p, from, at, w) {
@@ -145,6 +157,11 @@ ${LOGNAME:-}"
       }
       /^\001/ { hash = substr($0, 2); inmsg = 1; next }
       inmsg && /^\002/ { inmsg = 0; next }
+      inmsg && /^\003/ {
+        who = substr($0, 2)
+        if (tolower(who) != identity && own_name(who)) report("author or committer", "is not the identity of this clone and holds the user folder or login name of this machine")
+        next
+      }
       inmsg {
         folder = user_folder($0)
         if (folder != "") report("message", "names the user folder of a machine (" folder ")")

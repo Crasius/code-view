@@ -1,4 +1,7 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// A window program only as the shipped binary. Its release test harness stays a console program:
+// as a window program it has no console to hand to the `git` its fixtures start, so Windows gave
+// every such call a console host of its own (697 after one run [observed 2026-11-28]).
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 //! Code View: a native, low-footprint pull request review app for Azure DevOps, GitHub and GitLab.
 //! The binary holds the window's top level (`app`) and the title bar; the pages, widgets and
 //! services live in the `cv-*` crates (the layer table in `.agents/rules/rust.md`, Workspace).
