@@ -1,7 +1,9 @@
 //! Claude Code's stream from trimmed probe recordings (Claude Code 2.1.304, `--model haiku`).
 //! `turn-thinking.jsonl` is written after the Messages API's documented streaming shapes (thinking,
 //! redacted thinking and signature blocks), not recorded: the recordings kept only the thinking
-//! block's stop.
+//! block's stop. The files in `from-docs/` (a usage limit, a model not found, a full context, an
+//! unknown `error` value, an API retry) are written after the Agent SDK's documented message
+//! shapes, not recorded (`tests/fixtures/claude/from-docs/README.md`).
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +22,15 @@ const TURN_TOOLS: &str = include_str!("../../tests/fixtures/claude/turn-tools.js
 const TURN_INTERRUPTED: &str = include_str!("../../tests/fixtures/claude/turn-interrupted.jsonl");
 const TURN_THINKING: &str = include_str!("../../tests/fixtures/claude/turn-thinking.jsonl");
 const NOT_SIGNED_IN: &str = include_str!("../../tests/fixtures/claude/not-signed-in.jsonl");
+const USAGE_LIMIT: &str =
+    include_str!("../../tests/fixtures/claude/from-docs/turn-usage-limit.jsonl");
+const MODEL_NOT_FOUND: &str =
+    include_str!("../../tests/fixtures/claude/from-docs/turn-model-not-found.jsonl");
+const CONTEXT_FULL: &str =
+    include_str!("../../tests/fixtures/claude/from-docs/turn-context-full.jsonl");
+const UNKNOWN_ERROR: &str =
+    include_str!("../../tests/fixtures/claude/from-docs/turn-unknown-error.jsonl");
+const API_RETRY: &str = include_str!("../../tests/fixtures/claude/from-docs/turn-api-retry.jsonl");
 const SESSION: &str = "359d5d55-e977-442a-86e3-a94c827a4672";
 
 fn read_all(stream: &mut ClaudeStream, lines: &str) -> Vec<AgentEvent> {
@@ -150,6 +161,139 @@ fn a_failed_turn_reports_the_clis_own_words() {
     );
 }
 
+/// The failure a recorded or written turn ends with; `None` when it does not fail.
+fn failure(lines: &str) -> Option<AgentError> {
+    let mut stream = ClaudeStream::new("C:\\work\\pr-1");
+    let events = read_all(&mut stream, lines);
+    assert!(matches!(events.last(), Some(AgentEvent::TurnDone(_))), "{events:?}");
+    events.into_iter().find_map(|event| match event {
+        AgentEvent::Failed(error) => Some(error),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_usage_limit_says_when_it_resets() {
+    let limit = AgentError::UsageLimit {
+        kind: AgentKind::Claude,
+        resets_at: Some(1_795_010_400),
+        message: final_result(USAGE_LIMIT),
+    };
+    assert_eq!(failure(USAGE_LIMIT), Some(limit));
+}
+
+#[test]
+fn a_limit_that_still_allows_keeps_no_reset_time() {
+    let mut stream = ClaudeStream::new("C:\\work\\pr-1");
+    let allowed = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resets_at": 1_795_010_400_u64}});
+    let assistant =
+        json!({"type": "assistant", "error": "rate_limit", "message": {"id": "m1", "content": []}});
+    let result =
+        json!({"type": "result", "subtype": "success", "is_error": true, "result": "limit"});
+    let events: Vec<AgentEvent> = [allowed, assistant, result]
+        .iter()
+        .flat_map(|line| stream.read(&line.to_string()).0)
+        .collect();
+    let limit = AgentError::UsageLimit {
+        kind: AgentKind::Claude,
+        resets_at: None,
+        message: "limit".to_owned(),
+    };
+    assert_eq!(events.first(), Some(&AgentEvent::Failed(limit)));
+}
+
+#[test]
+fn a_rejected_limit_in_camel_case_still_says_when_it_resets() {
+    let rejected = |info: Value| {
+        let event = json!({"type": "rate_limit_event", "rate_limit_info": info});
+        let assistant = json!({"type": "assistant", "error": "rate_limit", "message": {"id": "m1", "content": []}});
+        let result =
+            json!({"type": "result", "subtype": "success", "is_error": true, "result": "limit"});
+        failure(&format!("{event}\n{assistant}\n{result}"))
+    };
+    let limit = |resets_at: Option<u64>| AgentError::UsageLimit {
+        kind: AgentKind::Claude,
+        resets_at,
+        message: "limit".to_owned(),
+    };
+    let camel = json!({"status": "rejected", "resetsAt": 1_795_010_400_u64});
+    assert_eq!(rejected(camel), Some(limit(Some(1_795_010_400))));
+    assert_eq!(rejected(json!({"status": "rejected"})), Some(limit(None)), "no reset time");
+}
+
+#[test]
+fn only_the_last_assistant_message_names_the_failure() {
+    let overloaded =
+        json!({"type": "assistant", "error": "overloaded", "message": {"id": "m1", "content": []}});
+    let answer = json!({"type": "assistant", "message": {"id": "m2", "content": [{"type": "text", "text": "Partly done."}]}});
+    let result = json!({"type": "result", "subtype": "error_max_turns", "is_error": true});
+    let turn = AgentError::Turn("error_max_turns".to_owned());
+    assert_eq!(failure(&format!("{overloaded}\n{answer}\n{result}")), Some(turn));
+}
+
+#[test]
+fn a_model_the_account_cannot_use_is_unavailable() {
+    let unavailable = AgentError::ModelUnavailable {
+        kind: AgentKind::Claude,
+        message: final_result(MODEL_NOT_FOUND),
+    };
+    assert_eq!(failure(MODEL_NOT_FOUND), Some(unavailable));
+}
+
+#[test]
+fn a_prompt_too_long_is_a_full_context() {
+    let full = AgentError::ContextFull {
+        kind: AgentKind::Claude,
+        message: "Prompt is too long".to_owned(),
+    };
+    assert_eq!(failure(CONTEXT_FULL), Some(full));
+}
+
+#[test]
+fn account_and_overload_errors_get_their_own_kind() {
+    let ends_with = |error: &str| {
+        let assistant =
+            json!({"type": "assistant", "error": error, "message": {"id": "m1", "content": []}});
+        let result =
+            json!({"type": "result", "subtype": "success", "is_error": true, "result": "no"});
+        failure(&format!("{assistant}\n{result}"))
+    };
+    let message = "no".to_owned();
+    let kind = AgentKind::Claude;
+    for error in ["billing_error", "account_on_hold", "oauth_org_not_allowed"] {
+        let account = AgentError::Account { kind, message: message.clone() };
+        assert_eq!(ends_with(error), Some(account), "{error}");
+    }
+    assert_eq!(ends_with("overloaded"), Some(AgentError::Overloaded { kind, message }));
+    assert_eq!(ends_with("authentication_failed"), Some(AgentError::NotSignedIn(kind)));
+}
+
+#[test]
+fn an_error_value_this_version_does_not_know_keeps_the_clis_words() {
+    let turn = AgentError::Turn("API Error: 500 Internal server error".to_owned());
+    assert_eq!(failure(UNKNOWN_ERROR), Some(turn));
+}
+
+#[test]
+fn an_api_retry_says_which_attempt_and_the_turn_goes_on() {
+    let mut stream = ClaudeStream::new("C:\\work\\pr-1");
+    let events = read_all(&mut stream, API_RETRY);
+    let retrying = AgentEvent::Retrying {
+        attempt: Some(2),
+        of: Some(10),
+        delay_ms: Some(1200),
+        reason: "overloaded".to_owned(),
+    };
+    assert_eq!(events.get(1), Some(&retrying));
+    assert_eq!(answer(&events), "pong");
+    assert!(!events.iter().any(|event| matches!(event, AgentEvent::Failed(_))));
+
+    let bare = json!({"type": "system", "subtype": "api_retry", "attempt": "two"});
+    let unknown =
+        AgentEvent::Retrying { attempt: None, of: None, delay_ms: None, reason: String::new() };
+    assert_eq!(stream.read(&bare.to_string()).0, [unknown], "what is missing stays unknown");
+}
+
 #[test]
 fn tool_paths_show_inside_the_checkout_and_permission_requests_are_denied() {
     let mut stream = ClaudeStream::new("C:\\work\\pr-1");
@@ -195,7 +339,7 @@ fn the_cli_lists_its_models_with_their_efforts_and_the_fastest_is_haiku_at_low()
 fn without_a_model_list_the_documented_aliases_stand_in() {
     let ids: Vec<String> =
         models_from_initialize(&json!({})).into_iter().map(|model| model.id).collect();
-    assert_eq!(ids, ["haiku", "sonnet", "opus"]);
+    assert_eq!(ids, ["haiku", "sonnet", "opus", "fable"]);
 }
 
 #[test]

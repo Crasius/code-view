@@ -41,7 +41,8 @@ const ALLOWED_COMMANDS: [&str; 5] = [
 /// How long the CLI may take to answer `initialize` with its models.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 /// The documented `--model` aliases, for a CLI whose `initialize` lists no models.
-const ALIASES: [(&str, &str); 3] = [("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")];
+const ALIASES: [(&str, &str); 4] =
+    [("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("fable", "Fable")];
 
 /// Makes each session's brief file name unique within this process.
 static BRIEF_COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -1,5 +1,6 @@
 //! Whole sessions against fake CLIs, through real processes and pipes: the questions queue, the
-//! events arrive in order, interrupts end a turn, a crash reports its exit, and models list.
+//! events arrive in order, interrupts end a turn, a crash reports its exit, a usage limit fails
+//! only its turn, and models list.
 //!
 //! The fake is this test binary itself (`harness = false`): started with Claude's arguments
 //! (`-p ...`) or Codex's (`app-server`) it plays recorded fixtures back (`sessions/fake.rs`);
@@ -40,6 +41,7 @@ async fn checks() {
     claude_answers_queued_questions_with_tools_and_cleans_up().await;
     claude_interrupt_ends_the_turn_and_the_session_goes_on().await;
     claude_crash_reports_the_exit_code_and_stderr().await;
+    claude_usage_limit_fails_the_turn_and_the_session_goes_on().await;
     codex_session_declines_approvals_and_streams_the_turn().await;
     codex_interrupt_ends_the_turn().await;
     both_clis_list_their_models().await;
@@ -203,6 +205,28 @@ async fn claude_crash_reports_the_exit_code_and_stderr() {
     };
     assert_eq!((code, stderr_tail.as_str()), (Some(3), "fatal: boom"));
     assert_eq!(next(&mut events).await, AgentEvent::Closed);
+}
+
+async fn claude_usage_limit_fails_the_turn_and_the_session_goes_on() {
+    let scratch = Scratch::new("claude-limit");
+    let (session, mut events) = start(AgentKind::Claude, &scratch.0, ModelPick::default());
+    session.ask("limit");
+    let limited = turn(&mut events).await;
+    let limit = AgentError::UsageLimit {
+        kind: AgentKind::Claude,
+        resets_at: Some(1_795_010_400),
+        message: "You've hit your session limit · resets 6pm".to_owned(),
+    };
+    let ends = limited.get(limited.len().saturating_sub(2)..);
+    assert!(
+        matches!(ends, Some([AgentEvent::Failed(failed), AgentEvent::TurnDone(_)]) if *failed == limit),
+        "{limited:?}"
+    );
+
+    session.ask("go on");
+    let after = turn(&mut events).await;
+    assert!(!after.iter().any(|event| matches!(event, AgentEvent::Failed(_))), "{after:?}");
+    assert_eq!(tools(&after).len(), 2, "the next question is answered");
 }
 
 async fn codex_session_declines_approvals_and_streams_the_turn() {

@@ -6,6 +6,7 @@
 //! `thread/start` or `thread/resume`. Each question is a `turn/start`; `turn/interrupt` stops one.
 //! Every approval the server asks for is declined; the sandbox is read-only anyway.
 
+mod failure;
 mod protocol;
 
 use std::collections::HashMap;

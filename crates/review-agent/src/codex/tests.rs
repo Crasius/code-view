@@ -3,12 +3,16 @@
 //! writes (reasoning items and their summary deltas, parsed read and search commands), not
 //! recorded: the recorded turns had no reasoning. `turn-sandbox-setup-failed.jsonl` is a turn
 //! whose command the elevated Windows sandbox could not start; its agent messages are translated.
+//! The files in `from-docs/` (a usage limit, a full context) are written after the protocol's
+//! `CodexErrorInfo` names on the envelope of a recording, not recorded
+//! (`tests/fixtures/codex/from-docs/README.md`).
 
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
 use super::CodexProtocol;
+use super::failure::turn_error;
 use super::protocol::{self, ThreadSetup, TurnReader};
 use crate::driver::Protocol;
 use crate::{
@@ -25,6 +29,10 @@ const TURN_REASONING: &str = include_str!("../../tests/fixtures/codex/turn-reaso
 const NOT_SIGNED_IN: &str = include_str!("../../tests/fixtures/codex/turn-not-signed-in.jsonl");
 const SANDBOX_SETUP_FAILED: &str =
     include_str!("../../tests/fixtures/codex/turn-sandbox-setup-failed.jsonl");
+const USAGE_LIMIT: &str =
+    include_str!("../../tests/fixtures/codex/from-docs/turn-usage-limit.jsonl");
+const CONTEXT_FULL: &str =
+    include_str!("../../tests/fixtures/codex/from-docs/turn-context-full.jsonl");
 const THREAD: &str = "01a15939-1521-74d0-aba4-406184d368e9";
 
 /// The events of the notifications in `lines`; answers to requests are not the reader's.
@@ -126,12 +134,78 @@ fn an_interrupted_turn_ends_without_an_error() {
     assert!(matches!(events.last(), Some(AgentEvent::TurnDone(_))));
 }
 
+/// The retry Codex reports for its recorded reconnect `attempt` of 5.
+fn reconnecting(attempt: u32) -> AgentEvent {
+    AgentEvent::Retrying {
+        attempt: None,
+        of: None,
+        delay_ms: None,
+        reason: format!("Reconnecting... {attempt}/5"),
+    }
+}
+
 #[test]
 fn a_turn_rejected_with_401_is_not_signed_in() {
     let mut reader = TurnReader::new("01a1593a-dd97-7892-aa9b-dee62855a7bc");
     let events = notifications(&mut reader, NOT_SIGNED_IN);
-    let failed = AgentEvent::Failed(AgentError::NotSignedIn(AgentKind::Codex));
-    assert_eq!(events, [failed, AgentEvent::TurnDone(Usage::default())], "retries say nothing");
+    let mut expected: Vec<AgentEvent> = [2, 3, 4, 5, 1, 2, 3, 4, 5].map(reconnecting).into();
+    expected.push(AgentEvent::Failed(AgentError::NotSignedIn(AgentKind::Codex)));
+    expected.push(AgentEvent::TurnDone(Usage::default()));
+    assert_eq!(events, expected, "nine retries, then the failure");
+}
+
+#[test]
+fn each_error_codex_retries_is_a_retry_and_the_last_one_is_not() {
+    let lines: Vec<&str> = NOT_SIGNED_IN.lines().collect();
+    let mut reader = TurnReader::new("01a1593a-dd97-7892-aa9b-dee62855a7bc");
+    let events = notifications(&mut reader, &lines[4..8].join("\n"));
+    assert_eq!(events, [2, 3, 4, 5].map(reconnecting), "recorded lines 5 to 8");
+    assert_eq!(notifications(&mut reader, lines[13]), [], "willRetry false waits for the end");
+    let absent = json!({"error": {"message": "lost"}});
+    assert_eq!(reader.notification("error", &absent), [], "without willRetry");
+}
+
+/// The failure a written turn ends with.
+fn failure(lines: &str) -> Option<AgentError> {
+    let mut reader = TurnReader::new("01a16100-1234-7abc-8def-0a1b2c3d4e5f");
+    let events = notifications(&mut reader, lines);
+    assert!(matches!(events.last(), Some(AgentEvent::TurnDone(_))), "{events:?}");
+    events.into_iter().find_map(|event| match event {
+        AgentEvent::Failed(error) => Some(error),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_usage_limit_and_a_full_context_get_their_own_kind() {
+    let limit = AgentError::UsageLimit {
+        kind: AgentKind::Codex,
+        resets_at: None,
+        message: "You've hit your usage limit. Try again later.".to_owned(),
+    };
+    assert_eq!(failure(USAGE_LIMIT), Some(limit));
+    let full = AgentError::ContextFull {
+        kind: AgentKind::Codex,
+        message: "Codex ran out of room in the model's context window. Start a new thread or \
+                  clear earlier history before retrying."
+            .to_owned(),
+    };
+    assert_eq!(failure(CONTEXT_FULL), Some(full));
+}
+
+#[test]
+fn a_missing_model_and_an_overloaded_server_read_in_both_forms() {
+    let kind = AgentKind::Codex;
+    let error = |info: Value| turn_error(&json!({"message": "no", "codexErrorInfo": info}));
+    let message = "no".to_owned();
+    let unavailable = AgentError::ModelUnavailable { kind, message: message.clone() };
+    assert_eq!(error(json!("modelNotFound")), unavailable);
+    assert_eq!(error(json!({"modelNotFound": {}})), unavailable);
+    let overloaded = AgentError::Overloaded { kind, message: message.clone() };
+    assert_eq!(error(json!("serverOverloaded")), overloaded);
+    assert_eq!(error(json!({"serverOverloaded": null})), overloaded);
+    assert_eq!(error(json!("unauthorized")), AgentError::NotSignedIn(kind));
+    assert_eq!(error(json!("sandboxError")), AgentError::Turn(message), "the rest keeps its words");
 }
 
 #[test]

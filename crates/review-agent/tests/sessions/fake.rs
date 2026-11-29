@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 const CLAUDE_INITIALIZE: &str = include_str!("../fixtures/claude/initialize.jsonl");
 const CLAUDE_TOOLS: &str = include_str!("../fixtures/claude/turn-tools.jsonl");
 const CLAUDE_INTERRUPTED: &str = include_str!("../fixtures/claude/turn-interrupted.jsonl");
+const CLAUDE_USAGE_LIMIT: &str =
+    include_str!("../fixtures/claude/from-docs/turn-usage-limit.jsonl");
 const CODEX_MODELS: &str = include_str!("../fixtures/codex/model-list.jsonl");
 const CODEX_THREAD: &str = include_str!("../fixtures/codex/thread-start.jsonl");
 const CODEX_TOOLS: &str = include_str!("../fixtures/codex/turn-tools.jsonl");
@@ -84,6 +86,7 @@ pub(crate) fn claude(args: &[String]) {
                     std::process::exit(3);
                 }
                 Some("slow") => before.iter().for_each(|line| emit(line)),
+                Some("limit") => CLAUDE_USAGE_LIMIT.lines().for_each(emit),
                 _ => CLAUDE_TOOLS.lines().for_each(emit),
             },
         }
