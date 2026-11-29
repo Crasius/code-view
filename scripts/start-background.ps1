@@ -1,6 +1,8 @@
 # Starts a GUI app without taking the owner's foreground window (ship step, rule `rust`).
 # Start-Process activates the new window; CreateProcess with STARTUPINFO.wShowWindow = SW_SHOWNOACTIVATE (4)
-# does not. Use 7 (SW_SHOWMINNOACTIVE) to start minimized. Prints whether focus moved to the new process.
+# does not. Use 7 (SW_SHOWMINNOACTIVE) to start minimized. Prints whether focus moved to the new process
+# (stole_focus) and whether the user typed or clicked since the start (input_since_start): with input, a
+# moved focus may be the user's own click on the new window; without input, the start took it.
 # The app gets the user's own environment (CreateEnvironmentBlock, as Explorer starts apps), not the
 # caller's: an agent's shell carries NO_COLOR, session markers and tokens that would reach the app
 # and every terminal and CLI it opens.
@@ -38,11 +40,22 @@ public static class BgStart {
     } finally { DestroyEnvironmentBlock(env); }
   }
   public static int ForegroundPid() { int p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct LastInput { public uint cb; public uint tick; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput info);
+  [DllImport("kernel32.dll")] public static extern uint GetTickCount();
+  // True when the last keyboard or mouse input is not older than `tick` (a GetTickCount value).
+  public static bool InputSince(uint tick) {
+    var info = new LastInput(); info.cb = (uint)Marshal.SizeOf(info);
+    return GetLastInputInfo(ref info) && unchecked((int)(info.tick - tick)) >= 0;
+  }
 }
 "@
 $full = (Resolve-Path $Exe).Path
 $before = [BgStart]::ForegroundPid()
+$tick = [BgStart]::GetTickCount()
 $started = [BgStart]::Start($full, (Split-Path $full), [int16]$Show)
 Start-Sleep 4
 $after = [BgStart]::ForegroundPid()
-"started=$started foreground_before=$before foreground_after=$after stole_focus=$($after -eq $started)"
+$typed = [BgStart]::InputSince($tick)
+"started=$started foreground_before=$before foreground_after=$after stole_focus=$($after -eq $started) input_since_start=$typed"
