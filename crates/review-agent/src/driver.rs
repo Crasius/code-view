@@ -14,11 +14,13 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::process::Command as ProcessCommand;
 use tokio::sync::mpsc;
+// Tokio's clock, the one the notice timer runs on: the seconds a notice tells are measured on it.
+use tokio::time::Instant;
 
 use crate::process::{AgentProcess, EXIT_GRACE};
 use crate::session::Command;
@@ -208,11 +210,10 @@ async fn converse(
             end = send_all(&mut process, protocol.prompt(&prompt)).await;
             continue;
         }
-        let notice_due = tokio::time::Instant::from_std(quiet.due(notice));
         // A request open for the user is no silence of the CLI.
         let may_be_silent = !ready && protocol.open_asks() == 0;
         tokio::select! {
-            () = tokio::time::sleep_until(notice_due), if may_be_silent => {
+            () = tokio::time::sleep_until(quiet.due(notice)), if may_be_silent => {
                 emit(AgentEvent::Silent { seconds: quiet.tell(Instant::now()) });
             },
             command = commands.recv() => match command {
@@ -260,20 +261,42 @@ async fn send_all(process: &mut AgentProcess, messages: Vec<Value>) -> Option<En
     None
 }
 
+/// The timing tests run on tokio's paused clock (`start_paused`) and move it with `advance` only.
+/// They never wait for the paused clock to move by itself, because it does not do so alike
+/// everywhere: on Windows tokio reads the CLI's pipes on blocking threads, which keeps the clock
+/// still while the CLI lives, and on Unix the clock jumps to the next timer whenever the runtime
+/// idles, also while the real CLI works. So a test advances only once the loop waits again
+/// (`Script::settled`), and the part of a test that needs the CLI's answer runs on real time
+/// (`time::resume`), as do the tests that need the CLI to answer or to exit.
+/// `join!(biased; session, check)` polls the session first: it takes a question sent before the
+/// join before the check moves the clock. A paused test ends its session by dropping the
+/// commands; on Unix the clock then skips the exit grace and kills the CLI, which ends nothing the
+/// test checks, because the owner ended the session. Since a timer on the paused clock may never
+/// fire on Windows, each paused session runs `within_wait`, a limit on real time.
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
 
     use serde_json::{Value, json};
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, oneshot};
+    use tokio::time::{Instant, advance};
 
     use super::{Notice, Protocol, Quiet, Reaction, converse};
     use crate::process::{AgentProcess, Env, command};
     use crate::session::Command;
     use crate::{AgentEvent, AskAnswer};
 
-    /// Far above what the silent session needs; a hang fails instead of blocking the run.
+    /// Far above what a session needs on real time; a hang fails instead of blocking the run. On
+    /// the paused clock `next` ends a wait only where the clock moves by itself (Unix), so
+    /// `within_wait` holds a paused session to it on real time.
     const WAIT: Duration = Duration::from_secs(30);
+
+    /// No events.
+    const NONE: [AgentEvent; 0] = [];
+
+    /// Far past every notice time of the tests: the paused clock skips it at no cost.
+    const HOUR: Duration = Duration::from_secs(3600);
 
     fn secs(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -314,11 +337,20 @@ mod tests {
         asked: bool,
         open: Vec<String>,
         answers_unsent: bool,
+        /// Told each time the loop looks for its next step after the question went out: the lines
+        /// of its last step are written, and it waits next.
+        settled: Option<mpsc::UnboundedSender<()>>,
     }
 
     impl Script {
         fn asking(id: &str) -> Self {
             Self { open: vec![id.to_owned()], ..Self::default() }
+        }
+
+        /// `self` with its `settled` channel.
+        fn settling(self) -> (Self, mpsc::UnboundedReceiver<()>) {
+            let (settled, settled_rx) = mpsc::unbounded_channel();
+            (Self { settled: Some(settled), ..self }, settled_rx)
         }
     }
 
@@ -328,6 +360,12 @@ mod tests {
         }
 
         fn is_ready(&self) -> bool {
+            if self.asked
+                && let Some(settled) = &self.settled
+            {
+                // The test may be done listening.
+                let _check_may_be_over = settled.send(());
+            }
             !self.asked
         }
 
@@ -381,48 +419,87 @@ mod tests {
         event.expect("the loop runs while the test holds the session")
     }
 
-    #[tokio::test]
+    /// The events the loop sent so far, without waiting for more.
+    fn sent(events: &mut mpsc::UnboundedReceiver<AgentEvent>) -> Vec<AgentEvent> {
+        std::iter::from_fn(|| events.try_recv().ok()).collect()
+    }
+
+    /// Waits until the loop took its last step and waits again (`Script::settled`).
+    async fn settled(settled: &mut mpsc::UnboundedReceiver<()>) {
+        settled.recv().await.expect("the loop runs while the test holds the session");
+    }
+
+    /// Runs `work`, a paused session with its check, and fails it once it runs past [`WAIT`] of
+    /// real time. A timer on the paused clock cannot do that: on Windows tokio reads the CLI's
+    /// pipes on blocking threads, and the clock stands still while one of them reads.
+    async fn within_wait<T>(work: impl Future<Output = T>) -> T {
+        let (alarm, alarm_rx) = oneshot::channel();
+        let (done, waiting) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if waiting.recv_timeout(WAIT) == Err(RecvTimeoutError::Timeout) {
+                let _test_may_be_over = alarm.send(());
+            }
+        });
+        let output = tokio::select! {
+            biased;
+            output = work => output,
+            Ok(()) = alarm_rx => panic!("the session took no step for {WAIT:?} of real time"),
+        };
+        // Calls the alarm off.
+        drop(done);
+        output
+    }
+
+    /// Exact notice times on the paused clock; the CLI's line that ends the silence comes on real
+    /// time, because the real CLI has to write it.
+    #[tokio::test(start_paused = true)]
     async fn a_silent_cli_is_told_about_and_heard_again_without_ending_the_session() {
-        let notice = Notice { first: Duration::from_millis(50), every: Duration::from_millis(50) };
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = mpsc::unbounded_channel();
         let emit = |event: AgentEvent| {
             let _receiver_outlives_the_loop = events.send(event);
         };
-        let mut protocol = Script::default();
-        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, notice, &emit);
+        let (mut protocol, mut settled_rx) = Script::default().settling();
+        commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, NOTICE, &emit);
         let check = async move {
-            commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
-            assert!(matches!(next(&mut event_rx).await, AgentEvent::Silent { .. }));
-            assert!(matches!(next(&mut event_rx).await, AgentEvent::Silent { .. }), "repeats");
+            settled(&mut settled_rx).await;
+            advance(secs(39)).await;
+            assert_eq!(sent(&mut event_rx), NONE, "quiet for less than the first notice time");
+            advance(secs(1)).await;
+            assert_eq!(next(&mut event_rx).await, AgentEvent::Silent { seconds: 40 });
+            advance(secs(9)).await;
+            assert_eq!(sent(&mut event_rx), NONE, "one notice per interval");
+            advance(secs(1)).await;
+            assert_eq!(next(&mut event_rx).await, AgentEvent::Silent { seconds: 50 }, "repeats");
+            tokio::time::resume();
             commands.send(Command::Interrupt).expect("the session is still open");
             let mut event = next(&mut event_rx).await;
+            // Real time from here: a machine slower than the interval may tell once more.
             while matches!(event, AgentEvent::Silent { .. }) {
                 event = next(&mut event_rx).await;
             }
             assert_eq!(event, AgentEvent::Heard, "the CLI's line");
             drop(commands);
         };
-        tokio::join!(session, check);
+        within_wait(async { tokio::join!(biased; session, check) }).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_idle_session_is_never_told_about() {
-        let notice = Notice { first: Duration::from_millis(20), every: Duration::from_millis(20) };
         let (commands, command_rx) = mpsc::unbounded_channel::<Command>();
         let (events, mut event_rx) = mpsc::unbounded_channel();
         let emit = |event: AgentEvent| {
             let _receiver_outlives_the_loop = events.send(event);
         };
         let mut protocol = Script::default();
-        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, notice, &emit);
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, NOTICE, &emit);
         let check = async move {
-            let ten_notices = Duration::from_millis(200);
-            let event = tokio::time::timeout(ten_notices, event_rx.recv()).await;
-            assert!(event.is_err(), "no turn is open, so no notice: {event:?}");
+            advance(HOUR).await;
             drop(commands);
         };
-        tokio::join!(session, check);
+        within_wait(async { tokio::join!(biased; session, check) }).await;
+        assert_eq!(sent(&mut event_rx), NONE, "no turn is open, so no notice");
     }
 
     fn allow(id: &str) -> Command {
@@ -430,55 +507,59 @@ mod tests {
     }
 
     /// A turn that waits for the user's answer is not silent, however long the user takes.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_open_request_is_never_told_about_as_silence() {
-        let notice = Notice { first: Duration::from_millis(20), every: Duration::from_millis(20) };
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = mpsc::unbounded_channel();
         let emit = |event: AgentEvent| {
             let _receiver_outlives_the_loop = events.send(event);
         };
-        let mut protocol = Script::asking("r1");
-        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, notice, &emit);
+        let (mut protocol, mut settled_rx) = Script::asking("r1").settling();
+        commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, NOTICE, &emit);
         let check = async move {
-            commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
-            let ten_notices = Duration::from_millis(200);
-            let event = tokio::time::timeout(ten_notices, event_rx.recv()).await;
-            assert!(event.is_err(), "the request waits for the user: {event:?}");
+            settled(&mut settled_rx).await;
+            advance(HOUR).await;
             drop(commands);
         };
-        tokio::join!(session, check);
+        within_wait(async { tokio::join!(biased; session, check) }).await;
+        let ended = AgentEvent::AskEnded { id: "r1".to_owned() };
+        assert_eq!(sent(&mut event_rx), [ended], "the request waits for the user, then ends");
     }
 
     /// The answer starts the quiet time over: a request answered after longer than the silence
     /// time tells no silence at once, only once the CLI is quiet for that time after the answer.
-    /// The CLI hears nothing of the answer, so only the answer itself can start the time over. The
-    /// assertion is a lower bound, which a slow machine only widens.
-    #[tokio::test]
+    /// The CLI hears nothing of the answer, so only the answer itself can start the time over.
+    #[tokio::test(start_paused = true)]
     async fn a_late_answer_starts_the_quiet_time_over() {
-        let notice = Notice { first: Duration::from_millis(100), every: Duration::from_secs(30) };
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = mpsc::unbounded_channel();
         let emit = |event: AgentEvent| {
             let _receiver_outlives_the_loop = events.send(event);
         };
-        let mut protocol = Script { answers_unsent: true, ..Script::asking("r1") };
-        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, notice, &emit);
+        let script = Script { answers_unsent: true, ..Script::asking("r1") };
+        let (mut protocol, mut settled_rx) = script.settling();
+        commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, NOTICE, &emit);
         let check = async move {
-            commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
-            let past_the_silence = Duration::from_millis(150);
-            let event = tokio::time::timeout(past_the_silence, event_rx.recv()).await;
-            assert!(event.is_err(), "nothing while the request is open: {event:?}");
+            settled(&mut settled_rx).await;
+            advance(HOUR).await;
+            assert_eq!(sent(&mut event_rx), NONE, "nothing while the request is open");
             let answered = Instant::now();
             commands.send(allow("r1")).expect("the session is still open");
-            assert!(matches!(next(&mut event_rx).await, AgentEvent::Silent { .. }), "later");
-            assert!(answered.elapsed() >= notice.first, "no silence right after the answer");
+            settled(&mut settled_rx).await;
+            advance(secs(39)).await;
+            assert_eq!(sent(&mut event_rx), NONE, "no silence right after the answer");
+            advance(secs(1)).await;
+            assert_eq!(next(&mut event_rx).await, AgentEvent::Silent { seconds: 40 });
+            assert_eq!(answered.elapsed(), secs(40), "the quiet time counts from the answer");
             drop(commands);
         };
-        tokio::join!(session, check);
+        within_wait(async { tokio::join!(biased; session, check) }).await;
     }
 
-    /// The user's answer goes to the CLI as the protocol's lines.
+    /// The user's answer goes to the CLI as the protocol's lines. Real time: the real CLI writes
+    /// the line back, and no notice time is reached meanwhile.
     #[tokio::test]
     async fn an_answer_writes_the_protocols_lines() {
         let (commands, command_rx) = mpsc::unbounded_channel();
@@ -500,6 +581,8 @@ mod tests {
     }
 
     /// The end of the session ends the requests still open, so no card waits for a gone process.
+    /// Real time: the test waits for no notice and no grace, only for the CLI to exit once its
+    /// input closes, so the paused clock would gain it nothing.
     #[tokio::test]
     async fn the_end_of_the_session_ends_its_open_requests() {
         let (commands, command_rx) = mpsc::unbounded_channel::<Command>();
