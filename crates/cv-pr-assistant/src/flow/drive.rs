@@ -53,7 +53,7 @@ pub(crate) fn take_in(assistant: &mut Assistant, event: RunnerEvent, services: &
             if assistant.chat.head.is_none() || assistant.move_to.take().is_some() {
                 assistant.chat.head = Some(checkout.head.clone());
             }
-            // A clean tree's move cleared the marker; a session in Auto may still write.
+            // "Discard and move" cleared the marker; a session in Auto may still write.
             if assistant.session_access == Some(AccessMode::Auto) {
                 crate::runner::mark_work(&services.background, &checkout.dir);
             }

@@ -26,14 +26,15 @@ use cv_services::agent_names::cli_name;
 use cv_widgets::states::{self, Action as StateAction};
 use cv_widgets::{buttons, glyph};
 use egui::{RichText, Ui};
-use review_agent::AgentKind;
+use review_agent::{AccessMode, AgentKind};
 use review_store::{ChatQuote, ChatTurn, ChatUsage, TurnEnd, TurnKind};
 
 use self::activity::Phase;
 use super::{Action, Assistant};
 
-/// Draws every turn; returns what the user picked on one.
-pub(crate) fn show(ui: &mut Ui, assistant: &Assistant) -> Option<Action> {
+/// Draws every turn, `setting` the access mode stored in Settings; returns what the user picked
+/// on one.
+pub(crate) fn show(ui: &mut Ui, assistant: &Assistant, setting: AccessMode) -> Option<Action> {
     let mut action = None;
     let last = assistant.chat.turns.len().saturating_sub(1);
     for (index, turn) in assistant.chat.turns.iter().enumerate() {
@@ -41,7 +42,7 @@ pub(crate) fn show(ui: &mut Ui, assistant: &Assistant) -> Option<Action> {
             ui.add_space(style::SPACE_M);
         }
         let linked = assistant.links.get(index, &turn.answer);
-        let place = Place { index, is_last: index == last };
+        let place = Place { index, is_last: index == last, setting };
         if let Some(picked) = turn_view(ui, assistant, turn, linked, place) {
             action = Some(picked);
         }
@@ -53,6 +54,8 @@ pub(crate) fn show(ui: &mut Ui, assistant: &Assistant) -> Option<Action> {
 struct Place {
     index: usize,
     is_last: bool,
+    /// The access mode stored in Settings.
+    setting: AccessMode,
 }
 
 fn turn_view(
@@ -88,7 +91,13 @@ fn turn_view(
     } else {
         // The mode the conversation runs in: its session's, else the one it last told the agent.
         let access = assistant.session_access.or(assistant.chat.access_seen).unwrap_or_default();
-        refused::line(ui, place.index, turn, access, cli, place.is_last)
+        let standing = refused::Standing {
+            turn_index: place.index,
+            is_last: place.is_last,
+            access,
+            setting: place.setting,
+        };
+        refused::line(ui, turn, standing, cli)
     };
     let ended = end_view(ui, assistant, turn, place, is_working);
     answered.or(switched).or(ended)

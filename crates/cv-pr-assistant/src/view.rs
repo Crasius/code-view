@@ -20,6 +20,7 @@ use cv_widgets::splitter::Splitter;
 use cv_widgets::states;
 use cv_widgets::{buttons, row};
 use egui::{Key, Modifiers, Response, RichText, Ui};
+use review_agent::AccessMode;
 
 use super::title::{self, NEW_KEY, TitleOutput};
 use super::{Action, Assistant, turns};
@@ -76,7 +77,8 @@ pub fn card(
     let range = CARD_MIN_HEIGHT..=tallest.max(fill).max(CARD_MIN_HEIGHT);
     let height =
         services.settings.assistant.card_height.unwrap_or(fill).clamp(*range.start(), *range.end());
-    picked = picked.or(conversation(ui, assistant, session, Room::Card, height));
+    let setting = services.settings.assistant.access;
+    picked = picked.or(conversation(ui, assistant, session, setting, Room::Card, height));
     let conversation_bottom = ui.min_rect().bottom();
     if card_splitter(ui, range, height, fill, &mut services.settings.assistant.card_height) {
         services.save_settings();
@@ -151,18 +153,19 @@ pub fn panel(
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.set_min_height(ui.available_height());
-        // The title line is one button tall; its buttons sit at its right end.
+        // The title line is one button tall; its buttons sit at its right end, and the title
+        // takes the room they leave, cut with "…" in the narrowest side column.
         let line = egui::vec2(ui.available_width(), buttons::icon_width());
         let title = ui.allocate_ui_with_layout(
             line,
-            egui::Layout::left_to_right(egui::Align::Center),
+            egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
-                let font = theme::fonts::semibold_font(style::SECTION_SIZE);
-                ui.label(RichText::new(TITLE).font(font));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    title::panel_action(ui, &title_line)
-                })
-                .inner
+                let clicked = title::panel_action(ui, &title_line);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let font = theme::fonts::semibold_font(style::SECTION_SIZE);
+                    ui.add(egui::Label::new(RichText::new(TITLE).font(font)).truncate());
+                });
+                clicked
             },
         );
         let title = title.inner;
@@ -205,7 +208,8 @@ fn panel_body(
     );
     let mut action = head(&mut top, assistant, session, services, chip);
     let height = top.available_height().max(0.0);
-    action = action.or(conversation(&mut top, assistant, session, Room::Panel, height));
+    let setting = services.settings.assistant.access;
+    action = action.or(conversation(&mut top, assistant, session, setting, Room::Panel, height));
     let composer_rect = egui::Rect::from_min_max(egui::pos2(area.left(), composer_top), area.max);
     let mut bottom = ui.new_child(
         egui::UiBuilder::new()
@@ -262,11 +266,13 @@ fn finish(
 
 /// The conversation, then what a waiting question waits for: `height` tall in the card (its
 /// splitter sizes it), at most `height` in the panel. It scrolls and follows a streaming answer to
-/// the bottom; scrolled up, "Jump to latest" leads back.
+/// the bottom; scrolled up, "Jump to latest" leads back. `setting` is the access mode stored in
+/// Settings.
 fn conversation(
     ui: &mut Ui,
     assistant: &mut Assistant,
     session: &PullRequestSession,
+    setting: AccessMode,
     room: Room,
     height: f32,
 ) -> Option<Action> {
@@ -278,7 +284,7 @@ fn conversation(
     } else if assistant.chat.turns.is_empty() {
         empty_conversation(ui, assistant, room, height)
     } else {
-        transcript(ui, assistant, room, (height - waiting_room).max(0.0))
+        transcript(ui, assistant, setting, room, (height - waiting_room).max(0.0))
     };
     if let Some(waiting) = waiting {
         ui.add_space(style::SPACE_XS);
@@ -288,7 +294,13 @@ fn conversation(
 }
 
 /// The turns, scrolled; "Jump to latest" floats over them while the latest is out of view.
-fn transcript(ui: &mut Ui, assistant: &mut Assistant, room: Room, height: f32) -> Option<Action> {
+fn transcript(
+    ui: &mut Ui,
+    assistant: &mut Assistant,
+    setting: AccessMode,
+    room: Room,
+    height: f32,
+) -> Option<Action> {
     let mut action = None;
     let jump_id = ui.scope_id().with(("assistant_jump", room));
     let jump = ui.data_mut(|data| data.remove_temp::<bool>(jump_id)).unwrap_or(false);
@@ -304,7 +316,7 @@ fn transcript(ui: &mut Ui, assistant: &mut Assistant, room: Room, height: f32) -
         .stick_to_bottom(true)
         .auto_shrink([false, room == Room::Panel])
         .show(ui, |ui| {
-            action = turns::show(ui, assistant);
+            action = turns::show(ui, assistant, setting);
             if jump {
                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
             }

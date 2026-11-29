@@ -12,8 +12,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::ReviewApp;
 use super::assistant_script::{
-    FIRST, answer_text, answered, ask, follow_up, install_claude_with_efforts, wait_for_prompts,
-    wait_for_session,
+    FIRST, answer_text, answered, ask, chip, chips, follow_up, install_claude_with_efforts,
+    open_chip_menu, wait_for_prompts, wait_for_session,
 };
 use super::github_mock::{GitHubHost, open_pull_request};
 use super::walkthrough::{app, click_now, press, press_role, wait_until};
@@ -21,7 +21,6 @@ use cv_pr_assistant::mini::SHRINK;
 use cv_runtime::route::Route;
 use cv_testkit::{Clicks, ScratchDir};
 
-const CHIP: &str = "Claude · ";
 const NEW: &str = "New conversation (";
 const EFFORT: &str = "Effort, from the next question";
 
@@ -61,24 +60,8 @@ fn the_model_chip_sits_in_the_title_line_of_card_panel_and_mini_chat() {
     });
 }
 
-/// The one chip on screen: a single button, wherever it sits.
-fn chip(harness: &Harness<'_, ReviewApp>) -> Rect {
-    let mut chips = chips(harness);
-    let found = chips.next().expect("the chip");
-    assert!(chips.next().is_none(), "one chip, not one in the title line and one below");
-    found.rect()
-}
-
 fn chip_label(harness: &Harness<'_, ReviewApp>) -> String {
     chips(harness).next().and_then(|node| node.accesskit_node().label()).unwrap_or_default()
-}
-
-fn chips<'a>(
-    harness: &'a Harness<'_, ReviewApp>,
-) -> impl Iterator<Item = egui_kittest::Node<'a>> + 'a {
-    harness
-        .query_all_by_role(Role::Button)
-        .filter(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(CHIP)))
 }
 
 fn button(harness: &Harness<'_, ReviewApp>, label: &str) -> Rect {
@@ -105,7 +88,7 @@ fn pick(harness: &mut Harness<'_, ReviewApp>, item: &str) {
 fn the_chip_offers_the_model_efforts_from_the_next_question() {
     {
         let (mut harness, _agent, _scratch) = answered("model-chip-no-efforts", false);
-        open_menu(&mut harness, "Model, from the next question");
+        open_chip_menu(&mut harness);
         assert!(harness.query_by_label(EFFORT).is_none(), "the models list no efforts");
     }
 
@@ -121,7 +104,8 @@ fn the_chip_offers_the_model_efforts_from_the_next_question() {
     answer_text(&agent, "A rename.");
     wait_until(&mut harness, "the answer", |harness| harness.query_by_label("A rename.").is_some());
 
-    open_menu(&mut harness, EFFORT);
+    open_chip_menu(&mut harness);
+    wait_until(&mut harness, "the efforts", |harness| harness.query_by_label(EFFORT).is_some());
     assert!(harness.query_by_label("Model default").is_some());
     harness.click_at(harness.get_by_label("high").rect());
     wait_until(&mut harness, "the menu closed on the pick", |harness| {
@@ -158,13 +142,6 @@ fn the_default_effort_from_settings_starts_a_new_conversation() {
     ask(&mut harness, "What changed?");
     let (config, _agent) = wait_for_session(&mut harness);
     assert_eq!(config.pick.effort.as_deref(), Some("high"));
-}
-
-/// Opens the chip's menu and waits for `heading` in it.
-fn open_menu(harness: &mut Harness<'_, ReviewApp>, heading: &str) {
-    let at = chip(harness).center();
-    click_now(harness, at);
-    wait_until(harness, "the chip's menu", |harness| harness.query_by_label(heading).is_some());
 }
 
 mod access;

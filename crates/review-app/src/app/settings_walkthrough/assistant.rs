@@ -1,8 +1,9 @@
 //! Settings → Assistant, the rows on what the agent may do and what it is told: "Access" picks
 //! Read only or Auto and says what each lets the agent do; "Instructions for the agent" edits the
-//! text a conversation starts with, in use at once and saved when the field is left or after a
-//! second without typing, never per key, with the way back to the default. Both read as inactive while the
-//! assistant is off, and the search finds them by the words people use for them.
+//! text a conversation starts with, in use at once and saved when the field is left, after a
+//! second without typing or as the window closes, never per key, with the way back to the
+//! default. Both read as inactive while the assistant is off, and the search finds them by the
+//! words people use for them.
 //! `cargo test -p review-app --bin CodeView app::settings_walkthrough::assistant`
 
 use egui::accesskit::Toggled;
@@ -187,6 +188,24 @@ fn instructions_typed_before_leaving_settings_are_kept() {
         stored(harness).is_some_and(|text| text.contains(" Left."))
     });
     assert!(field_text(&harness).contains(" Left."), "{}", field_text(&harness));
+}
+
+/// Regression: text typed into the focused field was lost when the window closed before the
+/// field was left or a second passed. The close writes it to the settings file.
+#[test]
+fn instructions_typed_before_the_window_closes_are_saved() {
+    let scratch = ScratchDir::new("settings-instructions-close");
+    let mut harness = assistant_settings(&scratch);
+    focus_field(&mut harness);
+    harness.event(egui::Event::Text(" Closing.".to_owned()));
+    harness.step();
+    assert_eq!(stored(&harness), None, "not saved before the close");
+    let root = harness.input_mut().viewports.get_mut(&egui::ViewportId::ROOT);
+    root.expect("the root viewport").events.push(egui::ViewportEvent::Close);
+    harness.step();
+    let text = stored(&harness).expect("stored as the window closed");
+    assert!(text.contains(" Closing."), "{text}");
+    assert!(harness.ctx.text_edit_focused(), "the field was never left");
 }
 
 /// A second without typing stores the text while the field keeps the focus.

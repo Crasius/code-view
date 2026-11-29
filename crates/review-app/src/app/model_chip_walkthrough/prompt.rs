@@ -18,7 +18,7 @@ use super::super::assistant_script::{
     running_turn, wait_for_prompts, wait_for_session,
 };
 use super::super::github_mock::{GitHubHost, open_pull_request};
-use super::super::walkthrough::{app, click_now, copied, has, wait_until};
+use super::super::walkthrough::{app, click_now, copied, has, press_button, wait_until};
 use super::ReviewApp;
 use cv_pr_assistant::mini::SHRINK;
 use cv_runtime::route::Route;
@@ -131,13 +131,14 @@ fn before_the_first_question_the_view_says_when_the_prompt_is_built() {
     open_pull_request(&mut harness);
     show_prompt(&mut harness);
     assert!(harness.query_by_label(NOT_YET).is_some());
-    click(&mut harness, BACK);
+    // In the card the buttons wrap onto a second line, which the view scrolls into sight.
+    press_button(&mut harness, BACK);
     wait_until(&mut harness, "the empty conversation", |harness| {
         harness.query_by_label(NOT_YET).is_none() && is_empty_conversation(harness)
     });
 
     show_prompt(&mut harness);
-    click(&mut harness, EDIT);
+    press_button(&mut harness, EDIT);
     wait_for_assistant_settings(&mut harness);
 }
 

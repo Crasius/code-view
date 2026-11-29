@@ -1,9 +1,9 @@
 //! The calm line under a finished turn whose calls the CLI refused, with its way on. In Read
 //! only: "Read only refused 2 steps." with "Switch to Auto and ask again" (on the last turn) and
-//! "Switch to Auto". In Auto, where the CLI refused for its own reasons: "Claude Code refused 2
-//! steps." with "Copy details", the refused calls and their reasons. Notices are no steps, and a
-//! call the reviewer answered (denied, or ended by Stop) is the reviewer's, not a refusal of the
-//! mode.
+//! "Switch to Auto" (while the setting is still Read only). In Auto, where the CLI refused for its
+//! own reasons: "Claude Code refused 2 steps." with "Copy details", the refused calls and their
+//! reasons. Notices are no steps, and a call the reviewer answered (denied, or ended by Stop) is
+//! the reviewer's, not a refusal of the mode.
 
 use cv_base::theme::{icons, style};
 use cv_widgets::numbers::counted;
@@ -47,35 +47,54 @@ fn details(turn: &ChatTurn) -> String {
         .join("\n")
 }
 
-/// The line under turn `turn_index`, `turn`, when the CLI refused any of its calls; the
-/// conversation runs in `access`, `is_last` says whether the turn can be asked again.
+/// Where the refusal line stands: the turn's index, whether it is the last one (only that one
+/// can be asked again), and the modes involved.
+#[derive(Clone, Copy)]
+pub(super) struct Standing {
+    pub(super) turn_index: usize,
+    pub(super) is_last: bool,
+    /// The mode the conversation runs in.
+    pub(super) access: AccessMode,
+    /// The mode stored in Settings, which the next session starts in.
+    pub(super) setting: AccessMode,
+}
+
+/// The ways on under a turn Read only refused: "Switch to Auto and ask again" on the last turn,
+/// and "Switch to Auto" while the setting is still Read only. Once the setting is Auto the plain
+/// switch has nothing left to do, so it goes.
+fn read_only_picks(standing: Standing) -> Vec<(StateAction<'static>, Action)> {
+    let mut picks = Vec::new();
+    if standing.is_last {
+        let again = StateAction::primary(icons::ARROW_CLOCKWISE, ASK_AGAIN_IN_AUTO);
+        picks.push((again, Action::AskAgainInAuto(standing.turn_index)));
+    }
+    if standing.setting == AccessMode::ReadOnly {
+        let switch = if standing.is_last {
+            StateAction::secondary(icons::SHIELD_CHECK, SWITCH_TO_AUTO)
+        } else {
+            StateAction::primary(icons::SHIELD_CHECK, SWITCH_TO_AUTO)
+        };
+        picks.push((switch, Action::Access(AccessMode::Auto)));
+    }
+    picks
+}
+
+/// The line under `turn` when the CLI refused any of its calls; `agent` is the CLI's name.
 pub(super) fn line(
     ui: &mut Ui,
-    turn_index: usize,
     turn: &ChatTurn,
-    access: AccessMode,
+    standing: Standing,
     agent: &str,
-    is_last: bool,
 ) -> Option<Action> {
     let count = refused(turn).count();
     if count == 0 {
         return None;
     }
-    let text = text(count, access, agent);
+    let text = text(count, standing.access, agent);
     ui.add_space(style::SPACE_XS);
-    match access {
+    match standing.access {
         AccessMode::ReadOnly => {
-            let mut picks = Vec::new();
-            if is_last {
-                let again = StateAction::primary(icons::ARROW_CLOCKWISE, ASK_AGAIN_IN_AUTO);
-                picks.push((again, Action::AskAgainInAuto(turn_index)));
-            }
-            let switch = if is_last {
-                StateAction::secondary(icons::SHIELD_CHECK, SWITCH_TO_AUTO)
-            } else {
-                StateAction::primary(icons::SHIELD_CHECK, SWITCH_TO_AUTO)
-            };
-            picks.push((switch, Action::Access(AccessMode::Auto)));
+            let picks = read_only_picks(standing);
             let actions: Vec<StateAction<'_>> = picks.iter().map(|(action, _)| *action).collect();
             let index = states::warning_with_actions(ui, &text, &actions)?;
             picks.into_iter().nth(index).map(|(_, picked)| picked)
@@ -95,7 +114,35 @@ mod tests {
     use review_agent::AccessMode;
     use review_store::{AskOutcome, ChatStep, ChatTurn};
 
-    use super::{details, refused, text};
+    use super::{
+        ASK_AGAIN_IN_AUTO, SWITCH_TO_AUTO, Standing, details, read_only_picks, refused, text,
+    };
+    use crate::Action;
+
+    /// The labels and actions under a turn Read only refused, the setting `setting`.
+    fn picks(is_last: bool, setting: AccessMode) -> Vec<(&'static str, bool, Action)> {
+        let standing = Standing { turn_index: 3, is_last, access: AccessMode::ReadOnly, setting };
+        read_only_picks(standing)
+            .into_iter()
+            .map(|(button, action)| (button.label, button.is_primary, action))
+            .collect()
+    }
+
+    /// Regression: after "Switch to Auto" stored Auto, the Read only session still runs and the
+    /// line kept offering the switch, whose second click did nothing visible. The plain switch
+    /// follows the setting; asking again stays on the last turn.
+    #[test]
+    fn the_plain_switch_goes_once_the_setting_is_auto() {
+        let switch = Action::Access(AccessMode::Auto);
+        let again = Action::AskAgainInAuto(3);
+        assert_eq!(
+            picks(true, AccessMode::ReadOnly),
+            [(ASK_AGAIN_IN_AUTO, true, again.clone()), (SWITCH_TO_AUTO, false, switch.clone())]
+        );
+        assert_eq!(picks(false, AccessMode::ReadOnly), [(SWITCH_TO_AUTO, true, switch)]);
+        assert_eq!(picks(true, AccessMode::Auto), [(ASK_AGAIN_IN_AUTO, true, again)]);
+        assert!(picks(false, AccessMode::Auto).is_empty(), "an older turn keeps only its line");
+    }
 
     #[test]
     fn the_line_counts_the_steps_and_names_who_refused_them() {

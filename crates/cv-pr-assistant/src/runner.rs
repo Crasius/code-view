@@ -298,7 +298,7 @@ impl Runner {
 }
 
 /// Marks `checkout` as holding an agent's work on the background, for a terminal opened there
-/// and for a running Auto session whose checkout just moved (a clean move cleared the marker);
+/// and for a running Auto session whose checkout just moved (a discard cleared the marker);
 /// neither waits for it.
 pub(crate) fn mark_work(background: &Background, checkout: &Path) {
     let checkout = checkout.to_path_buf();

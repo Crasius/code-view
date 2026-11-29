@@ -14,7 +14,7 @@ use super::super::assistant_script::{
     answer_text, ask, install_claude, wait_for_prompts, wait_for_session,
 };
 use super::super::github_mock::{FILE, GitHubHost, open_pull_request};
-use super::super::walkthrough::{app, has, press_button, wait_for, wait_until};
+use super::super::walkthrough::{app, copied_text, has, press_button, wait_for, wait_until};
 use super::{QUESTION, ReviewApp, has_button};
 use cv_testkit::ScratchDir;
 
@@ -106,17 +106,7 @@ fn a_changed_checkout_is_copied_and_kept() {
     assert_eq!(read(&scene.checkout, FILE), EDITED, "nothing moved");
 
     press_button(&mut scene.harness, "Copy changes as a patch");
-    let patch = wait_for(
-        &mut scene.harness,
-        "the patch on the clipboard",
-        |harness| {
-            harness.output().platform_output.commands.iter().find_map(|command| match command {
-                egui::OutputCommand::CopyText(text) => Some(text.clone()),
-                _ => None,
-            })
-        },
-        |_| {},
-    );
+    let patch = wait_for(&mut scene.harness, "the patch on the clipboard", copied_text, |_| {});
     assert!(patch.contains(NEW_FILE), "the patch holds the new file: {patch}");
     let toasts = scene.harness.state().services.toasts.texts().join("\n");
     assert!(toasts.contains("Copied the changes as a patch."), "{toasts}");

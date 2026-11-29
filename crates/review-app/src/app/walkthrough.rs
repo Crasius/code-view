@@ -443,11 +443,29 @@ pub(super) fn type_into(harness: &mut Harness<'_, ReviewApp>, placeholder: &str,
 pub(super) fn copied(harness: &mut Harness<'_, ReviewApp>) -> Option<String> {
     (0..4).find_map(|_| {
         harness.step();
-        harness.output().platform_output.commands.iter().find_map(|command| match command {
-            egui::OutputCommand::CopyText(text) => Some(text.clone()),
-            _ => None,
-        })
+        copied_text(harness)
     })
+}
+
+/// The text of the first `OutputCommand::CopyText` the last frame put out, if any.
+pub(super) fn copied_text(harness: &Harness<'_, ReviewApp>) -> Option<String> {
+    harness.output().platform_output.commands.iter().find_map(|command| match command {
+        egui::OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    })
+}
+
+/// Whether the one node labelled `label` reads as disabled.
+pub(super) fn is_disabled(harness: &Harness<'_, ReviewApp>, label: &str) -> bool {
+    harness.get_by_label(label).accesskit_node().is_disabled()
+}
+
+/// Whether a group labelled `name` shows (one or more).
+pub(super) fn has_group(harness: &Harness<'_, ReviewApp>, name: &str) -> bool {
+    harness
+        .query_all_by(|node| node.role() == Role::Group && node.label().as_deref() == Some(name))
+        .next()
+        .is_some()
 }
 
 /// A primary click at `at`, and the frame that takes it.
