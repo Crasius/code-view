@@ -283,10 +283,7 @@ pub fn run_in_terminal(
     args: &[String],
 ) {
     if let Err(error) = services.agents.open_terminal(dir, program, args) {
-        let command = std::iter::once(program)
-            .chain(args.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let command = review_agent::command_text(program, args);
         let ways_out = WaysOut::new(ToastAction::copy("Copy command", command))
             .and(ToastAction::open_folder(dir));
         services.toasts.error(format!("Could not open a terminal: {error}"), ways_out);

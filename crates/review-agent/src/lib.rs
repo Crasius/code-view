@@ -125,6 +125,12 @@ pub fn update_command(kind: AgentKind) -> Option<(String, Vec<String>)> {
     }
 }
 
+/// A command as one line of text, as a hover text names it and a toast hands it over to copy:
+/// the program and its arguments, separated by spaces.
+pub fn command_text(program: &str, args: &[String]) -> String {
+    std::iter::once(program).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +151,12 @@ mod tests {
     fn only_claude_updates_itself() {
         let commands = AgentKind::ALL.map(update_command);
         assert_eq!(commands, [Some(("claude".to_owned(), vec!["update".to_owned()])), None]);
+    }
+
+    #[test]
+    fn a_command_reads_as_one_line() {
+        let (program, args) = sign_in_command(AgentKind::Claude);
+        assert_eq!(command_text(&program, &args), "claude auth login");
+        assert_eq!(command_text("claude", &[]), "claude", "a program alone");
     }
 }

@@ -31,6 +31,8 @@ pub enum FakeCli {
 #[derive(Default)]
 pub struct FakeAgents {
     clis: Mutex<HashMap<AgentKind, FakeCli>>,
+    /// Where an installed agent's program was found, when a test set it; else its bare name.
+    programs: Mutex<HashMap<AgentKind, PathBuf>>,
     /// Sessions started and not yet taken by the test, with what they were started with.
     sessions: Mutex<VecDeque<(SessionConfig, FakeAgent)>>,
     /// Terminals opened and not yet taken by the test.
@@ -50,6 +52,20 @@ impl FakeAgents {
         self.clis.lock().unwrap_or_else(PoisonError::into_inner).insert(kind, cli);
     }
 
+    /// Where detection says the installed agent `kind`'s program is.
+    pub fn set_program(&self, kind: AgentKind, program: PathBuf) {
+        self.programs.lock().unwrap_or_else(PoisonError::into_inner).insert(kind, program);
+    }
+
+    fn program(&self, kind: AgentKind) -> PathBuf {
+        self.programs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&kind)
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from(kind.label().to_lowercase()))
+    }
+
     fn cli(&self, kind: AgentKind) -> FakeCli {
         self.clis
             .lock()
@@ -67,7 +83,7 @@ impl FakeAgents {
             }
             FakeCli::Installed { .. } => Ok(AgentCli {
                 kind,
-                program: PathBuf::from(kind.label().to_lowercase()),
+                program: self.program(kind),
                 version: "9.9.9 (fake)".to_owned(),
             }),
         }

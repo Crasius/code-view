@@ -138,8 +138,7 @@ fn links(
 ) -> Vec<(Fix, &'static str, String)> {
     let check_again = |hint: &str| (Fix::CheckAgain, "Check again", hint.to_owned());
     let opens = |(program, args): (String, Vec<String>)| {
-        let command = std::iter::once(program).chain(args).collect::<Vec<_>>().join(" ");
-        format!("Opens {command} in a terminal")
+        format!("Opens {} in a terminal", review_agent::command_text(&program, &args))
     };
     match detection {
         Detection::Installed(_) if sign_in == Some(SignIn::SignedOut) => vec![

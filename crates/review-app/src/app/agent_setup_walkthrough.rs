@@ -3,6 +3,7 @@
 
 use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{AccessKitNode, NodeT, Queryable};
 use review_agent::AgentKind;
 
 use super::ReviewApp;
@@ -98,6 +99,46 @@ fn an_outdated_cli_offers_its_update() {
         shows(harness, "claude") && !shows(harness, outdated)
     });
     assert!(shows(&harness, INSTALLED));
+}
+
+/// A program path longer than a narrow window: under the status line, indented to its text, cut at
+/// the start so the program's name stays, and short of the window's edge by the same inset.
+#[test]
+fn a_long_program_path_is_cut_under_the_status_line() {
+    let scratch = ScratchDir::new("agent-setup-long-path");
+    let claude = FakeCli::Installed { models: models(), is_signed_in: true };
+    let (mut harness, _host) = assistant_settings(&scratch, claude);
+    let program = format!("/opt/{}claude", "a-long-folder-name/".repeat(40));
+    let agents = &mut harness.state_mut().services.agents;
+    agents.fake.set_program(AgentKind::Claude, program.clone().into());
+    agents.check_again(AgentKind::Claude);
+    let width = 820.0;
+    harness.set_size(egui::vec2(width, 900.0));
+    // A label's text is the node's value.
+    let text = |node: &AccessKitNode<'_>| node.label().or_else(|| node.value());
+    let is_path = |node: &AccessKitNode<'_>| {
+        text(node).is_some_and(|text| text.starts_with('…') && text.ends_with("/claude"))
+    };
+    wait_until(&mut harness, "the cut path of Claude Code", |harness| {
+        harness.query_all_by(is_path).next().is_some()
+    });
+    let path = harness.query_all_by(is_path).next().expect("just found");
+    let shown = text(&path.accesskit_node()).expect("the path's text");
+    assert!(shown.chars().count() < program.chars().count(), "cut: {shown}");
+    let path = path.rect();
+    let nearest_above = |label: &str, below: f32| {
+        harness
+            .query_all_by_label(label)
+            .map(|node| node.rect())
+            .filter(|rect| rect.bottom() <= below)
+            .max_by(|one, other| one.top().total_cmp(&other.top()))
+    };
+    let name = nearest_above("Claude Code", path.top()).expect("the status line above the path");
+    let header = nearest_above("Default agent", name.top()).expect("the row's name");
+    let indent = name.left() - header.left();
+    assert!(indent > 0.0, "the status line's text is indented past its icon");
+    assert!((path.left() - name.left()).abs() < 0.5, "indented to the text: {path:?} {name:?}");
+    assert!(path.right() + indent <= width, "the same inset on the right: {path:?}");
 }
 
 /// Codex cannot be asked for its sign-in: its row says nothing about it.
