@@ -22,6 +22,9 @@ use cv_testkit::{Clicks, ScratchDir};
 const HEADING: &str = "Access, from the next question";
 const READ_ONLY_NOTE: &str =
     "Code View note, not from the pull request: this conversation now runs in Read only.";
+/// How the note hands over to the Read only guide for Claude Code, and the guide's start.
+const READ_ONLY_GUIDE: &str = "no longer applies; this is the access now:\n\nAccess: read only.\n\
+                               Claude Code checks every tool call of this session itself";
 const TERMINAL: &str = "Continue in terminal";
 /// The terminal button's second hover line for Claude.
 const CLAUDE_LOADS: &str = "Opens Claude Code in this checkout with your own settings. The pull \
@@ -87,6 +90,8 @@ fn the_chip_switches_the_access_from_the_next_question() {
     let prompts = wait_for_prompts(&mut harness, &mut resumed);
     let prompt = prompts.first().cloned().flatten().unwrap_or_default();
     assert!(prompt.starts_with(READ_ONLY_NOTE), "{prompt}");
+    assert!(prompt.contains(READ_ONLY_GUIDE), "the whole guide of the new mode: {prompt}");
+    assert!(!prompt.contains("Access: auto."), "{prompt}");
     assert!(prompt.ends_with("\n\nAnd why?"), "{prompt}");
 }
 

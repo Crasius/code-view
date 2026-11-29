@@ -78,7 +78,7 @@ const ROWS: &[Row] = &[
         RowId::Assistant(AssistantRow::Instructions),
         Category::Assistant,
         INSTRUCTIONS_LABEL,
-        "Added to the agent's own system prompt at the start of a conversation. Code View adds below them the checkout, the access mode, the citation format and the pull request's data.",
+        "Added to the agent's own system prompt at the start of a conversation. Code View adds below them the checkout, the access mode with what it allows and refuses, the citation format and the pull request's data.",
         "system prompt instructions brief",
         Placement::Below,
     ),

@@ -5,10 +5,11 @@
 use cv_services::Services;
 use review_agent::{AccessMode, AgentError, AgentEvent, AgentKind, SessionConfig, Usage};
 use review_core::PullRequestDetail;
-use review_store::{AppSettings, DEFAULT_INSTRUCTIONS, InstructionsKind, TurnEnd};
+use review_store::{AppSettings, Chat, DEFAULT_INSTRUCTIONS, InstructionsKind, TurnEnd};
 
-use super::note::{AUTO, READ_ONLY};
+use super::note::{self, AUTO, READ_ONLY};
 use super::{ask_again_in_auto, restart_if_switched, switch};
+use crate::brief::session::guide;
 use crate::flow::drive;
 use crate::test_scene::{
     agent, ask_agent, cli, exited, facts, received, scene, send_question, start_with, started,
@@ -16,9 +17,9 @@ use crate::test_scene::{
 };
 use crate::{Assistant, Block, actions};
 
-/// The Auto sentence of Claude's session section, and the start of its Read only one.
-const AUTO_SENTENCE: &str = "Access: auto. You have Claude Code's full tool set in its auto mode";
-const READ_ONLY_SENTENCE: &str = "Access: read only.";
+/// The first line of each mode's access guide.
+const AUTO_LINE: &str = "Access: auto.\n";
+const READ_ONLY_LINE: &str = "Access: read only.\n";
 
 /// The session the drive would start now for the conversation's agent, about `detail`.
 fn config(
@@ -31,9 +32,24 @@ fn config(
     drive::session_config(assistant, &services.settings, cli, &[], &facts(detail), workdir)
 }
 
-/// `question` after `note`, as the prompt goes out.
-fn noted(note: &str, question: &str) -> String {
+/// `question` after the note for a Claude conversation now in `mode`, as the prompt goes out.
+fn noted(mode: AccessMode, question: &str) -> String {
+    let chat = Chat {
+        agent: AgentKind::Claude,
+        session_id: Some("s".into()),
+        access_seen: Some(other(mode)),
+        ..Chat::default()
+    };
+    let note = note::outgoing(&chat, mode).expect("the note");
     format!("{note}\n\n{question}")
+}
+
+/// The mode that is not `mode`.
+fn other(mode: AccessMode) -> AccessMode {
+    match mode {
+        AccessMode::ReadOnly => AccessMode::Auto,
+        AccessMode::Auto => AccessMode::ReadOnly,
+    }
 }
 
 /// A fresh session starts in the setting's mode and keeps the prompt it started with, with the
@@ -52,7 +68,7 @@ fn a_fresh_session_starts_in_the_setting_and_keeps_its_prompt() {
     assert_eq!(started.instructions, DEFAULT_INSTRUCTIONS);
     assert_eq!((started.access, started.kind), (AccessMode::Auto, InstructionsKind::Default));
     assert!(started.at_ms > 0, "the time it started");
-    assert!(config.brief.contains(AUTO_SENTENCE), "{}", config.brief);
+    assert!(config.brief.contains(guide(AccessMode::Auto, AgentKind::Claude)), "{}", config.brief);
 }
 
 /// A switch while an answer runs ends nothing; the next question ends the session and resumes it
@@ -95,7 +111,7 @@ fn a_switch_restarts_at_the_next_question_and_tells_the_agent_until_a_turn_is_do
     drive::take_in_all(&mut assistant, turn_done(), &mut services);
     assert_eq!(assistant.chat.access_seen, Some(AccessMode::Auto));
     send_question(&mut assistant, &services, "Third?", &facts(&detail));
-    let auto = noted(AUTO, "And now?");
+    let auto = noted(AccessMode::Auto, "And now?");
     assert_eq!(received(&mut second), [auto.clone(), auto, "Third?".to_owned()]);
     assert_eq!(assistant.chat.turns[1].prompt, "And now?", "the stored turn has no note");
 }
@@ -110,7 +126,7 @@ fn a_resume_keeps_the_first_instructions_with_the_mode_it_runs_in() {
     let detail = written_detail();
     let fresh = config(&mut assistant, &services, &detail);
     assert!(fresh.brief.starts_with("First instructions.\n\n"), "{}", fresh.brief);
-    assert!(fresh.brief.contains(READ_ONLY_SENTENCE), "{}", fresh.brief);
+    assert!(fresh.brief.contains(READ_ONLY_LINE), "{}", fresh.brief);
     let (_, _first) = start_with(&mut assistant, &mut services, fresh);
     send_question(&mut assistant, &services, "Why?", &facts(&detail));
     drive::take_in_all(&mut assistant, agent(vec![started("s-1")]), &mut services);
@@ -124,8 +140,8 @@ fn a_resume_keeps_the_first_instructions_with_the_mode_it_runs_in() {
     assert_eq!(resumed.resume.as_deref(), Some("s-1"));
     assert!(resumed.brief.starts_with("First instructions.\n\n"), "{}", resumed.brief);
     assert!(!resumed.brief.contains("Later instructions."), "{}", resumed.brief);
-    assert!(resumed.brief.contains(AUTO_SENTENCE), "{}", resumed.brief);
-    assert!(!resumed.brief.contains(READ_ONLY_SENTENCE), "{}", resumed.brief);
+    assert!(resumed.brief.contains(AUTO_LINE), "{}", resumed.brief);
+    assert!(!resumed.brief.contains(READ_ONLY_LINE), "{}", resumed.brief);
     let kept = assistant.chat.started_with.clone().expect("the started prompt");
     assert_eq!(
         (kept.instructions.as_str(), kept.access),
@@ -162,7 +178,7 @@ fn switching_back_to_read_only_sends_the_read_only_note() {
     assert_eq!(resumed.access, AccessMode::ReadOnly);
     let (_, mut second) = start_with(&mut assistant, &mut services, resumed);
     drive::send(&mut assistant, &services.background, &prompt, Some(&facts(&detail)));
-    assert_eq!(received(&mut second), [noted(READ_ONLY, "Is it right?")]);
+    assert_eq!(received(&mut second), [noted(AccessMode::ReadOnly, "Is it right?")]);
 }
 
 /// A switch stores the mode and saves the settings; switching to the mode already set saves
@@ -209,4 +225,36 @@ fn asking_again_in_auto_leaves_a_running_question_with_the_same_prompt() {
     assert_eq!(services.settings.assistant.access, AccessMode::Auto);
     assert_eq!(assistant.chat.turns[0].end, TurnEnd::Running);
     assert_eq!(assistant.pending, Some(prompt));
+}
+
+/// The note tells a conversation whose access changed the whole guide of the new mode, for the
+/// conversation's own agent, after the sentence walkthroughs match on and the one that sets the
+/// session section's access aside; a conversation already told the mode, or without a session,
+/// gets none.
+#[test]
+fn the_switch_note_carries_the_new_mode_s_guide_for_the_conversation_s_agent() {
+    for agent in AgentKind::ALL {
+        for mode in AccessMode::ALL {
+            let chat = Chat {
+                agent,
+                session_id: Some("s-1".into()),
+                access_seen: Some(other(mode)),
+                ..Chat::default()
+            };
+            let note = note::outgoing(&chat, mode).expect("a note after a switch");
+            let first = if mode == AccessMode::Auto { AUTO } else { READ_ONLY };
+            assert!(note.starts_with(first), "{note}");
+            assert!(note.contains("no longer applies"), "{note}");
+            assert!(note.ends_with(&format!("\n\n{}", guide(mode, agent))), "{note}");
+            for theirs in AgentKind::ALL.into_iter().filter(|theirs| *theirs != agent) {
+                assert!(!note.contains(guide(mode, theirs)), "{theirs:?}'s guide in {note}");
+            }
+            assert!(!note.contains(guide(other(mode), agent)), "the old mode's guide in {note}");
+
+            let told = Chat { access_seen: Some(mode), ..chat.clone() };
+            assert_eq!(note::outgoing(&told, mode), None, "already told");
+            let fresh = Chat { session_id: None, ..chat };
+            assert_eq!(note::outgoing(&fresh, mode), None, "no conversation to go on");
+        }
+    }
 }
