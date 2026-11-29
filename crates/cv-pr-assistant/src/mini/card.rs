@@ -32,6 +32,8 @@ pub(crate) const SKIP_NEXT: &str = "Skip to the next reference";
 pub(crate) const SKIP_PREVIOUS: &str = "Skip to the previous reference";
 pub(crate) const FOLLOW_UP: &str = "Ask a follow-up";
 pub(crate) const ANSWERING: &str = "Answering…";
+/// In Stop's place while a request of the agent waits for the reviewer.
+pub(crate) const ANSWER: &str = "Answer";
 
 /// The side of a square icon button slot.
 const SLOT: f32 = 32.0;
@@ -73,10 +75,25 @@ pub(crate) struct Card<'a> {
     pub outside: Option<&'a str>,
     /// The activity line while a question is on its way.
     pub working: Option<String>,
-    pub is_busy: bool,
+    pub busy: Busy,
     pub is_stopping: bool,
     /// The agent and model chip's label.
     pub chip: &'a str,
+}
+
+/// Whether the conversation's latest question runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Busy {
+    Idle,
+    Answering,
+    /// A request of the agent waits for the reviewer's answer.
+    Waiting,
+}
+
+impl Card<'_> {
+    fn is_busy(&self) -> bool {
+        self.busy != Busy::Idle
+    }
 }
 
 /// The reference bar's and the pill's count: "Reference 2 of 4", or how many there are.
@@ -251,11 +268,12 @@ fn working_line(ui: &mut Ui, text: &str) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }
 
-/// The one-line follow-up and Send, or Stop while the agent answers.
+/// The one-line follow-up and Send, or Stop while the agent answers, or "Answer" while it waits
+/// for the reviewer.
 fn follow_up(ui: &mut Ui, view: &Card<'_>, composer: &mut String) -> Option<Event> {
     let palette = theme::palette(ui.ctx());
     let id = Id::unique("assistant_mini_composer");
-    let hint = if view.is_busy { ANSWERING } else { FOLLOW_UP };
+    let hint = if view.is_busy() { ANSWERING } else { FOLLOW_UP };
     let has_text = !composer.trim().is_empty();
     let mut entered = false;
     let frame = egui::Frame::new()
@@ -266,11 +284,19 @@ fn follow_up(ui: &mut Ui, view: &Card<'_>, composer: &mut String) -> Option<Even
     let shown = frame.show(ui, |ui| {
         row::with_trailing_block(
             ui,
-            |ui| {
-                if view.is_busy {
-                    let stop = buttons::secondary_busy(ui, icons::SQUARE, "Stop", view.is_stopping);
-                    (stop.clicked() && !view.is_stopping).then_some(Event::Stop)
-                } else {
+            |ui| match view.busy {
+                Busy::Waiting => {
+                    let icon = icons::CHAT_CIRCLE_TEXT;
+                    let answer = buttons::primary_busy(ui, icon, ANSWER, false);
+                    let hover = "Open the conversation to answer";
+                    answer.on_hover_text(hover).clicked().then_some(Event::Full)
+                }
+                Busy::Answering => {
+                    let stopping = view.is_stopping;
+                    let stop = buttons::secondary_busy(ui, icons::SQUARE, "Stop", stopping);
+                    (stop.clicked() && !stopping).then_some(Event::Stop)
+                }
+                Busy::Idle => {
                     let send = ui.add_enabled_ui(has_text, |ui| {
                         buttons::primary_busy(ui, icons::PAPER_PLANE_RIGHT, "Send", false)
                     });
@@ -283,13 +309,13 @@ fn follow_up(ui: &mut Ui, view: &Card<'_>, composer: &mut String) -> Option<Even
                     .hint_text(hint)
                     .desired_width(f32::INFINITY)
                     .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(4)));
-                let response = ui.add_enabled(!view.is_busy, edit);
+                let response = ui.add_enabled(!view.is_busy(), edit);
                 entered = response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             },
         )
         .0
     });
-    let sent = (entered && has_text && !view.is_busy).then_some(Event::Send);
+    let sent = (entered && has_text && !view.is_busy()).then_some(Event::Send);
     shown.inner.or(sent)
 }
 

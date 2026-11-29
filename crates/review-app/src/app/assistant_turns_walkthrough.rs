@@ -158,3 +158,5 @@ fn a_failed_or_empty_turn_offers_its_next_step() {
     assert_eq!(buttons(&harness, "Retry"), retries, "a finished answer offers no Retry");
     assert_eq!(buttons(&harness, "Copy"), 0, "a finished answer offers no Copy");
 }
+
+mod asks;

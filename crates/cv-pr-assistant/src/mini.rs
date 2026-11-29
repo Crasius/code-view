@@ -4,7 +4,9 @@
 //! bar. It keeps that answer in view, steps through its references (◀ ▶, Alt+, and Alt+.) with
 //! the diff following, and takes a follow-up into the same conversation, from the draft the card
 //! and panel write too; a new answer replaces the old one there. While the conversation's latest
-//! question runs, it offers Stop in place of Send, on an earlier answer too. It shrinks to a pill,
+//! question runs, it offers Stop in place of Send, on an earlier answer too; while the agent waits
+//! for the reviewer's answer to a request, "Answer" takes that place and opens the conversation
+//! with the request's card, and Esc still stops. It shrinks to a pill,
 //! drags to another corner (kept in the settings) and fades while it covers the cited lines,
 //! unless the pointer is on it. A reference to a file the pull request does not change shows a
 //! notice with its way on, never a dead end.
@@ -19,7 +21,7 @@ mod answer;
 mod card;
 mod place;
 
-use cv_base::theme::{self, motion, style};
+use cv_base::theme::{self, style};
 use cv_pr_session::assistant_link;
 use cv_pr_session::session::PullRequestSession;
 use cv_pr_session::web_link;
@@ -27,12 +29,14 @@ use cv_services::Services;
 use egui::{Context, Id, Key, Modifiers, Order, Rect, emath::TSTransform};
 use review_store::TurnEnd;
 
-use self::card::{Card, Event};
+use self::card::{Busy, Card, Event};
 use self::place::{Corner, Laid};
 use super::chip;
 use super::citations::{self, CitedLines};
 use super::{Action, Assistant, actions, turns};
 
+#[cfg(any(test, feature = "test-support"))]
+pub const ANSWER: &str = card::ANSWER;
 #[cfg(any(test, feature = "test-support"))]
 pub const ANSWERING: &str = card::ANSWERING;
 #[cfg(any(test, feature = "test-support"))]
@@ -51,9 +55,6 @@ pub const PREVIOUS: &str = card::PREVIOUS;
 pub const SHRINK: &str = card::SHRINK;
 #[cfg(any(test, feature = "test-support"))]
 pub const SKIP_NEXT: &str = card::SKIP_NEXT;
-
-/// Opacity while the card covers the cited lines and the pointer is elsewhere (the design's).
-const COVERING_OPACITY: f32 = 0.35;
 
 /// The references of an answer whose citations were linked (citations the checkout has), in
 /// order, each target once.
@@ -168,10 +169,16 @@ pub(crate) fn show(
     let shown = assistant.chat.turns.get(assistant.mini.turn);
     let linked = shown.and_then(|turn| assistant.links.get(assistant.mini.turn, &turn.answer));
     let references = linked.map(references).unwrap_or_default();
+    // While a request waits, "Answer" takes Stop's place; Esc that nobody else took still stops.
+    let is_free = !ctx.text_edit_focused() && !egui::Popup::is_any_open(ctx);
+    let escape =
+        |ctx: &Context| ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
     let mut event = if ctx.input_mut(|input| input.consume_key(Modifiers::ALT, Key::Period)) {
         Some(Event::Step(true))
     } else if ctx.input_mut(|input| input.consume_key(Modifiers::ALT, Key::Comma)) {
         Some(Event::Step(false))
+    } else if !assistant.asks.is_empty() && is_free && escape(ctx) {
+        Some(Event::Stop)
     } else {
         None
     };
@@ -282,7 +289,8 @@ fn draw(
     let laid = mini.motions.lay_out(ctx, place.room, place.corner, is_pill);
     let id = Id::unique("assistant_mini_chat");
     let is_dragged = mini.motions.is_dragged();
-    let opacity = covering_opacity(ctx, id, &laid, outside.is_some(), is_dragged) * laid.appear;
+    let opacity =
+        place::covering_opacity(ctx, id, &laid, outside.is_some(), is_dragged) * laid.appear;
     // Appearing, it grows out of its corner.
     let scale = place::APPEAR_SCALE + (1.0 - place::APPEAR_SCALE) * laid.appear;
     let pivot = place.corner.point(place.room).to_vec2();
@@ -298,7 +306,11 @@ fn draw(
     let running = (assistant.chat.turns.get(last))
         .filter(|turn| turn.end == TurnEnd::Running)
         .map(|turn| (last, turn));
-    let is_busy = running.is_some();
+    let busy = match running {
+        None => Busy::Idle,
+        Some(_) if !assistant.asks.is_empty() => Busy::Waiting,
+        Some(_) => Busy::Answering,
+    };
     let working = running.map(|(index, running)| {
         assistant.waiting.map_or_else(
             || {
@@ -319,7 +331,7 @@ fn draw(
         fill: laid.fill,
         outside,
         working,
-        is_busy,
+        busy,
         is_stopping: assistant.is_stopping,
         chip,
     };
@@ -350,16 +362,6 @@ fn draw(
             shown
         });
     shown.inner
-}
-
-/// The opacity of the fade over the cited lines: faded while the mini chat covers them and the
-/// pointer is elsewhere. A reference outside the diff covers nothing; dragged, it shows whole.
-fn covering_opacity(ctx: &Context, id: Id, laid: &Laid, is_outside: bool, is_dragged: bool) -> f32 {
-    let is_hovered = ctx.pointer_hover_pos().is_some_and(|pointer| laid.frame.contains(pointer));
-    let covers =
-        !is_outside && assistant_link::cited(ctx).is_some_and(|cited| cited.intersects(laid.frame));
-    let target = if covers && !is_hovered && !is_dragged { COVERING_OPACITY } else { 1.0 };
-    motion::glide(ctx, id.with("cover"), target, place::FADE_SECONDS)
 }
 
 /// Where the mini chat floats: the Files tab's content this frame, and its corner of it.

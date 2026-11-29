@@ -87,6 +87,32 @@ fn answers_to_a_question_stay_as_their_labels() {
     assert_eq!(step_state(&assistant), (false, None, Some(&answered)));
 }
 
+/// Two open requests are answered each on its own, in the order the reviewer picks.
+#[test]
+fn two_open_requests_are_answered_independently() {
+    let (_scratch, mut services, mut assistant, mut fake) = waiting("assistant-asks-two");
+    let call = ToolStep::new("t2".into(), "Edit".into(), StepKind::Edit, "src/a.rs");
+    let second = Ask { id: "r2".into(), step: Some("t2".into()), ..push_request() };
+    let events = vec![AgentEvent::Tool(call), AgentEvent::Asks(second.clone())];
+    drive::take_in_all(&mut assistant, agent(events), &mut services);
+    assert_eq!(assistant.asks, [push_request(), second]);
+
+    answer(&mut assistant, "r2", AskAnswer::Deny("Not now.".into()));
+    assert_eq!(assistant.asks, [push_request()], "the first still waits");
+    assert_eq!(step_state(&assistant), (true, Some("Claude Code asks to run a command"), None));
+    answer(&mut assistant, "r1", AskAnswer::Allow);
+    assert_eq!(assistant.asks, Vec::<Ask>::new());
+    let steps = &assistant.chat.turns[0].steps;
+    let outcomes: Vec<Option<&AskOutcome>> = steps.iter().map(|step| step.asked.as_ref()).collect();
+    let denied = AskOutcome::Denied("Not now.".into());
+    assert_eq!(outcomes, [Some(&AskOutcome::Allowed), Some(&denied)]);
+    let answers = [
+        ("r2".to_owned(), AskAnswer::Deny("Not now.".into())),
+        ("r1".to_owned(), AskAnswer::Allow),
+    ];
+    assert_eq!(fake.take_answers(), answers);
+}
+
 #[test]
 fn a_request_the_cli_withdraws_ends_unanswered() {
     let (_scratch, mut services, mut assistant, _fake) = waiting("assistant-asks-withdrawn");

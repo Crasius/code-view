@@ -2,7 +2,9 @@
 //! with two models ([`cv_services::agents::FakeAgents`] in place of the real CLI), the composer's
 //! question, the waits for the started session and its prompts, and a plain answer; and
 //! [`answered`], the pull request whose answer the mini chat and the model chip walkthroughs open;
-//! [`running_turn`], a question its agent is still answering; and the chip's menu.
+//! [`running_turn`], a question its agent is still answering; and the chip's menu. The agent's
+//! requests ([`command_ask`], [`file_ask`], [`question_ask`]) and a turn that ends with refused
+//! calls ([`refused_turn`]).
 
 use std::fmt::Write as _;
 
@@ -213,4 +215,70 @@ pub(super) fn composer_text(harness: &Harness<'_, ReviewApp>) -> String {
         .find(|node| composer.contains_rect(node.rect()))
         .and_then(|node| node.accesskit_node().value())
         .unwrap_or_default()
+}
+
+/// A request `id` of the CLI to run `line`, about no call of its own: Allow and Deny, with the
+/// reviewer's words.
+pub(super) fn command_ask(id: &str, line: &str) -> review_agent::Ask {
+    review_agent::Ask {
+        id: id.to_owned(),
+        step: None,
+        tool: "Bash".to_owned(),
+        kind: review_agent::AskKind::Command {
+            line: line.to_owned(),
+            purpose: String::new(),
+            reason: String::new(),
+            is_input: false,
+        },
+        can_allow: true,
+        can_allow_for_session: false,
+        takes_reason: true,
+    }
+}
+
+/// A request `id` of the CLI to change `path`, one line replaced.
+pub(super) fn file_ask(id: &str, path: &str) -> review_agent::Ask {
+    let hunks = vec![review_agent::Hunk::from_edit("let old = 1;", "let new = 2;")];
+    let kind = review_agent::AskKind::File { path: path.to_owned(), is_new: false, hunks };
+    review_agent::Ask { kind, tool: "Edit".to_owned(), ..command_ask(id, "") }
+}
+
+/// A question `id` of the CLI, `text`, of one answer among `options`.
+pub(super) fn question_ask(id: &str, text: &str, options: &[&str]) -> review_agent::Ask {
+    let options = options
+        .iter()
+        .map(|label| review_agent::AskOption {
+            label: (*label).to_owned(),
+            description: format!("Pick {label}"),
+        })
+        .collect();
+    let question = review_agent::AskQuestion {
+        id: text.to_owned(),
+        header: "Choice".to_owned(),
+        text: text.to_owned(),
+        options,
+        is_multi: false,
+    };
+    let kind = review_agent::AskKind::Question { questions: vec![question] };
+    review_agent::Ask { kind, tool: "AskUserQuestion".to_owned(), ..command_ask(id, "") }
+}
+
+/// The reason the CLI gives for a call it refused in Read only.
+pub(super) const READ_ONLY_REASON: &str = "Code View runs this conversation in Read only.";
+
+/// The running turn ends with `count` commands the CLI refused for [`READ_ONLY_REASON`].
+pub(super) fn refused_turn(agent: &FakeAgent, count: usize) {
+    for index in 0..count {
+        let id = format!("refused-{index}");
+        let command = format!("git push origin fix-{index}");
+        let call = review_agent::ToolStep::new(
+            id.clone(),
+            "Bash".to_owned(),
+            review_agent::StepKind::Run,
+            &command,
+        );
+        agent.emit(AgentEvent::Tool(call));
+        agent.emit(AgentEvent::Refused { id, reason: READ_ONLY_REASON.to_owned() });
+    }
+    agent.emit(AgentEvent::TurnDone(Usage::default()));
 }

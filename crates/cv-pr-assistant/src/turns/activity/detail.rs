@@ -281,8 +281,9 @@ fn added_lines(ui: &mut Ui, id: Id, lines: &Lines) {
 }
 
 /// The hunks' lines: added ones on the added colour, removed ones on the removed colour, context
-/// plain; each marked with "+", "−" or a space, so the colour is not the only sign.
-fn hunk_lines(ui: &mut Ui, id: Id, hunks: &[Hunk]) {
+/// plain; each marked with "+", "−" or a space, so the colour is not the only sign. The request
+/// cards ([`crate::turns`]) paint a file change the agent asks for with it.
+pub(in crate::turns) fn hunk_lines(ui: &mut Ui, id: Id, hunks: &[Hunk]) {
     let palette = theme::palette(ui.ctx());
     let count = hunks.iter().map(|hunk| hunk.lines.len()).sum();
     scrolled(ui, id, count, |ui, range| {
