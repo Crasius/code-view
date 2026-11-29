@@ -44,7 +44,7 @@
 mod calls;
 mod results;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

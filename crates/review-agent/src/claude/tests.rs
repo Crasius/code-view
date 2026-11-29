@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::models_from_initialize;
 use super::stream::ClaudeStream;
+use super::stream::tests::refusals;
 use crate::{
     AgentError, AgentEvent, AgentKind, Bounded, ModelChoice, ModelPick, OUTPUT_HEAD, OUTPUT_TAIL,
     StepKind, StepOutcome, StepOutput, ToolInput, ToolStep, Usage, resolve_model,
@@ -91,13 +92,7 @@ fn a_tool_turn_shows_each_call_and_the_answer_without_repeats() {
     let failed =
         |id: &str| AgentEvent::ToolDone { id: id.to_owned(), outcome: StepOutcome::Failed };
     assert_eq!(ends, [&failed(&echo.id), &failed(&status.id)], "denied, then exit code 128");
-    let refusals: Vec<(&str, &str)> = events
-        .iter()
-        .filter_map(|event| match event {
-            AgentEvent::Refused { id, reason } => Some((id.as_str(), reason.as_str())),
-            _ => None,
-        })
-        .collect();
+    let refusals = refusals(&events);
     let [(refused, reason)] = refusals.as_slice() else { unreachable!("{refusals:?}") };
     assert_eq!(*refused, echo.id, "only the denied call; the failed git status ran");
     assert!(reason.starts_with("Permission to use Bash has been denied"), "the result's words");

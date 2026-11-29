@@ -72,7 +72,8 @@ fn assert_each_output_comes_before_its_end(events: &[AgentEvent]) {
     }
 }
 
-fn refusals(events: &[AgentEvent]) -> Vec<(&str, &str)> {
+/// The refused calls, each with the CLI's reason.
+pub(in crate::claude) fn refusals(events: &[AgentEvent]) -> Vec<(&str, &str)> {
     events
         .iter()
         .filter_map(|event| match event {
@@ -229,6 +230,8 @@ fn a_sub_agents_calls_show_under_its_own_step_with_its_report() {
     assert_eq!(output(&events, &agent.id).text, text("C:/work/repo\\README.md\n11"), "the report");
     assert_each_output_comes_before_its_end(&events);
 
+    // The recording's child lines hold only calls and the prompt; child text and thinking are
+    // proven by the written lines of `nothing_a_sub_agent_says_or_fails_becomes_the_turns`.
     let said: String = events
         .iter()
         .filter_map(|event| match event {
@@ -332,6 +335,41 @@ fn a_renamed_or_missing_field_keeps_the_raw_input() {
             "{tool} {input}"
         );
     }
+}
+
+#[test]
+fn a_search_shows_its_folder_and_its_glob_filter() {
+    let search = |input: Value| input_of("Grep", &input, Path::new(WORKDIR));
+    let scope =
+        |scope: &str| ToolInput::Search { pattern: "fn".to_owned(), scope: scope.to_owned() };
+    let checkout = json!({"pattern": "fn", "path": "C:/work/repo", "glob": "*.rs"});
+    assert_eq!(search(checkout), scope("*.rs"), "the checkout is no folder of its own");
+    let folder = json!({"pattern": "fn", "path": "C:/work/repo/src", "glob": "*.rs"});
+    assert_eq!(search(folder), scope("src, *.rs"));
+    assert_eq!(search(json!({"pattern": "fn", "path": "C:/work/repo/src"})), scope("src"));
+    assert_eq!(search(json!({"pattern": "fn", "path": "C:/work/repo"})), scope(""));
+}
+
+#[test]
+fn a_grep_for_lines_or_counts_shows_what_it_found() {
+    let block = json!({"type": "tool_result", "content": "src/a.rs:3:fn main", "tool_use_id": "t"});
+    let found = |data: Value| output_of(&json!({"type": "user", "tool_use_result": data}), &block);
+    let lines = json!({"mode": "content", "numFiles": 0, "filenames": [], "content": "src/a.rs:3:fn main", "numLines": 1});
+    assert_eq!(found(lines).text, text("src/a.rs:3:fn main"));
+    let counts = json!({"mode": "count", "numFiles": 1, "filenames": [], "content": "src/a.rs:1", "numMatches": 1});
+    assert_eq!(found(counts).text, text("src/a.rs:1"));
+    let files = json!({"mode": "files_with_matches", "numFiles": 2, "filenames": ["a.rs", "b.rs"]});
+    assert_eq!(found(files).text, text("a.rs\nb.rs"));
+}
+
+#[test]
+fn an_empty_text_of_the_tools_own_shows_what_the_model_saw() {
+    let block = json!({"type": "tool_result", "content": "Command running in background with ID: b1", "tool_use_id": "t"});
+    let line = json!({"type": "user", "tool_use_result": {"stdout": "", "stderr": "", "backgroundTaskId": "b1"}});
+    assert_eq!(output_of(&line, &block).text, text("Command running in background with ID: b1"));
+    let none = json!({"type": "tool_result", "content": "No files found", "tool_use_id": "t"});
+    let glob = json!({"type": "user", "tool_use_result": {"filenames": [], "numFiles": 0}});
+    assert_eq!(output_of(&glob, &none).text, text("No files found"));
 }
 
 #[test]

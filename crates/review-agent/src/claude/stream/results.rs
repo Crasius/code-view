@@ -1,8 +1,10 @@
 //! What a Claude Code tool call gave back, from its `tool_result` block and the `user` line's
 //! top-level `tool_use_result`. The block holds the text the model saw (a string or text blocks);
-//! `tool_use_result` holds the tool's own data where the tool reports it (observed with Claude Code
-//! 2.1.332): Bash's `stdout` and `stderr`, Read's `file` with the lines it returned, Glob's
-//! `filenames`, an edit's `structuredPatch`, a sub-agent's `handbackReport`. A failed call's
+//! `tool_use_result` holds the tool's own data where the tool reports it: Bash's `stdout` and
+//! `stderr`, Read's `file` with the lines it returned, Glob's `filenames` and a sub-agent's
+//! `handbackReport` (observed with Claude Code 2.1.332); an edit's `structuredPatch` and Grep's
+//! match lines in `content` outside the `files_with_matches` mode (documentation only). Where that
+//! data holds no text, or an empty one, the text the model saw stands instead. A failed call's
 //! `tool_use_result` is only its error text, so its exit code comes from the leading `Exit code N`
 //! line of the result (observed); a call that does not say has none.
 //!
@@ -64,7 +66,8 @@ pub(super) fn output_of(line: &Value, block: &Value) -> StepOutput {
     let (exit_code, content) = if is_error(block) { exit_code(&content) } else { (None, content) };
     let mut output = StepOutput { exit_code, ..StepOutput::default() };
     let data = line.get("tool_use_result").filter(|data| data.is_object());
-    let text = data.and_then(|data| reported(data, &mut output)).unwrap_or(content);
+    let reported = data.and_then(|data| reported(data, &mut output));
+    let text = reported.filter(|text| !text.is_empty()).unwrap_or(content);
     output.text = bounded(&text);
     output
 }
@@ -90,6 +93,10 @@ fn reported(data: &Value, output: &mut StepOutput) -> Option<String> {
             output.file_lines = Some(FileLines { start, count, total });
         }
         return text(file, "content");
+    }
+    let mode = text(data, "mode");
+    if mode.is_some_and(|mode| mode != "files_with_matches") {
+        return text(data, "content");
     }
     if let Some(names) = data.get("filenames").and_then(Value::as_array) {
         let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();

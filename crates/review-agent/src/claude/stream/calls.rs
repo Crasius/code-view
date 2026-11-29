@@ -35,12 +35,14 @@ fn known(tool: &str, input: &Value, workdir: &Path) -> Option<ToolInput> {
             count: number("limit"),
         },
         "Grep" | "Glob" => {
-            // The checkout itself is the default scope, shown as none.
-            let scope = match text("path") {
-                Some(folder) if is_checkout(folder, workdir) => String::new(),
-                Some(folder) => relative(folder, workdir),
-                None => text("glob").unwrap_or("").to_owned(),
-            };
+            // The checkout itself is the default folder, shown as none; a glob filter is kept
+            // beside the folder.
+            let folder = text("path")
+                .filter(|folder| !is_checkout(folder, workdir))
+                .map(|folder| relative(folder, workdir));
+            let parts = [folder, text("glob").map(str::to_owned)];
+            let scope = parts.into_iter().flatten().filter(|part| !part.is_empty());
+            let scope = scope.collect::<Vec<String>>().join(", ");
             ToolInput::Search { pattern: text("pattern")?.to_owned(), scope }
         }
         "Write" => ToolInput::Write {
