@@ -1,7 +1,7 @@
 //! Settings → Assistant, the rows on what the agent may do and what it is told: "Access" picks
 //! Read only or Auto and says what each lets the agent do; "Instructions for the agent" edits the
-//! text a conversation starts with, stored when the field is left or after a second without
-//! typing, never per key, with the way back to the default. Both read as inactive while the
+//! text a conversation starts with, in use at once and saved when the field is left or after a
+//! second without typing, never per key, with the way back to the default. Both read as inactive while the
 //! assistant is off, and the search finds them by the words people use for them.
 //! `cargo test -p review-app --bin CodeView app::settings_walkthrough::assistant`
 
@@ -65,6 +65,18 @@ fn stored(harness: &Harness<'_, ReviewApp>) -> Option<String> {
     saved_settings(harness).assistant.instructions
 }
 
+/// The instructions the settings in memory hold, the ones a new conversation takes.
+fn in_use(harness: &Harness<'_, ReviewApp>) -> Option<String> {
+    harness.state().services.settings.assistant.instructions.clone()
+}
+
+/// Replaces the whole text of the focused field with `text`.
+fn replace_text(harness: &mut Harness<'_, ReviewApp>, text: &str) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.event(egui::Event::Text(text.to_owned()));
+    harness.run_steps(2);
+}
+
 /// The two rows follow the mini chat's; Read only is chosen and says what it lets the agent do;
 /// Auto is stored and says what it lets the agent do; the line under both shows in each.
 #[test]
@@ -107,7 +119,8 @@ fn instructions_are_stored_when_the_field_is_left_and_reset_to_the_default() {
     harness.event(egui::Event::Text(sentence.to_owned()));
     harness.run_steps(2);
     assert!(field_text(&harness).contains(sentence), "{}", field_text(&harness));
-    assert_eq!(stored(&harness), None, "nothing is stored while typing");
+    assert_eq!(stored(&harness), None, "nothing is saved per key");
+    assert!(in_use(&harness).is_some_and(|text| text.contains(sentence)), "in use at once");
     harness.key_press(Key::Tab);
     harness.run_steps(2);
     let text = stored(&harness).expect("stored when the field was left");
@@ -128,6 +141,52 @@ fn instructions_are_stored_when_the_field_is_left_and_reset_to_the_default() {
     wait_until(&mut harness, "the default to be stored", |harness| stored(harness).is_none());
     assert_eq!(field_text(&harness), DEFAULT_INSTRUCTIONS, "the field shows the default again");
     assert!(shows(&harness, "Default text"));
+}
+
+/// Typing the default back, with whitespace after it, stores nothing, and the field left alone
+/// shows the stored default without the whitespace.
+#[test]
+fn a_text_equal_to_the_default_stores_nothing_and_shows_the_default() {
+    let scratch = ScratchDir::new("settings-instructions-default");
+    let mut harness = assistant_settings(&scratch);
+    focus_field(&mut harness);
+    replace_text(&mut harness, "Be brief.");
+    harness.key_press(Key::Tab);
+    harness.run_steps(2);
+    assert_eq!(stored(&harness).as_deref(), Some("Be brief."));
+
+    focus_field(&mut harness);
+    replace_text(&mut harness, &format!("{DEFAULT_INSTRUCTIONS}\n  "));
+    harness.key_press(Key::Tab);
+    wait_until(&mut harness, "the default to be stored", |harness| stored(harness).is_none());
+    harness.run_steps(2);
+    assert_eq!(field_text(&harness), DEFAULT_INSTRUCTIONS, "the whitespace is gone");
+    assert!(shows(&harness, "Default text"));
+    assert!(is_disabled(&harness, Role::Link, RESET));
+}
+
+/// Text typed just before leaving Settings is in use at once and saved when the row is next
+/// drawn, though the field never lost the focus while it was shown.
+#[test]
+fn instructions_typed_before_leaving_settings_are_kept() {
+    let scratch = ScratchDir::new("settings-instructions-leave");
+    let mut harness = assistant_settings(&scratch);
+    focus_field(&mut harness);
+    harness.event(egui::Event::Text(" Left.".to_owned()));
+    harness.run_steps(2);
+    harness.state_mut().navigator.go(Route::MyPullRequests);
+    wait_until(&mut harness, "the pull requests", |harness| {
+        harness.state().route == Route::MyPullRequests
+    });
+    assert!(in_use(&harness).is_some_and(|text| text.contains(" Left.")), "in use elsewhere");
+
+    harness.state_mut().navigator.go(Route::Settings);
+    wait_until(&mut harness, "Settings", |harness| harness.state().route == Route::Settings);
+    press_role(&mut harness, Role::Tab, "Assistant");
+    wait_until(&mut harness, "the text to be saved", |harness| {
+        stored(harness).is_some_and(|text| text.contains(" Left."))
+    });
+    assert!(field_text(&harness).contains(" Left."), "{}", field_text(&harness));
 }
 
 /// A second without typing stores the text while the field keeps the focus.
