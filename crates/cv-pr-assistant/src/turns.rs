@@ -3,7 +3,9 @@
 //! ([`activity`], from `Assistant.details`), the answer as Markdown with its checked citations
 //! linked, and a muted footer with the turn's token counts and cache reads. While the turn runs
 //! and the CLI retries or stays silent, a quiet line says so ([`stall`]); a silence offers "Stop
-//! the answer".
+//! the answer". The agent's open requests show as cards under the running turn's activity
+//! ([`ask`]), and a finished turn whose calls the CLI refused says so with its way on
+//! ([`refused`]).
 //!
 //! The last turn names its next step when it ended badly: a stopped one keeps "Stopped." and
 //! offers "Ask again", a failed one shows its message with "Retry", "Continue in terminal" (when
@@ -12,6 +14,8 @@
 //! under it.
 
 pub(super) mod activity;
+mod ask;
+mod refused;
 mod stall;
 
 use std::fmt::Write as _;
@@ -69,11 +73,36 @@ fn turn_view(
     if activity::show(ui, id, &turn.steps, phase, &assistant.details, place.index) {
         ui.add_space(style::SPACE_XS);
     }
+    let cli = cli_name(assistant.chat.agent);
+    // The cards hold the agent's open requests, which only the running last turn makes; drawn
+    // there with none, they drop what was typed on cards that left.
+    let drafts = egui::Id::unique(("assistant_asks", &assistant.key));
+    let answered = place.is_last.then(|| ask::show(ui, drafts, &assistant.asks, cli)).flatten();
     if !turn.answer.is_empty() {
         let text = linked.unwrap_or(&turn.answer);
         let id = ("assistant_answer", agent, place.index);
         markdown::render(ui, id, text, RenderOptions::default());
     }
+    let switched = if turn.end == TurnEnd::Running {
+        None
+    } else {
+        // The mode the conversation runs in: its session's, else the one it last told the agent.
+        let access = assistant.session_access.or(assistant.chat.access_seen).unwrap_or_default();
+        refused::line(ui, place.index, turn, access, cli, place.is_last)
+    };
+    let ended = end_view(ui, assistant, turn, place, is_working);
+    answered.or(switched).or(ended)
+}
+
+/// What the end of `turn` offers: the stall line while it runs, the next step of a bad end, the
+/// usage footer of a finished answer.
+fn end_view(
+    ui: &mut Ui,
+    assistant: &Assistant,
+    turn: &ChatTurn,
+    place: Place,
+    is_working: bool,
+) -> Option<Action> {
     match &turn.end {
         TurnEnd::Running => {
             let stall = turn.stall.as_ref().filter(|_| is_working && !assistant.is_stopping)?;

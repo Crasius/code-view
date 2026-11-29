@@ -3,10 +3,12 @@
 //! released, it glides to the nearest corner. Appearing it grows out of its corner, card and
 //! pill change size into each other, and the fill fades onto a newly picked reference
 //! ([`Motions`]). Each motion is timed from its start ([`progress`]), eases out, asks for frames
-//! only while it runs and lands at once under reduced motion.
+//! only while it runs and lands at once under reduced motion. Over the cited lines it fades
+//! ([`covering_opacity`]).
 
 use cv_base::theme::motion;
-use egui::{Context, Pos2, Rect, Vec2, pos2, vec2};
+use cv_pr_session::assistant_link;
+use egui::{Context, Id, Pos2, Rect, Vec2, pos2, vec2};
 
 /// Room between the mini chat and the content's edges.
 pub(crate) const INSET: f32 = 16.0;
@@ -205,6 +207,25 @@ pub(crate) fn progress(ctx: &Context, started: f64, seconds: f32) -> f32 {
         ctx.request_repaint();
     }
     motion::ease_out_cubic(linear)
+}
+
+/// Opacity while the card covers the cited lines and the pointer is elsewhere (the design's).
+const COVERING_OPACITY: f32 = 0.35;
+
+/// The opacity of the fade over the cited lines: faded while the mini chat covers them and the
+/// pointer is elsewhere. A reference outside the diff covers nothing; dragged, it shows whole.
+pub(crate) fn covering_opacity(
+    ctx: &Context,
+    id: Id,
+    laid: &Laid,
+    is_outside: bool,
+    is_dragged: bool,
+) -> f32 {
+    let is_hovered = ctx.pointer_hover_pos().is_some_and(|pointer| laid.frame.contains(pointer));
+    let covers =
+        !is_outside && assistant_link::cited(ctx).is_some_and(|cited| cited.intersects(laid.frame));
+    let target = if covers && !is_hovered && !is_dragged { COVERING_OPACITY } else { 1.0 };
+    motion::glide(ctx, id.with("cover"), target, FADE_SECONDS)
 }
 
 #[cfg(test)]

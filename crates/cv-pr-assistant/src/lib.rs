@@ -132,10 +132,8 @@ enum Action {
     /// The access mode new sessions start in, from the next question on.
     Access(AccessMode),
     /// The reviewer's answer to the agent's request with this id.
-    #[expect(dead_code, reason = "the request cards are not drawn yet")]
     AnswerAsk(String, AskAnswer),
     /// Switches to Auto and asks the question of the turn at this index again.
-    #[expect(dead_code, reason = "no refused turn offers it yet")]
     AskAgainInAuto(usize),
     /// Shows or hides the prompt the conversation started with.
     ShowPrompt(bool),

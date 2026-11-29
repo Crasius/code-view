@@ -14,7 +14,7 @@
 //! stored with the chat. The running clock starts when the view first sees the turn working, or
 //! at its first step if that came before.
 
-mod detail;
+pub(super) mod detail;
 mod group;
 mod rows;
 

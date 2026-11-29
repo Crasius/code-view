@@ -189,7 +189,12 @@ fn change_heading(step: &ChatStep, hunks: &[Hunk]) -> String {
         (None, None) => Hunk::counts(hunks),
         (added, removed) => (added.unwrap_or(0), removed.unwrap_or(0)),
     };
-    format!("{} · +{added} −{removed}", step.detail)
+    counts_heading(&step.detail, added, removed)
+}
+
+/// "src/a.rs · +3 −1"; the request cards ([`crate::turns`]) head a file change with it too.
+pub(in crate::turns) fn counts_heading(path: &str, added: u32, removed: u32) -> String {
+    format!("{path} · +{added} −{removed}")
 }
 
 /// "Showing the first and last part of the output." for the cut text `what`; the whole text's
@@ -200,18 +205,29 @@ pub(super) fn cut_note(what: &str) -> String {
 
 /// The call in the code font on a tinted block, selectable.
 fn code_block(ui: &mut Ui, text: &str) {
-    let palette = theme::palette(ui.ctx());
-    let code = theme::fonts::code_font(style::SMALL_SIZE);
+    let fill = theme::palette(ui.ctx()).surface_subtle;
+    code_frame(ui, fill, |ui| code_text(ui, text));
+}
+
+/// A block on `fill` the width of its column, its content laid in by `add`; the request cards
+/// ([`crate::turns`]) hold a command in it on their own tint.
+pub(in crate::turns) fn code_frame(ui: &mut Ui, fill: Color32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(palette.surface_subtle)
+        .fill(fill)
         .corner_radius(style::RADIUS_CONTROL)
         .inner_margin(egui::Margin::same(style::SPACE_S as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let text = RichText::new(text).font(code).color(palette.text);
-            ui.add(Label::new(text).selectable(true).wrap());
+            add(ui);
         });
     ui.add_space(style::SPACE_XS);
+}
+
+/// `text` in the code font, selectable and wrapped.
+pub(in crate::turns) fn code_text(ui: &mut Ui, text: &str) {
+    let palette = theme::palette(ui.ctx());
+    let code = theme::fonts::code_font(style::SMALL_SIZE);
+    ui.add(Label::new(RichText::new(text).font(code).color(palette.text)).selectable(true).wrap());
 }
 
 /// "Copy command" (or "Copy input" for a call that is no command), which copies `call`.
@@ -243,8 +259,8 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(style::SPACE_XS);
 }
 
-/// `text` in the secondary colour, wrapped.
-fn quiet(ui: &mut Ui, text: &str) {
+/// `text` in the secondary colour, wrapped; the request cards ([`crate::turns`]) use it too.
+pub(in crate::turns) fn quiet(ui: &mut Ui, text: &str) {
     let palette = theme::palette(ui.ctx());
     let text = RichText::new(text).size(style::SMALL_SIZE).color(palette.text_secondary);
     ui.add(Label::new(text).wrap());
@@ -281,8 +297,9 @@ fn added_lines(ui: &mut Ui, id: Id, lines: &Lines) {
 }
 
 /// The hunks' lines: added ones on the added colour, removed ones on the removed colour, context
-/// plain; each marked with "+", "−" or a space, so the colour is not the only sign.
-fn hunk_lines(ui: &mut Ui, id: Id, hunks: &[Hunk]) {
+/// plain; each marked with "+", "−" or a space, so the colour is not the only sign. The request
+/// cards ([`crate::turns`]) paint a file change the agent asks for with it.
+pub(in crate::turns) fn hunk_lines(ui: &mut Ui, id: Id, hunks: &[Hunk]) {
     let palette = theme::palette(ui.ctx());
     let count = hunks.iter().map(|hunk| hunk.lines.len()).sum();
     scrolled(ui, id, count, |ui, range| {
