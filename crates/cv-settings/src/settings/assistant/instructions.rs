@@ -18,7 +18,10 @@ use std::time::Duration;
 use cv_base::theme::{self, style};
 use cv_services::Services;
 use cv_widgets::{buttons, row};
-use egui::{Align, Id, RichText, TextEdit, Ui};
+use egui::scroll_area::ScrollAreaOutput;
+use egui::text_edit::TextEditOutput;
+use egui::text_selection::text_cursor_state::cursor_rect;
+use egui::{Align, Id, Rect, RichText, TextEdit, Ui, vec2};
 use review_store::{DEFAULT_INSTRUCTIONS, InstructionsKind, MAX_INSTRUCTIONS_CHARS};
 
 use super::rows::INSTRUCTIONS_LABEL;
@@ -41,11 +44,12 @@ const APPLIES: &str = concat!(
 );
 
 /// The text in the field and when it was last typed into, while the settings file does not hold
-/// it yet.
+/// it yet; and the offset the field's own scroll area takes next frame to show the caret.
 #[derive(Clone, Default)]
 struct Draft {
     text: String,
     unsaved_since: Option<f64>,
+    caret_offset: Option<f32>,
 }
 
 /// The line under the field for the instructions in use.
@@ -57,6 +61,71 @@ fn state_text(kind: InstructionsKind) -> &'static str {
     }
 }
 
+/// Where the caret shows once the field's own scroll area has brought it into the part it shows,
+/// and that area's offset for it when it has to move. The text edit asks for the caret only while
+/// some of the field is in the page's view, and its request ends at that inner area; this one
+/// moves the inner area itself and gives the page the caret's line, so the page brings that line
+/// into its view even when the field's shown part is taller than the view.
+fn follow_caret(
+    output: &ScrollAreaOutput<TextEditOutput>,
+    line: f32,
+) -> Option<(Rect, Option<f32>)> {
+    let text = &output.inner;
+    let cursor = text.cursor_range?.primary;
+    let caret = cursor_rect(&text.galley, &cursor, line)
+        .translate(text.galley_pos.to_vec2() - vec2(text.galley.rect.left(), 0.0));
+    let shown = output.inner_rect;
+    let offset = output.state.clamped_offset().y;
+    let wanted = if caret.bottom() > shown.bottom() {
+        offset + caret.bottom() - shown.bottom()
+    } else if caret.top() < shown.top() {
+        offset - (shown.top() - caret.top())
+    } else {
+        return Some((caret, None));
+    };
+    let wanted = wanted.clamp(0.0, (output.content_size.y - shown.height()).max(0.0));
+    Some((caret.translate(vec2(0.0, offset - wanted)), Some(wanted)))
+}
+
+/// The field in its own scroll area, which follows the caret as the text changes.
+fn show_field(ui: &mut Ui, id: Id, draft: &mut Draft) -> egui::Response {
+    let font = theme::fonts::code_font(style::BODY_SIZE);
+    // The page around the field scrolls too, so egui would size the field's own scroll area by
+    // the height left below the field's place in the page's view, down to its least of 64 points
+    // for a field below the view's first screen. The cap as the least height keeps the field as
+    // tall as its text up to the cap wherever it sits; only longer text scrolls inside it.
+    let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    let cap = line * FIELD_MAX_LINES + style::SPACE_S;
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(id.with("scroll"))
+        .max_height(cap)
+        .min_scrolled_height(cap);
+    if let Some(offset) = draft.caret_offset.take() {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let output = area.show(ui, |ui| {
+        TextEdit::multiline(&mut draft.text)
+            .id(id.with("field"))
+            .font(font)
+            .desired_rows(FIELD_ROWS)
+            .desired_width(f32::INFINITY)
+            .char_limit(MAX_INSTRUCTIONS_CHARS)
+            .show(ui)
+    });
+    let field = output.inner.response.response.clone();
+    let is_enabled = ui.is_enabled();
+    field.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, is_enabled, INSTRUCTIONS_LABEL)
+    });
+    if field.changed()
+        && let Some((caret, offset)) = follow_caret(&output, line)
+    {
+        ui.scroll_to_rect(caret, None);
+        draft.caret_offset = offset;
+    }
+    field
+}
+
 /// The field, its state with "Reset to default", and the line on open conversations; true when
 /// the settings are to be saved.
 pub(super) fn control(ui: &mut Ui, services: &mut Services) -> bool {
@@ -66,36 +135,9 @@ pub(super) fn control(ui: &mut Ui, services: &mut Services) -> bool {
     let settings = &mut services.settings.assistant;
     let mut draft = ui
         .data_mut(|data| data.remove_temp::<Draft>(id))
-        .unwrap_or_else(|| Draft { text: settings.instructions().to_owned(), unsaved_since: None });
-    let font = theme::fonts::code_font(style::BODY_SIZE);
-    // The page around the field scrolls too, so egui would size the field's own scroll area by
-    // the height left below the field's place in the page's view, down to its least of 64 points
-    // for a field below the view's first screen. The cap as the least height keeps the field as
-    // tall as its text up to the cap wherever it sits; only longer text scrolls inside it.
-    let cap = ui.fonts_mut(|fonts| fonts.row_height(&font)) * FIELD_MAX_LINES + style::SPACE_S;
-    let output = egui::ScrollArea::vertical()
-        .id_salt(id.with("scroll"))
-        .max_height(cap)
-        .min_scrolled_height(cap)
-        .show(ui, |ui| {
-            ui.add(
-                TextEdit::multiline(&mut draft.text)
-                    .id(id.with("field"))
-                    .font(font)
-                    .desired_rows(FIELD_ROWS)
-                    .desired_width(f32::INFINITY)
-                    .char_limit(MAX_INSTRUCTIONS_CHARS),
-            )
-        });
-    let field = output.inner;
-    let is_enabled = ui.is_enabled();
-    field.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, is_enabled, INSTRUCTIONS_LABEL)
-    });
+        .unwrap_or_else(|| Draft { text: settings.instructions().to_owned(), ..Draft::default() });
+    let field = show_field(ui, id, &mut draft);
     if field.changed() {
-        // The field's own scroll area keeps the caret inside the part it shows; the page brings
-        // that part into its view, so the caret stays on screen while the field grows.
-        ui.scroll_to_rect(output.inner_rect, None);
         settings.set_instructions(&draft.text);
         draft.unsaved_since = Some(now);
     }
@@ -138,7 +180,7 @@ pub(super) fn control(ui: &mut Ui, services: &mut Services) -> bool {
         .inner;
     if is_reset {
         settings.instructions = None;
-        draft = Draft { text: DEFAULT_INSTRUCTIONS.to_owned(), unsaved_since: None };
+        draft = Draft { text: DEFAULT_INSTRUCTIONS.to_owned(), ..Draft::default() };
         changed = true;
     }
     ui.add_space(style::SPACE_S);

@@ -74,8 +74,9 @@ const AUTO_CLAUDE: &str = concat!(
     "checked out. You start in its root, and the paths in this prompt are relative to it.\n",
     "- Your edits stay in the working tree until the reviewer copies them as a patch or discards ",
     "them. The patch holds the files as they are against the head commit, commits you add on top ",
-    "included, so leave git's state as it is: what you stash, reset, clean away or leave behind ",
-    "on a commit you move off is not in it."
+    "included, so leave git's state as it is: what you stash, discard (`git reset --hard`, ",
+    "`git checkout -- <file>`, `git clean`) or leave behind on a commit you move off is not ",
+    "in it."
 );
 
 /// Read only, Codex.
