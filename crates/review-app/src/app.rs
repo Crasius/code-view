@@ -719,15 +719,11 @@ fn unopened_link_ways_out(url: &str) -> WaysOut {
         .and(ToastAction::open_on_platform(kind, url.trim()))
 }
 
-/// As the window closes: writes the settings when the file does not hold what memory does. Text
-/// typed into Settings → Assistant's instructions field is in use at once but saved only when the
-/// field is left or after a quiet second, so closing with the field focused would lose it.
+/// As the window closes: writes the settings once more, one write of the small file and no read.
+/// Text typed into Settings → Assistant's instructions field is in use at once but saved only when
+/// the field is left or after a quiet second, so closing with the field focused would lose it.
 fn save_settings_on_close(ctx: &egui::Context, services: &mut Services) {
-    if !ctx.input(|input| input.viewport().close_requested()) {
-        return;
-    }
-    let stored = review_store::AppSettings::load(&services.paths.settings_file());
-    if stored.ok().as_ref() != Some(&services.settings) {
+    if ctx.input(|input| input.viewport().close_requested()) {
         services.save_settings();
     }
 }

@@ -4,9 +4,12 @@
 //! state at 960, 1280 and 1920 points wide, at 1x and 2x pixels per point, and in a short window
 //! (960 × 540 at 2x, a minimum-size window at a zoom above 100 %); the list of the user's pull
 //! requests, with its empty Favorites card, also at 720 points (a 960-pixel window at 133 %
-//! zoom); Settings → Assistant, and the assistant's prompt view before a first question and in a
-//! conversation older than stored prompts, in the side column at its narrowest: no text cut without an ellipsis, drawn over other text or past the window, no colliding
-//! controls, no popup off the window, and every text cut with "…" tells its full wording on hover.
+//! zoom); Settings → Assistant; the assistant's prompt view before a first question and in a
+//! conversation older than stored prompts, in the panel with the side column at its narrowest:
+//! no text cut without an ellipsis, drawn over other text or past the window, no colliding
+//! controls, no popup off the window, and every text cut with "…" tells its full wording on
+//! hover. In the card at that width, the prompt view's buttons are within the wheel's reach and
+//! inside the card.
 //! Offline: a local git repository is the remote and a scripted Azure DevOps provider describes
 //! the pull requests.
 
@@ -30,7 +33,7 @@ use review_store::{AppPaths, AssistantChats, Chat, ChatTurn, DiffLayout, TurnEnd
 use time::macros::datetime;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use super::assistant_script::{chips, install_claude, open_chip_menu};
+use super::assistant_script::{chip, chips, install_claude, open_chip_menu};
 use super::walkthrough::{
     app_with, files_tab, has, has_group, press_role, pump, saved_paths, settle_background, shows,
     shows_file_view, tab_rect, wait_until, wait_until_still, wheel,
@@ -430,8 +433,8 @@ impl Audit {
     }
 
     /// Settings → Assistant with the assistant on (the instructions field in its scroll area,
-    /// "Reset to default" beside the state), then the prompt view's two empty states in the side
-    /// column at its narrowest.
+    /// "Reset to default" beside the state), then the prompt view's two empty states in the card
+    /// and the panel with the side column at its narrowest.
     fn walk_assistant(&mut self) {
         let harness = &mut self.harness;
         harness.state_mut().services.settings.assistant.enabled = true;
@@ -444,45 +447,142 @@ impl Audit {
         self.check("30-settings-assistant");
 
         let harness = &mut self.harness;
+        // The toasts of "28-toasts" stay until dismissed and sit over the side column's lower
+        // corner, where the card's chip is.
+        harness.state_mut().services.toasts = cv_runtime::toasts::Toasts::default();
         // Below its least width: the side column clamps it to its narrowest.
         harness.state_mut().services.settings.panes.overview_side = 0.0;
         open(harness, CONNECTION, REPOSITORY);
-        show_prompt_view(harness);
-        wait_until(harness, "the prompt view before a question", |harness| {
-            has(harness, PROMPT_NOT_YET)
-        });
-        self.check_at("31-prompt-view-not-yet", &SMALLEST);
+        self.check_prompt_view(
+            "31-prompt-view-not-yet",
+            PROMPT_NOT_YET,
+            "Edit the instructions in Settings",
+        );
         let harness = &mut self.harness;
         open(harness, EMPTY, REPOSITORY);
         wait_until(harness, "the kept conversation", |harness| has(harness, KEPT_QUESTION));
-        show_prompt_view(harness);
-        wait_until(harness, "the prompt view of an older conversation", |harness| {
-            has(harness, PROMPT_BEFORE)
-        });
-        self.check_at("32-prompt-view-older", &SMALLEST);
+        self.check_prompt_view("32-prompt-view-older", PROMPT_BEFORE, "New conversation");
+    }
+
+    /// The prompt view of the pull request on screen, saying `text` over the buttons `first` and
+    /// "Back to the conversation", at [`SMALLEST`]. In the card, low in the side column, the wheel
+    /// brings each button into the window, and each must lie inside the card. Then the expanded
+    /// panel is inspected whole.
+    fn check_prompt_view(&mut self, state: &str, text: &str, first: &str) {
+        let harness = &mut self.harness;
+        show_prompt_view(harness, false);
+        // The clicks into the card armed it, so the wheel over it scrolls its own conversation; a
+        // pass on another tab disarms it, and the wheel scrolls the page again.
+        press_role(harness, Role::Tab, "Pipelines");
+        press_role(harness, Role::Tab, "Overview");
+        wait_until(harness, "the prompt view's empty state", |harness| has(harness, text));
+        for &(width, height, pixels_per_point) in &SMALLEST {
+            resize(harness, vec2(width, height), pixels_per_point);
+            wait_for_rest(harness);
+            for label in [first, PROMPT_BACK] {
+                let size = format!("{width:.0}x{height:.0}@{pixels_per_point:.0}x");
+                if let Some(problem) = card_button_problem(harness, label) {
+                    self.findings.push(format!("{state}-card {size}: {problem}"));
+                }
+            }
+        }
+        resize(harness, BASE_SIZE, 1.0);
+        show_prompt_view(harness, true);
+        wait_until(harness, "the prompt view's empty state", |harness| has(harness, text));
+        self.check_at(&format!("{state}-panel"), &SMALLEST);
     }
 }
 
 /// The smallest windows of [`SIZES`]: the side column is at its narrowest in each.
 const SMALLEST: [(f32, f32, f32); 2] = [SIZES[0], SIZES[6]];
+const PROMPT_BACK: &str = "Back to the conversation";
 const PROMPT_NOT_YET: &str = "The prompt is built when the first question is sent.";
 const PROMPT_BEFORE: &str = "This conversation started before Code View kept prompts.";
 /// The question of the conversation [`keep_older_conversation`] stores.
 const KEPT_QUESTION: &str = "Which charges miss an invoice?";
 
-/// Expands the assistant into the panel (the side column's width) unless it is, and shows the
-/// conversation's prompt from the chip's menu.
-fn show_prompt_view(harness: &mut Harness<'_, ReviewApp>) {
+/// Shows the conversation's prompt from the chip's menu, in the expanded panel (the side column's
+/// width) when `is_panel`, else in the card. A pull request opens with the assistant as a card.
+fn show_prompt_view(harness: &mut Harness<'_, ReviewApp>, is_panel: bool) {
     // A pull request opens on the tab it was left on.
     press_role(harness, Role::Tab, "Overview");
     wait_until(harness, "the assistant's chip", |harness| chips(harness).next().is_some());
-    if !has_group(harness, "Assistant panel") {
+    if is_panel && !has_group(harness, "Assistant panel") {
         harness.key_press_modifiers(Modifiers::ALT, egui::Key::A);
         wait_until(harness, "the panel", |harness| has_group(harness, "Assistant panel"));
     }
+    if has_group(harness, "Conversation prompt") {
+        return;
+    }
+    // The card sits low in the side column: its chip may be below the window.
+    assert!(
+        wheel_into_sight(harness, chip),
+        "the card's chip is out of reach: {:?}",
+        chip(harness)
+    );
     open_chip_menu(harness);
     harness.click_at(harness.get_by_label("Show this conversation's prompt").rect());
     wait_until(harness, "the prompt view", |harness| has_group(harness, "Conversation prompt"));
+}
+
+/// What is wrong with the card's button labelled `label`, if anything: neither the card's own
+/// scrolling nor the wheel over the side column brings it into the window, or it runs past the
+/// card's sides. Scroll-to-me moves the scroll areas inside the card, the wheel the side column.
+fn card_button_problem(harness: &mut Harness<'_, ReviewApp>, label: &str) -> Option<String> {
+    let button = |harness: &Harness<'_, ReviewApp>| {
+        harness.get_by_role_and_label(Role::Button, label).rect()
+    };
+    let mut is_reached = false;
+    for _ in 0..2 {
+        harness.get_by_role_and_label(Role::Button, label).scroll_to_me();
+        wait_for_rest(harness);
+        is_reached = wheel_into_sight(harness, button);
+        if is_reached {
+            break;
+        }
+    }
+    let card = harness.get_by_role_and_label(Role::Group, "Assistant card").rect();
+    let rect = button(harness);
+    if !is_reached {
+        return Some(format!("button \"{label}\" {rect:?} in the card {card:?} is out of reach"));
+    }
+    (!card.x_range().contains(rect.left()) || !card.x_range().contains(rect.right()))
+        .then(|| format!("button \"{label}\" {rect:?} runs past the card {card:?}"))
+}
+
+/// Turns the wheel over the column of the widget at `rect_of` until the widget rests in the
+/// window's lower part, clear of the page's header above; false when the column cannot
+/// scroll it there. The card sits below a long side column, which egui's scroll-to-me does not
+/// move. Each turn is let come to rest before the next look: the scroll glides on.
+fn wheel_into_sight(
+    harness: &mut Harness<'_, ReviewApp>,
+    rect_of: impl Fn(&Harness<'_, ReviewApp>) -> egui::Rect,
+) -> bool {
+    for _ in 0..40 {
+        wait_for_rest(harness);
+        let window = harness.ctx.content_rect();
+        let band = egui::Rangef::new(
+            window.top() + window.height() * 0.4,
+            window.bottom() - window.height() * 0.05,
+        );
+        let rect = rect_of(harness);
+        if band.contains(rect.top()) && band.contains(rect.bottom()) {
+            return true;
+        }
+        // Over the card's part in the window (unarmed, it passes the wheel to the page), else
+        // over the column's middle; the page's header above takes no wheel.
+        let card = harness.query_by_role_and_label(Role::Group, "Assistant card");
+        let over = card
+            .map(|card| card.rect().intersect(window))
+            .filter(egui::Rect::is_positive)
+            .unwrap_or(window);
+        let x = rect.center().x.clamp(window.left() + 1.0, window.right() - 1.0);
+        harness.hover_at(egui::pos2(x, over.center().y));
+        let delta = if rect.bottom() > band.max { -200.0 } else { 200.0 };
+        harness.event(wheel(delta, egui::TouchPhase::Move, egui::MouseWheelSource::Wheel));
+        harness.step();
+    }
+    false
 }
 
 /// Stores a conversation of `connection_id`'s pull request as a version before stored prompts

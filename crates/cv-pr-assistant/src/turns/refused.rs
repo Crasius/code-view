@@ -1,9 +1,9 @@
 //! The calm line under a finished turn whose calls the CLI refused, with its way on. In Read
 //! only: "Read only refused 2 steps." with "Switch to Auto and ask again" (on the last turn) and
-//! "Switch to Auto" (while the setting is still Read only). In Auto, where the CLI refused for its own reasons: "Claude Code refused 2
-//! steps." with "Copy details", the refused calls and their reasons. Notices are no steps, and a
-//! call the reviewer answered (denied, or ended by Stop) is the reviewer's, not a refusal of the
-//! mode.
+//! "Switch to Auto" (while the setting is still Read only). In Auto, where the CLI refused for its
+//! own reasons: "Claude Code refused 2 steps." with "Copy details", the refused calls and their
+//! reasons. Notices are no steps, and a call the reviewer answered (denied, or ended by Stop) is
+//! the reviewer's, not a refusal of the mode.
 
 use cv_base::theme::{icons, style};
 use cv_widgets::numbers::counted;

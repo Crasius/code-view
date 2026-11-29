@@ -3,9 +3,8 @@
 //! question, the waits for the started session and its prompts, and a plain answer; and
 //! [`answered`], the pull request whose answer the mini chat and the model chip walkthroughs open;
 //! [`running_turn`], a question its agent is still answering; and the chip ([`chip`]) and its
-//! menu ([`open_chip_menu`]). The agent's
-//! requests ([`command_ask`], [`file_ask`], [`question_ask`]) and a turn that ends with refused
-//! calls ([`refused_turn`]).
+//! menu ([`open_chip_menu`]). The agent's requests ([`command_ask`], [`file_ask`],
+//! [`question_ask`]) and a turn that ends with refused calls ([`refused_turn`]).
 
 use std::fmt::Write as _;
 
