@@ -1,9 +1,9 @@
 //! The conversation's turns: the question (with its attached lines), the agent's work as one
 //! quiet activity line whose rows open to the whole call while the conversation keeps it
-//! ([`activity`], from `Assistant.details`), the answer as Markdown with its checked citations linked,
-//! and a muted footer with the turn's token counts and cache reads. While the turn runs and the
-//! CLI retries or stays silent, a quiet line says so ([`stall`]); a silence offers "Stop the
-//! answer".
+//! ([`activity`], from `Assistant.details`), the answer as Markdown with its checked citations
+//! linked, and a muted footer with the turn's token counts and cache reads. While the turn runs
+//! and the CLI retries or stays silent, a quiet line says so ([`stall`]); a silence offers "Stop
+//! the answer".
 //!
 //! The last turn names its next step when it ended badly: a stopped one keeps "Stopped." and
 //! offers "Ask again", a failed one shows its message with "Retry", "Continue in terminal" (when

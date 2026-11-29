@@ -1,8 +1,9 @@
 //! A turn's steps as the rows show them: each call a sub-agent made sits under the sub-agent's
 //! own row ([`groups`]), one level in; a call whose sub-agent is not among the turn's steps shows
 //! at the top level. A long turn draws only its last [`WINDOW`] top-level rows, with "Show {n}
-//! earlier steps" above them; the choice to show them all is view state of the turn in egui's
-//! memory, never stored with the chat.
+//! earlier steps" above them (the rows that never fold away, above the window, are still drawn
+//! above the link); the choice to show them all is view state of the turn in egui's memory,
+//! never stored with the chat.
 
 use cv_base::theme::style;
 use cv_widgets::buttons;
@@ -57,20 +58,28 @@ fn show_earlier(hidden: usize) -> String {
     format!("Show {}", counted(hidden, "earlier step", "earlier steps"))
 }
 
-/// The groups to draw: the last [`WINDOW`], below "Show {n} earlier steps" while some are left
-/// out; a click on it shows them all for the turn `id`.
-pub(super) fn window<'a>(ui: &mut Ui, id: Id, groups: &'a [Group]) -> &'a [Group] {
-    let key = id.with("earlier");
-    let shows_all = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
-    let left_out = hidden(groups.len(), shows_all);
-    if left_out > 0 {
-        let text = show_earlier(left_out);
-        if buttons::text_link(ui, &text, "Show every step of this turn").clicked() {
-            ui.data_mut(|data| data.insert_temp(key, true));
-        }
-        ui.add_space(style::SPACE_XS);
+/// The groups of the turn `id` split at the window: those above it, then the last [`WINDOW`];
+/// none above once the reviewer chose to show them all.
+pub(super) fn window<'a>(ui: &Ui, id: Id, groups: &'a [Group]) -> (&'a [Group], &'a [Group]) {
+    let shows_all = ui.data(|data| data.get_temp::<bool>(earlier_key(id))).unwrap_or(false);
+    groups.split_at(hidden(groups.len(), shows_all))
+}
+
+/// "Show {n} earlier steps" for the `left_out` groups above the window, while there are any; a
+/// click on it shows them all for the turn `id`.
+pub(super) fn earlier_link(ui: &mut Ui, id: Id, left_out: usize) {
+    if left_out == 0 {
+        return;
     }
-    groups.get(left_out..).unwrap_or_default()
+    let text = show_earlier(left_out);
+    if buttons::text_link(ui, &text, "Show every step of this turn").clicked() {
+        ui.data_mut(|data| data.insert_temp(earlier_key(id), true));
+    }
+    ui.add_space(style::SPACE_XS);
+}
+
+fn earlier_key(id: Id) -> Id {
+    id.with("earlier")
 }
 
 #[cfg(test)]

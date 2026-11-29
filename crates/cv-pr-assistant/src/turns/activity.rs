@@ -8,7 +8,8 @@
 //!
 //! A running turn shows its steps, a finished one only its line; when the turn ends the steps
 //! fold away (at once under reduced motion: egui's collapse animation takes the theme's animation
-//! time). A refused call and a notice never fold away: they stay under the line. The open states
+//! time). A refused call and a notice never fold away: they stay under the line, and above "Show
+//! {n} earlier steps" when the window leaves them out. The open states
 //! (the line's, each row's, the earlier rows') are view state per turn in egui's memory, never
 //! stored with the chat. The running clock starts when the view first sees the turn working, or
 //! at its first step if that came before.
@@ -176,11 +177,13 @@ fn line(ui: &mut Ui, text: &str, open: Option<bool>) -> Response {
     response.on_hover_text(text)
 }
 
-/// `add` indented to the line's text, its items without spacing.
-fn indented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let indent = style::SPACE_S + icons::SIZE_SMALL + style::SPACE_S;
+/// The indent of the steps under the line: to the line's text.
+const LINE_INDENT: f32 = style::SPACE_S + icons::SIZE_SMALL + style::SPACE_S;
+
+/// `add` indented by `width`, its items without spacing.
+fn indent(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.add_space(indent);
+        ui.add_space(width);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             add(ui);
@@ -188,36 +191,42 @@ fn indented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// The steps under the line: the latest thinking while the turn works, then the rows of the
-/// window. While the line closes (`is_open` false), the rows that never fold are left to
-/// [`pinned`].
+/// The steps under the line: the latest thinking while the turn works, the rows above the window
+/// that never fold away, then the rows of the window. While the line closes (`is_open` false),
+/// the rows that never fold are left to [`pinned`].
 fn body(ui: &mut Ui, view: &View<'_>, is_open: bool) {
     let groups = group::groups(view.steps);
-    indented(ui, |ui| {
+    indent(ui, LINE_INDENT, |ui| {
         ui.add_space(style::SPACE_XS);
         if view.phase == Phase::Working {
             excerpt(ui, view.steps);
         }
-        for Group { index, children } in group::window(ui, view.id, &groups) {
-            if is_open || !is_pinned(view.steps, *index) {
-                step(ui, view, *index);
-            }
-            if children.is_empty() {
-                continue;
-            }
-            ui.horizontal(|ui| {
-                ui.add_space(style::SPACE_M);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for child in
-                        children.iter().filter(|child| is_open || !is_pinned(view.steps, **child))
-                    {
-                        step(ui, view, *child);
-                    }
-                });
-            });
+        let (earlier, shown) = group::window(ui, view.id, &groups);
+        for group in earlier {
+            rows_of(ui, view, group, |index| is_open && is_pinned(view.steps, index));
+        }
+        group::earlier_link(ui, view.id, earlier.len());
+        for group in shown {
+            rows_of(ui, view, group, |index| is_open || !is_pinned(view.steps, index));
         }
         ui.add_space(style::SPACE_XS);
+    });
+}
+
+/// The rows of `group` that `keep` names: its step, then its sub-agent's calls one level in.
+fn rows_of(ui: &mut Ui, view: &View<'_>, group: &Group, keep: impl Fn(usize) -> bool) {
+    if keep(group.index) {
+        step(ui, view, group.index);
+    }
+    let children: Vec<usize> =
+        group.children.iter().copied().filter(|child| keep(*child)).collect();
+    if children.is_empty() {
+        return;
+    }
+    indent(ui, style::SPACE_M, |ui| {
+        for child in children {
+            step(ui, view, child);
+        }
     });
 }
 
@@ -229,7 +238,7 @@ fn pinned(ui: &mut Ui, view: &View<'_>) -> bool {
     if indices.is_empty() {
         return false;
     }
-    indented(ui, |ui| {
+    indent(ui, LINE_INDENT, |ui| {
         for index in indices {
             step(ui, view, index);
         }
@@ -263,24 +272,17 @@ fn step(ui: &mut Ui, view: &View<'_>, index: usize) {
             ui.ctx().request_repaint();
         }
         if is_open {
-            indented_body(ui, |ui| detail::body(ui, key, step, kind, detail));
+            let dropped = detail.is_none() && view.details.was_dropped(view.turn, &step.id);
+            indent(ui, ROW_INDENT, |ui| detail::body(ui, key, step, kind, detail, dropped));
         }
     }
     if detail::has_under(step) {
-        indented_body(ui, |ui| detail::under(ui, step, detail));
+        indent(ui, ROW_INDENT, |ui| detail::under(ui, step, detail));
     }
 }
 
-/// `add` under a row, indented to its verb.
-fn indented_body(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.add_space(icons::SIZE_SMALL);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            add(ui);
-        });
-    });
-}
+/// The indent of what sits under a row: to its verb.
+const ROW_INDENT: f32 = icons::SIZE_SMALL;
 
 /// The end of the latest thinking, italic and muted, cut at its start.
 fn excerpt(ui: &mut Ui, steps: &[ChatStep]) {

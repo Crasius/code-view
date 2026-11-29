@@ -1,9 +1,11 @@
 //! A step's row opened in place ([`body`]), top to bottom: the call in the code font with "Copy
 //! command", why the agent made it, then what it gave back by kind: a command's output and error
 //! output, an edit's lines in the diff colours, the lines a read returned, a sub-agent's prompt
-//! and report. A cut text says so and offers "Copy what is kept". A row of a conversation read
-//! from disk has only the stored start of its call; it says the rest is kept only while Code View
-//! runs.
+//! and report. A cut text says so, marks the cut with how much was left out and offers "Copy what
+//! is kept"; the length of the whole text is not known, so no count names it. A row of a
+//! conversation read from disk has only the stored start of its call; it says the rest is kept
+//! only while Code View runs. A row whose detail left for the memory bound says only its start is
+//! kept. Each copy button reads "Copied" for a moment after a click.
 //!
 //! Under a row, also while its turn's steps are folded ([`under`]): why the CLI refused the call,
 //! how the reviewer answered the agent's request for it, and a notice's "Copy details".
@@ -15,8 +17,8 @@
 use std::ops::Range;
 
 use cv_base::theme::{self, icons, style};
-use cv_widgets::buttons;
 use cv_widgets::numbers::counted;
+use cv_widgets::{buttons, copy_chip};
 use egui::{Color32, Id, Label, RichText, ScrollArea, Shape, Ui};
 use review_agent::{FileLines, Hunk, HunkLine, StepKind, ToolInput};
 use review_store::{AskOutcome, ChatStep};
@@ -37,14 +39,25 @@ pub(super) fn opens(step: &ChatStep, detail: Option<&StepDetail>) -> bool {
     !step.is_notice && (!step.input.is_empty() || has_detail)
 }
 
+/// What an opened row says when its call's detail left for the bound while Code View runs.
+pub(super) const DROPPED_NOTE: &str =
+    "Only the start of this call is kept: Code View keeps the whole of its latest calls only.";
+
+/// The note of a row without its call's detail: `dropped` when the detail came and left for the
+/// bound, else the row is of a conversation read from disk.
+pub(super) fn missing_note(dropped: bool) -> &'static str {
+    if dropped { DROPPED_NOTE } else { LOADED_NOTE }
+}
+
 /// The opened body of `step`'s row; `key` names the row, `detail` is its call's detail while the
-/// conversation keeps it.
+/// conversation keeps it, `dropped` whether it came and left for the bound.
 pub(super) fn body(
     ui: &mut Ui,
     key: Id,
     step: &ChatStep,
     kind: StepKind,
     detail: Option<&StepDetail>,
+    dropped: bool,
 ) {
     ui.add_space(style::SPACE_XS);
     let kept = detail.map(StepDetail::call).filter(|call| !call.is_empty());
@@ -56,7 +69,7 @@ pub(super) fn body(
         quiet(ui, &step.purpose);
     }
     let Some(detail) = detail else {
-        quiet(ui, LOADED_NOTE);
+        quiet(ui, missing_note(dropped));
         copy_call(ui, call, kind);
         return;
     };
@@ -76,15 +89,15 @@ pub(super) fn body(
     }
     match &detail.input {
         ToolInput::Write { .. } => {
-            heading(ui, &format!("{} · +{}", step.detail, detail.shown.input.lines.len()));
+            heading(ui, &write_heading(&step.detail, &detail.shown.input));
             added_lines(ui, key.with("written"), &detail.shown.input);
         }
         ToolInput::Agent { .. } => {
             heading(ui, "Prompt");
-            text_lines(ui, key.with("prompt"), &detail.shown.input);
+            text_lines(ui, key.with("prompt"), &detail.shown.input, "prompt");
             if output.is_some() {
                 heading(ui, "Report");
-                text_lines(ui, key.with("report"), &detail.shown.output);
+                text_lines(ui, key.with("report"), &detail.shown.output, "report");
             }
         }
         _ => {
@@ -97,10 +110,10 @@ pub(super) fn body(
                 ui,
                 &read.map_or_else(|| output_heading(output.exit_code, lines), read_heading),
             );
-            text_lines(ui, key.with("output"), lines);
+            text_lines(ui, key.with("output"), lines, "output");
             if !detail.shown.stderr.lines.is_empty() {
                 heading(ui, "Error output");
-                text_lines(ui, key.with("stderr"), &detail.shown.stderr);
+                text_lines(ui, key.with("stderr"), &detail.shown.stderr, "error output");
             }
         }
     }
@@ -122,9 +135,7 @@ pub(super) fn under(ui: &mut Ui, step: &ChatStep, detail: Option<&StepDetail>) {
         quiet(ui, &outcome_text(asked));
     }
     if step.is_notice {
-        if buttons::subtle(ui, icons::COPY, "Copy details").clicked() {
-            ui.ctx().copy_text(notice_details(step, detail));
-        }
+        copy_button(ui, "Copy details", || notice_details(step, detail));
         ui.add_space(style::SPACE_XS);
     }
 }
@@ -150,13 +161,20 @@ fn notice_details(step: &ChatStep, detail: Option<&StepDetail>) -> String {
     }
 }
 
-/// "Output · exit 1 · 214 lines", without the exit when it is not known.
+/// "Output · exit 1 · 214 lines", without the exit when it is not known and without the count for
+/// a cut output, whose whole length is not known.
 pub(super) fn output_heading(exit_code: Option<i32>, lines: &Lines) -> String {
-    let count = counted(lines.lines.len(), "line", "lines");
-    match exit_code {
-        Some(code) => format!("Output · exit {code} · {count}"),
-        None => format!("Output · {count}"),
+    let mut parts = vec!["Output".to_owned()];
+    parts.extend(exit_code.map(|code| format!("exit {code}")));
+    if !lines.is_cut() {
+        parts.push(counted(lines.lines.len(), "line", "lines"));
     }
+    parts.join(" · ")
+}
+
+/// "src/new.rs · +12" for a written file, the path alone when its content was cut.
+fn write_heading(path: &str, lines: &Lines) -> String {
+    if lines.is_cut() { path.to_owned() } else { format!("{path} · +{}", lines.lines.len()) }
 }
 
 /// "Lines 10–40 of 200".
@@ -174,9 +192,10 @@ fn change_heading(step: &ChatStep, hunks: &[Hunk]) -> String {
     format!("{} · +{added} −{removed}", step.detail)
 }
 
-/// "Showing the first and last part of 214 lines."
-pub(super) fn cut_note(lines: usize) -> String {
-    format!("Showing the first and last part of {}.", counted(lines, "line", "lines"))
+/// "Showing the first and last part of the output." for the cut text `what`; the whole text's
+/// length is not known, so the note names none.
+pub(super) fn cut_note(what: &str) -> String {
+    format!("Showing the first and last part of the {what}.")
 }
 
 /// The call in the code font on a tinted block, selectable.
@@ -198,10 +217,22 @@ fn code_block(ui: &mut Ui, text: &str) {
 /// "Copy command" (or "Copy input" for a call that is no command), which copies `call`.
 fn copy_call(ui: &mut Ui, call: &str, kind: StepKind) {
     let label = if kind == StepKind::Run { "Copy command" } else { "Copy input" };
-    if buttons::subtle(ui, icons::COPY, label).clicked() {
-        ui.ctx().copy_text(call.to_owned());
-    }
+    copy_button(ui, label, || call.to_owned());
     ui.add_space(style::SPACE_XS);
+}
+
+/// A subtle copy button that reads "Copied" for a moment after a click; copies `text`.
+fn copy_button(ui: &mut Ui, label: &str, text: impl FnOnce() -> String) {
+    // Keyed before the button exists: its label depends on the confirmation.
+    let id = ui.next_auto_id();
+    let copy = if copy_chip::is_showing_copied(ui, id) {
+        buttons::subtle(ui, icons::CHECK, "Copied")
+    } else {
+        buttons::subtle(ui, icons::COPY, label)
+    };
+    if copy.clicked() {
+        copy_chip::mark_copied(ui.ctx(), id, text());
+    }
 }
 
 /// A small heading over a block.
@@ -220,23 +251,31 @@ fn quiet(ui: &mut Ui, text: &str) {
     ui.add_space(style::SPACE_XS);
 }
 
-/// The lines of a text, with the cut note above them when the text was cut.
-fn text_lines(ui: &mut Ui, id: Id, lines: &Lines) {
-    cut(ui, lines);
+/// The lines of the text `what`, with the cut note above them when the text was cut; the line
+/// that marks the cut is muted.
+fn text_lines(ui: &mut Ui, id: Id, lines: &Lines, what: &str) {
+    let palette = theme::palette(ui.ctx());
+    cut(ui, lines, what);
     scrolled(ui, id, lines.lines.len(), |ui, range| {
-        for line in lines.lines.get(range).unwrap_or_default() {
-            code_line(ui, line, None);
+        for (index, line) in range.clone().zip(lines.lines.get(range).unwrap_or_default()) {
+            let color =
+                if lines.gap == Some(index) { palette.text_secondary } else { palette.text };
+            code_line(ui, line, None, color);
         }
     });
 }
 
-/// A written file's lines, each one added.
+/// A written file's lines, each one added; the line that marks a cut is muted.
 fn added_lines(ui: &mut Ui, id: Id, lines: &Lines) {
-    let fill = theme::palette(ui.ctx()).diff_added_line;
-    cut(ui, lines);
+    let palette = theme::palette(ui.ctx());
+    cut(ui, lines, "file");
     scrolled(ui, id, lines.lines.len(), |ui, range| {
-        for line in lines.lines.get(range).unwrap_or_default() {
-            code_line(ui, &format!("+ {line}"), Some(fill));
+        for (index, line) in range.clone().zip(lines.lines.get(range).unwrap_or_default()) {
+            if lines.gap == Some(index) {
+                code_line(ui, line, None, palette.text_secondary);
+            } else {
+                code_line(ui, &format!("+ {line}"), Some(palette.diff_added_line), palette.text);
+            }
         }
     });
 }
@@ -254,24 +293,22 @@ fn hunk_lines(ui: &mut Ui, id: Id, hunks: &[Hunk]) {
                 HunkLine::Removed(text) => (format!("− {text}"), Some(palette.diff_deleted_line)),
                 HunkLine::Context(text) => (format!("  {text}"), None),
             };
-            code_line(ui, &text, fill);
+            code_line(ui, &text, fill, palette.text);
         }
     });
 }
 
-/// The cut note with "Copy what is kept", when `lines` were cut.
-fn cut(ui: &mut Ui, lines: &Lines) {
-    if !lines.is_cut {
+/// The cut note of the text `what` with "Copy what is kept", when `lines` were cut.
+fn cut(ui: &mut Ui, lines: &Lines, what: &str) {
+    if !lines.is_cut() {
         return;
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = style::SPACE_M;
         let palette = theme::palette(ui.ctx());
-        let note = cut_note(lines.lines.len());
+        let note = cut_note(what);
         ui.label(RichText::new(note).size(style::SMALL_SIZE).color(palette.text_secondary));
-        if buttons::subtle(ui, icons::COPY, "Copy what is kept").clicked() {
-            ui.ctx().copy_text(lines.kept());
-        }
+        copy_button(ui, "Copy what is kept", || lines.kept());
     });
     ui.add_space(style::SPACE_XS);
 }
@@ -295,14 +332,12 @@ fn scrolled(ui: &mut Ui, id: Id, count: usize, add: impl FnOnce(&mut Ui, Range<u
     ui.add_space(style::SPACE_XS);
 }
 
-/// One line in the code font, cut at the column's edge (the whole line on hover), on `fill`
-/// across the column when given.
-fn code_line(ui: &mut Ui, text: &str, fill: Option<Color32>) {
-    let palette = theme::palette(ui.ctx());
+/// One line in the code font and `color`, cut at the column's edge (the whole line on hover), on
+/// `fill` across the column when given.
+fn code_line(ui: &mut Ui, text: &str, fill: Option<Color32>, color: Color32) {
     let code = theme::fonts::code_font(style::SMALL_SIZE);
     let background = ui.painter().add(Shape::Noop);
-    let response =
-        ui.add(Label::new(RichText::new(text).font(code).color(palette.text)).truncate());
+    let response = ui.add(Label::new(RichText::new(text).font(code).color(color)).truncate());
     if let Some(fill) = fill {
         let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), response.rect.y_range());
         ui.painter().set(background, Shape::rect_filled(rect, 0.0, fill));
@@ -315,8 +350,8 @@ mod tests {
     use review_store::{AskOutcome, ChatStep};
 
     use super::{
-        LOADED_NOTE, change_heading, cut_note, notice_details, opens, outcome_text, output_heading,
-        read_heading,
+        DROPPED_NOTE, LOADED_NOTE, change_heading, cut_note, missing_note, notice_details, opens,
+        outcome_text, output_heading, read_heading, write_heading,
     };
     use crate::transcript::details::{Lines, StepDetail};
 
@@ -325,6 +360,7 @@ mod tests {
         let lines = Lines::of(&Bounded::of("one\ntwo\nthree\n", 100, 0));
         assert_eq!(output_heading(Some(1), &lines), "Output · exit 1 · 3 lines");
         assert_eq!(output_heading(None, &Lines::default()), "Output · 0 lines");
+        assert_eq!(write_heading("src/new.rs", &lines), "src/new.rs · +3");
         let read = FileLines { start: 10, count: 31, total: 200 };
         assert_eq!(read_heading(read), "Lines 10–40 of 200");
         let step = ChatStep { detail: "src/a.rs".into(), ..ChatStep::default() };
@@ -334,10 +370,23 @@ mod tests {
         assert_eq!(change_heading(&counted, &hunks), "src/a.rs · +4 −0");
     }
 
+    /// Regression: a cut text's note and headings counted the kept lines as if they were the
+    /// whole text's; the whole length is not known, so a cut text names no count.
     #[test]
-    fn a_cut_text_says_so() {
-        assert_eq!(cut_note(214), "Showing the first and last part of 214 lines.");
-        assert_eq!(LOADED_NOTE, "The whole call and its output are kept until Code View closes.");
+    fn a_cut_text_says_so_without_a_count_it_cannot_know() {
+        let cut = Lines::of(&Bounded::of(&"line\n".repeat(10_000), 12, 8));
+        assert_eq!(cut_note("output"), "Showing the first and last part of the output.");
+        assert_eq!(output_heading(Some(2), &cut), "Output · exit 2");
+        assert_eq!(output_heading(None, &cut), "Output");
+        assert_eq!(write_heading("src/new.rs", &cut), "src/new.rs");
+    }
+
+    /// Regression: a live call whose detail left for the bound said it was kept until Code View
+    /// closes; only a conversation read from disk says that.
+    #[test]
+    fn a_row_without_its_detail_says_why() {
+        assert_eq!(missing_note(false), LOADED_NOTE);
+        assert_eq!(missing_note(true), DROPPED_NOTE);
     }
 
     #[test]

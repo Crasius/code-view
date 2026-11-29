@@ -1,7 +1,9 @@
 //! The whole input and output of the conversation's calls, in memory only. A chat file keeps only
 //! the start of a call's input: the saver clones the whole store on the UI thread for each save,
 //! so the store stays small and the details stay here, until the conversation is replaced or the
-//! app closes. Past [`MAX_DETAIL_BYTES`] the oldest call's detail leaves first.
+//! app closes. Past [`MAX_DETAIL_BYTES`] the oldest call's detail leaves first; the store keeps
+//! the names of the calls that left, so their rows tell a call cut for the bound from one of a
+//! conversation read from disk.
 //!
 //! Each text a row shows as lines (an output, an error output, a written file, a sub-agent's
 //! prompt) is split into its lines once, when it is stored ([`Shown`]), so an opened row draws
@@ -9,8 +11,9 @@
 //! bound like the texts they come from.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
+use cv_widgets::numbers::format_bytes;
 use review_agent::{Bounded, Hunk, HunkLine, StepOutput, ToolInput};
 
 /// The most detail one conversation keeps, in bytes: our own bound.
@@ -87,22 +90,32 @@ impl Shown {
     }
 }
 
-/// A bounded text as its lines: the lines of its start, then those of its end.
+/// A bounded text as its lines: the lines of its start, then, when the text was cut, a line that
+/// says how much was left out ([`Lines::gap`]), then the lines of its end.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Lines {
     pub(crate) lines: Vec<String>,
-    /// Part of the text between its start and its end was left out.
-    pub(crate) is_cut: bool,
+    /// The index of the line that marks the cut; `None` for a whole text.
+    pub(crate) gap: Option<usize>,
 }
 
 impl Lines {
     pub(crate) fn of(text: &Bounded) -> Self {
-        let head = text.head.lines();
-        let lines = head.chain(text.tail.lines()).map(str::to_owned).collect();
-        Self { lines, is_cut: text.is_cut() }
+        let mut lines: Vec<String> = text.head.lines().map(str::to_owned).collect();
+        let gap = text.is_cut().then(|| {
+            lines.push(gap_line(text.dropped));
+            lines.len() - 1
+        });
+        lines.extend(text.tail.lines().map(str::to_owned));
+        Self { lines, gap }
     }
 
-    /// The kept lines as one text.
+    /// Whether part of the text between its start and its end was left out.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.gap.is_some()
+    }
+
+    /// The kept lines as one text, the cut marked where it is.
     pub(crate) fn kept(&self) -> String {
         self.lines.join("\n")
     }
@@ -111,6 +124,12 @@ impl Lines {
     fn bytes(&self) -> usize {
         self.lines.iter().map(|line| line.len() + size_of::<String>()).sum()
     }
+}
+
+/// "… 12 KB left out …", the line where a cut text's middle was.
+fn gap_line(dropped: usize) -> String {
+    let size = format_bytes(u64::try_from(dropped).unwrap_or(u64::MAX));
+    format!("… {size} left out …")
 }
 
 /// A call is named by its turn's index and the CLI's id of it.
@@ -122,6 +141,8 @@ pub(crate) struct StepDetails {
     details: HashMap<Key, (StepDetail, usize)>,
     /// The calls in the order their detail came first.
     order: VecDeque<Key>,
+    /// The calls whose detail left for the bound, so their rows can say so; keys only.
+    dropped: HashSet<Key>,
     bytes: usize,
 }
 
@@ -141,10 +162,17 @@ impl StepDetails {
         self.details.get(&(turn, id.to_owned())).map(|(detail, _)| detail)
     }
 
+    /// Whether the detail of the call `id` of the turn `turn` came and left for the bound, as
+    /// against a call of a conversation read from disk, whose detail never came.
+    pub(crate) fn was_dropped(&self, turn: usize, id: &str) -> bool {
+        self.dropped.contains(&(turn, id.to_owned()))
+    }
+
     /// Forgets every detail: the conversation was replaced.
     pub(crate) fn clear(&mut self) {
         self.details.clear();
         self.order.clear();
+        self.dropped.clear();
         self.bytes = 0;
     }
 
@@ -153,6 +181,7 @@ impl StepDetails {
     /// bound holds.
     fn change(&mut self, turn: usize, id: &str, change: impl FnOnce(&mut StepDetail)) {
         let key = (turn, id.to_owned());
+        self.dropped.remove(&key);
         let (detail, bytes) = self.details.entry(key.clone()).or_insert_with(|| {
             self.order.push_back(key);
             (StepDetail::default(), 0)
@@ -169,6 +198,7 @@ impl StepDetails {
             if let Some((_, bytes)) = self.details.remove(&oldest) {
                 self.bytes -= bytes;
             }
+            self.dropped.insert(oldest);
         }
     }
 }
@@ -297,7 +327,7 @@ mod tests {
         let kept = details.get(0, "t1").expect("kept");
         assert_eq!(kept.shown.output.lines.len(), 1_000);
         assert_eq!(
-            (kept.shown.output.is_cut, kept.shown.output.lines[999].as_str()),
+            (kept.shown.output.is_cut(), kept.shown.output.lines[999].as_str()),
             (false, "ab")
         );
         assert_eq!(details.bytes, 3_000 + 1_000 * (2 + size_of::<String>()));
@@ -312,12 +342,36 @@ mod tests {
         assert!(details.bytes <= MAX_DETAIL_BYTES);
     }
 
-    /// A cut text keeps the lines of its start and its end, and says it was cut.
+    /// A cut text keeps the lines of its start and its end, with a line between them that says
+    /// how much was left out.
     #[test]
     fn a_cut_text_keeps_the_lines_of_its_start_and_its_end() {
         let lines = super::Lines::of(&Bounded::of("one\ntwo\nthree\nfour\n", 8, 5));
-        assert_eq!(lines.kept(), "one\ntwo\nfour");
-        assert!(lines.is_cut);
-        assert_eq!(lines.lines, ["one", "two", "four"]);
+        assert_eq!(lines.lines, ["one", "two", "… 6 B left out …", "four"]);
+        assert_eq!((lines.gap, lines.is_cut()), (Some(2), true));
+        assert_eq!(lines.kept(), "one\ntwo\n… 6 B left out …\nfour");
+        let whole = super::Lines::of(&Bounded::of("one\ntwo\n", 8, 5));
+        assert_eq!((whole.lines.len(), whole.is_cut()), (2, false));
+    }
+
+    /// A call whose detail left for the bound is told from one whose detail never came; it is
+    /// kept again once its detail comes anew, and a replaced conversation forgets it.
+    #[test]
+    fn a_dropped_call_is_known_as_dropped() {
+        let mut details = StepDetails::default();
+        let half = MAX_DETAIL_BYTES / 2 + 1;
+        details.put(0, "t1", input(half));
+        details.put(0, "t2", input(half));
+        assert_eq!(details.get(0, "t1"), None);
+        assert!(details.was_dropped(0, "t1"));
+        assert!(
+            !details.was_dropped(0, "t2") && !details.was_dropped(0, "t9"),
+            "kept, or never came"
+        );
+        details.put(0, "t1", input(half));
+        assert!(details.get(0, "t1").is_some() && !details.was_dropped(0, "t1"), "came anew");
+        assert!(details.was_dropped(0, "t2"), "and pushed t2 out");
+        details.clear();
+        assert!(!details.was_dropped(0, "t2"));
     }
 }
