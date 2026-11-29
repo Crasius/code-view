@@ -269,13 +269,17 @@ async fn send_all(process: &mut AgentProcess, messages: Vec<Value>) -> Option<En
 /// (`Script::settled`), and the part of a test that needs the CLI's answer runs on real time
 /// (`time::resume`), as do the tests that need the CLI to answer or to exit.
 /// `join!(biased; session, check)` polls the session first: it takes a question sent before the
-/// join before the check moves the clock.
+/// join before the check moves the clock. A paused test ends its session by dropping the
+/// commands; on Unix the clock then skips the exit grace and kills the CLI, which ends nothing the
+/// test checks, because the owner ended the session. Since a timer on the paused clock may never
+/// fire on Windows, each paused session runs `within_wait`, a limit on real time.
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
 
     use serde_json::{Value, json};
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, oneshot};
     use tokio::time::{Instant, advance};
 
     use super::{Notice, Protocol, Quiet, Reaction, converse};
@@ -284,7 +288,8 @@ mod tests {
     use crate::{AgentEvent, AskAnswer};
 
     /// Far above what a session needs on real time; a hang fails instead of blocking the run. On
-    /// the paused clock it ends a wait only where the clock moves by itself (Unix).
+    /// the paused clock `next` ends a wait only where the clock moves by itself (Unix), so
+    /// `within_wait` holds a paused session to it on real time.
     const WAIT: Duration = Duration::from_secs(30);
 
     /// No events.
@@ -424,6 +429,27 @@ mod tests {
         settled.recv().await.expect("the loop runs while the test holds the session");
     }
 
+    /// Runs `work`, a paused session with its check, and fails it once it runs past [`WAIT`] of
+    /// real time. A timer on the paused clock cannot do that: on Windows tokio reads the CLI's
+    /// pipes on blocking threads, and the clock stands still while one of them reads.
+    async fn within_wait<T>(work: impl Future<Output = T>) -> T {
+        let (alarm, alarm_rx) = oneshot::channel();
+        let (done, waiting) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if waiting.recv_timeout(WAIT) == Err(RecvTimeoutError::Timeout) {
+                let _test_may_be_over = alarm.send(());
+            }
+        });
+        let output = tokio::select! {
+            biased;
+            output = work => output,
+            Ok(()) = alarm_rx => panic!("the session took no step for {WAIT:?} of real time"),
+        };
+        // Calls the alarm off.
+        drop(done);
+        output
+    }
+
     /// Exact notice times on the paused clock; the CLI's line that ends the silence comes on real
     /// time, because the real CLI has to write it.
     #[tokio::test(start_paused = true)]
@@ -456,7 +482,7 @@ mod tests {
             assert_eq!(event, AgentEvent::Heard, "the CLI's line");
             drop(commands);
         };
-        tokio::join!(biased; session, check);
+        within_wait(async { tokio::join!(biased; session, check) }).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -472,7 +498,7 @@ mod tests {
             advance(HOUR).await;
             drop(commands);
         };
-        tokio::join!(biased; session, check);
+        within_wait(async { tokio::join!(biased; session, check) }).await;
         assert_eq!(sent(&mut event_rx), NONE, "no turn is open, so no notice");
     }
 
@@ -496,7 +522,7 @@ mod tests {
             advance(HOUR).await;
             drop(commands);
         };
-        tokio::join!(biased; session, check);
+        within_wait(async { tokio::join!(biased; session, check) }).await;
         let ended = AgentEvent::AskEnded { id: "r1".to_owned() };
         assert_eq!(sent(&mut event_rx), [ended], "the request waits for the user, then ends");
     }
@@ -529,7 +555,7 @@ mod tests {
             assert_eq!(answered.elapsed(), secs(40), "the quiet time counts from the answer");
             drop(commands);
         };
-        tokio::join!(biased; session, check);
+        within_wait(async { tokio::join!(biased; session, check) }).await;
     }
 
     /// The user's answer goes to the CLI as the protocol's lines. Real time: the real CLI writes
@@ -555,8 +581,8 @@ mod tests {
     }
 
     /// The end of the session ends the requests still open, so no card waits for a gone process.
-    /// Real time: the real CLI exits once its input closes, well within the exit grace, which the
-    /// paused clock on Unix would skip and so kill the CLI instead.
+    /// Real time: the test waits for no notice and no grace, only for the CLI to exit once its
+    /// input closes, so the paused clock would gain it nothing.
     #[tokio::test]
     async fn the_end_of_the_session_ends_its_open_requests() {
         let (commands, command_rx) = mpsc::unbounded_channel::<Command>();
