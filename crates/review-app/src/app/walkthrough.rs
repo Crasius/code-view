@@ -430,6 +430,19 @@ pub(super) fn type_into(harness: &mut Harness<'_, ReviewApp>, placeholder: &str,
     });
 }
 
+/// Steps the app a few frames and returns the text of the first `OutputCommand::CopyText` they
+/// put out, if any: what the app put on the clipboard. A wait that settles would step past the
+/// frame that carries the command.
+pub(super) fn copied(harness: &mut Harness<'_, ReviewApp>) -> Option<String> {
+    (0..4).find_map(|_| {
+        harness.step();
+        harness.output().platform_output.commands.iter().find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+    })
+}
+
 /// A primary click at `at`, and the frame that takes it.
 pub(super) fn click_now(harness: &mut Harness<'_, ReviewApp>, at: Pos2) {
     harness.click_point(at, PointerButton::Primary);

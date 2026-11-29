@@ -2,14 +2,14 @@
 //! show the same parts top to bottom: the menu of the title line's agent and model chip
 //! ([`super::chip`]), a blocking state with its fix and the line about a conversation the CLI
 //! could not continue ([`blocks`]), the note about new commits, the conversation
-//! ([`super::turns`]), what a waiting question waits for, the attached lines and the composer. In
-//! the card the conversation fills the side column's room down to its bottom edge until the user
-//! drags the flat splitter between conversation and composer; that height is kept in the
-//! settings. The composer is plain text: what the user types goes to the agent as written. Every
-//! part returns what the user did as an [`Action`], which [`super::actions::act`] carries out
-//! after drawing. The card's conversation takes the mouse wheel only once the card is armed
-//! ([`super::wheel`]). The title lines' buttons are in [`super::title`]; after a new conversation
-//! the empty one offers Undo.
+//! ([`super::turns`]), what a waiting question waits for, and the bottom part
+//! ([`mod@composer`]: the attached lines, a queued follow-up and the composer). In the card the conversation fills the
+//! side column's room down to its bottom edge until the user drags the flat splitter between
+//! conversation and composer; that height is kept in the settings. Every part returns what the
+//! user did as an [`Action`], which [`super::actions::act`] carries out after drawing. The card's
+//! conversation takes the mouse wheel only once the card is armed ([`super::wheel`]). The title
+//! lines' buttons are in [`super::title`]; the empty conversation offers the review presets and,
+//! after a new conversation, Undo.
 
 use cv_base::theme::{self, icons, style};
 use cv_pr_session::session::PullRequestSession;
@@ -17,8 +17,8 @@ use cv_services::Services;
 use cv_services::agents::Detection;
 use cv_widgets::splitter::Splitter;
 use cv_widgets::states::{self, Action as StateAction};
-use cv_widgets::{buttons, glyph, row};
-use egui::{Event, Id, Key, KeyboardShortcut, Modifiers, Response, RichText, TextEdit, Ui};
+use cv_widgets::{buttons, row};
+use egui::{Key, Modifiers, Response, RichText, Ui};
 
 use review_agent::AgentKind;
 
@@ -26,6 +26,9 @@ use super::title::{self, NEW_KEY, TitleOutput};
 use super::{Action, Assistant, Block, chip, transcript, turns};
 
 mod blocks;
+mod composer;
+
+use self::composer::composer;
 
 /// The card's conversation is never shorter than this, however little room the side column has:
 /// an answer of about ten lines, or a question and the start of its answer, shows without
@@ -38,8 +41,6 @@ const CARD_FRAME_BOTTOM: f32 = 16.0;
 const CARD_SPLIT_BAND: f32 = 2.0 * style::SPACE_S;
 /// The panel's composer height before it was first measured.
 const COMPOSER_HEIGHT_GUESS: f32 = 110.0;
-/// The question being written grows up to this many lines, then scrolls inside the composer.
-const INPUT_MAX_LINES: f32 = 8.0;
 
 /// Where the conversation is drawn.
 #[derive(Clone, Copy, PartialEq, Hash, Debug)]
@@ -337,8 +338,8 @@ fn transcript(ui: &mut Ui, assistant: &mut Assistant, room: Room, height: f32) -
     action
 }
 
-/// Before the first question: Undo after a new conversation, and in the card the conversation's
-/// room, so the composer sits where it will.
+/// Before the first question: Undo after a new conversation, the review presets below it, and in
+/// the card the conversation's room, so the composer sits where it will.
 fn empty_conversation(
     ui: &mut Ui,
     assistant: &Assistant,
@@ -346,7 +347,13 @@ fn empty_conversation(
     height: f32,
 ) -> Option<Action> {
     let top = ui.cursor().top();
-    let action = assistant.previous.as_ref().and_then(|_| undo_note(ui));
+    let mut action = None;
+    if assistant.previous.is_some() {
+        action = undo_note(ui);
+        ui.add_space(style::SPACE_M);
+    }
+    action = action.or(composer::preset_buttons(ui, assistant));
+    ui.add_space(style::SPACE_M);
     if room == Room::Card {
         let left = (height - (ui.cursor().top() - top)).max(0.0);
         ui.allocate_space(egui::vec2(ui.available_width(), left));
@@ -400,155 +407,4 @@ fn other_agent(block: &Block, current: AgentKind, services: &mut Services) -> Op
     let other = AgentKind::ALL.into_iter().find(|kind| *kind != current)?;
     let detection = services.agents.detection(other, &services.background);
     matches!(detection, Detection::Installed(_)).then_some(other)
-}
-
-/// The attached lines and the composer.
-fn composer(ui: &mut Ui, assistant: &mut Assistant) -> Option<Action> {
-    attached(ui, assistant).or(input(ui, assistant))
-}
-
-/// The lines the next question is about, with the button that drops them.
-fn attached(ui: &mut Ui, assistant: &Assistant) -> Option<Action> {
-    let quote = assistant.quote.as_ref()?;
-    let palette = theme::palette(ui.ctx());
-    let mut action = None;
-    let text = format!("{}, {} attached", quote.path, turns::lines(quote));
-    turns::bubble(ui, "Attached lines", |ui| {
-        row::with_trailing_block(
-            ui,
-            |ui| {
-                if buttons::icon(ui, icons::X, "Remove the attached lines").clicked() {
-                    action = Some(Action::DropQuote);
-                }
-            },
-            |ui| {
-                let look = |text: &str| RichText::new(text).color(palette.text_secondary);
-                glyph::truncated(ui, look(icons::QUOTES), look(&text));
-            },
-        );
-    });
-    ui.add_space(style::SPACE_S);
-    action
-}
-
-/// The question being written, as plain text, with Ask at its right end, or Stop while the agent
-/// answers. Enter asks, Shift+Enter starts a new line, Esc stops the answer or collapses the panel.
-fn input(ui: &mut Ui, assistant: &mut Assistant) -> Option<Action> {
-    let palette = theme::palette(ui.ctx());
-    let id = Id::unique(("assistant_composer", &assistant.key));
-    let is_busy = assistant.is_busy();
-    let has_text = !assistant.composer.trim().is_empty();
-    let action = keys(ui, assistant, id);
-    let hint = if assistant.chat.turns.is_empty() {
-        "Ask anything about this pull request"
-    } else {
-        "Follow up…"
-    };
-    let is_stopping = assistant.is_stopping;
-    let grab_focus = std::mem::take(&mut assistant.focus_composer);
-    let composer = &mut assistant.composer;
-    let margin = egui::Margin::same(style::SPACE_S as i8);
-    let frame = egui::Frame::new().fill(palette.surface).corner_radius(style::RADIUS_CARD);
-    let shown = frame.inner_margin(margin).show(ui, |ui| {
-        row::with_trailing_block(
-            ui,
-            |ui| {
-                if is_busy {
-                    let stop = buttons::secondary_busy(ui, icons::SQUARE, "Stop", is_stopping);
-                    let stop = stop.on_hover_text("Stop the answer (Esc)");
-                    (stop.clicked() && !is_stopping).then_some(Pressed::Stop)
-                } else {
-                    let ask = ui.add_enabled_ui(has_text, |ui| {
-                        buttons::primary_busy(ui, icons::PAPER_PLANE_RIGHT, "Ask", false)
-                    });
-                    let ask =
-                        ask.inner.on_hover_text("Ask (Enter). Shift+Enter starts a new line.");
-                    ask.clicked().then_some(Pressed::Ask)
-                }
-            },
-            |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("assistant_composer_scroll")
-                    .max_height(
-                        INPUT_MAX_LINES * ui.text_style_height(&egui::TextStyle::Body) + 8.0,
-                    )
-                    .auto_shrink([false, true])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        let edit = TextEdit::multiline(composer)
-                            .id(id)
-                            .hint_text(hint)
-                            .desired_rows(1)
-                            .desired_width(f32::INFINITY)
-                            .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(4)))
-                            .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
-                        let response = ui.add(edit);
-                        if grab_focus {
-                            response.request_focus();
-                        }
-                    });
-            },
-        )
-        .0
-    });
-    let border = if ui.memory(|memory| memory.has_focus(id)) {
-        egui::Stroke::new(2.0, palette.accent)
-    } else {
-        egui::Stroke::new(1.0, palette.border_strong)
-    };
-    let rect = shown.response.rect;
-    ui.painter().rect_stroke(rect, style::RADIUS_CARD, border, egui::StrokeKind::Inside);
-    ui.interact(rect, id.with("frame"), egui::Sense::hover())
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, "Question composer"));
-    action.or(shown.inner.map(|pressed| match pressed {
-        Pressed::Ask => Action::Ask(assistant.composer.clone()),
-        Pressed::Stop => Action::Stop,
-    }))
-}
-
-/// The composer's button that was clicked.
-enum Pressed {
-    Ask,
-    Stop,
-}
-
-/// What Enter and Esc in the focused input `id` ask for: the question, or stopping the answer or
-/// collapsing the panel. Esc also leaves the input.
-fn keys(ui: &Ui, assistant: &Assistant, id: Id) -> Option<Action> {
-    if !ui.memory(|memory| memory.has_focus(id)) {
-        return None;
-    }
-    let (send, escape) = take_keys(ui);
-    if escape {
-        ui.memory_mut(|memory| memory.surrender_focus(id));
-        return if assistant.is_busy() {
-            Some(Action::Stop)
-        } else {
-            assistant.is_expanded.then_some(Action::Collapse)
-        };
-    }
-    let can_ask = !assistant.is_busy() && !assistant.composer.trim().is_empty();
-    (send && can_ask).then(|| Action::Ask(assistant.composer.clone()))
-}
-
-/// Takes Enter (alone or with Ctrl or Cmd, not with Shift) and Esc out of this frame's input before
-/// the text edit sees them: whether to ask, whether to stop or leave.
-fn take_keys(ui: &Ui) -> (bool, bool) {
-    let (mut send, mut escape) = (false, false);
-    ui.input_mut(|input| {
-        input.events.retain(|event| match event {
-            Event::Key { key: Key::Enter, pressed: true, modifiers, .. }
-                if !modifiers.shift && !modifiers.alt =>
-            {
-                send = true;
-                false
-            }
-            Event::Key { key: Key::Escape, pressed: true, .. } => {
-                escape = true;
-                false
-            }
-            _ => true,
-        });
-    });
-    (send, escape)
 }

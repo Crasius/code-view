@@ -1,4 +1,4 @@
-//! How a conversation gets past a failure.
+//! How a question gets to the agent ([`drive`]), and how a conversation gets past a failure.
 //!
 //! A failure either blocks or ends the question. A missing CLI or sign-in, a usage limit, a model
 //! the account cannot use, an account problem, a conversation too long for the model and a CLI
@@ -12,7 +12,15 @@
 //! resumed from a stored id may fail before it starts, because the CLI lost that conversation:
 //! the question then starts once more without the id ([`resume`]), and a line tells the user that
 //! the agent does not know the earlier answers.
+//!
+//! The rest is how questions get out: the review [`presets`], one follow-up [`queue`]d while an
+//! answer runs, and the [`state_note`] that tells a resumed conversation what changed on the pull
+//! request since it last looked.
 
+pub(crate) mod drive;
 pub(crate) mod failures;
 pub(crate) mod grace;
+pub(crate) mod presets;
+pub(crate) mod queue;
 pub(crate) mod resume;
+pub(crate) mod state_note;

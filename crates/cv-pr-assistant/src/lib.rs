@@ -13,7 +13,11 @@
 //! background (`runner`); [`Assistant::update`] advances them every frame on every tab, so an
 //! answer keeps arriving while the Files tab shows. A step that cannot go on (no CLI, no sign-in,
 //! a usage limit, a failed checkout, a stopped agent) shows its own fix (`Block`); `flow` holds
-//! how a conversation gets past a failure, a Stop that hangs and a lost resume.
+//! how a question moves through these steps (`flow::drive`), how a conversation gets past a
+//! failure, a Stop that hangs and a lost resume, and how questions get out: the review presets,
+//! one follow-up queued while an answer runs, and the note about the pull request's state before
+//! a resumed conversation's next prompt. The conversation's model and reasoning effort start from
+//! Settings and change from the chip, from the next question on.
 //!
 //! Answers cite code as `path:line`; [`citations`] checks each against the checkout and links the
 //! ones that exist into the Files tab, where the [`mini`] chat can keep the answer beside the code.
@@ -52,21 +56,19 @@ mod wheel;
 use std::time::Duration;
 
 use cv_pr_session::session::PullRequestSession;
-use cv_runtime::background::Background;
 use cv_runtime::route::PullRequestKey;
 use cv_runtime::toasts::ToastAction;
 use cv_services::Services;
-use cv_services::agents::Detection;
-use review_agent::{AgentKind, ModelChoice, SessionConfig};
+use review_agent::{AgentKind, ModelChoice};
 use review_store::{AssistantChats, Chat, ChatQuote, TurnEnd, chats_dir};
 
 use self::checkout::Checkout;
 use self::citations::{CitedLines, links};
-use self::flow::failures;
+use self::flow::drive;
 use self::flow::grace::StopGrace;
+use self::flow::queue::{self, Queued};
 use self::flow::resume::ResumeState;
-use self::runner::{Runner, RunnerEvent};
-use self::transcript::Applied;
+use self::runner::Runner;
 use self::transcript::saver::Saver;
 
 pub(crate) use self::flow::failures::Block;
@@ -80,11 +82,23 @@ pub const CARD_LABEL: &str = view::CARD_LABEL;
 #[derive(Debug, Clone, PartialEq)]
 enum Action {
     Ask(String),
+    /// Asks the preset of [`flow::presets::PRESETS`] at this index, or queues it while an answer
+    /// runs.
+    AskPreset(usize),
+    /// Queues the composer's text as the follow-up of the running answer.
+    Queue(String),
+    /// Puts the queued follow-up back into the composer.
+    EditQueued,
+    RemoveQueued,
+    /// Asks the follow-up kept after an answer that did not finish.
+    SendQueued,
     Stop,
     /// Ask the last, failed question again.
     Retry,
     SwitchAgent(AgentKind),
     SwitchModel(ModelChoice),
+    /// The conversation's effort from the next start on; `None` is the model's own.
+    SwitchEffort(Option<String>),
     NewConversation,
     /// Brings back the conversation "New conversation" put away.
     UndoNewConversation,
@@ -124,8 +138,13 @@ pub struct Assistant {
     composer: String,
     /// Diff lines the next question is about.
     quote: Option<ChatQuote>,
+    /// The follow-up written while an answer runs ([`flow::queue`]); like the draft, the page's.
+    queued: Option<Queued>,
     /// The prompt waiting for the checkout and the session.
     pending: Option<String>,
+    /// The state line the last prompt's note carried, seen once its turn is done
+    /// ([`flow::state_note`]).
+    state_sent: Option<String>,
     checkout: Option<Checkout>,
     /// "Update the agent": the head the checkout moves to before the agent is told.
     move_to: Option<String>,
@@ -171,7 +190,9 @@ impl Assistant {
             runner: Runner::default(),
             composer: String::new(),
             quote: None,
+            queued: None,
             pending: None,
+            state_sent: None,
             checkout: None,
             move_to: None,
             model_in_use: None,
@@ -194,9 +215,11 @@ impl Assistant {
 
     /// Shows the kept conversation with `agent`, or a new one.
     fn show_conversation(&mut self, agent: AgentKind, services: &Services) {
+        let defaults = &services.settings.assistant;
         self.chat = self.chats.chat(agent).cloned().unwrap_or_else(|| Chat {
             agent,
-            model: services.settings.assistant.model(agent).clone(),
+            model: defaults.model(agent).clone(),
+            effort: defaults.effort(agent).map(str::to_owned),
             ..Chat::default()
         });
         transcript::settle_loaded(&mut self.chat);
@@ -235,10 +258,11 @@ impl Assistant {
     pub fn update(&mut self, session: &PullRequestSession, services: &mut Services) {
         self.take_in_saves(services);
         let finished = self.runner.poll(&services.background);
-        self.take_in_all(finished, services);
+        drive::take_in_all(self, finished, services);
         let now = services.now();
         self.settle_stop(now, services);
-        self.drive(session, services);
+        queue::settle(self);
+        drive::advance(self, session, services);
         links::check_links(self, services);
     }
 
@@ -281,161 +305,6 @@ impl Assistant {
         } else if let Some(left) = self.grace.remaining(now) {
             services.background.ctx().request_repaint_after(Duration::from_secs_f64(left));
         }
-    }
-
-    /// Takes in what finished since the last frame, in order. Once an event ended the session (a
-    /// missing sign-in, the process gone), the agent events after it belong to the ended session:
-    /// the end of its failed turn would otherwise finish the question kept for after the fix.
-    fn take_in_all(&mut self, finished: Vec<RunnerEvent>, services: &mut Services) {
-        let generation = self.runner.generation();
-        for event in finished {
-            let is_ended = self.runner.generation() != generation;
-            if !(is_ended && matches!(event, RunnerEvent::Agent(_))) {
-                self.take_in(event, services);
-            }
-        }
-    }
-
-    fn take_in(&mut self, event: RunnerEvent, services: &mut Services) {
-        match event {
-            RunnerEvent::CheckoutReady(checkout) => {
-                if self.chat.head.is_none() || self.move_to.take().is_some() {
-                    self.chat.head = Some(checkout.head.clone());
-                }
-                self.checkout = Some(checkout);
-                self.links.to_check = (0..self.chat.turns.len()).collect();
-            }
-            RunnerEvent::CheckoutFailed(message) => {
-                self.block = Some(Block::Checkout(message));
-            }
-            RunnerEvent::SessionFailed(error) => failures::fail(self, &error),
-            RunnerEvent::Agent(event) => match transcript::apply(&mut self.chat, event) {
-                Applied::Progress => {}
-                Applied::Started { model } => {
-                    self.model_in_use = Some(model);
-                    self.resume.started();
-                }
-                Applied::TurnDone => self.turn_done(),
-                Applied::Failed(error) => failures::fail(self, &error),
-                Applied::Closed => {
-                    // A fresh retry that closes before its `Started` failed: the stored id stays
-                    // for the next try, which resumes it again.
-                    self.resume.end_start();
-                    self.runner.end();
-                    self.stop_settled();
-                    if self.pending.is_none() && !self.is_busy() {
-                        self.block = Some(Block::Stopped("The agent's process ended.".to_owned()));
-                    }
-                }
-            },
-        }
-        self.save(services);
-    }
-
-    fn turn_done(&mut self) {
-        let index = self.chat.turns.len().saturating_sub(1);
-        if self.is_stopping
-            && let Some(turn) = self.chat.turns.last_mut()
-        {
-            turn.end = TurnEnd::Stopped;
-        }
-        self.stop_settled();
-        self.links.to_check.push(index);
-    }
-
-    /// Moves a waiting question on: checkout, then session, then the prompt.
-    fn drive(&mut self, session: &PullRequestSession, services: &mut Services) {
-        self.waiting = None;
-        if self.block.is_some() || self.pending.is_none() {
-            return;
-        }
-        if self.runner.is_preparing() {
-            self.waiting = Some("Preparing the checkout…");
-            return;
-        }
-        let Some(detail) = session.detail.ready() else {
-            self.waiting = Some("Loading the pull request…");
-            return;
-        };
-        let wanted = self
-            .move_to
-            .clone()
-            .or_else(|| self.checkout.is_none().then(|| detail.head_sha.clone()));
-        if let Some(head) = wanted {
-            self.start_checkout(session, &services.background, &services.paths, head);
-            return;
-        }
-        if self.runner.has_session() {
-            if let Some(prompt) = self.pending.take() {
-                self.runner.ask(&services.background, &prompt);
-            }
-            return;
-        }
-        if !self.runner.is_starting() {
-            self.start_session(session, services);
-        }
-    }
-
-    fn start_checkout(
-        &mut self,
-        session: &PullRequestSession,
-        background: &Background,
-        paths: &review_store::AppPaths,
-        head: String,
-    ) {
-        if let Some(message) = session.mirror.error() {
-            self.block = Some(Block::Checkout(message.to_owned()));
-            return;
-        }
-        let Some(mirror) = session.mirror.ready() else {
-            self.waiting = Some("Fetching the pull request…");
-            return;
-        };
-        self.waiting = Some("Preparing the checkout…");
-        let dir = checkout::dir(paths, &self.key.repository_key, self.key.number);
-        self.runner.prepare_checkout(background, mirror.git.clone(), head, dir);
-    }
-
-    fn start_session(&mut self, session: &PullRequestSession, services: &mut Services) {
-        let kind = self.chat.agent;
-        self.waiting = Some("Starting the agent…");
-        let cli = match services.agents.detection(kind, &services.background) {
-            Detection::Checking => return,
-            Detection::Missing(error) => {
-                let error = error.clone();
-                failures::fail(self, &error);
-                return;
-            }
-            Detection::Installed(cli) => cli.clone(),
-        };
-        let pick = match services.agents.models(kind, &services.background) {
-            None => return,
-            Some(Ok(models)) => review_agent::resolve_model(kind, &self.chat.model, models),
-            // Without the list, Fastest cannot be picked: the CLI's own default answers.
-            Some(Err(_)) => review_agent::resolve_model(kind, &self.chat.model, &[]),
-        };
-        let (Some(detail), Some(checkout)) = (session.detail.ready(), &self.checkout) else {
-            return;
-        };
-        if session.files().is_none() && session.files_fast.error().is_none() {
-            self.waiting = Some("Listing the changed files…");
-            return;
-        }
-        let facts = brief::Facts {
-            detail,
-            merge_base: session.mirror.ready().map(|mirror| mirror.merge_base.as_str()),
-            files: session.files().map_or(&[], |files| files.as_slice()),
-            threads: session.threads.ready().map_or(&[], Vec::as_slice),
-            runs: session.runs.ready().map_or(&[], AsRef::as_ref),
-        };
-        let config = SessionConfig {
-            cli,
-            pick,
-            workdir: checkout.dir.clone(),
-            brief: brief::brief(&facts),
-            resume: self.resume.resume_for(self.chat.session_id.as_deref()),
-        };
-        self.runner.start(&services.agents, &services.background, config);
     }
 
     /// New commits arrived since the conversation started: how many is not known, only that.

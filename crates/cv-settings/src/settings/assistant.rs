@@ -1,10 +1,12 @@
 //! Settings → Assistant: whether the assistant is shown at all, which agent CLI a new conversation
-//! starts with, and the model per agent. Each agent shows whether its CLI is installed (with its
-//! version and the program's path), whether Claude Code is signed in, and the fix for a CLI that
-//! cannot be used yet: its install guide, a terminal to sign in or to update it, and "Check
-//! again". The models come from the CLI itself, asked once per app
-//! run. A changed model applies to new conversations and to the next question of an open one that
-//! uses the default. Whether a followed citation keeps the answer beside the code in a mini chat.
+//! starts with, and the model per agent with its reasoning effort ("Model default" or one the
+//! chosen model lists; segments, or a menu when they do not fit, never a `ComboBox` beside the
+//! model pickers). Each agent shows whether its CLI is installed (with its version and the
+//! program's path), whether Claude Code is signed in, and the fix for a CLI that cannot be used
+//! yet: its install guide, a terminal to sign in or to update it, and "Check again". The models
+//! come from the CLI itself, asked once per app run. A changed model applies to new conversations
+//! and to the next question of an open one that uses the default; a changed effort applies to new
+//! conversations. Whether a followed citation keeps the answer beside the code in a mini chat.
 //! While the assistant is off the other rows read as inactive and ask no CLI.
 
 use cv_base::theme::{self, icons, style};
@@ -165,24 +167,10 @@ fn program_path(ui: &mut Ui, path: &str, indent: f32) {
     ui.horizontal(|ui| {
         ui.add_space(indent);
         let width = (ui.available_width() - indent).max(0.0);
-        let shown = end_that_fits(path, width, |text| elide::text_width(ui, text, &font));
+        let shown = elide::path_end(ui, path, &font, width);
         let text = RichText::new(shown).font(font).color(palette.text_secondary);
         ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend)).on_hover_text(path);
     });
-}
-
-/// `text`, or its longest end after "…" that `measure` says fits `width`.
-fn end_that_fits(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
-    if measure(text) <= width {
-        return text.to_owned();
-    }
-    let starts: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
-    // Later starts give shorter ends, which never get wider.
-    let first_fitting =
-        starts.partition_point(|&start| measure(&format!("…{}", &text[start..])) > width);
-    starts
-        .get(first_fitting)
-        .map_or_else(|| "…".to_owned(), |&start| format!("…{}", &text[start..]))
 }
 
 /// Why a CLI is not usable. A timeout names what did not answer once, not as a nested reason.
@@ -254,6 +242,61 @@ fn model(ui: &mut Ui, kind: AgentKind, services: &mut Services) -> bool {
             changed = true;
         }
     }
+    let settings = &mut services.settings.assistant;
+    let efforts = review_agent::model_efforts(kind, settings.model(kind), &models);
+    changed | effort(ui, efforts, settings.effort_mut(kind))
+}
+
+/// The choice of the effort that leaves it to the model.
+const MODEL_DEFAULT: &str = "Model default";
+
+/// "Effort" below the model picker: "Model default" and the efforts the chosen model lists, as
+/// segments when they fit the row, else as a menu. Absent when the model lists none (and while
+/// the assistant is off, when no model is listed). An effort stored for another model shows as
+/// the model's default, which is what a session then gets.
+fn effort(ui: &mut Ui, efforts: &[String], value: &mut Option<String>) -> bool {
+    if efforts.is_empty() {
+        return false;
+    }
+    let palette = theme::palette(ui.ctx());
+    let position = |effort: &String| efforts.iter().position(|listed| listed == effort);
+    let mut index = value.as_ref().and_then(position).map_or(0, |found| found + 1);
+    let labels: Vec<&str> =
+        std::iter::once(MODEL_DEFAULT).chain(efforts.iter().map(String::as_str)).collect();
+    let options: Vec<Segment<'_, usize>> =
+        labels.iter().enumerate().map(|(at, label)| Segment::new(at, label)).collect();
+    ui.add_space(style::SPACE_S);
+    let changed = ui
+        .horizontal(|ui| {
+            ui.label(RichText::new("Effort").color(palette.text_secondary));
+            ui.add_space(style::SPACE_S);
+            if tabs::segments_width(ui, &options) <= ui.available_width() {
+                tabs::segments(ui, &mut index, &options)
+            } else {
+                effort_menu(ui, &mut index, &labels)
+            }
+        })
+        .inner;
+    if changed {
+        *value = index.checked_sub(1).and_then(|at| efforts.get(at)).cloned();
+    }
+    changed
+}
+
+/// The efforts as a menu, for a row too narrow for the segments: a button with the chosen one.
+fn effort_menu(ui: &mut Ui, index: &mut usize, labels: &[&str]) -> bool {
+    let current = labels.get(*index).copied().unwrap_or(MODEL_DEFAULT);
+    let button = buttons::secondary_icon(ui, icons::CARET_DOWN, current);
+    let mut changed = false;
+    egui::Popup::menu(&button).show(|ui| {
+        for (at, label) in labels.iter().enumerate() {
+            let mark = if at == *index { icons::CHECK } else { "" };
+            if buttons::menu_item(ui, mark, label, None, None).clicked() && at != *index {
+                *index = at;
+                changed = true;
+            }
+        }
+    });
     changed
 }
 
@@ -270,7 +313,7 @@ fn typed_model(id: &str) -> ModelChoice {
 mod tests {
     use review_agent::{AgentError, AgentKind, ModelChoice};
 
-    use super::{end_that_fits, missing_text, typed_model};
+    use super::{missing_text, typed_model};
 
     #[test]
     fn a_cli_that_does_not_answer_in_time_names_what_timed_out_once() {
@@ -290,15 +333,6 @@ mod tests {
             missing_text(&outdated),
             "Found 2.1.100, but the assistant needs 2.1.248 or newer"
         );
-    }
-
-    #[test]
-    fn a_long_program_path_keeps_its_end() {
-        let width = |text: &str| text.chars().count() as f32;
-        let path = "/usr/local/bin/claude";
-        assert_eq!(end_that_fits(path, 30.0, width), path, "fits whole");
-        assert_eq!(end_that_fits(path, 10.0, width), "…in/claude");
-        assert_eq!(end_that_fits(path, 0.0, width), "…", "no room");
     }
 
     #[test]

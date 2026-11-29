@@ -53,6 +53,8 @@ mod agent_setup_walkthrough;
 #[cfg(test)]
 mod assistant_failures_walkthrough;
 #[cfg(test)]
+mod assistant_presets_walkthrough;
+#[cfg(test)]
 mod assistant_script;
 #[cfg(test)]
 mod assistant_turns_walkthrough;

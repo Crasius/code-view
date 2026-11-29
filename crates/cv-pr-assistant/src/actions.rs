@@ -1,7 +1,8 @@
-//! What the user does in the card or panel: ask (with attached lines), stop, retry, switch agent
-//! or model, start over (and undo that), continue in a terminal, sign in or update the CLI, move
-//! the agent to new commits, and the fixes of a blocked question (ask the other agent, the CLI's
-//! default model, a new conversation). [`act`] carries out the [`Action`] a view returned.
+//! What the user does in the card or panel: ask (with attached lines, or a review preset), queue
+//! a follow-up while an answer runs, stop, retry, switch agent, model or effort, start over (and
+//! undo that), continue in a terminal, sign in or update the CLI, move the agent to new commits,
+//! and the fixes of a blocked question (ask the other agent, the CLI's default model, a new
+//! conversation). [`act`] carries out the [`Action`] a view returned.
 //!
 //! Terminals for the CLI's own account commands (sign in, update) open in the app's cache folder
 //! ([`agents::account_dir`]), never in the pull request's checkout, whose settings files the
@@ -12,10 +13,12 @@ use std::path::PathBuf;
 use cv_pr_session::session::PullRequestSession;
 use cv_services::agent_names::cli_name;
 use cv_services::{Services, agents};
-use review_agent::{AgentKind, ModelChoice};
+use review_agent::{AgentKind, ModelChoice, ModelInfo};
 use review_core::short_sha;
 use review_store::{Chat, ChatQuote, TurnEnd, TurnKind};
 
+use super::flow::presets::PRESETS;
+use super::flow::queue;
 use super::{Action, Assistant, Block, brief, checkout, links, transcript};
 
 /// Asks `question`, with the attached lines when `with_quote` (the mini chat's follow-up leaves
@@ -27,36 +30,46 @@ pub(super) fn ask(assistant: &mut Assistant, question: &str, with_quote: bool) -
         return false;
     }
     let quote = if with_quote { assistant.quote.take() } else { None };
-    let prompt = match &quote {
-        Some(quote) => quoted_prompt(quote, question),
-        None => question.to_owned(),
-    };
-    ask_prompt(assistant, question, prompt, quote);
+    ask_prompt(assistant, Question::new(question, question, quote));
     true
 }
 
-/// Opens the turn for `question`, asked as `prompt` about `quote`; the prompt waits for checkout
-/// and session.
-fn ask_prompt(assistant: &mut Assistant, question: &str, prompt: String, quote: Option<ChatQuote>) {
-    transcript::begin(&mut assistant.chat, TurnKind::Question, question, quote, prompt.clone());
+/// A question as it goes out: the text the conversation shows, the prompt that is sent and the
+/// attached lines it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Question {
+    pub text: String,
+    pub prompt: String,
+    pub quote: Option<ChatQuote>,
+}
+
+impl Question {
+    /// Shows `text` and sends `asked`, after the lines of `quote` when there are some.
+    pub(crate) fn new(text: &str, asked: &str, quote: Option<ChatQuote>) -> Self {
+        let prompt = match &quote {
+            Some(quote) => quoted_prompt(quote, asked),
+            None => asked.to_owned(),
+        };
+        Self { text: text.to_owned(), prompt, quote }
+    }
+}
+
+/// Opens the turn for `question`; its prompt waits for checkout and session. A follow-up still
+/// queued waits for "Send now" from here on: the answer it waited for is over.
+pub(crate) fn ask_prompt(assistant: &mut Assistant, question: Question) {
+    let Question { text, prompt, quote } = question;
+    transcript::begin(&mut assistant.chat, TurnKind::Question, &text, quote, prompt.clone());
     assistant.pending = Some(prompt);
     assistant.block = None;
     assistant.previous = None;
-}
-
-/// The waiting question: its text, prompt and attached lines.
-struct Waiting {
-    question: String,
-    prompt: String,
-    quote: Option<ChatQuote>,
+    queue::keep(assistant);
 }
 
 /// The question the running turn asks, if one runs.
-fn waiting(assistant: &mut Assistant) -> Option<Waiting> {
+fn waiting(assistant: &mut Assistant) -> Option<Question> {
     let turn = transcript::running(&mut assistant.chat)?;
-    let (question, prompt, quote) =
-        (turn.question.clone(), turn.prompt.clone(), turn.quote.clone());
-    Some(Waiting { question, prompt, quote })
+    let (text, prompt, quote) = (turn.question.clone(), turn.prompt.clone(), turn.quote.clone());
+    Some(Question { text, prompt, quote })
 }
 
 pub(crate) fn act(
@@ -71,6 +84,17 @@ pub(crate) fn act(
                 assistant.composer.clear();
             }
         }
+        Action::AskPreset(index) => {
+            if let Some(preset) = PRESETS.get(index) {
+                queue::ask_preset(assistant, preset);
+            }
+        }
+        Action::Queue(text) => {
+            queue::queue(assistant, &text);
+        }
+        Action::EditQueued => queue::edit(assistant),
+        Action::RemoveQueued => assistant.queued = None,
+        Action::SendQueued => queue::send_now(assistant),
         Action::Stop => stop(assistant, services.now()),
         Action::Retry => retry(assistant),
         Action::SwitchAgent(agent) => {
@@ -79,7 +103,11 @@ pub(crate) fn act(
                 assistant.show_conversation(agent, services);
             }
         }
-        Action::SwitchModel(choice) => switch_model(assistant, choice),
+        Action::SwitchModel(choice) => {
+            let models = listed_models(assistant.chat.agent, services);
+            switch_model(assistant, choice, &models);
+        }
+        Action::SwitchEffort(effort) => switch_effort(assistant, effort),
         Action::NewConversation => new_conversation(assistant),
         Action::UndoNewConversation => undo_new_conversation(assistant),
         Action::ContinueInTerminal => continue_in_terminal(assistant, services),
@@ -92,7 +120,10 @@ pub(crate) fn act(
         Action::Resume => assistant.block = None,
         Action::UpdateAgent => update_agent(assistant, session),
         Action::AskOtherAgent(agent) => ask_other_agent(assistant, agent, services),
-        Action::UseCliDefaultModel => use_cli_default_model(assistant),
+        Action::UseCliDefaultModel => {
+            let models = listed_models(assistant.chat.agent, services);
+            use_cli_default_model(assistant, &models);
+        }
         Action::AskInNewConversation => ask_in_new_conversation(assistant),
         Action::OpenEarlierConversation => open_earlier_conversation(assistant, services),
         Action::DismissRestarted => assistant.resume.dismiss(),
@@ -103,6 +134,7 @@ pub(crate) fn act(
         Action::Collapse => assistant.is_expanded = false,
         Action::DropQuote => assistant.quote = None,
     }
+    queue::settle(assistant);
     assistant.save(services);
 }
 
@@ -135,17 +167,41 @@ pub(super) fn retry(assistant: &mut Assistant) {
     }
 }
 
+/// The models `agent`'s CLI listed, or none while they are not known.
+fn listed_models(agent: AgentKind, services: &mut Services) -> Vec<ModelInfo> {
+    match services.agents.models(agent, &services.background) {
+        Some(Ok(models)) => models.to_vec(),
+        Some(Err(_)) | None => Vec::new(),
+    }
+}
+
 /// The conversation's model from the next start on; the chip offers no model while an answer
-/// runs, so the next question starts the CLI on this one, resumed.
-fn switch_model(assistant: &mut Assistant, choice: ModelChoice) {
+/// runs, so the next question starts the CLI on this one, resumed. An effort the new model does
+/// not list (of `models`) goes.
+pub(super) fn switch_model(assistant: &mut Assistant, choice: ModelChoice, models: &[ModelInfo]) {
+    let listed = review_agent::model_efforts(assistant.chat.agent, &choice, models);
+    let keeps = |effort: &String| listed.contains(effort);
+    assistant.chat.effort = assistant.chat.effort.take().filter(keeps);
     assistant.chat.model = choice;
+    end_session(assistant);
+}
+
+/// The conversation's effort from the next start on, `None` for the model's own; like a model,
+/// it starts the CLI anew for the next question, resumed.
+pub(super) fn switch_effort(assistant: &mut Assistant, effort: Option<String>) {
+    assistant.chat.effort = effort;
+    end_session(assistant);
+}
+
+/// Ends the CLI so that the next question starts it with the conversation's model and effort.
+fn end_session(assistant: &mut Assistant) {
     assistant.runner.end();
     assistant.model_in_use = None;
 }
 
 /// The model was not available: the CLI's default answers, and the waiting question goes on.
-pub(super) fn use_cli_default_model(assistant: &mut Assistant) {
-    switch_model(assistant, ModelChoice::CliDefault);
+pub(super) fn use_cli_default_model(assistant: &mut Assistant, models: &[ModelInfo]) {
+    switch_model(assistant, ModelChoice::CliDefault, models);
     assistant.block = None;
 }
 
@@ -168,7 +224,7 @@ pub(super) fn ask_other_agent(
     assistant.pending = None;
     assistant.save(services);
     assistant.show_conversation(agent, services);
-    ask_prompt(assistant, &waiting.question, waiting.prompt, waiting.quote);
+    ask_prompt(assistant, waiting);
 }
 
 /// The conversation is too long for the model: a new one starts, as "New conversation" does, and
@@ -178,7 +234,7 @@ pub(super) fn ask_in_new_conversation(assistant: &mut Assistant) {
         return;
     };
     new_conversation(assistant);
-    ask_prompt(assistant, &waiting.question, waiting.prompt, waiting.quote);
+    ask_prompt(assistant, waiting);
 }
 
 /// Puts this agent's conversation away for Undo and starts an empty one; a running answer stops,
@@ -187,6 +243,7 @@ fn new_conversation(assistant: &mut Assistant) {
     let fresh = Chat {
         agent: assistant.chat.agent,
         model: assistant.chat.model.clone(),
+        effort: assistant.chat.effort.clone(),
         head: assistant.checkout.as_ref().map(|checkout| checkout.head.clone()),
         ..Chat::default()
     };
@@ -284,7 +341,7 @@ fn open_earlier_conversation(assistant: &Assistant, services: &mut Services) {
 }
 
 /// The prompt for a question about quoted lines.
-fn quoted_prompt(quote: &ChatQuote, question: &str) -> String {
+pub(crate) fn quoted_prompt(quote: &ChatQuote, question: &str) -> String {
     let side = if quote.is_old_side { "base" } else { "head" };
     let lines = if quote.start == quote.end {
         format!("line {}", quote.start)
