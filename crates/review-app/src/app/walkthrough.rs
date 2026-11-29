@@ -218,7 +218,14 @@ pub(super) fn settle_background(harness: &mut Harness<'_, ReviewApp>) {
         harness.step();
         let is_idle = harness.state().services.background.running() == 0;
         idle_frames = if is_idle { idle_frames + 1 } else { 0 };
-        assert!(started.elapsed() < LIMIT, "background work never ended");
+        assert!(
+            started.elapsed() < LIMIT,
+            "background work never ended; {}",
+            cv_testkit::in_flight_text(
+                &harness.state().services.background.in_flight(),
+                Instant::now()
+            )
+        );
         cv_testkit::let_threads_run(Duration::from_millis(5));
     }
 }
@@ -235,7 +242,14 @@ pub(super) fn wait_idle(harness: &mut Harness<'_, ReviewApp>) {
         cv_testkit::let_threads_run(Duration::from_millis(10));
         idle_frames =
             if harness.state().services.background.running() == 0 { idle_frames + 1 } else { 0 };
-        assert!(started.elapsed() < LIMIT, "background work did not finish");
+        assert!(
+            started.elapsed() < LIMIT,
+            "background work did not finish; {}",
+            cv_testkit::in_flight_text(
+                &harness.state().services.background.in_flight(),
+                Instant::now()
+            )
+        );
     }
 }
 
