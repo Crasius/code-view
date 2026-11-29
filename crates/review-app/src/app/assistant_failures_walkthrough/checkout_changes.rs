@@ -7,19 +7,24 @@
 
 use std::path::{Path, PathBuf};
 
+use egui::Role;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use review_agent::{AccessMode, FakeAgent};
 
 use super::super::assistant_script::{
     answer_text, ask, install_claude, wait_for_prompts, wait_for_session,
 };
 use super::super::github_mock::{FILE, GitHubHost, open_pull_request};
-use super::super::walkthrough::{app, copied_text, has, press_button, wait_for, wait_until};
+use super::super::walkthrough::{
+    app, copied_text, has, press_button, wait_for, wait_until, wait_until_still,
+};
 use super::{QUESTION, ReviewApp, has_button};
-use cv_testkit::ScratchDir;
+use cv_testkit::{Clicks, ScratchDir};
 
 /// What the block about the changed checkout says, in part.
 const CHANGED: &str = "changed 2 files in this checkout";
+const COPY_PATCH: &str = "Copy changes as a patch";
 /// The new file the agent wrote.
 const NEW_FILE: &str = "notes/agent.txt";
 /// What the agent made of the head file.
@@ -84,10 +89,31 @@ impl Answered {
     fn wait_for_the_changed_block(&mut self) {
         wait_until(&mut self.harness, "the changed checkout's block", |harness| {
             has(harness, CHANGED)
-                && ["Copy changes as a patch", "Open folder", "Discard and move", "Not now"]
+                && [COPY_PATCH, "Open folder", "Discard and move", "Not now"]
                     .into_iter()
                     .all(|label| has_button(harness, label))
         });
+    }
+
+    /// Clicks "Copy changes as a patch" and returns the patch the app put on the clipboard. Git
+    /// makes the patch in the background, and only the frame that takes git's answer carries the
+    /// copy command, so the wait starts with the click and reads every frame. [`press_button`]
+    /// runs four frames after its click: an answer that came within them was stepped past, and
+    /// the wait for it ran into its idle limit.
+    fn copy_the_patch(&mut self) -> String {
+        let harness = &mut self.harness;
+        let button = |harness: &Harness<'_, ReviewApp>| {
+            harness.query_by_role_and_label(Role::Button, COPY_PATCH).map(|button| button.rect())
+        };
+        // The block's buttons can stand below the conversation's view (with DejaVu Sans this one
+        // did, by its whole height). The scroll starts a few frames after it is asked for, so
+        // the button counts as at rest only after them; the click then goes to its place in the
+        // last frame, with no frame in between.
+        harness.get_by_role_and_label(Role::Button, COPY_PATCH).scroll_to_me();
+        wait_until(harness, "the scroll to the copy button", |harness| button(harness).is_some());
+        let at_rest = wait_until_still(harness, "the copy button", button);
+        harness.click_at(at_rest);
+        wait_for(harness, "the patch on the clipboard", copied_text, |_| {})
     }
 }
 
@@ -105,8 +131,7 @@ fn a_changed_checkout_is_copied_and_kept() {
     scene.wait_for_the_changed_block();
     assert_eq!(read(&scene.checkout, FILE), EDITED, "nothing moved");
 
-    press_button(&mut scene.harness, "Copy changes as a patch");
-    let patch = wait_for(&mut scene.harness, "the patch on the clipboard", copied_text, |_| {});
+    let patch = scene.copy_the_patch();
     assert!(patch.contains(NEW_FILE), "the patch holds the new file: {patch}");
     let toasts = scene.harness.state().services.toasts.texts().join("\n");
     assert!(toasts.contains("Copied the changes as a patch."), "{toasts}");
@@ -129,7 +154,7 @@ fn a_patch_that_cannot_be_copied_offers_the_folder() {
     scene.update_the_agent();
     scene.wait_for_the_changed_block();
 
-    press_button(&mut scene.harness, "Copy changes as a patch");
+    press_button(&mut scene.harness, COPY_PATCH);
     let reason = "The changes hold text that is not UTF-8 and cannot be copied as a patch.";
     wait_until(&mut scene.harness, "the error toast", |harness| {
         harness.state().services.toasts.error_texts().contains(&reason)
