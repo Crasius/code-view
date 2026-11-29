@@ -7,9 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use review_agent::{AccessMode, FakeAgent};
 
 use super::super::assistant_script::{
@@ -17,10 +15,10 @@ use super::super::assistant_script::{
 };
 use super::super::github_mock::{FILE, GitHubHost, open_pull_request};
 use super::super::walkthrough::{
-    app, copied_text, has, press_button, wait_for, wait_until, wait_until_still,
+    app, copied_text, has, press_button, press_button_unsettled, wait_for, wait_until,
 };
 use super::{QUESTION, ReviewApp, has_button};
-use cv_testkit::{Clicks, ScratchDir};
+use cv_testkit::ScratchDir;
 
 /// What the block about the changed checkout says, in part.
 const CHANGED: &str = "changed 2 files in this checkout";
@@ -101,19 +99,8 @@ impl Answered {
     /// runs four frames after its click: an answer that came within them was stepped past, and
     /// the wait for it ran into its idle limit.
     fn copy_the_patch(&mut self) -> String {
-        let harness = &mut self.harness;
-        let button = |harness: &Harness<'_, ReviewApp>| {
-            harness.query_by_role_and_label(Role::Button, COPY_PATCH).map(|button| button.rect())
-        };
-        // The block's buttons can stand below the conversation's view (with DejaVu Sans this one
-        // did, by its whole height). The scroll starts a few frames after it is asked for, so
-        // the button counts as at rest only after them; the click then goes to its place in the
-        // last frame, with no frame in between.
-        harness.get_by_role_and_label(Role::Button, COPY_PATCH).scroll_to_me();
-        wait_until(harness, "the scroll to the copy button", |harness| button(harness).is_some());
-        let at_rest = wait_until_still(harness, "the copy button", button);
-        harness.click_at(at_rest);
-        wait_for(harness, "the patch on the clipboard", copied_text, |_| {})
+        press_button_unsettled(&mut self.harness, COPY_PATCH);
+        wait_for(&mut self.harness, "the patch on the clipboard", copied_text, |_| {})
     }
 }
 

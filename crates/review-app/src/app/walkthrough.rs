@@ -334,6 +334,14 @@ pub(super) fn press_button(harness: &mut Harness<'_, ReviewApp>, label: &str) {
     press_role(harness, Role::Button, label);
 }
 
+/// [`press_button`] that returns on the click's frames, without the four of [`wait_until`]: for
+/// an output that only one frame carries ([`copied_text`], an opened URL), which the test then
+/// waits for from the click on with [`wait_for`]. The settle would step past that frame.
+pub(super) fn press_button_unsettled(harness: &mut Harness<'_, ReviewApp>, label: &str) {
+    let rect = when_ready(harness, label, Some(Role::Button));
+    harness.click_at(rect);
+}
+
 /// [`press`] for the widget of `role` labelled `label` (a radio button among labels of the same
 /// text).
 pub(super) fn press_role(harness: &mut Harness<'_, ReviewApp>, role: Role, label: &str) {
@@ -453,7 +461,8 @@ pub(super) fn type_into(harness: &mut Harness<'_, ReviewApp>, placeholder: &str,
 
 /// Steps the app a few frames and returns the text of the first `OutputCommand::CopyText` they
 /// put out, if any: what the app put on the clipboard. A wait that settles would step past the
-/// frame that carries the command.
+/// frame that carries the command, and so would [`press_button`]: a copy that waits on background
+/// work starts with [`press_button_unsettled`].
 pub(super) fn copied(harness: &mut Harness<'_, ReviewApp>) -> Option<String> {
     (0..4).find_map(|_| {
         harness.step();
