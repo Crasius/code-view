@@ -192,7 +192,6 @@ pub struct Assistant {
     /// The whole input and output of the conversation's calls, in memory only.
     details: StepDetails,
     /// The access mode the running session started in.
-    #[expect(dead_code, reason = "no session records its mode yet")]
     session_access: Option<AccessMode>,
     /// The prompt the conversation started with shows.
     shows_prompt: bool,
