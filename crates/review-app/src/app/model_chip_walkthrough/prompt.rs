@@ -2,10 +2,11 @@
 //! mocked GitHub host with a scripted agent: the view replaces the transcript with the stored
 //! prompt and its facts, copies it, and leads back by its button, by Esc and by a new question; it
 //! says when nothing is stored yet or the conversation is older than stored prompts, names the
-//! mode the conversation switched to, and the menu opens Settings at Assistant. Asserts state and
+//! mode the conversation switched to, and the menu opens Settings at Assistant; the mini chat's
+//! menu, which has no prompt view, offers only that. Asserts state and
 //! text only; no real CLI, no network. `cargo test -p review-app model_chip_walkthrough::prompt`
 
-use egui::{Key, Role};
+use egui::{Key, Rect, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{AccessKitNode, Queryable};
 use review_agent::FakeAgent;
@@ -13,12 +14,13 @@ use review_store::{DEFAULT_INSTRUCTIONS, chats_dir};
 use serde_json::Value;
 
 use super::super::assistant_script::{
-    PLACEHOLDER, answer_text, ask, follow_up, install_claude, open_chip_menu, running_turn,
-    wait_for_prompts, wait_for_session,
+    self, FIRST, PLACEHOLDER, answer_text, ask, follow_up, install_claude, open_chip_menu,
+    running_turn, wait_for_prompts, wait_for_session,
 };
 use super::super::github_mock::{GitHubHost, open_pull_request};
-use super::super::walkthrough::{app, copied, has, wait_until};
+use super::super::walkthrough::{app, click_now, copied, has, wait_until};
 use super::ReviewApp;
+use cv_pr_assistant::mini::SHRINK;
 use cv_runtime::route::Route;
 use cv_testkit::{Clicks, ScratchDir};
 
@@ -69,10 +71,21 @@ fn is_empty_conversation(harness: &Harness<'_, ReviewApp>) -> bool {
     harness.query_by_label(TITLE).is_none() && harness.query_by(is_first).is_some()
 }
 
+/// Where the question composer is: it stays there while the view shows.
+fn composer(harness: &Harness<'_, ReviewApp>) -> Rect {
+    harness.get_by_role_and_label(Role::Group, "Question composer").rect()
+}
+
 #[test]
 fn the_view_shows_and_copies_the_prompt_and_leads_back() {
     let (mut harness, _scratch) = answered("prompt-view");
+    let before = composer(&harness);
     show_prompt(&mut harness);
+    let group = harness.get_by_role_and_label(Role::Group, "Conversation prompt").rect();
+    assert!(group.contains_rect(harness.get_by_label(TITLE).rect()), "the view is the group");
+    let after = composer(&harness);
+    assert!((after.top() - before.top()).abs() <= 1.0, "the composer stays: {before:?} {after:?}");
+    assert!(group.bottom() <= after.top(), "the view sits above the composer");
     assert!(has(&harness, SESSION), "the stored prompt");
     assert!(has(&harness, "Read only · Default instructions · started "), "the facts line");
     assert!(has(&harness, "Claude Code adds its own system prompt; Code View cannot show it."));
@@ -83,6 +96,8 @@ fn the_view_shows_and_copies_the_prompt_and_leads_back() {
     let first_sentence = DEFAULT_INSTRUCTIONS.split_inclusive(". ").next().unwrap_or_default();
     assert!(text.starts_with(first_sentence.trim_end()), "{text}");
     assert!(text.contains(SESSION), "{text}");
+    harness.run_steps(2);
+    assert!(harness.query_by_role_and_label(Role::Button, "Copied").is_some(), "the confirmation");
 
     click(&mut harness, BACK);
     wait_for_conversation(&mut harness, "the conversation after Back");
@@ -116,11 +131,36 @@ fn before_the_first_question_the_view_says_when_the_prompt_is_built() {
     open_pull_request(&mut harness);
     show_prompt(&mut harness);
     assert!(harness.query_by_label(NOT_YET).is_some());
-    assert!(harness.query_by_role_and_label(Role::Button, EDIT).is_some());
     click(&mut harness, BACK);
     wait_until(&mut harness, "the empty conversation", |harness| {
         harness.query_by_label(NOT_YET).is_none() && is_empty_conversation(harness)
     });
+
+    show_prompt(&mut harness);
+    click(&mut harness, EDIT);
+    wait_for_assistant_settings(&mut harness);
+}
+
+/// Settings opened at Assistant, not at its first section.
+fn wait_for_assistant_settings(harness: &mut Harness<'_, ReviewApp>) {
+    wait_until(harness, "Settings at Assistant", |harness| {
+        harness.state().route == Route::Settings && has(harness, "Default agent")
+    });
+    assert!(!has(harness, "One connection per account and host."), "not Connections");
+}
+
+/// The mini chat draws no prompt view, so its chip menu leads only to the instructions.
+#[test]
+fn the_mini_chat_menu_leads_to_the_instructions_only() {
+    let (mut harness, _agent, _scratch) = assistant_script::answered("prompt-view-mini", true);
+    let center = harness.get_by_label(FIRST).rect().center();
+    click_now(&mut harness, center);
+    wait_until(&mut harness, "the mini chat", |harness| harness.query_by_label(SHRINK).is_some());
+    open_chip_menu(&mut harness);
+    assert!(harness.query_by_label(HEADING).is_some(), "the prompt section");
+    assert!(harness.query_by_label(SHOW).is_none(), "no prompt view to show");
+    harness.click_at(harness.get_by_label(EDIT).rect());
+    wait_for_assistant_settings(&mut harness);
 }
 
 #[test]
@@ -178,10 +218,7 @@ fn the_menu_opens_the_instructions_in_settings() {
     let (mut harness, _scratch) = answered("prompt-view-settings");
     open_chip_menu(&mut harness);
     harness.click_at(harness.get_by_label(EDIT).rect());
-    wait_until(&mut harness, "Settings at Assistant", |harness| {
-        harness.state().route == Route::Settings && has(harness, "Default agent")
-    });
-    assert!(!has(&harness, "One connection per account and host."), "not Connections");
+    wait_for_assistant_settings(&mut harness);
 }
 
 #[test]
@@ -197,11 +234,7 @@ fn a_switched_mode_keeps_the_started_one_and_says_so() {
     let (config, mut resumed) = wait_for_session(&mut harness);
     assert_eq!(config.resume.as_deref(), Some("s-1"));
     wait_for_prompts(&mut harness, &mut resumed);
-    // The note about the switch counts as told once its turn is done.
-    answer_text(&resumed, "Because.");
-    wait_until(&mut harness, "the second answer", |harness| {
-        harness.query_by_label("Because.").is_some()
-    });
+    // While the first answer in Auto still runs: the session runs in Auto already.
     show_prompt(&mut harness);
     assert!(has(&harness, "Read only · Default instructions"), "the mode it started in");
     assert!(has(

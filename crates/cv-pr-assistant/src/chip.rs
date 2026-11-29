@@ -1,8 +1,9 @@
 //! The agent and model chip: one button that names the conversation's agent and model (and
 //! " · Auto" while the access setting is Auto) and opens the choices (agent, model, the reasoning
 //! efforts the model lists, if it lists any), the switch of the [`super::mini`] chat, the access
-//! mode new sessions start in, and last the way to the prompt the conversation started with and to
-//! the instructions in Settings. It sits in the title line of the card,
+//! mode new sessions start in, and last the way to the prompt the conversation started with (in the
+//! card and the panel, which show it in the transcript's place) and to the instructions in
+//! Settings. It sits in the title line of the card,
 //! the panel and the mini chat, left of their buttons. It shows its label when the label fits the
 //! room the title leaves, else only its icon, with the label as its tooltip.
 
@@ -55,21 +56,46 @@ pub(crate) fn in_title(ui: &mut Ui, label: &str) -> Response {
     }
 }
 
-/// The choices of the chip drawn as `response`, while its menu is open.
+/// The choices of the chip drawn as `response`, while its menu is open, in the mini chat: its last
+/// section leads only to the instructions, since the prompt view takes the transcript's place in
+/// the card and the panel, which the mini chat does not draw.
 pub(crate) fn menu(
     response: &Response,
     assistant: &Assistant,
     services: &mut Services,
 ) -> Option<Action> {
+    popup(response, assistant, services, false)
+}
+
+/// [`menu`] in the card and the panel, whose last section also shows the conversation's prompt.
+pub(crate) fn conversation_menu(
+    response: &Response,
+    assistant: &Assistant,
+    services: &mut Services,
+) -> Option<Action> {
+    popup(response, assistant, services, true)
+}
+
+fn popup(
+    response: &Response,
+    assistant: &Assistant,
+    services: &mut Services,
+    offers_prompt: bool,
+) -> Option<Action> {
     let mut action = None;
     egui::Popup::menu(response).show(|ui| {
         ui.set_min_width(260.0);
-        action = choices(ui, assistant, services);
+        action = choices(ui, assistant, services, offers_prompt);
     });
     action
 }
 
-fn choices(ui: &mut Ui, assistant: &Assistant, services: &mut Services) -> Option<Action> {
+fn choices(
+    ui: &mut Ui,
+    assistant: &Assistant,
+    services: &mut Services,
+    offers_prompt: bool,
+) -> Option<Action> {
     let palette = theme::palette(ui.ctx());
     let heading = |ui: &mut Ui, text: &str| {
         ui.label(RichText::new(text).size(style::SMALL_SIZE).color(palette.text_secondary));
@@ -99,7 +125,7 @@ fn choices(ui: &mut Ui, assistant: &Assistant, services: &mut Services) -> Optio
     action = action.or(access(ui, services.settings.assistant.access));
     ui.separator();
     heading(ui, PROMPT_HEADING);
-    action.or(prompt(ui))
+    action.or(prompt(ui, offers_prompt))
 }
 
 /// The heading of the chip menu's access modes.
@@ -112,10 +138,13 @@ const SHOW_PROMPT: &str = "Show this conversation's prompt";
 /// offers it too.
 pub(crate) const EDIT_INSTRUCTIONS: &str = "Edit the instructions in Settings";
 
-/// "Show this conversation's prompt" and "Edit the instructions in Settings", both offered while
-/// an answer runs: neither touches the running session. The click closes the menu.
-fn prompt(ui: &mut Ui) -> Option<Action> {
-    if buttons::menu_item(ui, icons::FILE_TEXT, SHOW_PROMPT, None, None).clicked() {
+/// "Show this conversation's prompt" (where `offers_prompt`) and "Edit the instructions in
+/// Settings", both offered while an answer runs: neither touches the running session. The click
+/// closes the menu.
+fn prompt(ui: &mut Ui, offers_prompt: bool) -> Option<Action> {
+    let shows = offers_prompt
+        && buttons::menu_item(ui, icons::FILE_TEXT, SHOW_PROMPT, None, None).clicked();
+    if shows {
         return Some(Action::ShowPrompt(true));
     }
     if buttons::menu_item(ui, icons::GEAR, EDIT_INSTRUCTIONS, None, None).clicked() {

@@ -9,7 +9,7 @@
 use cv_base::theme::{self, icons, style};
 use cv_runtime::intents::{self, SettingsSection};
 use cv_widgets::states::{self, Action as StateAction};
-use cv_widgets::{buttons, time_text};
+use cv_widgets::{buttons, copy_chip, time_text};
 use egui::{RichText, Ui};
 use review_agent::{AccessMode, AgentKind};
 use review_store::{Chat, InstructionsKind};
@@ -23,6 +23,8 @@ const TITLE: &str = "The prompt this conversation started with";
 /// The view's name in the accessibility tree.
 const LABEL: &str = "Conversation prompt";
 const COPY: &str = "Copy prompt";
+/// "Copy prompt" for a moment after a click, as "Copy log" confirms its copy.
+const COPIED: &str = "Copied";
 const BACK: &str = "Back to the conversation";
 const NEW_CONVERSATION: &str = "New conversation";
 /// A conversation with turns but no stored prompt.
@@ -50,16 +52,18 @@ enum PromptLines<'a> {
         /// The prompt as stored, a cut one with its marker.
         text: &'a str,
     },
-    /// Turns, but no stored prompt.
+    /// A session ran, but no prompt is stored: a conversation of an earlier version.
     Before,
-    /// No question yet.
+    /// No session yet: no question, or the first one still waits or failed before its session
+    /// started. The next question starts a fresh session, which stores its prompt.
     NotYet,
 }
 
-/// The texts the view shows for `chat` at `now_ms` (Unix milliseconds).
-fn lines(chat: &Chat, now_ms: u64) -> PromptLines<'_> {
+/// The texts the view shows for `chat` running in `runs_in` (the running session's mode, else the
+/// one the agent was last told) at `now_ms` (Unix milliseconds).
+fn lines(chat: &Chat, runs_in: Option<AccessMode>, now_ms: u64) -> PromptLines<'_> {
     let Some(started) = &chat.started_with else {
-        return if chat.turns.is_empty() { PromptLines::NotYet } else { PromptLines::Before };
+        return if chat.session_id.is_none() { PromptLines::NotYet } else { PromptLines::Before };
     };
     let instructions = match started.kind {
         InstructionsKind::Default => "Default instructions",
@@ -71,7 +75,7 @@ fn lines(chat: &Chat, now_ms: u64) -> PromptLines<'_> {
         started.access.label(),
         age(started.at_ms, now_ms)
     );
-    let switched = chat.access_seen.filter(|seen| *seen != started.access).map(|mode| {
+    let switched = runs_in.filter(|mode| *mode != started.access).map(|mode| {
         format!(
             "This conversation now runs in {}. The agent was told so with the first question \
              after the switch.",
@@ -104,40 +108,48 @@ fn unseen(agent: AgentKind, access: AccessMode) -> &'static str {
     }
 }
 
-/// The view, `height` tall in the transcript's place; a group named "Conversation prompt".
+/// The view in the transcript's place and sized as the transcript is (`height` tall in the card,
+/// at most `height` in the panel), so the composer below stays where it is: one scroll area, since
+/// title, notes and buttons alone can pass a short card's height. A group named "Conversation
+/// prompt".
 pub(super) fn show(ui: &mut Ui, assistant: &Assistant, room: Room, height: f32) -> Option<Action> {
-    let size = egui::vec2(ui.available_width(), height);
-    let shown = ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_min_size(size);
-        ui.label(RichText::new(TITLE).font(theme::fonts::semibold_font(style::SECTION_SIZE)));
-        match lines(&assistant.chat, transcript::now_ms()) {
-            PromptLines::Started { facts, switched, unseen, text } => {
-                let notes = [Some(facts.as_str()), switched.as_deref(), Some(unseen)];
-                // The panel's text takes the mouse wheel always, the card's once armed, as the
-                // transcript does.
-                let takes_wheel = room == Room::Panel || assistant.wheel.is_armed();
-                started(ui, notes.into_iter().flatten(), text, room, takes_wheel)
-            }
-            PromptLines::Before => before(ui),
-            PromptLines::NotYet => not_yet(ui),
-        }
-    });
+    // The panel's view takes the mouse wheel always, the card's once armed, as the transcript.
+    let takes_wheel = room == Room::Panel || assistant.wheel.is_armed();
+    let source = egui::scroll_area::ScrollSource { mouse_wheel: takes_wheel, ..Default::default() };
+    let mut action = None;
+    let output = egui::ScrollArea::vertical()
+        .scroll_source(source)
+        .id_salt(("assistant_prompt", room))
+        .max_height(height)
+        .min_scrolled_height(if room == Room::Card { height } else { height.min(160.0) })
+        .auto_shrink([false, room == Room::Panel])
+        .show(ui, |ui| {
+            ui.label(RichText::new(TITLE).font(theme::fonts::semibold_font(style::SECTION_SIZE)));
+            let runs_in = assistant.session_access.or(assistant.chat.access_seen);
+            action = match lines(&assistant.chat, runs_in, transcript::now_ms()) {
+                PromptLines::Started { facts, switched, unseen, text } => {
+                    let notes = [Some(facts.as_str()), switched.as_deref(), Some(unseen)];
+                    started(ui, notes.into_iter().flatten(), text, room)
+                }
+                PromptLines::Before => before(ui),
+                PromptLines::NotYet => not_yet(ui),
+            };
+        });
     ui.interact(
-        shown.response.rect,
+        output.inner_rect,
         ui.scope_id().with(("assistant_prompt", room)),
         egui::Sense::hover(),
     )
     .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, LABEL));
-    shown.inner
+    action
 }
 
-/// The notes under the title, Copy and Back, and the text in the rest of the height.
+/// The notes under the title, Copy and Back, and the text below them.
 fn started<'a>(
     ui: &mut Ui,
     notes: impl Iterator<Item = &'a str>,
     text: &str,
     room: Room,
-    takes_wheel: bool,
 ) -> Option<Action> {
     let palette = theme::palette(ui.ctx());
     ui.add_space(style::SPACE_XS);
@@ -146,10 +158,17 @@ fn started<'a>(
     }
     ui.add_space(style::SPACE_M);
     let mut action = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = style::SPACE_S;
-        if buttons::secondary_icon(ui, icons::COPY, COPY).clicked() {
-            ui.ctx().copy_text(text.to_owned());
+    // Wrapped: in a narrow card column Back goes below Copy instead of past the edge.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(style::SPACE_S, style::SPACE_S);
+        let copy_id = ui.scope_id().with(("assistant_prompt_copy", room));
+        let copy = if copy_chip::is_showing_copied(ui, copy_id) {
+            buttons::secondary_icon(ui, icons::CHECK, COPIED)
+        } else {
+            buttons::secondary_icon(ui, icons::COPY, COPY)
+        };
+        if copy.clicked() {
+            copy_chip::mark_copied(ui.ctx(), copy_id, text.to_owned());
         }
         if buttons::secondary_icon(ui, icons::ARROW_LEFT, BACK).clicked() {
             action = Some(Action::ShowPrompt(false));
@@ -159,20 +178,12 @@ fn started<'a>(
     let frame = egui::Frame::new()
         .fill(palette.surface_subtle)
         .corner_radius(style::RADIUS_CARD)
-        .inner_margin(egui::Margin::same(12));
+        .inner_margin(egui::Margin::same(style::SPACE_M as i8));
     frame.show(ui, |ui| {
-        let source =
-            egui::scroll_area::ScrollSource { mouse_wheel: takes_wheel, ..Default::default() };
-        egui::ScrollArea::vertical()
-            .scroll_source(source)
-            .id_salt(("assistant_prompt_text", room))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let shown = RichText::new(text)
-                    .font(theme::fonts::code_font(style::BODY_SIZE))
-                    .color(palette.text);
-                ui.add(egui::Label::new(shown).selectable(true).wrap());
-            });
+        ui.set_min_width(ui.available_width());
+        let shown =
+            RichText::new(text).font(theme::fonts::code_font(style::BODY_SIZE)).color(palette.text);
+        ui.add(egui::Label::new(shown).selectable(true).wrap());
     });
     action
 }
@@ -224,7 +235,14 @@ mod tests {
     }
 
     fn started(chat: &Chat) -> (String, Option<String>, &'static str, &str) {
-        match lines(chat, NOW_MS) {
+        running_in(chat, None)
+    }
+
+    fn running_in(
+        chat: &Chat,
+        runs_in: Option<AccessMode>,
+    ) -> (String, Option<String>, &'static str, &str) {
+        match lines(chat, runs_in, NOW_MS) {
             PromptLines::Started { facts, switched, unseen, text } => {
                 (facts, switched, unseen, text)
             }
@@ -264,18 +282,15 @@ mod tests {
 
     #[test]
     fn a_switched_mode_gets_its_own_line() {
-        let mut switched =
-            chat(AgentKind::Claude, AccessMode::ReadOnly, InstructionsKind::Default, 0);
-        switched.access_seen = Some(AccessMode::Auto);
+        let switched = chat(AgentKind::Claude, AccessMode::ReadOnly, InstructionsKind::Default, 0);
         let expected = "This conversation now runs in Auto. The agent was told so with the first \
                         question after the switch.";
-        assert_eq!(started(&switched).1.as_deref(), Some(expected));
-        assert!(started(&switched).0.starts_with("Read only · "), "the mode it started in");
+        let (facts, line, ..) = running_in(&switched, Some(AccessMode::Auto));
+        assert_eq!(line.as_deref(), Some(expected));
+        assert!(facts.starts_with("Read only · "), "the mode it started in");
 
-        switched.access_seen = Some(AccessMode::ReadOnly);
-        assert_eq!(started(&switched).1, None, "the same mode");
-        switched.access_seen = None;
-        assert_eq!(started(&switched).1, None, "never told");
+        assert_eq!(running_in(&switched, Some(AccessMode::ReadOnly)).1, None, "the same mode");
+        assert_eq!(running_in(&switched, None).1, None, "no session and never told");
     }
 
     #[test]
@@ -299,10 +314,17 @@ mod tests {
 
     #[test]
     fn without_a_stored_prompt_the_view_says_why() {
-        let mut old = Chat { turns: vec![ChatTurn::default()], ..Chat::default() };
-        assert_eq!(lines(&old, NOW_MS), PromptLines::Before);
-        old.turns.clear();
-        assert_eq!(lines(&old, NOW_MS), PromptLines::NotYet);
+        let old = Chat {
+            turns: vec![ChatTurn::default()],
+            session_id: Some("s-1".into()),
+            ..Chat::default()
+        };
+        assert_eq!(lines(&old, None, NOW_MS), PromptLines::Before);
+        assert_eq!(lines(&Chat::default(), None, NOW_MS), PromptLines::NotYet, "no question");
+        // The first question waits for its checkout or failed before a session started: the next
+        // question starts the session that stores the prompt.
+        let waiting = Chat { turns: vec![ChatTurn::default()], ..Chat::default() };
+        assert_eq!(lines(&waiting, None, NOW_MS), PromptLines::NotYet, "no session yet");
         assert_eq!(BEFORE, "This conversation started before Code View kept prompts.");
         assert_eq!(NOT_YET, "The prompt is built when the first question is sent.");
     }
