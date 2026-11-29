@@ -181,7 +181,6 @@ pub(super) fn running_turn(name: &str) -> (Harness<'static, ReviewApp>, FakeAgen
 }
 
 /// Opens the menu of the agent and model chip in the title line.
-#[expect(dead_code, reason = "the walkthroughs of the access switch use it")]
 pub(super) fn open_chip_menu(harness: &mut Harness<'_, ReviewApp>) {
     use egui::Role;
     use egui_kittest::kittest::{NodeT, Queryable};

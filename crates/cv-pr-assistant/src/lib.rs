@@ -1,5 +1,7 @@
 //! The pull request assistant: questions about the pull request, answered by the user's own,
-//! signed-in Claude Code or Codex CLI (`review-agent`), reading a detached checkout of the head.
+//! signed-in Claude Code or Codex CLI (`review-agent`), working in a detached checkout of the
+//! head. In Read only the agent reads the checkout and cannot write or post; in Auto it is the
+//! user's own CLI in its auto mode and can.
 //!
 //! A card at the end of the Overview's side column (below Reviewers, Labels and Linked), which
 //! Alt+A or its expand button widens into a full-height panel; the conversation is the same in
@@ -19,11 +21,12 @@
 //! a resumed conversation's next prompt. The conversation's model and reasoning effort start from
 //! Settings and change from the chip, from the next question on. The agent's requests to the
 //! reviewer wait in [`Assistant`] until answered (`flow::asks`); the access mode lives in
-//! Settings (`flow::access`).
+//! Settings and the chip and applies from the next question on (`flow::access`).
 //!
 //! Answers cite code as `path:line`; [`citations`] checks each against the checkout and links the
 //! ones that exist into the Files tab, where the [`mini`] chat can keep the answer beside the code.
-//! The assistant never posts to the host.
+//! The app itself never posts to the host for the assistant; only an agent in Auto can, through
+//! the user's own CLI.
 //!
 //! Settings can turn the assistant off: then the page shows neither card nor panel, drops every
 //! request to open it, ends a running CLI ([`Assistant::turn_off`]) and starts nothing. Views

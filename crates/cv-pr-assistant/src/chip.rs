@@ -1,6 +1,7 @@
-//! The agent and model chip: one button that names the conversation's agent and model and opens
-//! the choices (agent, model, and the reasoning efforts the model lists, if it lists any), with
-//! the switch of the [`super::mini`] chat. It sits in the title line of the card,
+//! The agent and model chip: one button that names the conversation's agent and model (and
+//! " · Auto" while the access setting is Auto) and opens the choices (agent, model, the reasoning
+//! efforts the model lists, if it lists any), the switch of the [`super::mini`] chat, and last the
+//! access mode new sessions start in. It sits in the title line of the card,
 //! the panel and the mini chat, left of their buttons. It shows its label when the label fits the
 //! room the title leaves, else only its icon, with the label as its tooltip.
 
@@ -9,7 +10,7 @@ use cv_services::Services;
 use cv_services::agents::Detection;
 use cv_widgets::buttons;
 use egui::{Response, RichText, Ui};
-use review_agent::{AgentError, AgentKind, ModelChoice};
+use review_agent::{AccessMode, AgentError, AgentKind, ModelChoice};
 
 use super::{Action, Assistant};
 
@@ -33,7 +34,11 @@ pub(crate) fn label(assistant: &Assistant, services: &mut Services) -> String {
             .map_or_else(|| "CLI default".to_owned(), |model| format!("CLI default · {model}")),
         ModelChoice::Named(id) => id.clone(),
     };
-    format!("{} · {model}", assistant.chat.agent.label())
+    let access = match services.settings.assistant.access {
+        AccessMode::ReadOnly => "",
+        AccessMode::Auto => " · Auto",
+    };
+    format!("{} · {model}{access}", assistant.chat.agent.label())
 }
 
 /// The chip in a right-to-left title line, left of the buttons already there: its label when it
@@ -86,6 +91,25 @@ fn choices(ui: &mut Ui, assistant: &Assistant, services: &mut Services) -> Optio
         .clicked();
     if changed {
         services.save_settings();
+    }
+    ui.separator();
+    heading(ui, ACCESS_HEADING);
+    action.or(access(ui, services.settings.assistant.access))
+}
+
+/// The heading of the chip menu's access modes.
+const ACCESS_HEADING: &str = "Access, from the next question";
+
+/// "Read only" and "Auto", the setting's checked. Offered while an answer runs too: a switch ends
+/// nothing, the next question starts in the new mode.
+fn access(ui: &mut Ui, current: AccessMode) -> Option<Action> {
+    let mut action = None;
+    for mode in AccessMode::ALL {
+        let is_current = mode == current;
+        let mark = if is_current { icons::CHECK } else { "" };
+        if buttons::menu_item(ui, mark, mode.label(), None, None).clicked() && !is_current {
+            action = Some(Action::Access(mode));
+        }
     }
     action
 }

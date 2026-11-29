@@ -630,6 +630,7 @@ fn a_changed_state_reaches_the_next_prompt_once() {
     let workdir = services.paths.cache_dir().to_path_buf();
     let config = drive::session_config(
         &mut assistant,
+        &services.settings,
         cli(AgentKind::Claude),
         &[],
         &facts(&detail),
@@ -668,6 +669,7 @@ fn a_conversation_without_a_seen_state_gets_the_note_without_any_written_text() 
     let workdir = services.paths.cache_dir().to_path_buf();
     let config = drive::session_config(
         &mut assistant,
+        &services.settings,
         cli(AgentKind::Claude),
         &[],
         &facts(&detail),

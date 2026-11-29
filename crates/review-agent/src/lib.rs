@@ -4,9 +4,12 @@
 //! sign-in and model routing stay with the CLI; this crate only starts it, talks to it and reads
 //! its answers.
 //!
-//! The agent works read-only in a detached checkout of the pull request's head commit, without the
-//! repository's own hooks, settings or MCP servers (a pull request can change those files), and
-//! without the hosts' access tokens in its environment, so it cannot post, vote or merge.
+//! The agent works in a detached checkout of the pull request's head commit, in one of two access
+//! modes ([`AccessMode`]). In Read only it works read-only, without the repository's own hooks,
+//! settings or MCP servers (a pull request can change those files), and without the hosts' access
+//! tokens in its environment, so it cannot post, vote or merge. In Auto it is the CLI's own auto
+//! mode with the user's own setup and environment: it can write in the checkout and reach the host.
+//! Neither mode loads the checkout's own settings or instructions.
 //!
 //! Layout: `locate` finds the CLI and `version` says whether it is new enough, `auth` asks whether
 //! it is signed in, `process` runs it, `driver` runs one session over a `driver::Protocol`, which
@@ -126,15 +129,20 @@ impl ModelPick {
 
 /// The command that continues `session_id` in the full, interactive CLI in a terminal, or starts
 /// a fresh session without one, run in the session's working directory: program and arguments.
+/// It is the user's own interactive CLI and follows no access mode. Claude Code starts with the
+/// user's settings only (`--setting-sources user`); Codex starts without the checkout's AGENTS.md
+/// (`-c project_doc_max_bytes=0`).
 pub fn terminal_command(kind: AgentKind, session_id: Option<&str>) -> (String, Vec<String>) {
     let program = locate::program_name(kind).to_owned();
-    let Some(session_id) = session_id else {
-        return (program, Vec::new());
+    let (head, resume) = match kind {
+        AgentKind::Claude => (["--setting-sources", "user"], "--resume"),
+        AgentKind::Codex => (["-c", "project_doc_max_bytes=0"], "resume"),
     };
-    match kind {
-        AgentKind::Claude => (program, vec!["--resume".to_owned(), session_id.to_owned()]),
-        AgentKind::Codex => (program, vec!["resume".to_owned(), session_id.to_owned()]),
+    let mut args: Vec<String> = head.map(str::to_owned).to_vec();
+    if let Some(session_id) = session_id {
+        args.extend([resume.to_owned(), session_id.to_owned()]);
     }
+    (program, args)
 }
 
 /// The command that signs the agent's CLI in, run in a terminal: program and arguments
@@ -178,6 +186,28 @@ mod tests {
                 ("codex".to_owned(), vec!["login".to_owned()])
             ]
         );
+    }
+
+    fn owned(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_terminal_starts_claude_with_the_user_settings_only() {
+        let resumed = terminal_command(AgentKind::Claude, Some("s-1"));
+        let expected = owned(&["--setting-sources", "user", "--resume", "s-1"]);
+        assert_eq!(resumed, ("claude".to_owned(), expected));
+        let fresh = terminal_command(AgentKind::Claude, None);
+        assert_eq!(fresh, ("claude".to_owned(), owned(&["--setting-sources", "user"])));
+    }
+
+    #[test]
+    fn the_terminal_starts_codex_without_the_checkout_instructions() {
+        let resumed = terminal_command(AgentKind::Codex, Some("t-1"));
+        let expected = owned(&["-c", "project_doc_max_bytes=0", "resume", "t-1"]);
+        assert_eq!(resumed, ("codex".to_owned(), expected));
+        let fresh = terminal_command(AgentKind::Codex, None);
+        assert_eq!(fresh, ("codex".to_owned(), owned(&["-c", "project_doc_max_bytes=0"])));
     }
 
     #[test]

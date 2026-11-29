@@ -1,9 +1,14 @@
 //! How a waiting question gets to the agent, and how the agent's reports come back. Each frame
 //! [`advance`] moves the waiting prompt one step: the checkout of the head, then the
-//! CLI's session started with the pull request's brief, then the prompt itself, after the
-//! [`state_note`] when one is due. What the runner finished since the last frame goes into the
-//! conversation in order ([`take_in_all`]); the end of a done answer counts its state
-//! note as seen and sends the queued follow-up ([`queue`]).
+//! CLI's session started with the pull request's brief in the access mode of the setting, then
+//! the prompt itself, after the access note ([`access::note`]) and the [`state_note`] when they
+//! are due. A session started in another mode than the setting ends before the next prompt and
+//! starts again, resumed ([`access::restart_if_switched`]). What the runner finished since the
+//! last frame goes into the conversation in order ([`take_in_all`]); the end of a done answer
+//! counts its notes as seen and sends the queued follow-up ([`queue`]).
+//!
+//! A conversation keeps the prompt it started with ([`review_store::StartedPrompt`]): a resume is
+//! told the instructions it started with, with the session section of the mode it runs in now.
 
 use std::path::PathBuf;
 
@@ -11,11 +16,11 @@ use cv_pr_session::session::PullRequestSession;
 use cv_runtime::background::Background;
 use cv_services::Services;
 use cv_services::agents::Detection;
-use review_agent::{AccessMode, AgentCli, AgentEvent, ModelInfo, ModelPick, SessionConfig};
-use review_store::TurnEnd;
+use review_agent::{AgentCli, AgentEvent, ModelInfo, ModelPick, SessionConfig};
+use review_store::{AppSettings, StartedPrompt, TurnEnd};
 
 use crate::brief::{self, Facts};
-use crate::flow::{asks, failures, queue, state_note};
+use crate::flow::{access, asks, failures, queue, state_note};
 use crate::runner::RunnerEvent;
 use crate::transcript::{self, Applied};
 use crate::{Assistant, Block, checkout};
@@ -71,6 +76,8 @@ fn agent_event(assistant: &mut Assistant, event: AgentEvent, was_busy: bool) {
         Applied::TurnDone => {
             turn_done(assistant);
             state_note::turn_done(assistant);
+            let mode = assistant.session_access.unwrap_or_default();
+            access::note::turn_done(&mut assistant.chat, mode);
             // Only the end of the answer it waited for sends the follow-up.
             if was_busy {
                 queue::after_turn(assistant);
@@ -82,6 +89,7 @@ fn agent_event(assistant: &mut Assistant, event: AgentEvent, was_busy: bool) {
             // for the next try, which resumes it again.
             assistant.resume.end_start();
             assistant.runner.end();
+            assistant.session_access = None;
             assistant.stop_settled();
             if assistant.pending.is_none() && !assistant.is_busy() {
                 assistant.block = Some(Block::Stopped("The agent's process ended.".to_owned()));
@@ -127,7 +135,9 @@ pub(crate) fn advance(
         start_checkout(assistant, session, &services.background, &services.paths, head);
         return;
     }
-    if assistant.runner.has_session() {
+    // A running answer has no pending prompt, so a switch never cuts it.
+    let setting = services.settings.assistant.access;
+    if !access::restart_if_switched(assistant, setting) && assistant.runner.has_session() {
         if let Some(prompt) = assistant.pending.take() {
             send(assistant, &services.background, &prompt, facts(session).as_ref());
         }
@@ -184,32 +194,46 @@ fn start_session(assistant: &mut Assistant, session: &PullRequestSession, servic
         return;
     }
     let workdir = checkout.dir.clone();
-    let config = session_config(assistant, cli, models, &facts, workdir);
+    let config = session_config(assistant, &services.settings, cli, models, &facts, workdir);
     assistant.runner.start(&services.agents, &services.background, config);
 }
 
 /// How the session starts: `cli` on the conversation's model and effort (of its `models`), in
-/// `workdir`, with the brief of `facts`, resuming the stored session. A fresh start's brief
-/// carries the state line, which the conversation then counts as seen ([`state_note`]).
+/// `workdir`, in the access mode of the settings, with the brief of `facts`, resuming the stored
+/// session. A fresh start (the fresh retry of a lost resume too) builds the brief from the
+/// settings' instructions and keeps it as the conversation's started prompt; its brief carries
+/// the state line and the mode, which the conversation then counts as seen ([`state_note`],
+/// [`access::note`]). A resume is told the instructions the conversation started with, or the
+/// settings' for a conversation of an earlier version, which stores nothing.
 pub(crate) fn session_config(
     assistant: &mut Assistant,
+    settings: &AppSettings,
     cli: AgentCli,
     models: &[ModelInfo],
     facts: &Facts<'_>,
     workdir: PathBuf,
 ) -> SessionConfig {
+    let settings = &settings.assistant;
+    let mode = settings.access;
+    let agent = assistant.chat.agent;
     let resume = assistant.resume.resume_for(assistant.chat.session_id.as_deref());
-    if resume.is_none() {
+    let brief = if resume.is_some() {
+        let started = assistant.chat.started_with.as_ref();
+        let instructions =
+            started.map_or(settings.instructions(), |started| started.instructions.as_str());
+        brief::brief(facts, instructions, mode, agent)
+    } else {
         state_note::seen_in_brief(&mut assistant.chat, facts);
-    }
-    SessionConfig {
-        cli,
-        pick: pick(assistant, models),
-        workdir,
-        brief: brief::brief(facts),
-        resume,
-        access: AccessMode::ReadOnly,
-    }
+        let instructions = settings.instructions();
+        let text = brief::brief(facts, instructions, mode, agent);
+        let kind = settings.instructions_kind();
+        let started = StartedPrompt::new(&text, instructions, mode, kind, transcript::now_ms());
+        assistant.chat.started_with = Some(started);
+        assistant.chat.access_seen = Some(mode);
+        text
+    };
+    assistant.session_access = Some(mode);
+    SessionConfig { cli, pick: pick(assistant, models), workdir, brief, resume, access: mode }
 }
 
 /// The model and effort the conversation starts its CLI with, from the CLI's `models`.
@@ -219,8 +243,9 @@ pub(crate) fn pick(assistant: &Assistant, models: &[ModelInfo]) -> ModelPick {
         .with_effort(effort, models)
 }
 
-/// Sends `prompt` to the running session, after the note about the pull request's state when
-/// that changed since the conversation saw it ([`state_note`]).
+/// Sends `prompt` to the running session: first the note about the access mode when the agent
+/// was last told another one ([`access::note`]), then the note about the pull request's state
+/// when that changed since the conversation saw it ([`state_note`]), then the prompt.
 pub(crate) fn send(
     assistant: &mut Assistant,
     background: &Background,
@@ -229,6 +254,11 @@ pub(crate) fn send(
 ) {
     let (prompt, noted) = state_note::outgoing(&assistant.chat, facts, prompt);
     assistant.state_sent = noted;
+    let mode = assistant.session_access.unwrap_or_default();
+    let prompt = match access::note::outgoing(&assistant.chat, mode) {
+        Some(note) => format!("{note}\n\n{prompt}"),
+        None => prompt,
+    };
     assistant.runner.ask(background, &prompt);
 }
 

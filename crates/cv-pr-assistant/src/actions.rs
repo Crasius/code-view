@@ -200,10 +200,12 @@ pub(super) fn switch_effort(assistant: &mut Assistant, effort: Option<String>) {
     end_session(assistant);
 }
 
-/// Ends the CLI so that the next question starts it with the conversation's model and effort.
-fn end_session(assistant: &mut Assistant) {
+/// Ends the CLI so that the next question starts it with the conversation's model, effort and the
+/// access mode of the setting.
+pub(crate) fn end_session(assistant: &mut Assistant) {
     assistant.runner.end();
     assistant.model_in_use = None;
+    assistant.session_access = None;
 }
 
 /// The model was not available: the CLI's default answers, and the waiting question goes on.
@@ -281,13 +283,12 @@ fn restart(assistant: &mut Assistant) {
     asks::end_all(assistant);
     assistant.details.clear();
     assistant.shows_prompt = false;
-    assistant.runner.end();
+    end_session(assistant);
     assistant.pending = None;
     assistant.move_to = None;
     assistant.block = None;
     assistant.stop_settled();
     assistant.resume.end_start();
-    assistant.model_in_use = None;
     assistant.links = links::LinkedAnswers::default();
     assistant.mini.close();
 }

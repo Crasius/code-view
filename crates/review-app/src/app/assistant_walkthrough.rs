@@ -234,8 +234,8 @@ fn terminal_button_opens_the_cli_in_the_checkout() {
     wait_for_prompts(&mut harness, &mut agent);
     let fake = harness.state().services.agents.fake.clone();
     press_terminal(&mut harness);
-    let fresh =
-        FakeTerminal { dir: config.workdir.clone(), program: "claude".into(), args: vec![] };
+    let (program, args) = review_agent::terminal_command(AgentKind::Claude, None);
+    let fresh = FakeTerminal { dir: config.workdir.clone(), program, args };
     assert_eq!(fake.take_terminals(), [fresh], "a fresh session in the checkout");
 
     answer(&agent, ANSWER);
@@ -243,11 +243,8 @@ fn terminal_button_opens_the_cli_in_the_checkout() {
         harness.query_by_label_contains("12k cached").is_some()
     });
     press_terminal(&mut harness);
-    let resumed = FakeTerminal {
-        dir: config.workdir,
-        program: "claude".into(),
-        args: vec!["--resume".into(), "s-1".into()],
-    };
+    let (program, args) = review_agent::terminal_command(AgentKind::Claude, Some("s-1"));
+    let resumed = FakeTerminal { dir: config.workdir, program, args };
     assert_eq!(fake.take_terminals(), std::slice::from_ref(&resumed), "the conversation's session");
 
     harness.key_press_modifiers(Modifiers::ALT, Key::A);
