@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use review_agent::{
-    AgentCli, AgentError, AgentEvent, AgentKind, ModelChoice, ModelPick, Session, SessionConfig,
-    ToolStep, list_models, resolve_model,
+    AccessMode, AgentCli, AgentError, AgentEvent, AgentKind, Ask, AskAnswer, AskKind, ModelChoice,
+    ModelPick, Session, SessionConfig, ToolStep, list_models, resolve_model,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -42,6 +42,7 @@ async fn checks() {
     claude_interrupt_ends_the_turn_and_the_session_goes_on().await;
     claude_crash_reports_the_exit_code_and_stderr().await;
     claude_usage_limit_fails_the_turn_and_the_session_goes_on().await;
+    claude_auto_session_asks_and_takes_the_answer().await;
     codex_session_declines_approvals_and_streams_the_turn().await;
     codex_interrupt_ends_the_turn().await;
     both_clis_list_their_models().await;
@@ -92,15 +93,40 @@ fn start(
     workdir: &Path,
     pick: ModelPick,
 ) -> (Session, UnboundedReceiver<AgentEvent>) {
+    start_in(kind, workdir, pick, AccessMode::ReadOnly)
+}
+
+/// A session with the access `access`.
+fn start_in(
+    kind: AgentKind,
+    workdir: &Path,
+    pick: ModelPick,
+    access: AccessMode,
+) -> (Session, UnboundedReceiver<AgentEvent>) {
     let config = SessionConfig {
         cli: cli(kind),
         pick,
         workdir: workdir.to_path_buf(),
         brief: "The pull request brief.".to_owned(),
         resume: None,
-        access: review_agent::AccessMode::ReadOnly,
+        access,
     };
     Session::start(config).expect("a runtime is running")
+}
+
+/// The events up to and with the next request of the CLI, and the request; a turn that ends
+/// first fails the check.
+async fn until_ask(events: &mut UnboundedReceiver<AgentEvent>) -> (Vec<AgentEvent>, Ask) {
+    let mut seen = Vec::new();
+    loop {
+        match next(events).await {
+            AgentEvent::Asks(ask) => return (seen, ask),
+            ended @ (AgentEvent::TurnDone(_) | AgentEvent::Closed) => {
+                unreachable!("the turn ended before a request: {seen:?} {ended:?}")
+            }
+            event => seen.push(event),
+        }
+    }
 }
 
 async fn next(events: &mut UnboundedReceiver<AgentEvent>) -> AgentEvent {
@@ -228,6 +254,36 @@ async fn claude_usage_limit_fails_the_turn_and_the_session_goes_on() {
     let after = turn(&mut events).await;
     assert!(!after.iter().any(|event| matches!(event, AgentEvent::Failed(_))), "{after:?}");
     assert_eq!(tools(&after).len(), 2, "the next question is answered");
+}
+
+/// The fake fails an Auto session whose command line lacks the Auto flags, so this check also
+/// proves them.
+async fn claude_auto_session_asks_and_takes_the_answer() {
+    let scratch = Scratch::new("claude-auto");
+    let (session, mut events) =
+        start_in(AgentKind::Claude, &scratch.0, ModelPick::default(), AccessMode::Auto);
+    session.ask("Write the file and tag the commit.");
+    let (_, write) = until_ask(&mut events).await;
+    assert!(matches!(&write.kind, AskKind::File { is_new: true, .. }), "{write:?}");
+    session.answer(&write.id, AskAnswer::Allow);
+    let (_, bash) = until_ask(&mut events).await;
+    assert!(matches!(&bash.kind, AskKind::Command { .. }), "{bash:?}");
+    session.answer(&bash.id, AskAnswer::Deny("Not now.".into()));
+    let rest = turn(&mut events).await;
+    assert!(matches!(rest.last(), Some(AgentEvent::TurnDone(_))), "{rest:?}");
+
+    let answers: Vec<Value> = scratch
+        .stdin()
+        .into_iter()
+        .filter(|line| line["type"] == "control_response")
+        .map(|line| line["response"].clone())
+        .collect();
+    let decision = |id: &str, behavior: &str| (json!(id), json!(behavior));
+    let got: Vec<(Value, Value)> = answers
+        .iter()
+        .map(|answer| (answer["request_id"].clone(), answer["response"]["behavior"].clone()))
+        .collect();
+    assert_eq!(got, [decision(&write.id, "allow"), decision(&bash.id, "deny")]);
 }
 
 async fn codex_session_declines_approvals_and_streams_the_turn() {

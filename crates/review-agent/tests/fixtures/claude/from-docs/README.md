@@ -9,5 +9,9 @@ These files are not recordings. Each is hand-written after the documented stream
 | `turn-context-full.jsonl` | `result` with `terminal_reason` `prompt_too_long` | `SDKResultMessage.terminal_reason`: https://code.claude.com/docs/en/agent-sdk/typescript |
 | `turn-unknown-error.jsonl` | `assistant` with an `error` value this version does not map (`server_error`) | https://code.claude.com/docs/en/agent-sdk/typescript |
 | `turn-api-retry.jsonl` | `system` with subtype `api_retry` (`attempt`, `max_retries`, `retry_delay_ms`, `error`) | https://code.claude.com/docs/en/headless#handle-api-retries |
+| `control-cancel.jsonl` | a `can_use_tool` request, then a `control_cancel_request` with its `request_id`: the CLI withdraws the request. Not recorded | https://code.claude.com/docs/en/agent-sdk/user-input |
+| `control-other.jsonl` | a `control_request` of another subtype than `can_use_tool` (`hook_callback`), which Code View does not answer. Not recorded | https://code.claude.com/docs/en/agent-sdk/typescript |
+
+The question to the user (`AskUserQuestion`) is not here: recording J holds it, so it lives in `../asks/` (`../asks/README.md`).
 
 The wire casing of `resets_at` is not documented; the reader also takes `resetsAt`. When a recording of one of these shapes exists, it replaces the file here.
