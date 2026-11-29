@@ -26,9 +26,9 @@ const AUTO_TEXT: &str = concat!(
     "git configuration. When its CLI asks you something, the question shows in the conversation."
 );
 
-/// The line under either mode. Its second sentence holds as far as recording K showed it for
-/// Claude Code; for Codex it rests on the protocol's source. One constant, so it changes in one
-/// place.
+/// The line under either mode. Its second sentence holds as far as live probes of Claude Code
+/// 2.1.332 showed it, whose recordings are not in the repository; for Codex it rests on the
+/// protocol's source. One constant, so it changes in one place.
 const ALWAYS_TEXT: &str = concat!(
     "Applies from the next question. The pull request's own CLAUDE.md, AGENTS.md, .claude and ",
     ".codex folders and .mcp.json are not loaded; a session that reports one of them is stopped ",
