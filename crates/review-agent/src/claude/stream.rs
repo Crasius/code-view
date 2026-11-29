@@ -6,7 +6,20 @@
 //! complete `assistant` message. The deltas are what the chat shows; a message's own text counts
 //! only when no delta of that message came (an API error message is never streamed). Tool calls
 //! come from the complete message, because only it carries the whole input; a tool's end is its
-//! `tool_result` in the next `user` message, `is_error` when it failed (observed).
+//! `tool_result` in the next `user` message, `is_error` when it failed (observed). Each call's
+//! whole input comes from `calls`, what it gave back (an [`AgentEvent::Output`] before its
+//! [`AgentEvent::ToolDone`]) from `results`.
+//!
+//! A sub-agent's lines carry the tool id of its `Agent` call as `parent_tool_use_id` (observed with
+//! Claude Code 2.1.332): its tool calls become steps under that call, its text and thinking are not
+//! the answer, and its failures are not the turn's. Its `SubagentHandback` call, which hands its
+//! report back, is no step of its own: the report is the `Agent` call's output.
+//!
+//! A call Claude Code refuses by its own rules comes as `system/permission_denied` with the call's
+//! id and the reason (`message`), then the call's `is_error` result (observed with 2.1.332; the
+//! 2.1.304 line carries no `message`, so there the reason is the result's text). A result whose
+//! permission decision is a `reject` without that line is refused too; the user's own no to a
+//! request (`source` `user_reject`) is no refusal.
 //!
 //! Thinking streams as its own content block: `content_block_start` with a `thinking` (or
 //! `redacted_thinking`) block, `thinking_delta`s with its text, `content_block_stop` with the same
@@ -28,12 +41,21 @@
 
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
 
-use std::collections::HashSet;
+mod calls;
+mod results;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use serde_json::Value;
 
 use crate::driver::AnswerText;
 use crate::{AgentError, AgentEvent, AgentKind, StepKind, StepOutcome, ToolStep, Usage};
+
+/// The tool a sub-agent hands its report back with (observed with Claude Code 2.1.332).
+const HAND_BACK: &str = "SubagentHandback";
 
 #[derive(Debug, Default)]
 pub(crate) struct ClaudeStream {
@@ -52,6 +74,11 @@ pub(crate) struct ClaudeStream {
     /// When the usage limit resets (Unix seconds), from a rejected `rate_limit_event`.
     limit_resets_at: Option<u64>,
     interrupting: bool,
+    /// Calls `system/permission_denied` refused, by id: whether their `Refused` was sent (`false`
+    /// while the reason waits for the call's result).
+    denied: HashMap<String, bool>,
+    /// The ids of sub-agents' hand-back calls, whose results are no step's.
+    hand_backs: HashSet<String>,
 }
 
 impl ClaudeStream {
@@ -68,18 +95,44 @@ impl ClaudeStream {
     /// give nothing; a rate-limit update gives nothing either, but a rejected one keeps its reset
     /// time for the turn's failure.
     pub(crate) fn read(&mut self, message: &Value) -> Vec<AgentEvent> {
-        // Messages of a subagent carry their parent's tool id; only the main thread answers.
-        if message.get("parent_tool_use_id").and_then(Value::as_str).is_some() {
-            return Vec::new();
+        // Messages of a sub-agent carry their parent's tool id; only the main thread answers.
+        if let Some(parent) = message.get("parent_tool_use_id").and_then(Value::as_str) {
+            return self.child_line(parent, message);
         }
         let mut events = Vec::new();
         match message.get("type").and_then(Value::as_str) {
             Some("system") => self.system(message, &mut events),
             Some("stream_event") => self.stream_event(message, &mut events),
             Some("assistant") => self.assistant(message, &mut events),
-            Some("user") => tool_results(message, &mut events),
+            Some("user") => self.tool_results(message, &mut events),
             Some("result") => self.result(message, &mut events),
             Some("rate_limit_event") => self.rate_limit(message),
+            _ => {}
+        }
+        events
+    }
+
+    /// A line of the sub-agent whose `Agent` call is `parent`: its tool calls as steps under that
+    /// call, their results; nothing else. It touches none of the turn's own state (the error, the
+    /// text, the usage), so nothing the sub-agent does fails the turn.
+    fn child_line(&mut self, parent: &str, message: &Value) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        match message.get("type").and_then(Value::as_str) {
+            Some("assistant") => {
+                let blocks = message.pointer("/message/content").and_then(Value::as_array);
+                let calls = blocks
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"));
+                for call in calls {
+                    if call.get("name").and_then(Value::as_str) == Some(HAND_BACK) {
+                        self.hand_backs.insert(text_field(call, "id"));
+                    } else {
+                        events.push(AgentEvent::Tool(self.tool_step(call).under(parent)));
+                    }
+                }
+            }
+            Some("user") => self.tool_results(message, &mut events),
             _ => {}
         }
         events
@@ -95,7 +148,41 @@ impl ClaudeStream {
                 });
             }
             Some("api_retry") => events.push(retrying(message)),
+            Some("permission_denied") => {
+                let id = text_field(message, "tool_use_id");
+                let reason = ["message", "decision_reason"]
+                    .iter()
+                    .find_map(|key| message.get(key).and_then(Value::as_str));
+                self.denied.insert(id.clone(), reason.is_some());
+                if let Some(reason) = reason {
+                    events.push(AgentEvent::Refused { id, reason: reason.to_owned() });
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// The end of each tool call a `user` message reports, from its `tool_result` blocks: the
+    /// refusal its permission decision shows, what it gave back, then its end.
+    fn tool_results(&mut self, message: &Value, events: &mut Vec<AgentEvent>) {
+        for block in results::blocks(message) {
+            let id = text_field(block, "tool_use_id");
+            if self.hand_backs.remove(&id) {
+                continue;
+            }
+            let refused = match self.denied.remove(&id) {
+                Some(sent) => !sent,
+                None => results::is_refused(message, &id),
+            };
+            if refused {
+                let reason = results::content_text(block);
+                events.push(AgentEvent::Refused { id: id.clone(), reason });
+            }
+            let output = results::output_of(message, block);
+            events.push(AgentEvent::Output { id: id.clone(), output });
+            let outcome =
+                if results::is_error(block) { StepOutcome::Failed } else { StepOutcome::Ok };
+            events.push(AgentEvent::ToolDone { id, outcome });
         }
     }
 
@@ -226,48 +313,23 @@ impl ClaudeStream {
         let tool = text_field(block, "name");
         let kind = StepKind::of_tool(&tool);
         let input = block.get("input").unwrap_or(&Value::Null);
+        let workdir = Path::new(&self.workdir);
         let field = |key: &str| input.get(key).and_then(Value::as_str);
         let detail = match tool.as_str() {
             "Grep" => match (field("pattern"), field("path")) {
-                (Some(pattern), Some(path)) => format!("{pattern} in {}", self.relative(path)),
+                (Some(pattern), Some(path)) => {
+                    format!("{pattern} in {}", calls::relative(path, workdir))
+                }
                 (pattern, _) => pattern.unwrap_or("").to_owned(),
             },
             _ => ["command", "file_path", "path", "pattern", "url", "query"]
                 .iter()
                 .find_map(|key| field(key))
-                .map(|value| self.relative(value))
+                .map(|value| calls::relative(value, workdir))
                 .unwrap_or_default(),
         };
-        ToolStep::new(text_field(block, "id"), tool, kind, &detail)
-    }
-
-    /// `path` without the checkout's folder in front.
-    fn relative(&self, path: &str) -> String {
-        let normalized = path.replace('\\', "/");
-        let root = self.workdir.replace('\\', "/");
-        let inside = normalized
-            .strip_prefix(root.trim_end_matches('/'))
-            .filter(|rest| rest.starts_with('/'))
-            .map(|rest| rest.trim_start_matches('/'));
-        match inside {
-            Some("") => ".".to_owned(),
-            Some(rest) => rest.to_owned(),
-            None => path.to_owned(),
-        }
-    }
-}
-
-/// The end of each tool call a `user` message reports: its `tool_result` blocks.
-fn tool_results(message: &Value, events: &mut Vec<AgentEvent>) {
-    let blocks = message.pointer("/message/content").and_then(Value::as_array);
-    let results = blocks
-        .into_iter()
-        .flatten()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"));
-    for result in results {
-        let failed = result.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-        let outcome = if failed { StepOutcome::Failed } else { StepOutcome::Ok };
-        events.push(AgentEvent::ToolDone { id: text_field(result, "tool_use_id"), outcome });
+        let input = calls::input_of(&tool, input, workdir);
+        ToolStep::new(text_field(block, "id"), tool, kind, &detail).with_input(input)
     }
 }
 

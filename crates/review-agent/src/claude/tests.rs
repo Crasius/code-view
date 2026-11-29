@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use super::models_from_initialize;
 use super::stream::ClaudeStream;
 use crate::{
-    AgentError, AgentEvent, AgentKind, ModelChoice, ModelPick, StepKind, StepOutcome, ToolStep,
-    Usage, resolve_model,
+    AgentError, AgentEvent, AgentKind, Bounded, ModelChoice, ModelPick, OUTPUT_HEAD, OUTPUT_TAIL,
+    StepKind, StepOutcome, StepOutput, ToolInput, ToolStep, Usage, resolve_model,
 };
 
 const INITIALIZE: &str = include_str!("../../tests/fixtures/claude/initialize.jsonl");
@@ -75,17 +75,37 @@ fn a_tool_turn_shows_each_call_and_the_answer_without_repeats() {
             _ => None,
         })
         .collect();
-    let bash = |id: &str, command: &str| {
+    let bash = |id: &str, command: &str, purpose: &str| {
         ToolStep::new(id.to_owned(), "Bash".to_owned(), StepKind::Run, command)
+            .with_input(ToolInput::command(command, purpose))
     };
-    let echo = bash("toolu_01Xf9BnUKG6bHvyPMJPzCL43", "echo hi > y.txt");
-    let status = bash("toolu_01GPQ6MQw21XU7uYddtNatRb", "git status");
+    let echo = bash(
+        "toolu_01Xf9BnUKG6bHvyPMJPzCL43",
+        "echo hi > y.txt",
+        "Write \"hi\" to y.txt via shell redirect",
+    );
+    let status = bash("toolu_01GPQ6MQw21XU7uYddtNatRb", "git status", "Show git status");
     assert_eq!(tools, [&echo, &status]);
     let ends: Vec<&AgentEvent> =
         events.iter().filter(|event| matches!(event, AgentEvent::ToolDone { .. })).collect();
     let failed =
         |id: &str| AgentEvent::ToolDone { id: id.to_owned(), outcome: StepOutcome::Failed };
     assert_eq!(ends, [&failed(&echo.id), &failed(&status.id)], "denied, then exit code 128");
+    let refusals: Vec<(&str, &str)> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Refused { id, reason } => Some((id.as_str(), reason.as_str())),
+            _ => None,
+        })
+        .collect();
+    let [(refused, reason)] = refusals.as_slice() else { unreachable!("{refusals:?}") };
+    assert_eq!(*refused, echo.id, "only the denied call; the failed git status ran");
+    assert!(reason.starts_with("Permission to use Bash has been denied"), "the result's words");
+    let status_output = events.iter().find_map(|event| match event {
+        AgentEvent::Output { id, output } if *id == status.id => Some(output),
+        _ => None,
+    });
+    assert_eq!(status_output.and_then(|output| output.exit_code), Some(128));
     assert_eq!(answer(&events), final_result(TURN_TOOLS), "every delta once, nothing twice");
     assert!(!events.iter().any(|event| matches!(event, AgentEvent::Failed(_))));
     assert!(
@@ -99,19 +119,29 @@ fn thinking_streams_as_its_own_steps_around_the_tool_and_its_end() {
     let events = read_all(&mut stream, TURN_THINKING);
     let thinking = |text: &str| AgentEvent::Thinking(text.to_owned());
     let read =
-        ToolStep::new("toolu_read_1".to_owned(), "Read".to_owned(), StepKind::Read, "src/parse.rs");
+        ToolStep::new("toolu_read_1".to_owned(), "Read".to_owned(), StepKind::Read, "src/parse.rs")
+            .with_input(ToolInput::Read {
+                path: "src/parse.rs".to_owned(),
+                start: None,
+                count: None,
+            });
+    let text = Bounded::of("fn parse() {}", OUTPUT_HEAD, OUTPUT_TAIL);
     let expected = [
         thinking(""),
         thinking("The parser branches on the first byte."),
         thinking(" I should read it."),
         AgentEvent::ThinkingDone,
         AgentEvent::Tool(read),
+        AgentEvent::Output {
+            id: "toolu_read_1".to_owned(),
+            output: StepOutput { text, ..StepOutput::default() },
+        },
         AgentEvent::ToolDone { id: "toolu_read_1".to_owned(), outcome: StepOutcome::Ok },
         thinking(""),
         AgentEvent::ThinkingDone,
         AgentEvent::Text("It parses.".to_owned()),
     ];
-    assert_eq!(events.get(1..10), Some(&expected[..]), "redacted thinking has no text");
+    assert_eq!(events.get(1..11), Some(&expected[..]), "redacted thinking has no text");
     assert!(matches!(events.last(), Some(AgentEvent::TurnDone(_))));
 }
 
