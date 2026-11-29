@@ -519,7 +519,9 @@ pub(crate) fn section_card(
 /// The controls are laid out first, right to left over the whole line, and keep the width they
 /// need; the title takes what is left of them and elides with "…" (its whole text on hover).
 /// Drawn the other way round, a title at its full width left the controls too little room in a
-/// narrow card, and their right-to-left row grew to the left, over the title.
+/// narrow card, and their right-to-left row grew to the left, over the title. The title's child
+/// `Ui` is still created before the controls' one, so a screen reader reads the title first, as
+/// the eye does; it only gets its width once the controls are placed.
 pub(crate) fn section_card_with_action<A>(
     ui: &mut Ui,
     title: &str,
@@ -536,6 +538,12 @@ pub(crate) fn section_card_with_action<A>(
             let line = egui::Rect::from_min_size(
                 ui.cursor().min,
                 egui::vec2(ui.available_width(), line_height),
+            );
+            // Created first for the reading order (see the doc), filled last.
+            let mut title_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(line)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
             let slot = egui::Rect::from_x_y_ranges(
                 line.x_range(),
@@ -554,16 +562,8 @@ pub(crate) fn section_card_with_action<A>(
                 line.right()
             };
             // Controls wider than the card leave the title no room at all, never a negative one.
-            let title_slot = egui::Rect::from_x_y_ranges(
-                line.left()..=title_right.max(line.left()),
-                line.y_range(),
-            );
-            ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(title_slot)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            )
-            .add(egui::Label::new(RichText::new(title).font(font)).truncate());
+            title_ui.set_max_width((title_right - line.left()).max(0.0));
+            title_ui.add(egui::Label::new(RichText::new(title).font(font)).truncate());
             ui.advance_cursor_after_rect(line);
             ui.add_space(style::SPACE_S);
             content(ui, picked);
@@ -577,7 +577,7 @@ mod tests {
     use review_store::ConnectionStore;
 
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{By, NodeT, Queryable};
 
     use super::{
         CARD_PADDING, buttons, linked_key, section_card, section_card_with_action,
@@ -667,10 +667,60 @@ mod tests {
         harness
     }
 
-    /// The content starts as far below the card's top as in a card without controls.
-    fn assert_level(drawn: &Drawn) {
+    /// The content starts as far below the card's top as in a card without controls, and as far
+    /// as before the controls moved: the frame's margin, one row of the title as a plain label,
+    /// the item spacing and the gap to the content. Both cards run the same code, so only the
+    /// fixed number catches a title line that grew.
+    fn assert_level(harness: &Harness<'_, Drawn>) {
+        let drawn = harness.state();
         let (with, without) = (drawn.content_below_top, drawn.plain_content_below_top);
         assert!((with - without).abs() <= 0.5, "content at {with} below the top, not {without}");
+        let palette = theme::palette(&harness.ctx);
+        let margin = style::card_frame(&palette)
+            .inner_margin(egui::Margin::same(CARD_PADDING))
+            .total_margin()
+            .top;
+        let font = theme::fonts::semibold_font(style::SECTION_SIZE);
+        let label_height = harness.ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(LONG_TITLE.to_owned(), font, egui::Color32::WHITE).size().y
+        });
+        let spacing = harness.ctx.global_style().spacing.item_spacing.y;
+        let expected = margin + label_height + spacing + style::SPACE_S;
+        assert!((with - expected).abs() <= 0.5, "content at {with} below the top, not {expected}");
+    }
+
+    /// What a screen reader reads, in its order: a text's value (AccessKit keeps a
+    /// [`Role::Label`](egui::accesskit::Role::Label)'s text there), every other node's label.
+    fn reading_order(harness: &Harness<'_, Drawn>) -> Vec<String> {
+        harness
+            .query_all(By::new())
+            .filter_map(|node| {
+                let node = node.accesskit_node();
+                if node.role() == egui::accesskit::Role::Label {
+                    node.value()
+                } else {
+                    node.label()
+                }
+            })
+            .collect()
+    }
+
+    /// A screen reader reads the title before the controls, as the eye does, although the
+    /// controls are laid out first.
+    #[test]
+    fn the_title_comes_before_the_controls_in_the_reading_order() {
+        let harness = title_line(240.0);
+        let order = reading_order(&harness);
+        let position = |label: &str| {
+            order
+                .iter()
+                .position(|read| read == label)
+                .unwrap_or_else(|| panic!("{label} in {order:?}"))
+        };
+        let title = position(LONG_TITLE);
+        for label in CONTROLS {
+            assert!(title < position(label), "{LONG_TITLE} after {label} in {order:?}");
+        }
     }
 
     fn rect_of(harness: &Harness<'_, Drawn>, label: &str) -> egui::Rect {
@@ -695,7 +745,7 @@ mod tests {
             title.right() <= leftmost.left() - style::SPACE_S + 0.5,
             "{title:?} keeps a gap to {leftmost:?}"
         );
-        assert_level(harness.state());
+        assert_level(&harness);
     }
 
     /// Wide enough for everything: the title at its full width, the controls at the card's right
@@ -722,7 +772,7 @@ mod tests {
         });
         assert!((title.width() - whole).abs() <= 0.5, "{title:?} is the whole title, {whole} wide");
         assert!(rect_of(&wide, CONTROLS[2]).left() > title.right(), "the controls sit beside it");
-        assert_level(wide.state());
+        assert_level(&wide);
     }
 
     #[test]
