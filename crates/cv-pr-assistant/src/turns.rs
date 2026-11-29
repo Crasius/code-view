@@ -1,8 +1,9 @@
 //! The conversation's turns: the question (with its attached lines), the agent's work as one
-//! quiet activity line ([`activity`]), the answer as Markdown with its checked citations linked,
-//! and a muted footer with the turn's token counts and cache reads. While the turn runs and the
-//! CLI retries or stays silent, a quiet line says so ([`stall`]); a silence offers "Stop the
-//! answer".
+//! quiet activity line whose rows open to the whole call while the conversation keeps it
+//! ([`activity`], from `Assistant.details`), the answer as Markdown with its checked citations
+//! linked, and a muted footer with the turn's token counts and cache reads. While the turn runs
+//! and the CLI retries or stays silent, a quiet line says so ([`stall`]); a silence offers "Stop
+//! the answer".
 //!
 //! The last turn names its next step when it ended badly: a stopped one keeps "Stopped." and
 //! offers "Ask again", a failed one shows its message with "Retry", "Continue in terminal" (when
@@ -65,7 +66,7 @@ fn turn_view(
     let phase = if is_working { Phase::Working } else { Phase::Finished };
     let agent = assistant.chat.agent.label();
     let id = activity_id(assistant.chat.agent, place.index, turn);
-    if activity::show(ui, id, &turn.steps, phase) {
+    if activity::show(ui, id, &turn.steps, phase, &assistant.details, place.index) {
         ui.add_space(style::SPACE_XS);
     }
     if !turn.answer.is_empty() {
