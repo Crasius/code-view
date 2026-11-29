@@ -2,7 +2,7 @@
 //! starts with, in a field in the code font. Each change goes into the settings in memory at once,
 //! so a conversation started from another page takes the text even when the field was never left;
 //! the settings file is written when the field loses the focus and after [`QUIET_SECS`] without
-//! typing, never per key. The field's own text lives in egui memory, seeded from the settings, so
+//! typing, never per key; the app writes what is left unsaved as the window closes. The field's own text lives in egui memory, seeded from the settings, so
 //! it keeps what the user typed (trailing whitespace too) while the settings hold the stored form.
 //! A text equal to the default stores nothing (the default follows the app), an empty one stores
 //! the choice of none. Under the field: whether the default, an edited or an empty text is in use,

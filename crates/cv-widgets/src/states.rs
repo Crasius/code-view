@@ -187,20 +187,49 @@ fn bar(ui: &mut Ui, tone: egui::Color32, text: &str, actions: &[Action<'_>]) -> 
     clicked
 }
 
+/// The buttons centred under the message, in as many rows as the column's width needs: a narrow
+/// column puts the later buttons on a line of their own, each line centred, every label whole.
 fn centered_actions(ui: &mut Ui, actions: &[Action<'_>]) -> Option<usize> {
     let gap = style::SPACE_S;
-    let width: f32 =
-        actions.iter().map(|action| buttons::icon_button_width(ui, action.label)).sum::<f32>()
-            + gap * (actions.len() - 1) as f32;
-    ui.allocate_ui_with_layout(
-        vec2(width, style::CONTROL_HEIGHT),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            action_buttons(ui, actions)
-        },
-    )
-    .inner
+    let widths: Vec<f32> =
+        actions.iter().map(|action| buttons::icon_button_width(ui, action.label)).collect();
+    let mut clicked = None;
+    let mut start = 0;
+    for (line, (count, width)) in lines_within(&widths, gap, ui.available_width()).enumerate() {
+        if line > 0 {
+            ui.add_space(gap);
+        }
+        let shown = actions.get(start..start + count).unwrap_or_default();
+        let picked = ui
+            .allocate_ui_with_layout(
+                vec2(width, style::CONTROL_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    action_buttons(ui, shown)
+                },
+            )
+            .inner;
+        clicked = clicked.or(picked.map(|index| start + index));
+        start += count;
+    }
+    clicked
+}
+
+/// How buttons `widths` wide, `gap` apart, fill lines no wider than `room`: each line's count and
+/// width, in order. A button wider than `room` takes a line alone.
+fn lines_within(widths: &[f32], gap: f32, room: f32) -> impl Iterator<Item = (usize, f32)> {
+    let mut lines: Vec<(usize, f32)> = Vec::new();
+    for &width in widths {
+        match lines.last_mut() {
+            Some((count, used)) if *used + gap + width <= room => {
+                *count += 1;
+                *used += gap + width;
+            }
+            _ => lines.push((1, width)),
+        }
+    }
+    lines.into_iter()
 }
 
 fn action_buttons(ui: &mut Ui, actions: &[Action<'_>]) -> Option<usize> {
@@ -259,6 +288,17 @@ mod tests {
         assert_eq!(turning, Duration::ZERO, "it turns: every frame");
         let (still, causes) = repaint_delay_with_spinner(true);
         assert_eq!(still, Duration::MAX, "it holds still, yet egui repaints for {causes}");
+    }
+
+    #[test]
+    fn the_buttons_wrap_onto_lines_that_fit_the_column() {
+        let lines = |room: f32| super::lines_within(&[100.0, 150.0, 80.0], 8.0, room).collect();
+        let wide: Vec<(usize, f32)> = lines(400.0);
+        assert_eq!(wide, [(3, 346.0)], "one line when all fit");
+        let narrow: Vec<(usize, f32)> = lines(260.0);
+        assert_eq!(narrow, [(2, 258.0), (1, 80.0)]);
+        let narrowest: Vec<(usize, f32)> = lines(120.0);
+        assert_eq!(narrowest, [(1, 100.0), (1, 150.0), (1, 80.0)], "one alone when too wide");
     }
 
     #[test]

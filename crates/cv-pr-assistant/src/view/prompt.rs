@@ -91,12 +91,11 @@ fn lines(chat: &Chat, runs_in: Option<AccessMode>, now_ms: u64) -> PromptLines<'
 }
 
 /// How long before `now_ms` the prompt went out at `at_ms`, in the words the other views use for
-/// a moment ([`time_text::relative`]: "just now", "5 min ago", a date past a month). `relative`
-/// reads the clock itself, so the moment is placed that long before the clock's now.
+/// a moment ([`time_text::relative_to`]: "just now", "5 min ago", a date past a month). It reads
+/// no clock: `now_ms` is the caller's.
 fn age(at_ms: u64, now_ms: u64) -> String {
-    let elapsed = now_ms.saturating_sub(at_ms);
-    let seconds = transcript::now_ms().saturating_sub(elapsed) / 1000;
-    time_text::relative(time_text::from_unix(i64::try_from(seconds).unwrap_or(i64::MAX)))
+    let moment = |ms: u64| time_text::from_unix(i64::try_from(ms / 1000).unwrap_or(i64::MAX));
+    time_text::relative_to(moment(at_ms), moment(now_ms))
 }
 
 /// What the agent's CLI adds to the prompt, which Code View never sees.
@@ -270,6 +269,12 @@ mod tests {
                 InstructionsKind::Empty,
                 3 * 3_600_000,
                 "Read only · No instructions · started 3 h ago",
+            ),
+            (
+                AccessMode::Auto,
+                InstructionsKind::Default,
+                40 * 86_400_000,
+                "Auto · Default instructions · started 2026-12-06",
             ),
         ];
         for (access, kind, ago_ms, expected) in cases {

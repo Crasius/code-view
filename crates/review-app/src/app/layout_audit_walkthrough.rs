@@ -4,7 +4,8 @@
 //! state at 960, 1280 and 1920 points wide, at 1x and 2x pixels per point, and in a short window
 //! (960 × 540 at 2x, a minimum-size window at a zoom above 100 %); the list of the user's pull
 //! requests, with its empty Favorites card, also at 720 points (a 960-pixel window at 133 %
-//! zoom): no text cut without an ellipsis, drawn over other text or past the window, no colliding
+//! zoom); Settings → Assistant, and the assistant's prompt view before a first question and in a
+//! conversation older than stored prompts, in the side column at its narrowest: no text cut without an ellipsis, drawn over other text or past the window, no colliding
 //! controls, no popup off the window, and every text cut with "…" tells its full wording on hover.
 //! Offline: a local git repository is the remote and a scripted Azure DevOps provider describes
 //! the pull requests.
@@ -25,12 +26,13 @@ use review_core::{
     Result, ReviewThread, ReviewVote, Reviewer, RunStatus, ThreadAnchor, ThreadComment,
     ThreadOrigin, ThreadStatus, Timestamp, UserIdentity,
 };
-use review_store::{AppPaths, DiffLayout};
+use review_store::{AppPaths, AssistantChats, Chat, ChatTurn, DiffLayout, TurnEnd, chats_dir};
 use time::macros::datetime;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use super::assistant_script::{chips, install_claude, open_chip_menu};
 use super::walkthrough::{
-    app_with, files_tab, has, press_role, pump, saved_paths, settle_background, shows,
+    app_with, files_tab, has, has_group, press_role, pump, saved_paths, settle_background, shows,
     shows_file_view, tab_rect, wait_until, wait_until_still, wheel,
 };
 use super::{ReviewApp, clip_check};
@@ -99,6 +101,7 @@ fn every_screen_keeps_its_text_and_controls_inside() {
     let scratch = ScratchDir::new("clip-audit");
     let fixture = create_origin(&scratch.path().join("origin"));
     let paths = saved_paths(&scratch, &connections());
+    keep_older_conversation(&paths, EMPTY);
     let mut audit = Audit { harness: harness(paths, fixture), findings: Vec::new() };
 
     audit.walk_lists();
@@ -106,6 +109,7 @@ fn every_screen_keeps_its_text_and_controls_inside() {
     audit.walk_files();
     audit.walk_pipelines();
     audit.walk_shell();
+    audit.walk_assistant();
 
     let report = audit.findings.join("\n");
     assert!(audit.findings.is_empty(), "{} layout problems:\n{report}", audit.findings.len());
@@ -424,6 +428,84 @@ impl Audit {
         pump(harness, 1.0);
         self.check("29-settings");
     }
+
+    /// Settings → Assistant with the assistant on (the instructions field in its scroll area,
+    /// "Reset to default" beside the state), then the prompt view's two empty states in the side
+    /// column at its narrowest.
+    fn walk_assistant(&mut self) {
+        let harness = &mut self.harness;
+        harness.state_mut().services.settings.assistant.enabled = true;
+        install_claude(harness, true);
+        harness.state_mut().navigator.go(Route::Settings);
+        press_role(harness, Role::Tab, "Assistant");
+        wait_until(harness, "the Assistant section", |harness| {
+            has(harness, "Applies from the next question.") && shows(harness, "Reset to default")
+        });
+        self.check("30-settings-assistant");
+
+        let harness = &mut self.harness;
+        // Below its least width: the side column clamps it to its narrowest.
+        harness.state_mut().services.settings.panes.overview_side = 0.0;
+        open(harness, CONNECTION, REPOSITORY);
+        show_prompt_view(harness);
+        wait_until(harness, "the prompt view before a question", |harness| {
+            has(harness, PROMPT_NOT_YET)
+        });
+        self.check_at("31-prompt-view-not-yet", &SMALLEST);
+        let harness = &mut self.harness;
+        open(harness, EMPTY, REPOSITORY);
+        wait_until(harness, "the kept conversation", |harness| has(harness, KEPT_QUESTION));
+        show_prompt_view(harness);
+        wait_until(harness, "the prompt view of an older conversation", |harness| {
+            has(harness, PROMPT_BEFORE)
+        });
+        self.check_at("32-prompt-view-older", &SMALLEST);
+    }
+}
+
+/// The smallest windows of [`SIZES`]: the side column is at its narrowest in each.
+const SMALLEST: [(f32, f32, f32); 2] = [SIZES[0], SIZES[6]];
+const PROMPT_NOT_YET: &str = "The prompt is built when the first question is sent.";
+const PROMPT_BEFORE: &str = "This conversation started before Code View kept prompts.";
+/// The question of the conversation [`keep_older_conversation`] stores.
+const KEPT_QUESTION: &str = "Which charges miss an invoice?";
+
+/// Expands the assistant into the panel (the side column's width) unless it is, and shows the
+/// conversation's prompt from the chip's menu.
+fn show_prompt_view(harness: &mut Harness<'_, ReviewApp>) {
+    // A pull request opens on the tab it was left on.
+    press_role(harness, Role::Tab, "Overview");
+    wait_until(harness, "the assistant's chip", |harness| chips(harness).next().is_some());
+    if !has_group(harness, "Assistant panel") {
+        harness.key_press_modifiers(Modifiers::ALT, egui::Key::A);
+        wait_until(harness, "the panel", |harness| has_group(harness, "Assistant panel"));
+    }
+    open_chip_menu(harness);
+    harness.click_at(harness.get_by_label("Show this conversation's prompt").rect());
+    wait_until(harness, "the prompt view", |harness| has_group(harness, "Conversation prompt"));
+}
+
+/// Stores a conversation of `connection_id`'s pull request as a version before stored prompts
+/// wrote it: a session id and one answered turn, no prompt.
+fn keep_older_conversation(paths: &AppPaths, connection_id: &str) {
+    let key = PullRequestKey {
+        connection_id: connection_id.to_owned(),
+        repository_key: REPOSITORY.to_owned(),
+        number: NUMBER,
+    };
+    let mut chats = AssistantChats::load(&chats_dir(paths), &key.storage_key()).expect("chats");
+    chats.put(Chat {
+        session_id: Some("s-older".to_owned()),
+        turns: vec![ChatTurn {
+            question: KEPT_QUESTION.to_owned(),
+            prompt: KEPT_QUESTION.to_owned(),
+            answer: "Those of orders compensated before the dead-letter queue existed.".to_owned(),
+            end: TurnEnd::Done,
+            ..ChatTurn::default()
+        }],
+        ..Chat::default()
+    });
+    chats.snapshot().write().expect("the stored conversation");
 }
 
 /// Gives the window `size` points at `pixels_per_point`. The scale goes first, in a frame of its

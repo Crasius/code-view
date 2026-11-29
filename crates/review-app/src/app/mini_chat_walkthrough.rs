@@ -12,12 +12,14 @@
 
 use egui::{Key, Modifiers, Pos2, Role, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use review_agent::FakeAgent;
 
 use super::ReviewApp;
 use super::assistant_script::{FIRST, LONG, NOTES, answer_text, answered, wait_for_prompts};
-use super::walkthrough::{click_now, shows_file_view, type_into, wait_until};
+use super::walkthrough::{
+    click_now, has_group, is_disabled, shows_file_view, type_into, wait_until,
+};
 use cv_pr_assistant::mini::{
     self, ANSWERING, CARD_LABEL, FOLLOW_UP, NEXT, OPEN, OPEN_AT_HEAD, PREVIOUS, SHRINK, SKIP_NEXT,
 };
@@ -186,15 +188,11 @@ fn mini_chat_off_leaves_the_citation_as_it_was() {
 }
 
 fn has_card(harness: &Harness<'_, ReviewApp>) -> bool {
-    harness.query_by_role_and_label(Role::Group, CARD_LABEL).is_some()
+    has_group(harness, CARD_LABEL)
 }
 
 fn drawn(harness: &Harness<'_, ReviewApp>) -> mini::Drawn {
     mini::drawn(&harness.ctx).expect("the mini chat")
-}
-
-fn is_disabled(harness: &Harness<'_, ReviewApp>, label: &str) -> bool {
-    harness.get_by_label(label).accesskit_node().is_disabled()
 }
 
 fn assert_near(actual: Pos2, expected: Pos2, what: &str) {

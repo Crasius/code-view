@@ -9,7 +9,7 @@
 
 use egui::{Key, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use review_agent::{AccessMode, AgentEvent, Ask, AskAnswer, FakeAgent};
 
 use super::super::ReviewApp;
@@ -18,7 +18,7 @@ use super::super::assistant_script::{
     wait_for_session,
 };
 use super::super::walkthrough::{
-    click_now, has, press, press_button, type_into, wait_for, wait_until,
+    click_now, has, has_group, is_disabled, press, press_button, type_into, wait_for, wait_until,
 };
 use super::{QUESTION, asked, buttons};
 use cv_pr_assistant::mini::{ANSWER, FOLLOW_UP, FULL, WAITING as WAITING_HINT};
@@ -30,7 +30,7 @@ const LINE: &str = "git push --force-with-lease origin fix-parser";
 
 /// Whether the card titled `title` shows.
 fn has_card(harness: &Harness<'_, ReviewApp>, title: &str) -> bool {
-    harness.query_by_role_and_label(Role::Group, title).is_some()
+    has_group(harness, title)
 }
 
 /// The agent puts `ask`; returns once its card titled `title` shows.
@@ -48,10 +48,6 @@ fn wait_for_answers(
         Some(agent.take_answers()).filter(|answers| !answers.is_empty())
     };
     wait_for(harness, "the answer", take, |_| {})
-}
-
-fn is_disabled(harness: &Harness<'_, ReviewApp>, label: &str) -> bool {
-    harness.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled()
 }
 
 /// A command, a file change and the CLI's variants: each card's buttons, its answer, its outcome
@@ -189,6 +185,26 @@ fn a_refused_turn_offers_to_ask_again_in_auto() {
         prompts.iter().flatten().any(|prompt| prompt.contains(QUESTION)),
         "the turn's question again: {prompts:?}"
     );
+}
+
+/// Regression: "Switch to Auto" stores Auto while the Read only session still runs; the line then
+/// drops the plain switch, whose second click did nothing visible, and keeps "Switch to Auto and
+/// ask again".
+#[test]
+fn the_plain_switch_leaves_the_refusal_line_once_auto_is_stored() {
+    let (mut harness, agent, _scratch) = asked("assistant-asks-refused-switch");
+    refused_turn(&agent, 1);
+    wait_until(&mut harness, "the refusal line", |harness| {
+        buttons(harness, "Switch to Auto") == 1
+            && buttons(harness, "Switch to Auto and ask again") == 1
+    });
+    press_button(&mut harness, "Switch to Auto");
+    wait_until(&mut harness, "the line without the plain switch", |harness| {
+        harness.state().services.settings.assistant.access == AccessMode::Auto
+            && buttons(harness, "Switch to Auto") == 0
+            && buttons(harness, "Switch to Auto and ask again") == 1
+    });
+    assert!(has(&harness, "Read only refused 1 step."), "the line stays");
 }
 
 /// The mini chat's follow-up, asked; returns once the agent's request waits there.

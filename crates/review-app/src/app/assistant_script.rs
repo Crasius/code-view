@@ -2,7 +2,8 @@
 //! with two models ([`cv_services::agents::FakeAgents`] in place of the real CLI), the composer's
 //! question, the waits for the started session and its prompts, and a plain answer; and
 //! [`answered`], the pull request whose answer the mini chat and the model chip walkthroughs open;
-//! [`running_turn`], a question its agent is still answering; and the chip's menu. The agent's
+//! [`running_turn`], a question its agent is still answering; and the chip ([`chip`]) and its
+//! menu ([`open_chip_menu`]). The agent's
 //! requests ([`command_ask`], [`file_ask`], [`question_ask`]) and a turn that ends with refused
 //! calls ([`refused_turn`]).
 
@@ -182,19 +183,31 @@ pub(super) fn running_turn(name: &str) -> (Harness<'static, ReviewApp>, FakeAgen
     (harness, agent, scratch)
 }
 
-/// Opens the menu of the agent and model chip in the title line.
-pub(super) fn open_chip_menu(harness: &mut Harness<'_, ReviewApp>) {
+/// The one agent and model chip on screen: a single button, wherever it sits.
+pub(super) fn chip(harness: &Harness<'_, ReviewApp>) -> egui::Rect {
+    let mut chips = chips(harness);
+    let found = chips.next().expect("the agent and model chip");
+    assert!(chips.next().is_none(), "one chip, not one in the title line and one below");
+    found.rect()
+}
+
+/// The buttons whose label starts with an agent's name and " · ": the agent and model chips.
+pub(super) fn chips<'a>(
+    harness: &'a Harness<'_, ReviewApp>,
+) -> impl Iterator<Item = egui_kittest::Node<'a>> + 'a {
     use egui::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
-    let chip = harness
-        .query_all_by_role(Role::Button)
-        .find(|node| {
-            let label = node.accesskit_node().label().unwrap_or_default();
-            AgentKind::ALL.iter().any(|kind| label.starts_with(&format!("{} · ", kind.label())))
-        })
-        .expect("the agent and model chip")
-        .rect();
-    click_now(harness, chip.center());
+    harness.query_all_by_role(Role::Button).filter(|node| {
+        let label = node.accesskit_node().label().unwrap_or_default();
+        AgentKind::ALL.iter().any(|kind| label.starts_with(&format!("{} · ", kind.label())))
+    })
+}
+
+/// Opens the menu of the agent and model chip in the title line.
+pub(super) fn open_chip_menu(harness: &mut Harness<'_, ReviewApp>) {
+    use egui_kittest::kittest::Queryable;
+    let at = chip(harness).center();
+    click_now(harness, at);
     wait_until(harness, "the chip's menu", |harness| {
         harness.query_by_label("Model, from the next question").is_some()
     });

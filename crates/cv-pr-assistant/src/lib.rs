@@ -7,21 +7,7 @@
 //! Alt+A or its expand button widens into a full-height panel; the conversation is the same in
 //! both. One conversation per pull request and agent, kept across restarts
 //! ([`review_store::AssistantChats`], written on the background by `transcript::saver`); the next
-//! question continues the CLI's own session.
-//!
-//! A question walks through: checkout of the head (`checkout`, under the cache folder) → the
-//! CLI found and its models listed ([`cv_services::agents`]) → a session started with the
-//! pull request's `brief` → the answer streaming in (`transcript`). Each step runs on the
-//! background (`runner`); [`Assistant::update`] advances them every frame on every tab, so an
-//! answer keeps arriving while the Files tab shows. A step that cannot go on (no CLI, no sign-in,
-//! a usage limit, a failed checkout, a stopped agent) shows its own fix (`Block`); `flow` holds
-//! how a question moves through these steps (`flow::drive`), how a conversation gets past a
-//! failure, a Stop that hangs and a lost resume, and how questions get out: the review presets,
-//! one follow-up queued while an answer runs, and the note about the pull request's state before
-//! a resumed conversation's next prompt. The conversation's model and reasoning effort start from
-//! Settings and change from the chip, from the next question on. The agent's requests to the
-//! reviewer wait in [`Assistant`] until answered (`flow::asks`); the access mode lives in
-//! Settings and the chip and applies from the next question on (`flow::access`).
+//! question continues the CLI's own session. How a question walks to its answer: `flow`.
 //!
 //! Answers cite code as `path:line`; [`citations`] checks each against the checkout and links the
 //! ones that exist into the Files tab, where the [`mini`] chat can keep the answer beside the code.

@@ -19,7 +19,7 @@ use super::assistant_script::{
     wait_for_session,
 };
 use super::github_mock::{GitHubHost, open_pull_request};
-use super::walkthrough::{app, has, press_button, type_into, wait_until};
+use super::walkthrough::{app, has, has_group, press_button, type_into, wait_until};
 use cv_testkit::{Clicks, ScratchDir};
 
 const PRESETS: [&str; 5] =
@@ -27,13 +27,6 @@ const PRESETS: [&str; 5] =
 const EXPLAIN: &str = "Explain these lines";
 const QUEUED: &str = "Queued follow-up";
 const SEND_NOW: &str = "Send now";
-
-fn has_group(harness: &Harness<'_, ReviewApp>, name: &str) -> bool {
-    harness
-        .query_all_by(|node| node.role() == Role::Group && node.label().as_deref() == Some(name))
-        .next()
-        .is_some()
-}
 
 /// The pull request open with the presets in its empty conversation, "Risk review" asked and its
 /// session started.

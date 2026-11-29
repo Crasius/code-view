@@ -11,12 +11,13 @@ use review_agent::{
 
 use super::ReviewApp;
 use super::assistant_script::{
-    PLACEHOLDER, ask, composer_text, install_claude, models, wait_for_prompts, wait_for_session,
+    PLACEHOLDER, ask, chips, composer_text, install_claude, models, open_chip_menu,
+    wait_for_prompts, wait_for_session,
 };
 use super::github_mock::{FILE, GitHubHost, TITLE, open_diff, open_pull_request};
 use super::walkthrough::{
-    app, click_now, hover_until, press, saved_settings, settle_background, shows_file_view,
-    type_into, wait_for, wait_until, wheel,
+    app, click_now, has_group, hover_until, press, saved_settings, settle_background,
+    shows_file_view, type_into, wait_for, wait_until, wheel,
 };
 use cv_pr_assistant::CARD_LABEL;
 use cv_pr_assistant::mini::{self, ANSWERING, FOLLOW_UP};
@@ -343,13 +344,6 @@ const PANEL: &str = "Assistant panel";
 fn has_side_cards(harness: &Harness<'_, ReviewApp>) -> bool {
     harness.query_all_by_label("Reviewers").next().is_some()
         && harness.query_all_by_label("Labels").next().is_some()
-}
-
-fn has_group(harness: &Harness<'_, ReviewApp>, name: &str) -> bool {
-    harness
-        .query_all_by(|node| node.role() == Role::Group && node.label().as_deref() == Some(name))
-        .next()
-        .is_some()
 }
 
 /// Until the user drags it, the card's conversation fills the side column's room: the card ends
@@ -706,11 +700,8 @@ fn new_conversation_takes_one_click_and_can_be_undone() {
             && harness.query_by_label(UNDO_NOTE).is_none()
     });
 
-    harness.click_at(harness.get_by_label_contains("Claude · ").rect());
-    wait_until(&mut harness, "the chip's menu", |harness| {
-        harness.query_by_label("New conversation").is_none()
-            && harness.query_by_label("Model, from the next question").is_some()
-    });
+    open_chip_menu(&mut harness);
+    assert!(harness.query_by_label("New conversation").is_none(), "the chip's menu has none");
     harness.key_press(Key::Escape);
     harness.run_steps(4);
 
@@ -965,10 +956,11 @@ fn question_input<'a>(harness: &'a Harness<'_, ReviewApp>) -> egui_kittest::Node
         .expect("the question's input")
 }
 
-/// Opens the chip whose label starts with `chip` and picks `item` in its menu, with the pointer.
+/// Opens the chip, whose label starts with `chip`, and picks `item` in its menu, with the pointer.
 fn pick_in_chip(harness: &mut Harness<'_, ReviewApp>, chip: &str, item: &str) {
-    let at = harness.get_by_label_contains(chip).rect().center();
-    click_now(harness, at);
+    let label = chips(harness).next().and_then(|node| node.accesskit_node().label());
+    assert!(label.is_some_and(|label| label.starts_with(chip)), "the chip of {chip}");
+    open_chip_menu(harness);
     // The menu opens before the model list arrives, which moves its items, and an agent's item is
     // disabled until its CLI was found, in the background; the item is what gets clicked, once it
     // is enabled and stayed in place for a frame.

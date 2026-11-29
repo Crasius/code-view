@@ -11,9 +11,12 @@
 //! [`OnChanges::Discard`], stays where it is on [`OnChanges::Keep`] and otherwise comes back as
 //! [`Prepared::Changed`] for the user to decide; a tree already at the head is used as it is,
 //! changes and all. A tree that lost its repository copy is emptied only when no agent-work
-//! marker says something wrote there, or removed whole on [`OnChanges::Discard`]. Eviction skips
-//! a changed tree and a marked one without its repository copy. Everything here waits on git and
-//! the disk and runs inside the background job that prepares the checkout.
+//! marker says something wrote there, or removed whole on [`OnChanges::Discard`]. The marker stays
+//! until the work is gone: a discard, a removal or a missing folder clears it, a clean state never
+//! does, since a terminal in the checkout may write there after it was read. Eviction skips a
+//! changed tree and a marked one without its repository copy; a marked, clean tree with its copy
+//! may leave. Everything here waits on git and the disk and runs inside the background job that
+//! prepares the checkout.
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};
@@ -76,18 +79,22 @@ pub(crate) async fn prepare(
     let state = agent_tree::state(&dest, &base).await.map_err(|error| error.to_string())?;
     let is_at_head = at.as_deref() == Some(head.as_str());
     match state {
-        TreeState::Missing => {}
+        // No folder: whatever an agent wrote there is gone.
+        TreeState::Missing => forget_work(&dest),
         // The user chose to start over: the folder goes whole, with or without its `.git` file.
         TreeState::Orphaned if on_changes == OnChanges::Discard => {
             let removed = agent_tree::remove(git.git_dir(), &dest).await;
             removed.map_err(|error| error.to_string())?;
+            forget_work(&dest);
         }
         TreeState::Orphaned => {
             if has_agent_work(&dest) {
                 return Ok(Prepared::Orphaned);
             }
         }
-        TreeState::Clean => forget_work(&dest),
+        // Clean now says nothing about later: a terminal the user opened in the checkout may
+        // still write there, and nothing would mark the tree again. Its marker stays.
+        TreeState::Clean => {}
         TreeState::Changed(_) if is_at_head => return Ok(ready(dest, head).await),
         TreeState::Changed(changes) => match on_changes {
             OnChanges::Ask => return Ok(Prepared::Changed(changes)),
@@ -101,7 +108,6 @@ pub(crate) async fn prepare(
     if !is_at_head {
         git.checkout_detached(&head, &dest).await.map_err(|error| error.to_string())?;
         record_move(&dest, &head)?;
-        forget_work(&dest);
     }
     Ok(ready(dest, head).await)
 }
@@ -113,8 +119,9 @@ async fn ready(dest: PathBuf, head: String) -> Prepared {
     Prepared::Ready(Checkout { dir: dest, head })
 }
 
-/// Clears the agent-work marker of a tree that holds nothing of an agent's any more. A marker left
-/// behind only keeps the repository copy longer; the next clean state clears it again.
+/// Clears the agent-work marker of a tree whose work is gone: discarded, removed or never there.
+/// Never for a tree found clean, which a terminal may still write to. A marker left behind by a
+/// failed clear only keeps the repository copy longer; the next discard or removal clears it.
 fn forget_work(dest: &Path) {
     let _kept_until_next_time = clear_agent_work(dest);
 }
@@ -325,8 +332,10 @@ mod tests {
         git(dest, &["rev-parse", "HEAD"])
     }
 
+    /// Regression: a clean state cleared the marker, though a terminal in the checkout may still
+    /// write there after it was read and nothing would mark the tree again.
     #[tokio::test]
-    async fn a_clean_checkout_moves_and_notes_the_commit() {
+    async fn a_clean_checkout_moves_notes_the_commit_and_keeps_its_marker() {
         let fixture = fixture("checkout-clean-moves").await;
         let dest = fixture.root.join("pr");
         fixture.prepare("pr", &fixture.first, OnChanges::Ask).await;
@@ -335,7 +344,7 @@ mod tests {
         assert!(matches!(moved, Prepared::Ready(Checkout { head, .. }) if head == fixture.second));
         assert_eq!(read(&dest), "second\n");
         assert_eq!(moved_to(&dest).as_deref(), Some(fixture.second.as_str()));
-        assert!(!has_agent_work(&dest), "a clean tree clears its marker");
+        assert!(has_agent_work(&dest), "found clean, moved, still marked");
     }
 
     /// The agent's commit on top of the recorded one is a change: without the record, the tree
@@ -375,7 +384,7 @@ mod tests {
         assert!(matches!(moved, Prepared::Ready(_)));
         assert_eq!((read(&dest).as_str(), head_of(&dest)), ("second\n", fixture.second.clone()));
         assert!(!dest.join("new.txt").exists(), "the new file is gone");
-        assert!(!has_agent_work(&dest));
+        assert!(!has_agent_work(&dest), "the discard clears the marker");
     }
 
     #[tokio::test]
