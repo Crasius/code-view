@@ -1,16 +1,25 @@
 //! The conversation's turns: the question (with its attached lines), the agent's work as one
 //! quiet activity line ([`activity`]), the answer as Markdown with its checked citations linked,
-//! and a muted footer with the turn's token counts and cache reads. A failed last turn shows its
-//! message and Retry.
+//! and a muted footer with the turn's token counts and cache reads. While the turn runs and the
+//! CLI retries or stays silent, a quiet line says so ([`stall`]); a silence offers "Stop the
+//! answer".
+//!
+//! The last turn names its next step when it ended badly: a stopped one keeps "Stopped." and
+//! offers "Ask again", a failed one shows its message with "Retry", "Continue in terminal" (when
+//! a terminal can open) and "Copy details", and one that finished without any answer text says so
+//! and offers "Ask again". Older turns keep a one-line note. A finished answer has no buttons
+//! under it.
 
 pub(super) mod activity;
+mod stall;
 
 use std::fmt::Write as _;
 
 use cv_base::theme::{self, icons, style};
 use cv_markdown::{self as markdown, RenderOptions};
-use cv_widgets::glyph;
+use cv_services::agent_names::cli_name;
 use cv_widgets::states::{self, Action as StateAction};
+use cv_widgets::{buttons, glyph};
 use egui::{RichText, Ui};
 use review_agent::AgentKind;
 use review_store::{ChatQuote, ChatTurn, ChatUsage, TurnEnd, TurnKind};
@@ -65,25 +74,64 @@ fn turn_view(
         markdown::render(ui, id, text, RenderOptions::default());
     }
     match &turn.end {
-        TurnEnd::Running => None,
+        TurnEnd::Running => {
+            let stall = turn.stall.as_ref().filter(|_| is_working && !assistant.is_stopping)?;
+            ui.add_space(style::SPACE_XS);
+            stall::show(ui, stall, cli_name(assistant.chat.agent)).then_some(Action::Stop)
+        }
+        TurnEnd::Done if place.is_last && turn.answer.trim().is_empty() => {
+            let picked = ask_again(ui, "The agent finished without an answer.");
+            usage_footer(ui, turn.usage);
+            picked
+        }
         TurnEnd::Done => {
             usage_footer(ui, turn.usage);
             None
         }
+        TurnEnd::Stopped if place.is_last => ask_again(ui, "Stopped."),
         TurnEnd::Stopped => {
             note(ui, "Stopped.");
             None
         }
-        TurnEnd::Failed(message) if place.is_last => {
-            let actions = [StateAction::primary(icons::ARROW_CLOCKWISE, "Retry")];
-            ui.add_space(style::SPACE_XS);
-            states::error_with_actions(ui, message, &actions).map(|_| Action::Retry)
-        }
+        TurnEnd::Failed(message) if place.is_last => failure(ui, assistant, message),
         TurnEnd::Failed(message) => {
             note(ui, &format!("Failed: {message}"));
             None
         }
     }
+}
+
+/// `text` as a note with "Ask again" beside it, which asks the turn's question once more; in a
+/// narrow column the button wraps below the note.
+fn ask_again(ui: &mut Ui, text: &str) -> Option<Action> {
+    ui.add_space(style::SPACE_XS);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = style::SPACE_M;
+        note(ui, text);
+        buttons::secondary_icon(ui, icons::ARROW_CLOCKWISE, "Ask again").clicked()
+    })
+    .inner
+    .then_some(Action::Retry)
+}
+
+/// The failed last turn: its message and the ways on, "Retry" first.
+fn failure(ui: &mut Ui, assistant: &Assistant, message: &str) -> Option<Action> {
+    let mut picks =
+        vec![(StateAction::primary(icons::ARROW_CLOCKWISE, "Retry"), Some(Action::Retry))];
+    if assistant.terminal_block().is_none() {
+        let terminal = StateAction::secondary(icons::TERMINAL_WINDOW, "Continue in terminal");
+        picks.push((terminal, Some(Action::ContinueInTerminal)));
+    }
+    // Copying needs no action of the assistant.
+    picks.push((StateAction::secondary(icons::COPY, "Copy details"), None));
+    let actions: Vec<StateAction<'_>> = picks.iter().map(|(action, _)| *action).collect();
+    ui.add_space(style::SPACE_XS);
+    let index = states::error_with_actions(ui, message, &actions)?;
+    let picked = picks.into_iter().nth(index).and_then(|(_, picked)| picked);
+    if picked.is_none() {
+        ui.ctx().copy_text(message.to_owned());
+    }
+    picked
 }
 
 /// The id of turn `index`'s activity line, which keeps its running clock.
