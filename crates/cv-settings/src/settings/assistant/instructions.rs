@@ -1,6 +1,8 @@
 //! Settings → Assistant → Instructions for the agent: the text a new conversation's system prompt
-//! starts with, in a field in the code font. Each change goes into the settings in memory at once,
-//! so a conversation started from another page takes the text even when the field was never left;
+//! starts with, in a field in the code font, as tall as its text: at least [`FIELD_ROWS`] lines,
+//! and past [`FIELD_MAX_LINES`] it scrolls inside itself, wherever it sits in the page. Each
+//! change goes into the settings in memory at once, so a conversation started from another page
+//! takes the text even when the field was never left;
 //! the settings file is written when the field loses the focus and after [`QUIET_SECS`] without
 //! typing, never per key; the app writes the settings once more as the window closes, so text
 //! typed into the focused field survives the close. The field's own text lives in egui memory,
@@ -21,10 +23,12 @@ use review_store::{DEFAULT_INSTRUCTIONS, InstructionsKind, MAX_INSTRUCTIONS_CHAR
 
 use super::rows::INSTRUCTIONS_LABEL;
 
-/// The field's height in lines before it scrolls inside [`FIELD_MAX_HEIGHT`].
+/// The field's least height, in lines of the code font.
 const FIELD_ROWS: usize = 12;
-/// Taller than this, in points, the field scrolls instead of pushing the page down.
-const FIELD_MAX_HEIGHT: f32 = 320.0;
+/// Longer text than this many lines scrolls inside the field instead of pushing the page down
+/// (our own number): 18 lines, about 300 points, leave the row's label and the line under the
+/// field in view together in a 960 × 540 window, the smallest the layout audit inspects.
+const FIELD_MAX_LINES: f32 = 18.0;
 /// Seconds without typing after which the text is saved while the field keeps the focus; our own
 /// number.
 const QUIET_SECS: f64 = 1.0;
@@ -63,25 +67,35 @@ pub(super) fn control(ui: &mut Ui, services: &mut Services) -> bool {
     let mut draft = ui
         .data_mut(|data| data.remove_temp::<Draft>(id))
         .unwrap_or_else(|| Draft { text: settings.instructions().to_owned(), unsaved_since: None });
-    let field = egui::ScrollArea::vertical()
+    let font = theme::fonts::code_font(style::BODY_SIZE);
+    // The page around the field scrolls too, so egui would size the field's own scroll area by
+    // the height left below the field's place in the page's view, down to its least of 64 points
+    // for a field below the view's first screen. The cap as the least height keeps the field as
+    // tall as its text up to the cap wherever it sits; only longer text scrolls inside it.
+    let cap = ui.fonts_mut(|fonts| fonts.row_height(&font)) * FIELD_MAX_LINES + style::SPACE_S;
+    let output = egui::ScrollArea::vertical()
         .id_salt(id.with("scroll"))
-        .max_height(FIELD_MAX_HEIGHT)
+        .max_height(cap)
+        .min_scrolled_height(cap)
         .show(ui, |ui| {
             ui.add(
                 TextEdit::multiline(&mut draft.text)
                     .id(id.with("field"))
-                    .font(theme::fonts::code_font(style::BODY_SIZE))
+                    .font(font)
                     .desired_rows(FIELD_ROWS)
                     .desired_width(f32::INFINITY)
                     .char_limit(MAX_INSTRUCTIONS_CHARS),
             )
-        })
-        .inner;
+        });
+    let field = output.inner;
     let is_enabled = ui.is_enabled();
     field.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, is_enabled, INSTRUCTIONS_LABEL)
     });
     if field.changed() {
+        // The field's own scroll area keeps the caret inside the part it shows; the page brings
+        // that part into its view, so the caret stays on screen while the field grows.
+        ui.scroll_to_rect(output.inner_rect, None);
         settings.set_instructions(&draft.text);
         draft.unsaved_since = Some(now);
     }
