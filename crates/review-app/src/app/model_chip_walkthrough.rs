@@ -166,3 +166,5 @@ fn open_menu(harness: &mut Harness<'_, ReviewApp>, heading: &str) {
     click_now(harness, at);
     wait_until(harness, "the chip's menu", |harness| harness.query_by_label(heading).is_some());
 }
+
+mod access;
