@@ -9,7 +9,8 @@
 //! its narrowest: no text cut without an ellipsis, drawn over other text or past the window, no
 //! colliding controls, no popup off the window, and every text cut with "…" tells its full
 //! wording on hover. In the card at that width, the prompt view's buttons are also within the
-//! wheel's reach and inside the card.
+//! wheel's reach and inside the card. On the overview of a connection without a token, the
+//! reviewers card's controls stay inside the card.
 //! Offline: a local git repository is the remote and a scripted Azure DevOps provider describes
 //! the pull requests.
 
@@ -385,8 +386,12 @@ impl Audit {
         open(harness, ANONYMOUS, REPOSITORY);
         wait_until(harness, "the anonymous pull request", |harness| {
             harness.query_by_role_and_label(Role::Tab, "Pipelines").is_some()
+                && has(harness, ADD_ME)
+                && has(harness, ADD_TOKEN)
         });
         settle_background(harness);
+        self.check_reviewers_without_token();
+        let harness = &mut self.harness;
         harness.click_at(harness.get_by_role_and_label(Role::Tab, "Pipelines").rect());
         wait_until(harness, "the checks table", |harness| {
             harness.query_by_label("Filter checks").is_some()
@@ -396,6 +401,32 @@ impl Audit {
         wait_until(harness, "the stage graph", |harness| has(harness, "Stage Build and unit test"));
         pump(harness, 1.0);
         self.check("25-stages-without-token");
+    }
+
+    /// The overview of a connection without a token: the reviewers card offers "Add me as
+    /// reviewer" off, with the way to a token beside it. The card can sit below the window, so it
+    /// is brought into the window at each size before its controls are measured against its
+    /// width and the screen is inspected.
+    fn check_reviewers_without_token(&mut self) {
+        let state = "24b-overview-without-token";
+        for (width, height, pixels_per_point) in SIZES {
+            let harness = &mut self.harness;
+            resize(harness, vec2(width, height), pixels_per_point);
+            assert!(
+                bring_into_window(harness, ADD_ME),
+                "the reviewers card's {ADD_ME} {:?} in reach of the window {:?} at \
+                 {width}x{height}@{pixels_per_point}",
+                harness.get_by_role_and_label(Role::Button, ADD_ME).rect(),
+                harness.ctx.content_rect()
+            );
+            let size = format!("{width:.0}x{height:.0}@{pixels_per_point:.0}x");
+            self.findings.extend(
+                reviewer_controls_problems(&self.harness)
+                    .into_iter()
+                    .map(|problem| format!("{state} {size}: {problem}")),
+            );
+            self.check_at(state, &[(width, height, pixels_per_point)]);
+        }
     }
 
     fn walk_shell(&mut self) {
@@ -550,6 +581,59 @@ fn card_button_problem(harness: &mut Harness<'_, ReviewApp>, label: &str) -> Opt
     }
     (!card.x_range().contains(rect.left()) || !card.x_range().contains(rect.right()))
         .then(|| format!("button \"{label}\" {rect:?} runs past the card {card:?}"))
+}
+
+/// "Add me as reviewer", the reviewers card's button on a connection without a token.
+const ADD_ME: &str = "Add me as reviewer";
+/// Its way to a token, beside or under it.
+const ADD_TOKEN: &str = "Add a token";
+
+/// Where the reviewers card's controls run past the card's width, one line each: the reviewer
+/// rows span the card's content, and a row of controls wider than that widens the card past the
+/// side column, and with it past the window, while no text or control of its own is cut.
+fn reviewer_controls_problems(harness: &Harness<'_, ReviewApp>) -> Vec<String> {
+    let Some(content) = harness
+        .query_all_by(|node| {
+            node.role() == Role::ListItem
+                && node.label().is_some_and(|label| label.starts_with("Reviewer "))
+        })
+        .map(|row| row.rect().x_range())
+        .next()
+    else {
+        return vec![String::from("no reviewer row to measure the card by")];
+    };
+    let inside = content.expand(1.0);
+    [ADD_ME, ADD_TOKEN]
+        .into_iter()
+        .filter_map(|label| {
+            let rect = harness.query_by_role_and_label(Role::Button, label)?.rect();
+            (!inside.contains(rect.left()) || !inside.contains(rect.right())).then(|| {
+                format!("button \"{label}\" {rect:?} runs past the reviewers card {content:?}")
+            })
+        })
+        .collect()
+}
+
+/// Brings the button labelled `label` wholly into the window, at rest: where it stands already,
+/// else through scroll-to-me, else the wheel. False when none of them gets it there. The page
+/// keeps the scroll offset of the overview shown before, which the new overview's content clamps
+/// or not by how much of it has arrived, so the button starts above the window, in it or below it
+/// from run to run (observed at 960 x 800: y -466 in one run, 615 in the next). Demanding the
+/// lower band of [`wheel_into_sight`] wherever it starts fails where the page's scroll range
+/// cannot put it there; the band is only the wheel's target.
+fn bring_into_window(harness: &mut Harness<'_, ReviewApp>, label: &str) -> bool {
+    let rect_of = |harness: &Harness<'_, ReviewApp>| {
+        harness.get_by_role_and_label(Role::Button, label).rect()
+    };
+    let is_shown = |harness: &mut Harness<'_, ReviewApp>| {
+        wait_for_rest(harness);
+        harness.ctx.content_rect().contains_rect(rect_of(harness))
+    };
+    if is_shown(harness) {
+        return true;
+    }
+    harness.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    is_shown(harness) || wheel_into_sight(harness, rect_of) || is_shown(harness)
 }
 
 /// Turns the wheel over the column of the widget at `rect_of` until the widget rests in the

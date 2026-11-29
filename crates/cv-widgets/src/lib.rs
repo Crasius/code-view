@@ -13,6 +13,7 @@
 pub mod atlas_watch;
 pub mod avatar;
 pub mod badges;
+mod button_paint;
 pub mod buttons;
 pub mod change_breakdown;
 pub mod checkbox;

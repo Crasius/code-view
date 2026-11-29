@@ -192,7 +192,7 @@ fn bar(ui: &mut Ui, tone: egui::Color32, text: &str, actions: &[Action<'_>]) -> 
 
 /// The buttons centred under the message, in as many rows as the column's width needs: a narrow
 /// column puts the later buttons on a line of their own, each line centred. A button wider than
-/// the column on its own ends at the column's edges with its label cut
+/// the column on its own takes the column's width with its label cut, centred like one that fits
 /// ([`buttons::primary_icon_within`]): a column grows to its widest child, so at its full width
 /// the button pushed everything below it in the column past the column's edge.
 fn centered_actions(ui: &mut Ui, actions: &[Action<'_>]) -> Option<usize> {
@@ -226,7 +226,9 @@ fn centered_actions(ui: &mut Ui, actions: &[Action<'_>]) -> Option<usize> {
 }
 
 /// How buttons `widths` wide, `gap` apart, fill lines no wider than `room`: each line's count and
-/// width, in order. A button wider than `room` takes a line alone.
+/// width, in order. A width over `room` takes a line alone at that width; [`centered_actions`]
+/// caps each width at `room` first, since a button too wide for the column is cut to exactly the
+/// column's width, so its lines never run past the column.
 fn lines_within(widths: &[f32], gap: f32, room: f32) -> impl Iterator<Item = (usize, f32)> {
     let mut lines: Vec<(usize, f32)> = Vec::new();
     for &width in widths {
@@ -320,6 +322,8 @@ mod tests {
     /// at the side column's least width that widened the card with a wide font, and the composer
     /// below ran past the window. The button ends at the column's edges with its label cut, says
     /// the whole label to screen readers and on hover, and a button that fits keeps its width.
+    /// Regression too: the cut label came out up to a glyph narrower than its room and the button
+    /// with it, laid out from the line's left, so it sat left of centre; it spans the column.
     #[test]
     fn an_action_wider_than_its_column_ends_at_its_edges() {
         const COLUMN: f32 = 160.0;
@@ -347,6 +351,10 @@ mod tests {
         assert!(
             column.contains(long.left()) && column.contains(long.right()),
             "the button {long:?} inside the column {column:?}"
+        );
+        assert!(
+            (long.left() - column.min).abs() < 0.01 && (long.right() - column.max).abs() < 0.01,
+            "the cut button {long:?} spans the column {column:?}, centred under the message"
         );
         let back = harness.get_by_role_and_label(Role::Button, "Back").rect();
         assert!((back.width() - planned).abs() < 0.01, "{back:?} keeps its width {planned}");

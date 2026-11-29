@@ -1,17 +1,17 @@
+mod add_me;
+
 use egui::{RichText, TextEdit, TextStyle, TextWrapMode, Ui, WidgetText};
-use review_core::{PullRequestDetail, PullRequestState, ReviewVote, Reviewer};
+use review_core::{PullRequestState, ReviewVote, Reviewer};
 
 use cv_base::theme::{self, icons};
 use cv_pr_session::actions::{ActionRunner, Refresh, Ticket};
-use cv_pr_session::lifecycle::{LifecycleAction, NewReviewer, self_review_id};
+use cv_pr_session::lifecycle::{LifecycleAction, NewReviewer};
 use cv_pr_session::session::PullRequestSession;
 use cv_services::Services;
-use cv_services::self_review::{self, Identities, Me, Standing};
+use cv_services::self_review;
 use cv_services::writes::Effect;
 use cv_widgets::{avatar, badges, buttons, glyph, row, skeleton, states};
 
-/// The card's way to a token where "Add me as reviewer" is off without one.
-const ADD_TOKEN: &str = "Add a token";
 /// The least width the add field keeps beside "Add me as reviewer"; narrower, the button moves
 /// under it.
 const FIELD_MIN_WIDTH: f32 = 96.0;
@@ -65,7 +65,7 @@ impl ReviewerEditor {
             return;
         };
         let add_me = (detail.summary.state == PullRequestState::Open)
-            .then(|| add_me_offer(ui, session, detail, services, actions))
+            .then(|| add_me::offer(ui, session, detail, services, actions))
             .flatten();
         let reviewers = &detail.summary.reviewers;
         let pending = self.adding.as_ref().map(|adding| adding.name.as_str());
@@ -132,7 +132,8 @@ impl ReviewerEditor {
     /// The card's last row: the field that adds a reviewer by name and, while it is offered,
     /// "Add me as reviewer" at its right end, both one control tall. A column too narrow for both
     /// puts the button under the field. Without a token only the button shows, off, with the way
-    /// to a token beside it. Alt+R presses the button while the card shows.
+    /// to a token beside it or, in a narrow column, under it. Alt+R presses the button while the
+    /// card shows.
     fn add_row(
         &mut self,
         ui: &mut Ui,
@@ -140,7 +141,7 @@ impl ReviewerEditor {
         services: &mut Services,
         actions: &mut ActionRunner,
         add_clicked: bool,
-        add_me: Option<&AddMe>,
+        add_me: Option<&add_me::AddMe>,
     ) {
         let Some(add_me) = add_me else {
             if session.has_token {
@@ -153,19 +154,19 @@ impl ReviewerEditor {
         let field = ui.available_width() - buttons::icon_button_width(ui, self_review::LABEL) - gap;
         let mut clicked = false;
         if !session.has_token {
-            clicked = ui.horizontal(|ui| add_me_button(ui, session, add_me)).inner;
+            clicked = add_me::without_token(ui, session, add_me);
         } else if field >= FIELD_MIN_WIDTH {
             let row = egui::vec2(ui.available_width(), theme::style::CONTROL_HEIGHT);
             let layout = egui::Layout::right_to_left(egui::Align::Center);
             ui.allocate_ui_with_layout(row, layout, |ui| {
-                clicked = add_me_button(ui, session, add_me);
+                clicked = add_me::button(ui, session, add_me);
                 ui.add_space(gap - ui.spacing().item_spacing.x);
                 self.add_box(ui, session, services, actions, add_clicked);
             });
         } else {
             self.add_box(ui, session, services, actions, add_clicked);
             ui.add_space(theme::style::SPACE_S);
-            clicked = ui.horizontal(|ui| add_me_button(ui, session, add_me)).inner;
+            clicked = ui.horizontal(|ui| add_me::button(ui, session, add_me)).inner;
         }
         let pressed = add_me.can_click
             && !ui.ctx().text_edit_focused()
@@ -225,75 +226,6 @@ impl ReviewerEditor {
             succeeded_at: None,
         });
     }
-}
-
-/// "Add me as reviewer" as the card shows it this frame.
-struct AddMe {
-    /// The signed-in user's name as their row will show it, once known.
-    name: String,
-    can_click: bool,
-    is_running: bool,
-    /// Why the last request was refused; the button then offers to try again.
-    failure: Option<String>,
-}
-
-/// "Add me as reviewer" is offered while the signed-in user is neither the author nor a reviewer.
-/// Off with its reason and the way to a token where the connection has none; its icon turns while
-/// the request runs; a refused request keeps it, with the reason right under its row and a click
-/// to try again. Once added, the refreshed list shows the user.
-fn add_me_offer(
-    ui: &Ui,
-    session: &PullRequestSession,
-    detail: &PullRequestDetail,
-    services: &mut Services,
-    actions: &ActionRunner,
-) -> Option<AddMe> {
-    let connection_id = &session.key.connection_id;
-    if session.has_token && services.identities.state(connection_id).is_none() {
-        services.identities.ask(connection_id);
-        Identities::start_asked(services);
-    }
-    let identities = &services.identities;
-    let ticket = ui.ctx().data(|data| data.get_temp::<Ticket>(self_review_id(session)));
-    let is_running = ticket.is_some_and(|ticket| actions.is_running(ticket));
-    let has_added = ticket.and_then(|ticket| actions.outcome(ticket)) == Some(true);
-    let failure = ticket.and_then(|ticket| actions.failure(ticket)).map(str::to_owned);
-    let is_me_loading = matches!(identities.state(connection_id), Some(Me::Asked | Me::Loading));
-    let me = identities.known(connection_id);
-    let is_offered = match self_review::standing(&detail.summary, me.as_ref()) {
-        _ if is_running => true,
-        Standing::Author | Standing::Reviewer(_) => false,
-        // Added; the refreshed pull request lists the user in a moment.
-        Standing::Outside => !has_added,
-        // Without a token nobody is asked: the disabled button says why.
-        Standing::Unknown => !session.has_token || !is_me_loading,
-    };
-    let can_click = session.has_token && !actions.is_busy();
-    // Before the platform said who the user is, the skeleton's name bar takes a typical width.
-    let name = me.map_or_else(|| self_review::LABEL.to_owned(), |me| me.display_name);
-    is_offered.then_some(AddMe { name, can_click, is_running, failure })
-}
-
-/// The button, and without a token the way to one right beside it (the header's votes offer it
-/// too). Returns whether it was clicked.
-fn add_me_button(ui: &mut Ui, session: &PullRequestSession, add_me: &AddMe) -> bool {
-    let is_failed = add_me.failure.is_some();
-    let icon = if is_failed { icons::ARROW_CLOCKWISE } else { icons::USER_PLUS };
-    let tooltip = if is_failed { "Click to try again." } else { self_review::TOOLTIP };
-    let reason = if session.has_token {
-        "Another change to this pull request is still being saved."
-    } else {
-        self_review::NO_TOKEN_TOOLTIP
-    };
-    let response = ui
-        .add_enabled_ui(add_me.can_click || add_me.is_running, |ui| {
-            buttons::secondary_busy(ui, icon, self_review::LABEL, add_me.is_running)
-        })
-        .inner;
-    if !session.has_token && buttons::subtle(ui, icons::KEY, ADD_TOKEN).clicked() {
-        cv_runtime::intents::request_fix(ui.ctx(), &session.key.connection_id);
-    }
-    response.on_hover_text(tooltip).on_disabled_hover_text(reason).clicked()
 }
 
 /// Returns true when the remove button was clicked.
