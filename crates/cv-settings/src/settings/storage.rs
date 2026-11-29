@@ -12,7 +12,7 @@ use cv_widgets::numbers::format_bytes;
 use cv_widgets::{buttons, glyph, row, skeleton};
 use egui::{Align, Color32, Layout, Rect, RichText, Sense, Ui, vec2};
 use review_store::retention::{
-    LOG_LIMITS, MIRROR_LIMITS, Outcome, StorageStatus, StorageUsage, VIEWED_LIMITS,
+    CHAT_LIMITS, LOG_LIMITS, MIRROR_LIMITS, Outcome, StorageStatus, StorageUsage, VIEWED_LIMITS,
 };
 
 use super::rows;
@@ -93,7 +93,7 @@ impl StorageSection {
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(style::SPACE_M);
-                    let question = "Delete all mirrors, logs and saved pages? Viewed marks stay. Pull requests download what they need again.";
+                    let question = "Delete all mirrors, logs and saved pages? Viewed marks and conversations stay. Pull requests download what they need again.";
                     ui.add(egui::Label::new(RichText::new(question).color(palette.text)).truncate());
                 });
                 return;
@@ -171,7 +171,7 @@ fn stack(ui: &mut Ui, categories: &[Category], usage: Option<StorageUsage>) {
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, description.join(", ")));
 }
 
-fn categories(usage: Option<StorageUsage>) -> [Category; 4] {
+fn categories(usage: Option<StorageUsage>) -> [Category; 5] {
     [
         Category {
             hue: FileHue::Blue,
@@ -204,6 +204,16 @@ fn categories(usage: Option<StorageUsage>) -> [Category; 4] {
             ),
             bytes: usage.map(|usage| usage.cold),
             limit: Some(review_store::COLD_CACHE_BUDGET_BYTES),
+        },
+        Category {
+            hue: FileHue::Pink,
+            name: "Assistant",
+            rule: format!(
+                "Conversations with the agents, deleted {} days after you last open them, and the checkouts the agents read. Clearing the cache keeps them.",
+                days(CHAT_LIMITS.max_age)
+            ),
+            bytes: usage.map(|usage| usage.assistant),
+            limit: None,
         },
         Category {
             hue: FileHue::Purple,

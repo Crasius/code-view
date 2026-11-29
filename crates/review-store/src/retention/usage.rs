@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::AppPaths;
+use crate::assistant::chats::{agent_checkouts_dir, chats_dir};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct StorageUsage {
@@ -10,6 +11,8 @@ pub struct StorageUsage {
     pub logs: u64,
     /// The disk tier of the memory caches ([`crate::ColdCache`]).
     pub cold: u64,
+    /// The assistant's conversations and the checkouts the agents read.
+    pub assistant: u64,
     /// Viewed state and anything else in the cache folder. The trash is not counted: it is
     /// already being deleted.
     pub other: u64,
@@ -17,7 +20,7 @@ pub struct StorageUsage {
 
 impl StorageUsage {
     pub fn total(&self) -> u64 {
-        self.mirrors + self.logs + self.cold + self.other
+        self.mirrors + self.logs + self.cold + self.assistant + self.other
     }
 }
 
@@ -28,6 +31,7 @@ pub(crate) fn measure(paths: &AppPaths) -> StorageUsage {
     };
     let (mirrors, logs, trash) = (paths.mirrors_dir(), paths.logs_dir(), paths.trash_dir());
     let cold = paths.cold_cache_dir();
+    let assistant = [chats_dir(paths), agent_checkouts_dir(paths)];
     for child in children.flatten() {
         let path = child.path();
         if path == trash {
@@ -40,6 +44,8 @@ pub(crate) fn measure(paths: &AppPaths) -> StorageUsage {
             usage.logs += bytes;
         } else if path == cold {
             usage.cold += bytes;
+        } else if assistant.contains(&path) {
+            usage.assistant += bytes;
         } else {
             usage.other += bytes;
         }
@@ -79,7 +85,12 @@ mod tests {
         write(paths.viewed_dir().join("c").join("v.json"), 4);
         write(paths.trash_dir().join("1-0-old.git"), 1000);
         write(paths.cold_cache_dir().join("page").join("p.bin"), 7);
+        write(chats_dir(&paths).join("c.json"), 50);
+        write(agent_checkouts_dir(&paths).join("r-1").join("src").join("a.rs"), 9);
+        write(paths.cache_dir().join("loose.bin"), 1);
 
-        assert_eq!(measure(&paths), StorageUsage { mirrors: 300, logs: 20, cold: 7, other: 4 });
+        let usage = StorageUsage { mirrors: 300, logs: 20, cold: 7, assistant: 59, other: 5 };
+        assert_eq!(measure(&paths), usage);
+        assert_eq!(usage.total(), 391);
     }
 }
