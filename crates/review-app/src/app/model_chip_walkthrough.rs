@@ -168,3 +168,4 @@ fn open_menu(harness: &mut Harness<'_, ReviewApp>, heading: &str) {
 }
 
 mod access;
+mod prompt;

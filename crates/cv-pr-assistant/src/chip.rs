@@ -1,11 +1,13 @@
 //! The agent and model chip: one button that names the conversation's agent and model (and
 //! " · Auto" while the access setting is Auto) and opens the choices (agent, model, the reasoning
-//! efforts the model lists, if it lists any), the switch of the [`super::mini`] chat, and last the
-//! access mode new sessions start in. It sits in the title line of the card,
+//! efforts the model lists, if it lists any), the switch of the [`super::mini`] chat, the access
+//! mode new sessions start in, and last the way to the prompt the conversation started with and to
+//! the instructions in Settings. It sits in the title line of the card,
 //! the panel and the mini chat, left of their buttons. It shows its label when the label fits the
 //! room the title leaves, else only its icon, with the label as its tooltip.
 
 use cv_base::theme::{self, icons, style};
+use cv_runtime::intents::{self, SettingsSection};
 use cv_services::Services;
 use cv_services::agents::Detection;
 use cv_widgets::buttons;
@@ -94,11 +96,33 @@ fn choices(ui: &mut Ui, assistant: &Assistant, services: &mut Services) -> Optio
     }
     ui.separator();
     heading(ui, ACCESS_HEADING);
-    action.or(access(ui, services.settings.assistant.access))
+    action = action.or(access(ui, services.settings.assistant.access));
+    ui.separator();
+    heading(ui, PROMPT_HEADING);
+    action.or(prompt(ui))
 }
 
 /// The heading of the chip menu's access modes.
 const ACCESS_HEADING: &str = "Access, from the next question";
+/// The heading of the chip menu's last section, about the prompt the conversation started with.
+const PROMPT_HEADING: &str = "System prompt";
+/// The chip menu's entry that shows the conversation's prompt in place of the transcript.
+const SHOW_PROMPT: &str = "Show this conversation's prompt";
+/// The entry that opens Settings at Assistant, where the instructions are edited; the prompt view
+/// offers it too.
+pub(crate) const EDIT_INSTRUCTIONS: &str = "Edit the instructions in Settings";
+
+/// "Show this conversation's prompt" and "Edit the instructions in Settings", both offered while
+/// an answer runs: neither touches the running session. The click closes the menu.
+fn prompt(ui: &mut Ui) -> Option<Action> {
+    if buttons::menu_item(ui, icons::FILE_TEXT, SHOW_PROMPT, None, None).clicked() {
+        return Some(Action::ShowPrompt(true));
+    }
+    if buttons::menu_item(ui, icons::GEAR, EDIT_INSTRUCTIONS, None, None).clicked() {
+        intents::request_settings_section(ui.ctx(), SettingsSection::Assistant);
+    }
+    None
+}
 
 /// "Read only" and "Auto", the setting's checked. Offered while an answer runs too: a switch ends
 /// nothing, the next question starts in the new mode.
