@@ -1,13 +1,23 @@
 //! Claude Code in its SDK mode: `claude -p` with stream-json on stdin and stdout, one process per
 //! session, questions as `user` messages and the interrupt as a `control_request`.
 //!
-//! The session is read-only and isolated: `--restricted` ignores the user's, the project's and the
-//! local settings files (so no hooks and no permission rules from a pull request run) and keeps
-//! the sign-in; `--strict-mcp-config` loads no MCP server; `--tools` leaves Read, Grep, Glob and
-//! Bash, and `--permission-mode dontAsk` refuses every call the allow list does not cover without
-//! a prompt. The allow list names the git commands that read history; Claude Code also lets its
-//! own read-only commands through (observed: `git status` ran, `echo hi > y.txt` was refused).
-//! The brief goes in a file because a Windows command line holds at most 32,767 characters.
+//! The session's access ([`AccessMode`]) sets the command line and the environment:
+//!
+//! - Read only is isolated: `--restricted` ignores the user's, the project's and the local
+//!   settings files (so no hooks and no permission rules from a pull request run) and keeps the
+//!   sign-in; `--strict-mcp-config` loads no MCP server; `--tools` leaves Read, Grep, Glob and
+//!   Bash, and `--permission-mode dontAsk` refuses every call the allow list does not cover
+//!   without a prompt. The allow list names the git commands that read history; Claude Code also
+//!   lets its own read-only commands through (observed: `git status` ran, `echo hi > y.txt` was
+//!   refused). The CLI starts without the hosts' access tokens, and the few requests it still
+//!   sends are refused (`asks`).
+//! - Auto is the CLI's own auto mode (`--permission-mode auto`) with the user's own settings, MCP
+//!   servers, hooks and environment, host tokens included: no lock against the host. What the
+//!   mode still asks comes to the host (`--permission-prompt-tool stdio`) and the user answers it.
+//!
+//! In both modes the settings of the pull request's checkout never load: Read only loads no
+//! settings file, and Auto's `--setting-sources user` loads only the user's. The brief goes in a
+//! file because a Windows command line holds at most 32,767 characters.
 //!
 //! Each stdout line is parsed once: the CLI's requests to the host go to `asks`, every other line
 //! to the stream reader (`stream`).
@@ -21,21 +31,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::process::Command as ProcessCommand;
 
 use crate::driver::{Launch, Protocol, Reaction};
 use crate::process::{self, AgentProcess, Env};
-use crate::{AgentCli, AgentError, AgentEvent, ModelInfo, SessionConfig};
-use asks::Asks;
+use crate::{AccessMode, AgentCli, AgentError, AgentEvent, AskAnswer, ModelInfo, SessionConfig};
+use asks::{Asks, Seen};
 use stream::ClaudeStream;
 
 /// SDK mode: one stream-json message per line on stdin and stdout.
 const MACHINE_MODE: [&str; 6] =
     ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
-/// The isolation from the module doc: no settings files and no MCP servers.
+/// Read only's isolation from the module doc: no settings files and no MCP servers. The model
+/// list runs with it too.
 const ISOLATED: [&str; 2] = ["--restricted", "--strict-mcp-config"];
-/// The tools the agent gets: reading files and running the allowed commands.
+/// The tools a Read only session gets: reading files and running the allowed commands.
 const TOOLS: &str = "Read,Grep,Glob,Bash";
-/// The Bash commands the agent may run without asking: git's read-only history commands.
+/// The Bash commands a Read only session may run without asking: git's read-only history
+/// commands.
 const ALLOWED_COMMANDS: [&str; 5] = [
     "Bash(git log:*)",
     "Bash(git show:*)",
@@ -43,6 +56,9 @@ const ALLOWED_COMMANDS: [&str; 5] = [
     "Bash(git blame:*)",
     "Bash(git grep:*)",
 ];
+/// Auto from the module doc: the CLI's auto mode with only the user's settings, asking the host.
+const AUTO: [&str; 6] =
+    ["--setting-sources", "user", "--permission-mode", "auto", "--permission-prompt-tool", "stdio"];
 /// How long the CLI may take to answer `initialize` with its models.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 /// The documented `--model` aliases, for a CLI whose `initialize` lists no models.
@@ -54,19 +70,23 @@ static BRIEF_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) async fn launch(config: &SessionConfig) -> Result<Launch, AgentError> {
     let brief_file = write_brief(&config.brief).await?;
-    let command = process::command(
-        &config.cli.program,
-        args(config, &brief_file),
-        &config.workdir,
-        Env::WithoutHostTokens,
-    );
-    let protocol = ClaudeProtocol {
-        stream: ClaudeStream::new(&config.workdir.to_string_lossy()),
-        asks: Asks,
-        turn_running: false,
-        interrupts: 0,
-    };
+    let command = session_command(config, &brief_file);
+    let protocol = ClaudeProtocol::new(&config.workdir.to_string_lossy(), config.access);
     Ok(Launch { command, protocol: Box::new(protocol), temporary_file: Some(brief_file) })
+}
+
+/// The session's process, not started: its command line and its environment.
+fn session_command(config: &SessionConfig, brief_file: &Path) -> ProcessCommand {
+    let args = args(config, brief_file);
+    process::command(&config.cli.program, args, &config.workdir, env_of(config.access))
+}
+
+/// Read only keeps the hosts' access tokens from the CLI; Auto runs with the user's environment.
+fn env_of(access: AccessMode) -> Env {
+    match access {
+        AccessMode::ReadOnly => Env::WithoutHostTokens,
+        AccessMode::Auto => Env::AsIs,
+    }
 }
 
 /// The command line of a session; the brief is in `brief_file`.
@@ -83,14 +103,23 @@ pub(crate) fn args(config: &SessionConfig, brief_file: &Path) -> Vec<OsString> {
             args.extend([OsString::from(flag), OsString::from(value)]);
         }
     }
-    args.extend(ISOLATED.map(OsString::from));
-    args.extend(["--tools", TOOLS, "--allowedTools"].map(OsString::from));
-    args.extend(ALLOWED_COMMANDS.map(OsString::from));
-    args.extend(
-        ["--permission-mode", "dontAsk", "--append-system-prompt-file"].map(OsString::from),
-    );
+    match config.access {
+        AccessMode::ReadOnly => {
+            args.extend(ISOLATED.map(OsString::from));
+            args.extend(["--tools", TOOLS, "--allowedTools"].map(OsString::from));
+            args.extend(ALLOWED_COMMANDS.map(OsString::from));
+            args.extend(["--permission-mode", "dontAsk"].map(OsString::from));
+        }
+        AccessMode::Auto => args.extend(AUTO.map(OsString::from)),
+    }
+    args.push(OsString::from("--append-system-prompt-file"));
     args.push(brief_file.as_os_str().to_owned());
     args
+}
+
+/// The model list's command line: the machine mode, Read only's isolation, no session file.
+fn models_args() -> Vec<&'static str> {
+    MACHINE_MODE.into_iter().chain(ISOLATED).chain(["--no-session-persistence"]).collect()
 }
 
 /// Writes the brief to a file of its own in the temp folder; the session removes it at the end.
@@ -115,6 +144,17 @@ struct ClaudeProtocol {
     interrupts: u64,
 }
 
+impl ClaudeProtocol {
+    fn new(workdir: &str, access: AccessMode) -> Self {
+        Self {
+            stream: ClaudeStream::new(workdir),
+            asks: Asks::new(access),
+            turn_running: false,
+            interrupts: 0,
+        }
+    }
+}
+
 impl Protocol for ClaudeProtocol {
     fn opening(&mut self) -> Vec<Value> {
         Vec::new()
@@ -129,6 +169,7 @@ impl Protocol for ClaudeProtocol {
         vec![json!({"type": "user", "message": {"role": "user", "content": text}})]
     }
 
+    /// Refuses every open request first, so the CLI is not left waiting on one.
     fn interrupt(&mut self) -> Vec<Value> {
         if !self.turn_running {
             return Vec::new();
@@ -136,9 +177,11 @@ impl Protocol for ClaudeProtocol {
         self.interrupts += 1;
         self.stream.interrupt_requested();
         let request_id = format!("interrupt-{}", self.interrupts);
-        vec![
+        let mut lines = self.asks.on_interrupt();
+        lines.push(
             json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "interrupt"}}),
-        ]
+        );
+        lines
     }
 
     /// Lines that are not JSON give nothing.
@@ -146,23 +189,40 @@ impl Protocol for ClaudeProtocol {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return Reaction::default();
         };
-        if let Some(reaction) = self.asks.read(&message) {
-            return reaction;
-        }
-        let events = self.stream.read(&message);
+        let notices = match self.asks.read(&message) {
+            Seen::Request(reaction) => return reaction,
+            Seen::Line(notices) => notices,
+        };
+        let mut events = self.stream.read(&message);
         if events.iter().any(|event| matches!(event, AgentEvent::TurnDone(_))) {
             self.turn_running = false;
         }
+        events.extend(notices);
         Reaction { events, ..Reaction::default() }
+    }
+
+    fn answer_ask(&mut self, id: &str, answer: &AskAnswer) -> Vec<Value> {
+        self.asks.answer(id, answer)
+    }
+
+    fn open_asks(&self) -> usize {
+        self.asks.open_count()
+    }
+
+    fn take_open_asks(&mut self) -> Vec<String> {
+        self.asks.take_open()
     }
 }
 
 /// The models from the CLI's answer to the SDK's `initialize` control request; the documented
 /// aliases when it lists none.
 pub(crate) async fn list_models(cli: &AgentCli) -> Result<Vec<ModelInfo>, AgentError> {
-    let args = MACHINE_MODE.iter().chain(&ISOLATED).chain(&["--no-session-persistence"]);
-    let command =
-        process::command(&cli.program, args, &std::env::temp_dir(), Env::WithoutHostTokens);
+    let command = process::command(
+        &cli.program,
+        models_args(),
+        &std::env::temp_dir(),
+        Env::WithoutHostTokens,
+    );
     let agent = AgentProcess::spawn(command)?;
     let request = json!({"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}});
     let response = agent

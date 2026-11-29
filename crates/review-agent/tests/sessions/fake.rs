@@ -13,6 +13,10 @@ const CLAUDE_TOOLS: &str = include_str!("../fixtures/claude/turn-tools.jsonl");
 const CLAUDE_INTERRUPTED: &str = include_str!("../fixtures/claude/turn-interrupted.jsonl");
 const CLAUDE_USAGE_LIMIT: &str =
     include_str!("../fixtures/claude/from-docs/turn-usage-limit.jsonl");
+const CLAUDE_APPROVALS: &str = include_str!("../fixtures/claude/asks/approvals.jsonl");
+/// The flags an Auto session must carry besides `--permission-prompt-tool stdio`.
+const CLAUDE_AUTO_FLAGS: [[&str; 2]; 2] =
+    [["--permission-mode", "auto"], ["--setting-sources", "user"]];
 const CODEX_MODELS: &str = include_str!("../fixtures/codex/model-list.jsonl");
 const CODEX_THREAD: &str = include_str!("../fixtures/codex/thread-start.jsonl");
 const CODEX_TOOLS: &str = include_str!("../fixtures/codex/turn-tools.jsonl");
@@ -51,6 +55,10 @@ pub(crate) fn claude(args: &[String]) {
         let file = args.get(brief + 1).expect("a brief file follows the flag");
         let text = std::fs::read_to_string(file).expect("the brief file exists while the CLI runs");
         record(&json!({"brief": text}));
+    }
+    if args.iter().any(|arg| arg == "--permission-prompt-tool") {
+        claude_auto(args);
+        return;
     }
     // Up to the interrupt's answer, the slow turn's own lines; after it, the turn's end.
     let interrupted: Vec<&str> = CLAUDE_INTERRUPTED.lines().collect();
@@ -91,6 +99,51 @@ pub(crate) fn claude(args: &[String]) {
             },
         }
     }
+}
+
+/// `claude -p ... --permission-prompt-tool stdio`, a session in Auto: fails without the other
+/// Auto flags; plays the recorded turn with requests for every question, each request held until
+/// the session answers it.
+fn claude_auto(args: &[String]) {
+    let has = |[flag, value]: [&str; 2]| {
+        args.windows(2).any(|pair| matches!(pair, [a, b] if a == flag && b == value))
+    };
+    if !CLAUDE_AUTO_FLAGS.into_iter().all(has) {
+        std::io::stderr().write_all(b"fake: the Auto flags are missing\n").expect("write");
+        std::process::exit(2);
+    }
+    let mut lines = std::io::stdin().lock().lines();
+    while let Some(line) = lines.next() {
+        let line = line.expect("read from the session");
+        record(&json!({"stdin": line}));
+        if parse(&line).get("type").and_then(Value::as_str) == Some("user") {
+            play_with_answers(CLAUDE_APPROVALS, &mut lines);
+        }
+    }
+}
+
+/// Plays `recording`; after each `control_request` it waits for the session's answer to it.
+fn play_with_answers(recording: &str, lines: &mut impl Iterator<Item = std::io::Result<String>>) {
+    for line in recording.lines() {
+        emit(line);
+        let message = parse(line);
+        if message.get("type").and_then(Value::as_str) == Some("control_request") {
+            await_answer(lines, &message["request_id"]);
+        }
+    }
+}
+
+/// Reads and records the session's lines up to the `control_response` to `request_id`.
+fn await_answer(lines: &mut impl Iterator<Item = std::io::Result<String>>, request_id: &Value) {
+    for line in lines.by_ref() {
+        let line = line.expect("read from the session");
+        record(&json!({"stdin": line}));
+        if parse(&line).pointer("/response/request_id") == Some(request_id) {
+            return;
+        }
+    }
+    std::io::stderr().write_all(b"fake: no answer to the request\n").expect("write");
+    std::process::exit(4);
 }
 
 /// `codex app-server`.

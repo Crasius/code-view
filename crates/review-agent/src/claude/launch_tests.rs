@@ -1,12 +1,47 @@
-//! Claude Code's command line for a session: the machine mode, the isolation, the tools and the
-//! permission mode of a Read only session, and the brief in a file.
+//! Claude Code's command line for a session: the machine mode, then per access either Read only's
+//! isolation, tools and permission mode or Auto's mode with the user's settings, and the brief in
+//! a file; the environment per access; and the model list, isolated whatever the access.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use super::{ALLOWED_COMMANDS, args};
+use tokio::process::Command;
+
+use super::{ALLOWED_COMMANDS, ISOLATED, args, env_of, models_args, session_command};
+use crate::process::{self, Env};
 use crate::{AccessMode, AgentCli, AgentKind, ModelPick, SessionConfig};
 
 const SESSION: &str = "359d5d55-e977-442a-86e3-a94c827a4672";
+
+fn config(access: AccessMode) -> SessionConfig {
+    SessionConfig {
+        cli: AgentCli {
+            kind: AgentKind::Claude,
+            program: PathBuf::from("claude"),
+            version: String::new(),
+        },
+        pick: ModelPick { model: Some("haiku".to_owned()), effort: Some("low".to_owned()) },
+        workdir: PathBuf::from("C:\\work\\pr-1"),
+        brief: "brief".to_owned(),
+        resume: Some(SESSION.to_owned()),
+        access,
+    }
+}
+
+fn texts(args: &[OsString]) -> Vec<String> {
+    args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect()
+}
+
+/// The variables `command` sets (`Some`) or removes (`None`) from what it inherits.
+fn env_changes(command: &Command) -> Vec<(OsString, Option<OsString>)> {
+    let changes = command.as_std().get_envs();
+    changes.map(|(name, value)| (name.to_owned(), value.map(OsStr::to_owned))).collect()
+}
+
+/// What a command started with `env` from this test's own environment changes in it.
+fn changes_of(env: Env) -> Vec<(OsString, Option<OsString>)> {
+    env_changes(&process::command(Path::new("claude"), Vec::<OsString>::new(), Path::new("."), env))
+}
 
 #[test]
 fn the_session_runs_restricted_with_read_tools_and_the_brief_in_a_file() {
@@ -50,4 +85,81 @@ fn the_session_runs_restricted_with_read_tools_and_the_brief_in_a_file() {
         args.get(allowed + 1..allowed + 1 + ALLOWED_COMMANDS.len()),
         Some(&ALLOWED_COMMANDS.map(str::to_owned)[..])
     );
+}
+
+/// Read only's whole command line, in order, as it was before Auto existed.
+#[test]
+fn read_only_keeps_its_command_line_and_drops_the_host_tokens() {
+    let config = config(AccessMode::ReadOnly);
+    let expected = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--model",
+        "haiku",
+        "--effort",
+        "low",
+        "--resume",
+        SESSION,
+        "--restricted",
+        "--strict-mcp-config",
+        "--tools",
+        "Read,Grep,Glob,Bash",
+        "--allowedTools",
+        "Bash(git log:*)",
+        "Bash(git show:*)",
+        "Bash(git diff:*)",
+        "Bash(git blame:*)",
+        "Bash(git grep:*)",
+        "--permission-mode",
+        "dontAsk",
+        "--append-system-prompt-file",
+        "brief.md",
+    ];
+    assert_eq!(texts(&args(&config, Path::new("brief.md"))), expected);
+    assert_eq!(env_of(AccessMode::ReadOnly), Env::WithoutHostTokens);
+    let command = session_command(&config, Path::new("brief.md"));
+    let built: Vec<OsString> = command.as_std().get_args().map(OsString::from).collect();
+    assert_eq!(texts(&built), expected, "the command carries the same arguments");
+    assert_eq!(env_changes(&command), changes_of(Env::WithoutHostTokens), "the host tokens go");
+    assert!(env_changes(&command).iter().all(|(_, value)| value.is_none()), "only removals");
+}
+
+#[test]
+fn auto_runs_the_cli_s_auto_mode_with_the_user_s_settings_and_environment() {
+    let config = config(AccessMode::Auto);
+    let args = texts(&args(&config, Path::new("brief.md")));
+    let pairs: Vec<(&str, &str)> =
+        args.windows(2).map(|pair| (pair[0].as_str(), pair[1].as_str())).collect();
+    for pair in [
+        ("--setting-sources", "user"),
+        ("--permission-mode", "auto"),
+        ("--permission-prompt-tool", "stdio"),
+        ("--model", "haiku"),
+        ("--resume", SESSION),
+        ("--append-system-prompt-file", "brief.md"),
+    ] {
+        assert!(pairs.contains(&pair), "{pair:?} in {args:?}");
+    }
+    for flag in ["--restricted", "--strict-mcp-config", "--tools", "--allowedTools", "dontAsk"] {
+        assert!(!args.iter().any(|arg| arg == flag), "no {flag} in {args:?}");
+    }
+    assert!(!args.iter().any(|arg| arg.contains("project") || arg.contains("local")), "{args:?}");
+    assert_eq!(env_of(AccessMode::Auto), Env::AsIs);
+    let command = session_command(&config, Path::new("brief.md"));
+    let built: Vec<OsString> = command.as_std().get_args().map(OsString::from).collect();
+    assert_eq!(texts(&built), args);
+    assert!(env_changes(&command).is_empty(), "the user's environment as it is");
+}
+
+#[test]
+fn the_model_list_stays_isolated() {
+    let args = models_args();
+    for flag in ISOLATED {
+        assert!(args.contains(&flag), "{flag} in {args:?}");
+    }
 }

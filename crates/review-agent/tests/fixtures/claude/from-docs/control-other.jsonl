@@ -1,0 +1,1 @@
+{"type":"control_request","request_id":"req-hook-1","request":{"subtype":"hook_callback","callback_id":"hook-1","input":{"hook_event_name":"PreToolUse","tool_name":"Bash"},"tool_use_id":"toolu-hook-1"}}
