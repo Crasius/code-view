@@ -146,10 +146,18 @@ pub struct Chat {
     /// The default for a model of a shape this version does not know.
     #[serde(deserialize_with = "or_default")]
     pub model: ModelChoice,
+    /// The reasoning effort from the next start on, as the CLI names it; `None` is the model's
+    /// own. Left out of the file while `None`.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "or_default")]
+    pub effort: Option<String>,
     /// The CLI's session id, to continue the conversation.
     pub session_id: Option<String>,
     /// The head commit the agent's checkout is at.
     pub head: Option<String>,
+    /// The line of the pull request's review state the agent saw last (in its brief or in a note
+    /// before a prompt); `None` in conversations of earlier versions. Left out while `None`.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "or_default")]
+    pub state_seen: Option<String>,
     #[serde(deserialize_with = "without_old_drafts")]
     pub turns: Vec<ChatTurn>,
 }

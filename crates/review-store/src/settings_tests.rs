@@ -122,6 +122,8 @@ fn customized_assistant() -> AssistantSettings {
         agent: AgentKind::Codex,
         claude_model: ModelChoice::CliDefault,
         codex_model: ModelChoice::Named("gpt-6-luna".to_owned()),
+        claude_effort: Some("high".to_owned()),
+        codex_effort: Some("low".to_owned()),
         card_height: Some(520.0),
         mini_chat: false,
         mini_chat_corner: MiniChatCorner { left: true, top: true },
@@ -256,11 +258,48 @@ fn an_unreadable_value_resets_only_its_own_setting() {
 /// The assistant block exactly as 0.1.5 wrote it, every field off its default.
 const ASSISTANT_0_1_5: &str = r#"{"enabled":false,"agent":"Codex","claude_model":"CliDefault","codex_model":{"Named":"gpt-6-luna"},"card_height":520.0,"mini_chat_beside_code":false,"mini_chat_corner":{"left":true,"top":true}}"#;
 
+/// The assistant block as the build before the efforts wrote it: the keys of 0.1.5, each read on
+/// its own (`or_default`), with the defaults the mini chat had then.
+const ASSISTANT_WAVE_1: &str = r#"{"enabled":true,"agent":"Claude","claude_model":"Fastest","codex_model":"CliDefault","card_height":null,"mini_chat_beside_code":true,"mini_chat_corner":{"left":false,"top":false}}"#;
+
+/// [`customized_assistant`] without the efforts, which 0.1.5 did not have.
+fn assistant_of_0_1_5() -> AssistantSettings {
+    AssistantSettings { claude_effort: None, codex_effort: None, ..customized_assistant() }
+}
+
 #[test]
 fn the_assistant_block_of_0_1_5_loads_unchanged() {
     let dir = TestDir::new("settings-assistant-0-1-5");
     let loaded = load_text(&dir, &format!(r#"{{"assistant":{ASSISTANT_0_1_5}}}"#));
-    assert_eq!(loaded.assistant, customized_assistant());
+    assert_eq!(loaded.assistant, assistant_of_0_1_5());
+    let wave_1 = load_text(&dir, &format!(r#"{{"assistant":{ASSISTANT_WAVE_1}}}"#)).assistant;
+    let expected =
+        AssistantSettings { codex_model: ModelChoice::CliDefault, ..AssistantSettings::default() };
+    assert_eq!(wave_1, expected, "the build before the efforts");
+}
+
+/// The efforts are left out of the file while they are the model's own, and read back as written
+/// once chosen; an unreadable one resets only itself.
+#[test]
+fn the_assistant_efforts_are_written_only_once_chosen() {
+    let dir = TestDir::new("settings-assistant-efforts");
+    let file = settings_file(&dir);
+    AppSettings::default().save(&file).expect("saved");
+    let saved = std::fs::read_to_string(&file).expect("read the settings file");
+    assert!(!saved.contains("_effort"), "no effort key while none is chosen: {saved}");
+
+    let chosen = AppSettings { assistant: customized_assistant(), ..AppSettings::default() };
+    chosen.save(&file).expect("saved");
+    let saved = std::fs::read_to_string(&file).expect("read the settings file");
+    assert!(saved.contains("claude_effort") && saved.contains("codex_effort"), "{saved}");
+    assert_eq!(AppSettings::load(&file).expect("loaded").assistant, customized_assistant());
+
+    let odd = r#"{"assistant":{"claude_effort":7,"codex_effort":"low"}}"#;
+    let loaded = load_text(&dir, odd).assistant;
+    assert_eq!(
+        (loaded.effort(AgentKind::Claude), loaded.effort(AgentKind::Codex)),
+        (None, Some("low"))
+    );
 }
 
 /// An agent a newer version added, or a model value of a shape this version cannot read, falls
@@ -270,14 +309,14 @@ fn an_unknown_agent_or_model_resets_only_its_own_field() {
     let dir = TestDir::new("settings-assistant-unknown");
     let gemini = ASSISTANT_0_1_5.replace(r#""agent":"Codex""#, r#""agent":"gemini""#);
     let loaded = load_text(&dir, &format!(r#"{{"assistant":{gemini}}}"#));
-    let expected = AssistantSettings { agent: AgentKind::default(), ..customized_assistant() };
+    let expected = AssistantSettings { agent: AgentKind::default(), ..assistant_of_0_1_5() };
     assert_eq!(loaded.assistant, expected);
 
     let odd_model =
         ASSISTANT_0_1_5.replace(r#""claude_model":"CliDefault""#, r#""claude_model":{"Tier":3}"#);
     let loaded = load_text(&dir, &format!(r#"{{"assistant":{odd_model}}}"#));
     let expected =
-        AssistantSettings { claude_model: ModelChoice::default(), ..customized_assistant() };
+        AssistantSettings { claude_model: ModelChoice::default(), ..assistant_of_0_1_5() };
     assert_eq!(loaded.assistant, expected);
 }
 

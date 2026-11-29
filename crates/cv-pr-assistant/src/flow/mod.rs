@@ -12,7 +12,14 @@
 //! resumed from a stored id may fail before it starts, because the CLI lost that conversation:
 //! the question then starts once more without the id ([`resume`]), and a line tells the user that
 //! the agent does not know the earlier answers.
+//!
+//! The rest is how questions get out: the review [`presets`], one follow-up [`queue`]d while an
+//! answer runs, and the [`state_note`] that tells a resumed conversation what changed on the pull
+//! request since it last looked.
 
 pub(crate) mod failures;
 pub(crate) mod grace;
+pub(crate) mod presets;
+pub(crate) mod queue;
 pub(crate) mod resume;
+pub(crate) mod state_note;

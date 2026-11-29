@@ -13,7 +13,10 @@
 //! background (`runner`); [`Assistant::update`] advances them every frame on every tab, so an
 //! answer keeps arriving while the Files tab shows. A step that cannot go on (no CLI, no sign-in,
 //! a usage limit, a failed checkout, a stopped agent) shows its own fix (`Block`); `flow` holds
-//! how a conversation gets past a failure, a Stop that hangs and a lost resume.
+//! how a conversation gets past a failure, a Stop that hangs and a lost resume, and how questions
+//! get out: the review presets, one follow-up queued while an answer runs, and the note about the
+//! pull request's state before a resumed conversation's next prompt. The conversation's model and
+//! reasoning effort start from Settings and change from the chip, from the next question on.
 //!
 //! Answers cite code as `path:line`; [`citations`] checks each against the checkout and links the
 //! ones that exist into the Files tab, where the [`mini`] chat can keep the answer beside the code.
@@ -57,14 +60,16 @@ use cv_runtime::route::PullRequestKey;
 use cv_runtime::toasts::ToastAction;
 use cv_services::Services;
 use cv_services::agents::Detection;
-use review_agent::{AgentKind, ModelChoice, SessionConfig};
+use review_agent::{AgentKind, ModelChoice, ModelInfo, ModelPick, SessionConfig};
 use review_store::{AssistantChats, Chat, ChatQuote, TurnEnd, chats_dir};
 
 use self::checkout::Checkout;
 use self::citations::{CitedLines, links};
 use self::flow::failures;
 use self::flow::grace::StopGrace;
+use self::flow::queue::{self, Queued};
 use self::flow::resume::ResumeState;
+use self::flow::state_note;
 use self::runner::{Runner, RunnerEvent};
 use self::transcript::Applied;
 use self::transcript::saver::Saver;
@@ -80,11 +85,23 @@ pub const CARD_LABEL: &str = view::CARD_LABEL;
 #[derive(Debug, Clone, PartialEq)]
 enum Action {
     Ask(String),
+    /// Asks the preset of [`flow::presets::PRESETS`] at this index, or queues it while an answer
+    /// runs.
+    AskPreset(usize),
+    /// Queues the composer's text as the follow-up of the running answer.
+    Queue(String),
+    /// Puts the queued follow-up back into the composer.
+    EditQueued,
+    RemoveQueued,
+    /// Asks the follow-up kept after an answer that did not finish.
+    SendQueued,
     Stop,
     /// Ask the last, failed question again.
     Retry,
     SwitchAgent(AgentKind),
     SwitchModel(ModelChoice),
+    /// The conversation's effort from the next start on; `None` is the model's own.
+    SwitchEffort(Option<String>),
     NewConversation,
     /// Brings back the conversation "New conversation" put away.
     UndoNewConversation,
@@ -124,6 +141,8 @@ pub struct Assistant {
     composer: String,
     /// Diff lines the next question is about.
     quote: Option<ChatQuote>,
+    /// The follow-up written while an answer runs ([`flow::queue`]); like the draft, the page's.
+    queued: Option<Queued>,
     /// The prompt waiting for the checkout and the session.
     pending: Option<String>,
     checkout: Option<Checkout>,
@@ -171,6 +190,7 @@ impl Assistant {
             runner: Runner::default(),
             composer: String::new(),
             quote: None,
+            queued: None,
             pending: None,
             checkout: None,
             move_to: None,
@@ -194,9 +214,11 @@ impl Assistant {
 
     /// Shows the kept conversation with `agent`, or a new one.
     fn show_conversation(&mut self, agent: AgentKind, services: &Services) {
+        let defaults = &services.settings.assistant;
         self.chat = self.chats.chat(agent).cloned().unwrap_or_else(|| Chat {
             agent,
-            model: services.settings.assistant.model(agent).clone(),
+            model: defaults.model(agent).clone(),
+            effort: defaults.effort(agent).map(str::to_owned),
             ..Chat::default()
         });
         transcript::settle_loaded(&mut self.chat);
@@ -297,6 +319,7 @@ impl Assistant {
     }
 
     fn take_in(&mut self, event: RunnerEvent, services: &mut Services) {
+        let was_busy = self.is_busy();
         match event {
             RunnerEvent::CheckoutReady(checkout) => {
                 if self.chat.head.is_none() || self.move_to.take().is_some() {
@@ -315,7 +338,13 @@ impl Assistant {
                     self.model_in_use = Some(model);
                     self.resume.started();
                 }
-                Applied::TurnDone => self.turn_done(),
+                Applied::TurnDone => {
+                    self.turn_done();
+                    // Only the end of the answer it waited for sends the follow-up.
+                    if was_busy {
+                        queue::after_turn(self);
+                    }
+                }
                 Applied::Failed(error) => failures::fail(self, &error),
                 Applied::Closed => {
                     // A fresh retry that closes before its `Started` failed: the stored id stays
@@ -367,7 +396,7 @@ impl Assistant {
         }
         if self.runner.has_session() {
             if let Some(prompt) = self.pending.take() {
-                self.runner.ask(&services.background, &prompt);
+                self.send(&services.background, &prompt, facts(session).as_ref());
             }
             return;
         }
@@ -408,34 +437,46 @@ impl Assistant {
             }
             Detection::Installed(cli) => cli.clone(),
         };
-        let pick = match services.agents.models(kind, &services.background) {
+        let models = match services.agents.models(kind, &services.background) {
             None => return,
-            Some(Ok(models)) => review_agent::resolve_model(kind, &self.chat.model, models),
+            Some(Ok(models)) => models,
             // Without the list, Fastest cannot be picked: the CLI's own default answers.
-            Some(Err(_)) => review_agent::resolve_model(kind, &self.chat.model, &[]),
+            Some(Err(_)) => &[],
         };
-        let (Some(detail), Some(checkout)) = (session.detail.ready(), &self.checkout) else {
+        let pick = self.pick(models);
+        let (Some(facts), Some(checkout)) = (facts(session), &self.checkout) else {
             return;
         };
         if session.files().is_none() && session.files_fast.error().is_none() {
             self.waiting = Some("Listing the changed files…");
             return;
         }
-        let facts = brief::Facts {
-            detail,
-            merge_base: session.mirror.ready().map(|mirror| mirror.merge_base.as_str()),
-            files: session.files().map_or(&[], |files| files.as_slice()),
-            threads: session.threads.ready().map_or(&[], Vec::as_slice),
-            runs: session.runs.ready().map_or(&[], AsRef::as_ref),
-        };
+        let resume = self.resume.resume_for(self.chat.session_id.as_deref());
+        if resume.is_none() {
+            state_note::seen_in_brief(&mut self.chat, &facts);
+        }
         let config = SessionConfig {
             cli,
             pick,
             workdir: checkout.dir.clone(),
             brief: brief::brief(&facts),
-            resume: self.resume.resume_for(self.chat.session_id.as_deref()),
+            resume,
         };
         self.runner.start(&services.agents, &services.background, config);
+    }
+
+    /// The model and effort the conversation starts its CLI with, from the CLI's `models`.
+    fn pick(&self, models: &[ModelInfo]) -> ModelPick {
+        let effort = self.chat.effort.as_deref();
+        review_agent::resolve_model(self.chat.agent, &self.chat.model, models)
+            .with_effort(effort, models)
+    }
+
+    /// Sends `prompt` to the running session, after the note about the pull request's state when
+    /// that changed since the conversation saw it ([`state_note`]).
+    fn send(&mut self, background: &Background, prompt: &str, facts: Option<&brief::Facts<'_>>) {
+        let prompt = state_note::outgoing(&mut self.chat, facts, prompt);
+        self.runner.ask(background, &prompt);
     }
 
     /// New commits arrived since the conversation started: how many is not known, only that.
@@ -490,6 +531,18 @@ impl Assistant {
             services.toasts.error(text, folder);
         }
     }
+}
+
+/// What the page knows about the pull request, for the brief and the state note alike; `None`
+/// until its details loaded.
+fn facts(session: &PullRequestSession) -> Option<brief::Facts<'_>> {
+    Some(brief::Facts {
+        detail: session.detail.ready()?,
+        merge_base: session.mirror.ready().map(|mirror| mirror.merge_base.as_str()),
+        files: session.files().map_or(&[], |files| files.as_slice()),
+        threads: session.threads.ready().map_or(&[], Vec::as_slice),
+        runs: session.runs.ready().map_or(&[], AsRef::as_ref),
+    })
 }
 
 impl Drop for Assistant {

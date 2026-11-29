@@ -14,8 +14,10 @@ fn chat(agent: AgentKind) -> Chat {
     Chat {
         agent,
         model: ModelChoice::Named("claude-haiku-5-5".into()),
+        effort: None,
         session_id: Some("s-1".into()),
         head: Some("a".repeat(40)),
+        state_seen: None,
         turns: vec![ChatTurn {
             kind: TurnKind::Question,
             question: "What changed?".into(),
@@ -246,6 +248,32 @@ fn a_file_of_0_1_5_reads_as_before_and_writes_back_the_same_json() {
     loaded.snapshot().write().unwrap();
     let expected: serde_json::Value = serde_json::from_str(FILE_OF_0_1_5).unwrap();
     assert_eq!(saved(&file), expected);
+}
+
+/// A conversation without an effort and a seen state (0.1.5 and the build before them) reads
+/// with neither; one with both keeps them through a save.
+#[test]
+fn the_effort_and_the_state_seen_default_and_survive_a_save() {
+    let temp = TestDir::new("assistant-chats-effort");
+    let key = "gh|acme/widgets|7";
+    std::fs::write(chat_file(temp.path(), key), FILE_OF_0_1_5).unwrap();
+    let mut loaded = AssistantChats::load(temp.path(), key).unwrap();
+    let claude = loaded.chat(AgentKind::Claude).unwrap().clone();
+    assert_eq!((claude.effort.as_deref(), claude.state_seen.as_deref()), (None, None));
+
+    let seen = "Draft: no. Merge status: mergeable.";
+    let chosen = Chat { effort: Some("high".into()), state_seen: Some(seen.into()), ..claude };
+    loaded.put(chosen.clone());
+    loaded.snapshot().write().unwrap();
+    let file = saved(&chat_file(temp.path(), key));
+    let stored = file["chats"].as_array().unwrap().iter().find(|chat| chat["agent"] == "Claude");
+    let stored = stored.unwrap();
+    assert_eq!(
+        (stored["effort"].as_str(), stored["state_seen"].as_str()),
+        (Some("high"), Some(seen))
+    );
+    let reloaded = AssistantChats::load(temp.path(), key).unwrap();
+    assert_eq!(reloaded.chat(AgentKind::Claude), Some(&chosen));
 }
 
 /// A turn's end or kind, or a chat's model, of a later version takes its default alone; the rest

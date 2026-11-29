@@ -1,7 +1,8 @@
 //! Which model and effort a session asks for. "Fastest" is the default, so quick questions answer
 //! fast: the first model the CLI itself describes as fast, at low effort when the model takes it.
 //! Model names are never hard-coded for Codex; for Claude the documented `haiku` alias stands in
-//! when the CLI lists no models.
+//! when the CLI lists no models. The user's own effort (Settings, the chip) is offered only from
+//! what the resolved model lists ([`efforts`]) and set on the pick by `ModelPick::with_effort`.
 
 use crate::{AgentKind, ModelChoice, ModelInfo, ModelPick};
 
@@ -15,6 +16,24 @@ pub(crate) fn resolve(kind: AgentKind, choice: &ModelChoice, models: &[ModelInfo
         ModelChoice::Named(id) => ModelPick { model: Some(id.clone()), effort: None },
         ModelChoice::CliDefault => ModelPick::default(),
         ModelChoice::Fastest => fastest(kind, models),
+    }
+}
+
+/// The efforts of the model `choice` resolves to; empty when that model is not listed.
+pub(crate) fn efforts<'a>(
+    kind: AgentKind,
+    choice: &ModelChoice,
+    models: &'a [ModelInfo],
+) -> &'a [String] {
+    let pick = resolve(kind, choice, models);
+    picked(pick.model.as_deref(), models).map_or(&[], |model| model.efforts.as_slice())
+}
+
+/// The listed model a pick of `model` answers with: that id, or the CLI's default for none.
+pub(crate) fn picked<'a>(model: Option<&str>, models: &'a [ModelInfo]) -> Option<&'a ModelInfo> {
+    match model {
+        Some(id) => models.iter().find(|listed| listed.id == id),
+        None => models.iter().find(|listed| listed.is_default),
     }
 }
 
@@ -43,7 +62,7 @@ fn fastest(kind: AgentKind, models: &[ModelInfo]) -> ModelPick {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve;
+    use super::{efforts, resolve};
     use crate::{AgentKind, ModelChoice, ModelInfo, ModelPick};
 
     fn model(id: &str, description: &str, is_default: bool, efforts: &[&str]) -> ModelInfo {
@@ -104,5 +123,22 @@ mod tests {
         let named = ModelChoice::Named("gpt-6-astra".to_owned());
         assert_eq!(resolve(AgentKind::Codex, &named, &[]), pick("gpt-6-astra", None));
         assert_eq!(resolve(AgentKind::Claude, &ModelChoice::CliDefault, &[]), ModelPick::default());
+    }
+
+    #[test]
+    fn efforts_are_those_of_the_model_the_choice_resolves_to() {
+        let models = [
+            model("opus", "For complex work", true, &["low", "medium", "high"]),
+            model("haiku", "Fastest for quick answers", false, &["low", "high"]),
+            model("plain", "No efforts listed", false, &[]),
+        ];
+        let kind = AgentKind::Claude;
+        let named = |id: &str| ModelChoice::Named(id.to_owned());
+        assert_eq!(efforts(kind, &named("haiku"), &models), ["low", "high"]);
+        assert_eq!(efforts(kind, &ModelChoice::Fastest, &models), ["low", "high"]);
+        assert_eq!(efforts(kind, &ModelChoice::CliDefault, &models), ["low", "medium", "high"]);
+        assert!(efforts(kind, &named("plain"), &models).is_empty(), "a model without efforts");
+        assert!(efforts(kind, &named("typed-in"), &models).is_empty(), "a model not listed");
+        assert!(efforts(kind, &ModelChoice::Fastest, &[]).is_empty(), "no list");
     }
 }

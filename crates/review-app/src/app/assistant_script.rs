@@ -126,3 +126,55 @@ pub(super) fn install_codex(harness: &Harness<'_, ReviewApp>) {
     let cli = FakeCli::Installed { models: vec![model], is_signed_in: true };
     harness.state().services.agents.fake.set(AgentKind::Codex, cli);
 }
+
+/// The reasoning efforts each model of [`models_with_efforts`] lists.
+pub(super) const EFFORTS: [&str; 2] = ["low", "high"];
+
+/// [`models`], each listing [`EFFORTS`], with Haiku described as fast, so "Fastest" picks it.
+pub(super) fn models_with_efforts() -> Vec<ModelInfo> {
+    models()
+        .into_iter()
+        .map(|model| ModelInfo {
+            description: if model.id == "claude-haiku" {
+                "Fast".to_owned()
+            } else {
+                model.description
+            },
+            efforts: EFFORTS.map(str::to_owned).to_vec(),
+            ..model
+        })
+        .collect()
+}
+
+/// Claude Code is installed and signed in with [`models_with_efforts`].
+pub(super) fn install_claude_with_efforts(harness: &Harness<'_, ReviewApp>) {
+    let cli = FakeCli::Installed { models: models_with_efforts(), is_signed_in: true };
+    harness.state().services.agents.fake.set(AgentKind::Claude, cli);
+}
+
+/// The composer's placeholder once the conversation has turns.
+pub(super) const FOLLOW_UP_HINT: &str = "Follow up…";
+
+/// Types `question` into the composer of a conversation with turns and sends it with Enter.
+pub(super) fn follow_up(harness: &mut Harness<'_, ReviewApp>, question: &str) {
+    type_into(harness, FOLLOW_UP_HINT, question);
+    harness.key_press(Key::Enter);
+    harness.step();
+}
+
+/// The text in the question composer of the card or the panel.
+pub(super) fn composer_text(harness: &Harness<'_, ReviewApp>) -> String {
+    use egui::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let composer = harness
+        .query_by(|node| {
+            node.role() == Role::Group && node.label().as_deref() == Some("Question composer")
+        })
+        .expect("the question composer")
+        .rect();
+    harness
+        .query_all_by_role(Role::MultilineTextInput)
+        .find(|node| composer.contains_rect(node.rect()))
+        .and_then(|node| node.accesskit_node().value())
+        .unwrap_or_default()
+}

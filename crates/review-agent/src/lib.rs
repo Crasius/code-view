@@ -91,6 +91,31 @@ pub fn resolve_model(kind: AgentKind, choice: &ModelChoice, models: &[ModelInfo]
     models::resolve(kind, choice, models)
 }
 
+/// The reasoning efforts the model `choice` resolves to lists, in the CLI's order; empty when the
+/// model or its efforts are unknown, which offers no effort choice.
+pub fn model_efforts<'a>(
+    kind: AgentKind,
+    choice: &ModelChoice,
+    models: &'a [ModelInfo],
+) -> &'a [String] {
+    models::efforts(kind, choice, models)
+}
+
+impl ModelPick {
+    /// The pick with `effort` when the picked model lists it: the model with the pick's id, or the
+    /// CLI's default model when the pick names none. An effort the model does not list, or no
+    /// effort, leaves the pick as it is (a fast pick keeps its own low effort).
+    #[must_use]
+    pub fn with_effort(self, effort: Option<&str>, models: &[ModelInfo]) -> Self {
+        let Some(effort) = effort else {
+            return self;
+        };
+        let lists = models::picked(self.model.as_deref(), models)
+            .is_some_and(|model| model.efforts.iter().any(|listed| listed == effort));
+        if lists { Self { effort: Some(effort.to_owned()), ..self } } else { self }
+    }
+}
+
 /// The command that continues `session_id` in the full, interactive CLI in a terminal, or starts
 /// a fresh session without one, run in the session's working directory: program and arguments.
 pub fn terminal_command(kind: AgentKind, session_id: Option<&str>) -> (String, Vec<String>) {
@@ -151,6 +176,42 @@ mod tests {
     fn only_claude_updates_itself() {
         let commands = AgentKind::ALL.map(update_command);
         assert_eq!(commands, [Some(("claude".to_owned(), vec!["update".to_owned()])), None]);
+    }
+
+    fn model(id: &str, is_default: bool, efforts: &[&str]) -> ModelInfo {
+        ModelInfo {
+            id: id.to_owned(),
+            display_name: id.to_owned(),
+            description: String::new(),
+            is_default,
+            efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+        }
+    }
+
+    fn pick(model: Option<&str>, effort: Option<&str>) -> ModelPick {
+        ModelPick { model: model.map(str::to_owned), effort: effort.map(str::to_owned) }
+    }
+
+    #[test]
+    fn an_effort_the_picked_model_lists_joins_the_pick() {
+        let models =
+            [model("opus", true, &["low", "high", "max"]), model("haiku", false, &["low"])];
+        let named = pick(Some("opus"), None).with_effort(Some("high"), &models);
+        assert_eq!(named, pick(Some("opus"), Some("high")), "a named model");
+        let default = ModelPick::default().with_effort(Some("max"), &models);
+        assert_eq!(default, pick(None, Some("max")), "the CLI default, through its default model");
+        let fast = pick(Some("haiku"), Some("low"));
+        let over = pick(Some("opus"), Some("low")).with_effort(Some("max"), &models);
+        assert_eq!(over, pick(Some("opus"), Some("max")), "over the fast pick's own");
+
+        assert_eq!(fast.clone().with_effort(Some("high"), &models), fast, "not listed");
+        assert_eq!(fast.clone().with_effort(None, &models), fast, "no effort");
+        let unknown = pick(Some("typed-in"), None);
+        assert_eq!(unknown.clone().with_effort(Some("high"), &models), unknown, "model not listed");
+        assert_eq!(
+            pick(Some("opus"), None).with_effort(Some("high"), &[]),
+            pick(Some("opus"), None)
+        );
     }
 
     #[test]

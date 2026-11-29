@@ -1,6 +1,6 @@
 //! The pull request assistant's defaults: whether it is shown at all, which coding agent CLI
-//! answers and with which model. The chat can switch agent and model per conversation; these are
-//! what a new conversation starts with. The height of the card's conversation is kept here too,
+//! answers and with which model and reasoning effort. The chat can switch agent, model and
+//! effort per conversation; these are what a new conversation starts with. The height of the card's conversation is kept here too,
 //! and whether a followed citation keeps the answer beside the code in a mini chat, in which
 //! corner of the Files tab.
 
@@ -21,6 +21,20 @@ pub struct AssistantSettings {
     pub claude_model: ModelChoice,
     #[serde(deserialize_with = "crate::settings::or_default")]
     pub codex_model: ModelChoice,
+    /// The reasoning effort a new conversation with Claude Code starts with, as the CLI names it;
+    /// `None` leaves it to the model (for "Fastest" the low effort it picks). Left out of the file
+    /// while `None`.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::settings::or_default"
+    )]
+    pub claude_effort: Option<String>,
+    /// The same for Codex.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::settings::or_default"
+    )]
+    pub codex_effort: Option<String>,
     /// Height of the conversation in the Overview's assistant card, in points, once the user set
     /// one; `None` fills the room the side column shows.
     pub card_height: Option<f32>,
@@ -50,6 +64,8 @@ impl Default for AssistantSettings {
             agent: AgentKind::default(),
             claude_model: ModelChoice::default(),
             codex_model: ModelChoice::default(),
+            claude_effort: None,
+            codex_effort: None,
             card_height: None,
             mini_chat: true,
             mini_chat_corner: MiniChatCorner::default(),
@@ -70,6 +86,21 @@ impl AssistantSettings {
         match agent {
             AgentKind::Claude => &mut self.claude_model,
             AgentKind::Codex => &mut self.codex_model,
+        }
+    }
+
+    /// The default effort for `agent`; `None` is the model's own.
+    pub fn effort(&self, agent: AgentKind) -> Option<&str> {
+        match agent {
+            AgentKind::Claude => self.claude_effort.as_deref(),
+            AgentKind::Codex => self.codex_effort.as_deref(),
+        }
+    }
+
+    pub fn effort_mut(&mut self, agent: AgentKind) -> &mut Option<String> {
+        match agent {
+            AgentKind::Claude => &mut self.claude_effort,
+            AgentKind::Codex => &mut self.codex_effort,
         }
     }
 }

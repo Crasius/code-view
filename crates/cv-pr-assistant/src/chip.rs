@@ -1,5 +1,6 @@
 //! The agent and model chip: one button that names the conversation's agent and model and opens
-//! the choices, with the switch of the [`super::mini`] chat. It sits in the title line of the card,
+//! the choices (agent, model, and the reasoning efforts the model lists, if it lists any), with
+//! the switch of the [`super::mini`] chat. It sits in the title line of the card,
 //! the panel and the mini chat, left of their buttons. It shows its label when the label fits the
 //! room the title leaves, else only its icon, with the label as its tooltip.
 
@@ -72,6 +73,12 @@ fn choices(ui: &mut Ui, assistant: &Assistant, services: &mut Services) -> Optio
     heading(ui, "Model, from the next question");
     action = action.or(models(ui, assistant, services));
     ui.separator();
+    let listed = listed_efforts(assistant, services);
+    if !listed.is_empty() {
+        heading(ui, EFFORT_HEADING);
+        action = action.or(efforts(ui, assistant, &listed));
+        ui.separator();
+    }
     heading(ui, "Citations");
     let settings = &mut services.settings.assistant;
     let changed = switch(ui, &mut settings.mini_chat, MINI_CHAT_TOGGLE)
@@ -135,6 +142,41 @@ fn models(ui: &mut Ui, assistant: &Assistant, services: &mut Services) -> Option
             let mark = if is_current { icons::CHECK } else { "" };
             if buttons::menu_item(ui, mark, &label, None, None).clicked() && !is_current {
                 action = Some(Action::SwitchModel(choice));
+            }
+        }
+    });
+    action
+}
+
+/// The heading of the chip menu's efforts.
+const EFFORT_HEADING: &str = "Effort, from the next question";
+/// The effort choice that leaves the effort to the model.
+const MODEL_DEFAULT: &str = "Model default";
+
+/// The efforts the conversation's model lists, once the CLI's models are known.
+fn listed_efforts(assistant: &Assistant, services: &mut Services) -> Vec<String> {
+    let kind = assistant.chat.agent;
+    let Some(Ok(models)) = services.agents.models(kind, &services.background) else {
+        return Vec::new();
+    };
+    review_agent::model_efforts(kind, &assistant.chat.model, models).to_vec()
+}
+
+/// "Model default" and each effort the model lists, the conversation's checked; none while an
+/// answer runs, like the models.
+fn efforts(ui: &mut Ui, assistant: &Assistant, listed: &[String]) -> Option<Action> {
+    let current =
+        assistant.chat.effort.as_deref().filter(|effort| listed.iter().any(|e| e == effort));
+    let mut action = None;
+    ui.add_enabled_ui(!assistant.is_busy(), |ui| {
+        let options =
+            std::iter::once(None).chain(listed.iter().map(|effort| Some(effort.as_str())));
+        for effort in options {
+            let is_current = effort == current;
+            let mark = if is_current { icons::CHECK } else { "" };
+            let label = effort.unwrap_or(MODEL_DEFAULT);
+            if buttons::menu_item(ui, mark, label, None, None).clicked() && !is_current {
+                action = Some(Action::SwitchEffort(effort.map(str::to_owned)));
             }
         }
     });
