@@ -10,9 +10,11 @@
 //!   retention's (the assistant keeps a few and drops the oldest);
 //! - embedded images: gone after 14 days unread (every read touches the file); over 256 MB the
 //!   least recently read go first;
-//! - everything of a removed connection;
-//! - everything of a merged or closed pull request, or one whose source branch is gone, at once
-//!   (see `sweep`).
+//! - everything of a removed connection, except the assistant's conversations: their files are
+//!   named by a hash of the pull request key and name no connection, so they wait for their
+//!   90 days;
+//! - everything of a merged or closed pull request, or one whose source branch is gone, at once,
+//!   except its conversation (see above and `sweep`).
 //!
 //! Deleting renames into `cache\trash` and lets a low-priority thread do the rest (see `trash`).
 
