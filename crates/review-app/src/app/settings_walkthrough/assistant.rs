@@ -284,17 +284,21 @@ fn the_instructions_field_shows_twelve_lines_wherever_it_sits_in_the_page() {
     }
 }
 
-/// How far the field's bottom and its scroll bar's may differ once the field shows its end (our
-/// own number): egui puts the scrolled text on whole pixels while the shown part's height is
-/// fractional (lines of the code font and a margin), so the two ends meet within half a point.
-/// Where egui's own scroll to the caret ends, the field stood 2.4 points short of its end with
-/// DejaVu Sans Mono: the padding below the text, less the caret's overhang.
-const AT_THE_END: f32 = 0.5;
+/// What float error adds to the comparison of [`is_at_the_end`] (our own number): the two ends
+/// are sums of a few f32 values near 1,000 points, each off by about 0.0001 at most, and the
+/// difference can be exactly half a pixel, which an error on the wrong side pushes past the bound.
+/// Far below the 2.4 points of the defect the bound guards.
+const FLOAT_SLACK: f32 = 0.01;
 
 /// Whether the field's text is scrolled to its very end: `field`, the whole text's node, ends
-/// where the shown part (`bar`) does.
-fn is_at_the_end(field: Rect, bar: Rect) -> bool {
-    (field.bottom() - bar.bottom()).abs() <= AT_THE_END
+/// where the shown part (`bar`) does. egui rounds the scrolled content to whole pixels while the
+/// shown part's bottom stays fractional (lines of the code font and a margin), so the two ends
+/// meet within half a pixel at the harness's pixels per point, plus [`FLOAT_SLACK`]. Where
+/// egui's own scroll to the caret ends, the field stood 2.4 points short of its end with DejaVu
+/// Sans Mono: the padding below the text, less the caret's overhang.
+fn is_at_the_end(harness: &Harness<'_, ReviewApp>, field: Rect, bar: Rect) -> bool {
+    let half_pixel = 0.5 / harness.ctx.pixels_per_point();
+    (field.bottom() - bar.bottom()).abs() <= half_pixel + FLOAT_SLACK
 }
 
 /// Text longer than the field's cap scrolls inside the field; typing at its end keeps the caret's
@@ -316,7 +320,7 @@ fn a_long_text_scrolls_inside_the_field_with_the_caret_in_view() {
     let (field, bar) = field_and_bar(&harness);
     let bar = bar.expect("the field scrolls its long text");
     assert!(bar.height() >= 12.0 * line && bar.height() < field.height(), "{bar:?} {field:?}");
-    assert!(is_at_the_end(field, bar), "at the end: {field:?} {bar:?}");
+    assert!(is_at_the_end(&harness, field, bar), "at the end: {field:?} {bar:?}");
     let window = harness.ctx.content_rect();
     assert!(window.contains_rect(bar), "the caret's end of the field {bar:?} in {window:?}");
 
@@ -348,7 +352,7 @@ fn typing_at_the_end_keeps_the_caret_in_a_view_shorter_than_the_field() {
     let bar = bar.expect("the field scrolls its long text");
     let window = harness.ctx.content_rect();
     assert!(bar.height() > window.height() * 0.8, "the field nearly fills the view: {bar:?}");
-    assert!(is_at_the_end(field, bar), "at the end: {field:?} {bar:?}");
+    assert!(is_at_the_end(&harness, field, bar), "at the end: {field:?} {bar:?}");
     let caret_line = Rect::from_min_max(bar.left_bottom() - vec2(0.0, line), bar.right_bottom());
     assert!(window.contains_rect(caret_line), "the caret's line {caret_line:?} in {window:?}");
 }
