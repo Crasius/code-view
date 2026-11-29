@@ -2,7 +2,8 @@
 //! and its next step. A usage limit moves the question to the other agent, a CLI that is too old
 //! updates in a terminal, a Stop whose end never comes ends the process after its grace, a
 //! resumed conversation the CLI lost starts anew, and the account terminals open in the cache
-//! folder, never in the checkout. No real CLI, no network.
+//! folder, never in the checkout. The blocks about the checkout's configuration are in
+//! [`checkout_config`]. No real CLI, no network.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -207,3 +208,5 @@ fn signing_in_opens_the_terminal_outside_the_checkouts() {
     assert_eq!(terminals, [FakeTerminal { dir: account_dir(&paths), program, args }]);
     assert!(!terminals[0].dir.starts_with(&checkouts), "not inside a checkout");
 }
+
+mod checkout_config;

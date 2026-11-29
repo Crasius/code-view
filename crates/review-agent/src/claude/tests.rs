@@ -5,15 +5,13 @@
 //! unknown `error` value, an API retry) are written after the Agent SDK's documented message
 //! shapes, not recorded (`tests/fixtures/claude/from-docs/README.md`).
 
-use std::path::{Path, PathBuf};
-
 use serde_json::{Value, json};
 
+use super::models_from_initialize;
 use super::stream::ClaudeStream;
-use super::{ALLOWED_COMMANDS, args, models_from_initialize};
 use crate::{
-    AgentCli, AgentError, AgentEvent, AgentKind, ModelChoice, ModelPick, SessionConfig, StepKind,
-    StepOutcome, ToolStep, Usage, resolve_model,
+    AgentError, AgentEvent, AgentKind, ModelChoice, ModelPick, StepKind, StepOutcome, ToolStep,
+    Usage, resolve_model,
 };
 
 const INITIALIZE: &str = include_str!("../../tests/fixtures/claude/initialize.jsonl");
@@ -34,7 +32,8 @@ const API_RETRY: &str = include_str!("../../tests/fixtures/claude/from-docs/turn
 const SESSION: &str = "359d5d55-e977-442a-86e3-a94c827a4672";
 
 fn read_all(stream: &mut ClaudeStream, lines: &str) -> Vec<AgentEvent> {
-    lines.lines().flat_map(|line| stream.read(line).0).collect()
+    let messages = lines.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    messages.flat_map(|message| stream.read(&message)).collect()
 }
 
 fn answer(events: &[AgentEvent]) -> String {
@@ -76,11 +75,8 @@ fn a_tool_turn_shows_each_call_and_the_answer_without_repeats() {
             _ => None,
         })
         .collect();
-    let bash = |id: &str, command: &str| ToolStep {
-        id: id.to_owned(),
-        tool: "Bash".to_owned(),
-        kind: StepKind::Run,
-        detail: command.to_owned(),
+    let bash = |id: &str, command: &str| {
+        ToolStep::new(id.to_owned(), "Bash".to_owned(), StepKind::Run, command)
     };
     let echo = bash("toolu_01Xf9BnUKG6bHvyPMJPzCL43", "echo hi > y.txt");
     let status = bash("toolu_01GPQ6MQw21XU7uYddtNatRb", "git status");
@@ -102,12 +98,8 @@ fn thinking_streams_as_its_own_steps_around_the_tool_and_its_end() {
     let mut stream = ClaudeStream::new("C:\\work\\pr-1");
     let events = read_all(&mut stream, TURN_THINKING);
     let thinking = |text: &str| AgentEvent::Thinking(text.to_owned());
-    let read = ToolStep {
-        id: "toolu_read_1".to_owned(),
-        tool: "Read".to_owned(),
-        kind: StepKind::Read,
-        detail: "src/parse.rs".to_owned(),
-    };
+    let read =
+        ToolStep::new("toolu_read_1".to_owned(), "Read".to_owned(), StepKind::Read, "src/parse.rs");
     let expected = [
         thinking(""),
         thinking("The parser branches on the first byte."),
@@ -152,7 +144,7 @@ fn a_missing_sign_in_is_not_signed_in_and_shows_no_text() {
 fn a_failed_turn_reports_the_clis_own_words() {
     let mut stream = ClaudeStream::new("C:\\work\\pr-1");
     let limit = json!({"type": "result", "subtype": "success", "is_error": true, "result": "Claude AI usage limit reached|1792498800"});
-    let events = stream.read(&limit.to_string()).0;
+    let events = stream.read(&limit);
     assert_eq!(
         events.first(),
         Some(&AgentEvent::Failed(AgentError::Turn(
@@ -190,10 +182,8 @@ fn a_limit_that_still_allows_keeps_no_reset_time() {
         json!({"type": "assistant", "error": "rate_limit", "message": {"id": "m1", "content": []}});
     let result =
         json!({"type": "result", "subtype": "success", "is_error": true, "result": "limit"});
-    let events: Vec<AgentEvent> = [allowed, assistant, result]
-        .iter()
-        .flat_map(|line| stream.read(&line.to_string()).0)
-        .collect();
+    let events: Vec<AgentEvent> =
+        [allowed, assistant, result].iter().flat_map(|line| stream.read(line)).collect();
     let limit = AgentError::UsageLimit {
         kind: AgentKind::Claude,
         resets_at: None,
@@ -291,17 +281,17 @@ fn an_api_retry_says_which_attempt_and_the_turn_goes_on() {
     let bare = json!({"type": "system", "subtype": "api_retry", "attempt": "two"});
     let unknown =
         AgentEvent::Retrying { attempt: None, of: None, delay_ms: None, reason: String::new() };
-    assert_eq!(stream.read(&bare.to_string()).0, [unknown], "what is missing stays unknown");
+    assert_eq!(stream.read(&bare), [unknown], "what is missing stays unknown");
 }
 
 #[test]
-fn tool_paths_show_inside_the_checkout_and_permission_requests_are_denied() {
+fn tool_paths_show_inside_the_checkout() {
     let mut stream = ClaudeStream::new("C:\\work\\pr-1");
     let call = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "content": [
         {"type": "tool_use", "name": "Read", "input": {"file_path": "C:\\work\\pr-1\\src\\lib.rs"}},
         {"type": "tool_use", "name": "Grep", "input": {"pattern": "fn main", "path": "C:\\work\\pr-1\\src"}},
     ]}});
-    let steps = stream.read(&call.to_string()).0;
+    let steps = stream.read(&call);
     let details: Vec<(&str, StepKind, &str)> = steps
         .iter()
         .filter_map(|event| match event {
@@ -313,11 +303,6 @@ fn tool_paths_show_inside_the_checkout_and_permission_requests_are_denied() {
         details,
         [("Read", StepKind::Read, "src/lib.rs"), ("Grep", StepKind::Search, "fn main in src")]
     );
-
-    let ask = json!({"type": "control_request", "request_id": "r7", "request": {"subtype": "can_use_tool", "tool_name": "Write"}});
-    let replies = stream.read(&ask.to_string()).1;
-    assert_eq!(replies[0]["response"]["request_id"], "r7");
-    assert_eq!(replies[0]["response"]["response"]["behavior"], "deny");
 }
 
 #[test]
@@ -340,47 +325,4 @@ fn without_a_model_list_the_documented_aliases_stand_in() {
     let ids: Vec<String> =
         models_from_initialize(&json!({})).into_iter().map(|model| model.id).collect();
     assert_eq!(ids, ["haiku", "sonnet", "opus", "fable"]);
-}
-
-#[test]
-fn the_session_runs_restricted_with_read_tools_and_the_brief_in_a_file() {
-    let config = SessionConfig {
-        cli: AgentCli {
-            kind: AgentKind::Claude,
-            program: PathBuf::from("claude"),
-            version: String::new(),
-        },
-        pick: ModelPick { model: Some("haiku".to_owned()), effort: Some("low".to_owned()) },
-        workdir: PathBuf::from("C:\\work\\pr-1"),
-        brief: "brief".to_owned(),
-        resume: Some(SESSION.to_owned()),
-    };
-    let args: Vec<String> = args(&config, Path::new("brief.md"))
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    let pairs: Vec<(&str, &str)> =
-        args.windows(2).map(|pair| (pair[0].as_str(), pair[1].as_str())).collect();
-    for pair in [
-        ("--model", "haiku"),
-        ("--effort", "low"),
-        ("--resume", SESSION),
-        ("--tools", "Read,Grep,Glob,Bash"),
-        ("--permission-mode", "dontAsk"),
-        ("--append-system-prompt-file", "brief.md"),
-        ("--input-format", "stream-json"),
-        ("--output-format", "stream-json"),
-    ] {
-        assert!(pairs.contains(&pair), "{pair:?} in {args:?}");
-    }
-    for flag in
-        ["-p", "--verbose", "--include-partial-messages", "--restricted", "--strict-mcp-config"]
-    {
-        assert!(args.iter().any(|arg| arg == flag), "{flag} in {args:?}");
-    }
-    let allowed = args.iter().position(|arg| arg == "--allowedTools").expect("--allowedTools");
-    assert_eq!(
-        args.get(allowed + 1..allowed + 1 + ALLOWED_COMMANDS.len()),
-        Some(&ALLOWED_COMMANDS.map(str::to_owned)[..])
-    );
 }

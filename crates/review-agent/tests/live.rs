@@ -31,6 +31,7 @@ async fn one_turn(kind: AgentKind) {
         workdir: workdir.clone(),
         brief: "Whatever the user writes, answer only with the single word BANANA.".to_owned(),
         resume: None,
+        access: review_agent::AccessMode::ReadOnly,
     };
     let (session, mut events) = Session::start(config).expect("a runtime is running");
     session.ask("Say hello.");

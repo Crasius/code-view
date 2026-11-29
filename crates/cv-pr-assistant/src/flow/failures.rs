@@ -32,6 +32,12 @@ pub(crate) enum Block {
     Full { kind: AgentKind },
     /// The CLI is older than the assistant needs: a terminal to update it, and "Check again".
     Outdated { kind: AgentKind, found: String, needed: String },
+    /// The CLI loaded `file` from the pull request's checkout, so the session stopped before the
+    /// first question: the other agent, and "Copy details".
+    CheckoutConfig { kind: AgentKind, file: String },
+    /// The CLI did not say which instruction and configuration files it loaded, which Auto needs:
+    /// "Switch to Read only", the other agent, and "Copy details".
+    ConfigNotReported { kind: AgentKind },
 }
 
 impl Block {
@@ -46,7 +52,9 @@ impl Block {
             | Block::Checkout(_)
             | Block::Stopped(_)
             | Block::Full { .. }
-            | Block::Outdated { .. } => None,
+            | Block::Outdated { .. }
+            | Block::CheckoutConfig { .. }
+            | Block::ConfigNotReported { .. } => None,
         }
     }
 }
@@ -69,6 +77,10 @@ pub(crate) fn block_for(error: &AgentError) -> Option<Block> {
         AgentError::Outdated { kind, found, needed } => {
             Block::Outdated { kind: *kind, found: found.clone(), needed: needed.clone() }
         }
+        AgentError::CheckoutConfig { kind, file } => {
+            Block::CheckoutConfig { kind: *kind, file: file.clone() }
+        }
+        AgentError::ConfigNotReported { kind } => Block::ConfigNotReported { kind: *kind },
         AgentError::Overloaded { .. }
         | AgentError::Spawn(_)
         | AgentError::Protocol(_)
@@ -185,6 +197,11 @@ mod tests {
                 AgentError::Outdated { kind, found: "2.1.100".into(), needed: "2.1.248".into() },
                 Some(Block::Outdated { kind, found: "2.1.100".into(), needed: "2.1.248".into() }),
             ),
+            (
+                AgentError::CheckoutConfig { kind, file: "AGENTS.md".into() },
+                Some(Block::CheckoutConfig { kind, file: "AGENTS.md".into() }),
+            ),
+            (AgentError::ConfigNotReported { kind }, Some(Block::ConfigNotReported { kind })),
             (AgentError::Overloaded { kind, message: message() }, None),
             (AgentError::Spawn(message()), None),
             (AgentError::Protocol(message()), None),

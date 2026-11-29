@@ -1,12 +1,14 @@
 //! The conversations on disk: they survive a restart, load what this version can read and keep
 //! the rest unchanged, and writes landing out of order leave the latest state.
 
-use review_core::{AgentKind, ModelChoice};
+use review_core::{AccessMode, AgentKind, ModelChoice};
 
 use super::chats::{
-    AssistantChats, Chat, ChatQuote, ChatStep, ChatStepKind, ChatTurn, ChatUsage, TurnEnd,
-    TurnKind, chat_file,
+    AssistantChats, Chat, ChatQuote, ChatTurn, ChatUsage, MAX_STARTED_PROMPT_BYTES, StartedPrompt,
+    TurnEnd, TurnKind, chat_file,
 };
+use super::settings::InstructionsKind;
+use super::steps::{AskOutcome, ChatStep, ChatStepKind};
 use crate::stable_hash;
 use crate::test_support::TestDir;
 
@@ -45,6 +47,8 @@ What changed?"
             end: TurnEnd::Failed("rate limited".into()),
             stall: None,
         }],
+        access_seen: None,
+        started_with: None,
     }
 }
 
@@ -98,11 +102,11 @@ fn a_corrupt_file_is_an_error_and_fields_added_later_default() {
 /// unknown or a missing kind loads as none and is left out of the file.
 #[test]
 fn step_kinds_load_and_save_under_their_stored_names() {
-    use ChatStepKind::{Edit, Other, Read, Run, Search, Thinking};
+    use ChatStepKind::{Agent, Edit, Other, Read, Run, Search, Thinking};
     let temp = TestDir::new("assistant-chats-kinds");
     let key = "gh|acme/widgets|7";
     let file = temp.path().join(format!("{}.json", stable_hash(key)));
-    let named = ["thinking", "read", "search", "run", "edit", "other"];
+    let named = ["thinking", "read", "search", "run", "edit", "other", "agent"];
     let steps: Vec<String> = named
         .iter()
         .map(|name| format!(r#"{{"tool":"","detail":"","kind":"{name}"}}"#))
@@ -124,7 +128,7 @@ fn step_kinds_load_and_save_under_their_stored_names() {
         .iter()
         .map(|step| step.kind)
         .collect();
-    let known = [Thinking, Read, Search, Run, Edit, Other].map(Some);
+    let known = [Thinking, Read, Search, Run, Edit, Other, Agent].map(Some);
     assert_eq!(kinds, [known.as_slice(), &[None, None, None]].concat());
 
     loaded.snapshot().write().unwrap();
@@ -365,4 +369,110 @@ fn a_broken_chat_of_a_known_agent_stays_until_replaced_or_removed() {
     loaded.remove(AgentKind::Codex);
     loaded.snapshot().write().unwrap();
     assert_eq!(saved(&file)["chats"].as_array().unwrap(), &[readable], "removed with it");
+}
+
+/// A conversation as the build before the access modes writes it: an effort, a seen state and a
+/// failed step.
+const FILE_OF_MAIN: &str = r#"{"current":"Claude","chats":[
+    {"agent":"Claude","model":"Fastest","effort":"high","session_id":"s-1","head":null,
+     "state_seen":"Draft: no.","turns":[
+        {"kind":"Question","question":"Why?","prompt":"Why?","answer":"Because.",
+         "steps":[{"tool":"Bash","detail":"git log","kind":"run","duration_ms":40,
+                   "is_failed":true}],"end":"Done"}]}]}"#;
+
+#[test]
+fn a_file_without_the_new_fields_loads_them_at_their_defaults_and_writes_back_the_same_json() {
+    let temp = TestDir::new("assistant-chats-main");
+    let key = "gh|acme/widgets|7";
+    let file = chat_file(temp.path(), key);
+    for json in [FILE_OF_0_1_5, FILE_OF_MAIN] {
+        std::fs::write(&file, json).unwrap();
+        let loaded = AssistantChats::load(temp.path(), key).unwrap();
+        let claude = loaded.chat(AgentKind::Claude).unwrap();
+        assert_eq!((claude.access_seen, claude.started_with.as_ref()), (None, None));
+        let step = &claude.turns[0].steps[0];
+        let bare = ChatStep {
+            tool: step.tool.clone(),
+            detail: step.detail.clone(),
+            kind: step.kind,
+            duration_ms: step.duration_ms,
+            is_failed: step.is_failed,
+            ..ChatStep::default()
+        };
+        assert_eq!(step, &bare, "every new step field at its default");
+        loaded.snapshot().write().unwrap();
+        let expected: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(saved(&file), expected);
+    }
+}
+
+/// Every new field of a conversation and of a step survives a save; the waiting state does not.
+#[test]
+fn the_new_fields_survive_a_save() {
+    let temp = TestDir::new("assistant-chats-new-fields");
+    let key = "gh|acme/widgets|7";
+    let mut conversation = chat(AgentKind::Claude);
+    conversation.access_seen = Some(AccessMode::Auto);
+    conversation.started_with = Some(StartedPrompt::new(
+        "Instructions.\n\n## This session",
+        "Instructions.",
+        AccessMode::Auto,
+        InstructionsKind::Edited,
+        1_795_010_400_000,
+    ));
+    let step = ChatStep {
+        tool: "Bash".into(),
+        detail: "cargo test".into(),
+        kind: Some(ChatStepKind::Run),
+        input: "cargo test -p review-store".into(),
+        purpose: "Run the store's tests".into(),
+        exit_code: Some(101),
+        added: Some(3),
+        removed: Some(1),
+        parent: Some(0),
+        refused: Some("Not in Read only.".into()),
+        asked: Some(AskOutcome::Denied("Not now.".into())),
+        is_notice: true,
+        ..ChatStep::default()
+    };
+    conversation.turns[0].steps =
+        vec![step.clone(), ChatStep { asked: Some(AskOutcome::Unanswered), ..step }];
+    let mut chats = AssistantChats::load(temp.path(), key).unwrap();
+    let mut waiting = conversation.clone();
+    waiting.turns[0].steps[0].is_waiting = true;
+    waiting.turns[0].steps[0].waiting_title = Some("Claude Code asks to run a command".into());
+    chats.put(waiting);
+    chats.snapshot().write().unwrap();
+    let loaded = AssistantChats::load(temp.path(), key).unwrap();
+    assert_eq!(loaded.chat(AgentKind::Claude), Some(&conversation));
+    let stored = &saved(&chat_file(temp.path(), key))["chats"][0];
+    assert_eq!(stored["access_seen"], "auto");
+    assert_eq!(stored["started_with"]["kind"], "edited");
+    assert_eq!(stored["turns"][0]["steps"][1]["asked"], "unanswered");
+}
+
+/// A started prompt of a type this version cannot read reads as none and keeps the conversation.
+#[test]
+fn a_started_prompt_of_the_wrong_type_keeps_the_conversation() {
+    let temp = TestDir::new("assistant-chats-started-odd");
+    let key = "gh|acme/widgets|7";
+    let json = r#"{"chats":[{"agent":"Claude","session_id":"s-1","started_with":7,
+        "access_seen":"full","turns":[{"question":"Why?","answer":"Because.","end":"Done"}]}]}"#;
+    std::fs::write(chat_file(temp.path(), key), json).unwrap();
+    let loaded = AssistantChats::load(temp.path(), key).unwrap();
+    let claude = loaded.chat(AgentKind::Claude).expect("the conversation stays");
+    assert_eq!((claude.started_with.as_ref(), claude.access_seen), (None, None));
+    assert_eq!(claude.session_id.as_deref(), Some("s-1"));
+    assert_eq!(claude.turns.len(), 1);
+}
+
+/// A started prompt over the bound is cut on a char boundary and says how much was left out.
+#[test]
+fn an_over_long_started_prompt_is_cut_with_a_marker() {
+    let short = StartedPrompt::new("Short.", "", AccessMode::ReadOnly, InstructionsKind::Empty, 0);
+    assert_eq!(short.text, "Short.");
+    let long = format!("{}é{}", "a".repeat(MAX_STARTED_PROMPT_BYTES - 1), "b".repeat(9));
+    let cut = StartedPrompt::new(&long, "", AccessMode::ReadOnly, InstructionsKind::Default, 0);
+    let kept = "a".repeat(MAX_STARTED_PROMPT_BYTES - 1);
+    assert_eq!(cut.text, format!("{kept}\n(cut here: 10 more characters were sent)"));
 }

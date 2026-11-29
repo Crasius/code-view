@@ -8,7 +8,11 @@
 //! a prompt. The allow list names the git commands that read history; Claude Code also lets its
 //! own read-only commands through (observed: `git status` ran, `echo hi > y.txt` was refused).
 //! The brief goes in a file because a Windows command line holds at most 32,767 characters.
+//!
+//! Each stdout line is parsed once: the CLI's requests to the host go to `asks`, every other line
+//! to the stream reader (`stream`).
 
+mod asks;
 mod stream;
 
 use std::ffi::OsString;
@@ -19,8 +23,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::driver::{Launch, Protocol, Reaction};
-use crate::process::{self, AgentProcess};
+use crate::process::{self, AgentProcess, Env};
 use crate::{AgentCli, AgentError, AgentEvent, ModelInfo, SessionConfig};
+use asks::Asks;
 use stream::ClaudeStream;
 
 /// SDK mode: one stream-json message per line on stdin and stdout.
@@ -49,9 +54,15 @@ static BRIEF_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) async fn launch(config: &SessionConfig) -> Result<Launch, AgentError> {
     let brief_file = write_brief(&config.brief).await?;
-    let command = process::command(&config.cli.program, args(config, &brief_file), &config.workdir);
+    let command = process::command(
+        &config.cli.program,
+        args(config, &brief_file),
+        &config.workdir,
+        Env::WithoutHostTokens,
+    );
     let protocol = ClaudeProtocol {
         stream: ClaudeStream::new(&config.workdir.to_string_lossy()),
+        asks: Asks,
         turn_running: false,
         interrupts: 0,
     };
@@ -99,6 +110,7 @@ async fn write_brief(brief: &str) -> Result<PathBuf, AgentError> {
 
 struct ClaudeProtocol {
     stream: ClaudeStream,
+    asks: Asks,
     turn_running: bool,
     interrupts: u64,
 }
@@ -129,12 +141,19 @@ impl Protocol for ClaudeProtocol {
         ]
     }
 
+    /// Lines that are not JSON give nothing.
     fn read(&mut self, line: &str) -> Reaction {
-        let (events, send) = self.stream.read(line);
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return Reaction::default();
+        };
+        if let Some(reaction) = self.asks.read(&message) {
+            return reaction;
+        }
+        let events = self.stream.read(&message);
         if events.iter().any(|event| matches!(event, AgentEvent::TurnDone(_))) {
             self.turn_running = false;
         }
-        Reaction { events, send, close: false }
+        Reaction { events, ..Reaction::default() }
     }
 }
 
@@ -142,7 +161,8 @@ impl Protocol for ClaudeProtocol {
 /// aliases when it lists none.
 pub(crate) async fn list_models(cli: &AgentCli) -> Result<Vec<ModelInfo>, AgentError> {
     let args = MACHINE_MODE.iter().chain(&ISOLATED).chain(&["--no-session-persistence"]);
-    let command = process::command(&cli.program, args, &std::env::temp_dir());
+    let command =
+        process::command(&cli.program, args, &std::env::temp_dir(), Env::WithoutHostTokens);
     let agent = AgentProcess::spawn(command)?;
     let request = json!({"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}});
     let response = agent
@@ -225,3 +245,6 @@ pub(crate) fn models_from_initialize(response: &Value) -> Vec<ModelInfo> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod launch_tests;

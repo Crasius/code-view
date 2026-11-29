@@ -19,7 +19,8 @@ use crate::{
     ListFilters, MergePreferences, PaneSizes, PullRequestStart, RenderedWidth, RepositorySections,
     SectionCard, SectionKey, ThemePreference, ThreadFilters, TreeSide, WindowPlacement,
 };
-use review_core::{AgentKind, ModelChoice};
+use crate::{DEFAULT_INSTRUCTIONS, InstructionsKind, MAX_INSTRUCTIONS_CHARS};
+use review_core::{AccessMode, AgentKind, ModelChoice};
 
 fn settings_file(dir: &TestDir) -> PathBuf {
     dir.path().join("settings.json")
@@ -127,6 +128,8 @@ fn customized_assistant() -> AssistantSettings {
         card_height: Some(520.0),
         mini_chat: false,
         mini_chat_corner: MiniChatCorner { left: true, top: true },
+        access: AccessMode::Auto,
+        instructions: Some("Answer in German.".to_owned()),
     }
 }
 
@@ -262,9 +265,16 @@ const ASSISTANT_0_1_5: &str = r#"{"enabled":false,"agent":"Codex","claude_model"
 /// its own (`or_default`), with the defaults the mini chat had then.
 const ASSISTANT_WAVE_1: &str = r#"{"enabled":true,"agent":"Claude","claude_model":"Fastest","codex_model":"CliDefault","card_height":null,"mini_chat_beside_code":true,"mini_chat_corner":{"left":false,"top":false}}"#;
 
-/// [`customized_assistant`] without the efforts, which 0.1.5 did not have.
+/// [`customized_assistant`] without the efforts, the access mode and the instructions, which 0.1.5
+/// did not have.
 fn assistant_of_0_1_5() -> AssistantSettings {
-    AssistantSettings { claude_effort: None, codex_effort: None, ..customized_assistant() }
+    AssistantSettings {
+        claude_effort: None,
+        codex_effort: None,
+        access: AccessMode::ReadOnly,
+        instructions: None,
+        ..customized_assistant()
+    }
 }
 
 #[test]
@@ -318,6 +328,56 @@ fn an_unknown_agent_or_model_resets_only_its_own_field() {
     let expected =
         AssistantSettings { claude_model: ModelChoice::default(), ..assistant_of_0_1_5() };
     assert_eq!(loaded.assistant, expected);
+}
+
+/// A file of 0.1.5 has neither key: it loads Read only with the default instructions.
+#[test]
+fn a_file_without_access_or_instructions_loads_read_only_with_the_default() {
+    let dir = TestDir::new("settings-assistant-access");
+    let loaded = load_text(&dir, &format!(r#"{{"assistant":{ASSISTANT_0_1_5}}}"#)).assistant;
+    assert_eq!(loaded.access, AccessMode::ReadOnly);
+    assert_eq!(loaded.instructions(), DEFAULT_INSTRUCTIONS);
+    assert_eq!(loaded.instructions_kind(), InstructionsKind::Default);
+}
+
+/// A mode this version does not know and instructions of the wrong type fall back on their own;
+/// the rest of the block stays.
+#[test]
+fn an_unknown_access_or_odd_instructions_reset_only_themselves() {
+    let dir = TestDir::new("settings-assistant-odd-access");
+    let odd = ASSISTANT_0_1_5
+        .replace(r#""enabled":false"#, r#""enabled":false,"access":"full","instructions":42"#);
+    let loaded = load_text(&dir, &format!(r#"{{"assistant":{odd}}}"#));
+    assert_eq!(loaded.assistant, assistant_of_0_1_5());
+}
+
+#[test]
+fn instructions_equal_to_the_default_are_not_kept() {
+    let mut settings = AssistantSettings::default();
+    settings.set_instructions(&format!("{DEFAULT_INSTRUCTIONS}\n  \n"));
+    assert_eq!(settings.instructions, None, "trailing whitespace is ignored");
+    settings.set_instructions("");
+    assert_eq!(settings.instructions.as_deref(), Some(""), "no instructions is a choice");
+    assert_eq!(settings.instructions_kind(), InstructionsKind::Empty);
+    settings.set_instructions("Answer briefly.");
+    assert_eq!(settings.instructions(), "Answer briefly.");
+    assert_eq!(settings.instructions_kind(), InstructionsKind::Edited);
+    let long = format!("{}étail", "a".repeat(MAX_INSTRUCTIONS_CHARS - 1));
+    settings.set_instructions(&long);
+    let kept = settings.instructions.as_deref().unwrap_or_default();
+    assert_eq!(kept.chars().count(), MAX_INSTRUCTIONS_CHARS, "cut on a char boundary");
+    assert!(kept.ends_with('é'), "the last kept char is whole");
+}
+
+/// The default instructions are left out of the file; the access mode is written as its name.
+#[test]
+fn default_instructions_are_not_written() {
+    let dir = TestDir::new("settings-assistant-instructions");
+    let file = settings_file(&dir);
+    AppSettings::default().save(&file).expect("saved");
+    let saved = std::fs::read_to_string(&file).expect("read the settings file");
+    assert!(!saved.contains("instructions"), "{saved}");
+    assert!(saved.contains("read_only"), "{saved}");
 }
 
 /// Settings saved while the tree had no side setting (also those of the build that put it on the

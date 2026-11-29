@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use cv_runtime::background::{Background, Task, TaskPoll};
 use cv_services::agents::{AgentDirectory, Started};
-use review_agent::{AgentError, AgentEvent, Session, SessionConfig};
+use review_agent::{AgentError, AgentEvent, AskAnswer, Session, SessionConfig};
 use review_git::GitMirror;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -89,6 +89,13 @@ impl Runner {
     pub(crate) fn interrupt(&self) {
         if let Some(session) = &self.session {
             session.interrupt();
+        }
+    }
+
+    /// Sends the reviewer's `answer` to the agent's request `id`; only sends, never waits.
+    pub(crate) fn answer(&self, id: &str, answer: AskAnswer) {
+        if let Some(session) = &self.session {
+            session.answer(id, answer);
         }
     }
 
@@ -215,7 +222,7 @@ impl Runner {
 mod tests {
     use cv_runtime::background::Background;
     use cv_testkit::poll_until;
-    use review_agent::{AgentError, AgentEvent, Session, Usage};
+    use review_agent::{AgentError, AgentEvent, AskAnswer, Session, Usage};
 
     use super::{Runner, RunnerEvent};
 
@@ -251,5 +258,24 @@ mod tests {
             agent_events(&mut runner, &background, 1),
             [AgentEvent::TurnDone(Usage::default())]
         );
+    }
+
+    /// An answer and a prompt sent one after the other each land in their own buffer of the fake
+    /// agent, whichever buffer is taken first.
+    #[test]
+    fn answers_and_prompts_reach_the_agent_apart() {
+        let (session, events, mut agent) = Session::fake();
+        let background = Background::new(egui::Context::default());
+        let mut runner =
+            Runner { session: Some(session), resting: Some(events), ..Runner::default() };
+        runner.ask(&background, "Why?");
+        runner.answer("r1", AskAnswer::Deny("Not now.".to_owned()));
+        runner.ask(&background, "And then?");
+        assert_eq!(
+            agent.take_answers(),
+            [("r1".to_owned(), AskAnswer::Deny("Not now.".to_owned()))]
+        );
+        assert_eq!(agent.take_prompts(), [Some("Why?".to_owned()), Some("And then?".to_owned())]);
+        assert_eq!(agent.take_answers(), []);
     }
 }

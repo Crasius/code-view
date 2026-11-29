@@ -9,6 +9,8 @@ pub enum StepKind {
     Search,
     Run,
     Edit,
+    /// A sub-agent's call: its own steps name it as their parent.
+    Agent,
     /// Any other tool; the chat shows its own name.
     Other,
 }
@@ -31,6 +33,7 @@ impl StepKind {
             "Grep" | "Glob" | "WebSearch" | "webSearch" => Self::Search,
             "Bash" | "BashOutput" | "PowerShell" | "commandExecution" => Self::Run,
             "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "fileChange" => Self::Edit,
+            "Task" | "Agent" => Self::Agent,
             _ => Self::Other,
         }
     }
@@ -49,13 +52,15 @@ impl StepKind {
 #[cfg(test)]
 mod tests {
     use super::StepKind;
-    use super::StepKind::{Edit, Other, Read, Run, Search};
+    use super::StepKind::{Agent, Edit, Other, Read, Run, Search};
 
     #[test]
     fn both_clis_tools_map_to_their_kinds() {
         let claude = ["Read", "Grep", "Glob", "Bash", "Edit", "Write", "WebFetch"];
         let kinds: Vec<StepKind> = claude.into_iter().map(StepKind::of_tool).collect();
         assert_eq!(kinds, [Read, Search, Search, Run, Edit, Edit, Other]);
+        let agents: Vec<StepKind> = ["Task", "Agent"].into_iter().map(StepKind::of_tool).collect();
+        assert_eq!(agents, [Agent, Agent], "a sub-agent, under its old and its new name");
         let codex = ["commandExecution", "fileChange", "webSearch", "imageView", "mcpToolCall"];
         let kinds: Vec<StepKind> = codex.into_iter().map(StepKind::of_tool).collect();
         assert_eq!(kinds, [Run, Edit, Search, Read, Other]);

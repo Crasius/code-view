@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::process;
+use crate::process::{self, Env};
 use crate::{AgentCli, AgentError, AgentKind};
 
 /// `--version` answers at once; a CLI that hangs there is broken. Our own limit.
@@ -49,7 +49,7 @@ pub(crate) async fn detect(kind: AgentKind) -> Result<AgentCli, AgentError> {
 /// The first line `program --version` prints.
 async fn version(program: &Path) -> Result<String, AgentError> {
     let cwd = std::env::temp_dir();
-    let mut command = process::command(program, ["--version"], &cwd);
+    let mut command = process::command(program, ["--version"], &cwd, Env::WithoutHostTokens);
     command.stdin(std::process::Stdio::null());
     let output = tokio::time::timeout(VERSION_TIMEOUT, command.output())
         .await

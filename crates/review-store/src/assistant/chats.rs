@@ -27,10 +27,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use review_core::{AgentKind, ModelChoice};
+use review_core::{AccessMode, AgentKind, ModelChoice};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
+use super::settings::InstructionsKind;
+use super::steps::ChatStep;
 use crate::settings::or_default;
 use crate::{AppPaths, atomic_file, stable_hash};
 
@@ -160,6 +162,60 @@ pub struct Chat {
     pub state_seen: Option<String>,
     #[serde(deserialize_with = "without_old_drafts")]
     pub turns: Vec<ChatTurn>,
+    /// The access mode the agent was last told; `None` is Read only, as in earlier versions.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "or_default")]
+    pub access_seen: Option<AccessMode>,
+    /// The prompt the conversation started with; `None` in conversations of earlier versions.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "or_default")]
+    pub started_with: Option<StartedPrompt>,
+}
+
+/// The longest started prompt a chat file keeps, in bytes: our own bound. The instructions part
+/// is kept whole beside it (at most [`MAX_INSTRUCTIONS_CHARS`](super::settings::MAX_INSTRUCTIONS_CHARS)).
+pub const MAX_STARTED_PROMPT_BYTES: usize = 64 * 1024;
+
+/// The prompt a conversation started with: the whole text for the view, and its instruction part
+/// for a resume, which is told the same instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartedPrompt {
+    /// The whole prompt as sent, cut at [`MAX_STARTED_PROMPT_BYTES`].
+    #[serde(deserialize_with = "or_default")]
+    pub text: String,
+    /// The instructions part as sent.
+    #[serde(deserialize_with = "or_default")]
+    pub instructions: String,
+    #[serde(deserialize_with = "or_default")]
+    pub access: AccessMode,
+    #[serde(deserialize_with = "or_default")]
+    pub kind: InstructionsKind,
+    /// When it was sent, in Unix milliseconds.
+    #[serde(deserialize_with = "or_default")]
+    pub at_ms: u64,
+}
+
+impl StartedPrompt {
+    /// The prompt `text` as sent; past [`MAX_STARTED_PROMPT_BYTES`] it is cut on a char boundary
+    /// and ends with a line that says how many characters were left out.
+    pub fn new(
+        text: &str,
+        instructions: &str,
+        access: AccessMode,
+        kind: InstructionsKind,
+        at_ms: u64,
+    ) -> Self {
+        let mut end = MAX_STARTED_PROMPT_BYTES.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (kept, rest) = text.split_at(end);
+        let text = if rest.is_empty() {
+            kept.to_owned()
+        } else {
+            format!("{kept}\n(cut here: {} more characters were sent)", rest.chars().count())
+        };
+        Self { text, instructions: instructions.to_owned(), access, kind, at_ms }
+    }
 }
 
 /// What started a turn.
@@ -231,59 +287,6 @@ pub struct ChatQuote {
     /// The lines are the base version's (deleted lines).
     pub is_old_side: bool,
     pub text: String,
-}
-
-/// One step of the agent's work on a turn: a tool call, or a stretch of thinking. Fields added
-/// later default, so chats saved before them load (their steps count as done, without
-/// durations). Only the time of thinking is kept, not its text: it would make the files large.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ChatStep {
-    /// The tool's name as the CLI reports it; empty for thinking.
-    pub tool: String,
-    pub detail: String,
-    /// `None` in chats saved before kinds, and for a kind this version does not know.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::settings::or_default"
-    )]
-    pub kind: Option<ChatStepKind>,
-    /// The CLI's id of the call, which its end names; only while the turn runs.
-    #[serde(skip)]
-    pub id: String,
-    /// When the step started, in Unix milliseconds; only while the turn runs.
-    #[serde(skip)]
-    pub started_ms: Option<u64>,
-    /// How long the step took; none while it runs and when its end never came.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<u64>,
-    /// The CLI reported the call as failed.
-    #[serde(skip_serializing_if = "is_false")]
-    pub is_failed: bool,
-    /// What the model wrote while thinking; only while the turn runs.
-    #[serde(skip)]
-    pub thinking: String,
-}
-
-/// What a step was, under the names the chat files store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ChatStepKind {
-    Thinking,
-    Read,
-    Search,
-    Run,
-    Edit,
-    Other,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's skip_serializing_if passes a reference"
-)]
-fn is_false(value: &bool) -> bool {
-    !value
 }
 
 /// Token counts of a turn as the CLI reported them.

@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::{AgentCli, AgentKind, process};
+use crate::process::{self, Env};
+use crate::{AgentCli, AgentKind};
 
 /// `auth status` reads local files and answers at once. Our own limit, as for `--version`.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -29,7 +30,8 @@ pub async fn sign_in(cli: &AgentCli, workdir: &Path) -> SignIn {
     if cli.kind != AgentKind::Claude {
         return SignIn::Unknown;
     }
-    let mut command = process::command(&cli.program, ["auth", "status"], workdir);
+    let mut command =
+        process::command(&cli.program, ["auth", "status"], workdir, Env::WithoutHostTokens);
     command.stdin(std::process::Stdio::null());
     match tokio::time::timeout(STATUS_TIMEOUT, command.output()).await {
         Ok(Ok(output)) => read(&String::from_utf8_lossy(&output.stdout)),

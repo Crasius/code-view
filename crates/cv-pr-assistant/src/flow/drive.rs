@@ -11,11 +11,11 @@ use cv_pr_session::session::PullRequestSession;
 use cv_runtime::background::Background;
 use cv_services::Services;
 use cv_services::agents::Detection;
-use review_agent::{AgentCli, ModelInfo, ModelPick, SessionConfig};
+use review_agent::{AccessMode, AgentCli, AgentEvent, ModelInfo, ModelPick, SessionConfig};
 use review_store::TurnEnd;
 
 use crate::brief::{self, Facts};
-use crate::flow::{failures, queue, state_note};
+use crate::flow::{asks, failures, queue, state_note};
 use crate::runner::RunnerEvent;
 use crate::transcript::{self, Applied};
 use crate::{Assistant, Block, checkout};
@@ -51,35 +51,43 @@ pub(crate) fn take_in(assistant: &mut Assistant, event: RunnerEvent, services: &
             assistant.block = Some(Block::Checkout(message));
         }
         RunnerEvent::SessionFailed(error) => failures::fail(assistant, &error),
-        RunnerEvent::Agent(event) => match transcript::apply(&mut assistant.chat, event) {
-            Applied::Progress => {}
-            Applied::Started { model } => {
-                assistant.model_in_use = Some(model);
-                assistant.resume.started();
-            }
-            Applied::TurnDone => {
-                turn_done(assistant);
-                state_note::turn_done(assistant);
-                // Only the end of the answer it waited for sends the follow-up.
-                if was_busy {
-                    queue::after_turn(assistant);
-                }
-            }
-            Applied::Failed(error) => failures::fail(assistant, &error),
-            Applied::Closed => {
-                // A fresh retry that closes before its `Started` failed: the stored id stays
-                // for the next try, which resumes it again.
-                assistant.resume.end_start();
-                assistant.runner.end();
-                assistant.stop_settled();
-                if assistant.pending.is_none() && !assistant.is_busy() {
-                    assistant.block = Some(Block::Stopped("The agent's process ended.".to_owned()));
-                }
-            }
-        },
+        RunnerEvent::Agent(event) => {
+            asks::take_in(assistant, &event);
+            agent_event(assistant, event, was_busy);
+        }
     }
     queue::settle(assistant);
     assistant.save(services);
+}
+
+/// Takes one event of the agent into the conversation, after its requests saw it.
+fn agent_event(assistant: &mut Assistant, event: AgentEvent, was_busy: bool) {
+    match transcript::apply(&mut assistant.chat, &mut assistant.details, event) {
+        Applied::Progress => {}
+        Applied::Started { model } => {
+            assistant.model_in_use = Some(model);
+            assistant.resume.started();
+        }
+        Applied::TurnDone => {
+            turn_done(assistant);
+            state_note::turn_done(assistant);
+            // Only the end of the answer it waited for sends the follow-up.
+            if was_busy {
+                queue::after_turn(assistant);
+            }
+        }
+        Applied::Failed(error) => failures::fail(assistant, &error),
+        Applied::Closed => {
+            // A fresh retry that closes before its `Started` failed: the stored id stays
+            // for the next try, which resumes it again.
+            assistant.resume.end_start();
+            assistant.runner.end();
+            assistant.stop_settled();
+            if assistant.pending.is_none() && !assistant.is_busy() {
+                assistant.block = Some(Block::Stopped("The agent's process ended.".to_owned()));
+            }
+        }
+    }
 }
 
 fn turn_done(assistant: &mut Assistant) {
@@ -200,6 +208,7 @@ pub(crate) fn session_config(
         workdir,
         brief: brief::brief(facts),
         resume,
+        access: AccessMode::ReadOnly,
     }
 }
 

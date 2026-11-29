@@ -16,8 +16,8 @@ use super::failure::turn_error;
 use super::protocol::{self, ThreadSetup, TurnReader};
 use crate::driver::Protocol;
 use crate::{
-    AgentCli, AgentError, AgentEvent, AgentKind, ModelChoice, ModelPick, SessionConfig, StepKind,
-    StepOutcome, ToolStep, Usage, resolve_model,
+    AccessMode, AgentCli, AgentError, AgentEvent, AgentKind, ModelChoice, ModelPick, SessionConfig,
+    StepKind, StepOutcome, ToolStep, Usage, resolve_model,
 };
 
 const MODEL_LIST: &str = include_str!("../../tests/fixtures/codex/model-list.jsonl");
@@ -103,12 +103,7 @@ fn reasoning_streams_as_thinking_and_parsed_commands_read_and_search() {
     let mut reader = TurnReader::new(THREAD);
     let events = notifications(&mut reader, TURN_REASONING);
     let step = |id: &str, kind: StepKind, detail: &str| {
-        AgentEvent::Tool(ToolStep {
-            id: id.to_owned(),
-            tool: "commandExecution".to_owned(),
-            kind,
-            detail: detail.to_owned(),
-        })
+        AgentEvent::Tool(ToolStep::new(id.to_owned(), "commandExecution".to_owned(), kind, detail))
     };
     let done = |id: &str, outcome: StepOutcome| AgentEvent::ToolDone { id: id.to_owned(), outcome };
     let thinking = |text: &str| AgentEvent::Thinking(text.to_owned());
@@ -268,6 +263,7 @@ fn config(resume: Option<&str>) -> SessionConfig {
         workdir: PathBuf::from("C:\\work\\pr-1"),
         brief: "The brief.".to_owned(),
         resume: resume.map(str::to_owned),
+        access: AccessMode::ReadOnly,
     }
 }
 

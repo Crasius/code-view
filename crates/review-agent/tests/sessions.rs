@@ -98,6 +98,7 @@ fn start(
         workdir: workdir.to_path_buf(),
         brief: "The pull request brief.".to_owned(),
         resume: None,
+        access: review_agent::AccessMode::ReadOnly,
     };
     Session::start(config).expect("a runtime is running")
 }

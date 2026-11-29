@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use crate::driver::{Launch, Protocol, Reaction};
-use crate::process::{self, AgentProcess};
+use crate::process::{self, AgentProcess, Env};
 use crate::{AgentCli, AgentError, AgentEvent, AgentKind, ModelInfo, SessionConfig};
 use protocol::{ThreadSetup, TurnReader};
 
@@ -25,7 +25,12 @@ const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 const METHOD_NOT_FOUND: i64 = -32601;
 
 pub(crate) fn launch(config: &SessionConfig) -> Launch {
-    let command = process::command(&config.cli.program, ["app-server"], &config.workdir);
+    let command = process::command(
+        &config.cli.program,
+        ["app-server"],
+        &config.workdir,
+        Env::WithoutHostTokens,
+    );
     Launch { command, protocol: Box::new(CodexProtocol::new(config)), temporary_file: None }
 }
 
@@ -235,7 +240,12 @@ impl Protocol for CodexProtocol {
 
 /// The visible models from `model/list`, all pages, in the server's order (newest first).
 pub(crate) async fn list_models(cli: &AgentCli) -> Result<Vec<ModelInfo>, AgentError> {
-    let command = process::command(&cli.program, ["app-server"], &std::env::temp_dir());
+    let command = process::command(
+        &cli.program,
+        ["app-server"],
+        &std::env::temp_dir(),
+        Env::WithoutHostTokens,
+    );
     let agent = AgentProcess::spawn(command)?;
     agent.exchange(MODELS_TIMEOUT, "the model list", all_models).await
 }

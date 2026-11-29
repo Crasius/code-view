@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use tokio::sync::mpsc;
 
-use crate::{AgentCli, AgentError, StepKind, StepOutcome};
+use crate::{
+    AccessMode, AgentCli, AgentError, Ask, AskAnswer, StepKind, StepOutcome, StepOutput, ToolInput,
+};
 
 /// Longest tool detail the chat shows.
 const DETAIL_CHARS: usize = 160;
@@ -20,6 +22,8 @@ pub struct SessionConfig {
     pub brief: String,
     /// A session id from an earlier run of the same conversation, to continue it.
     pub resume: Option<String>,
+    /// How much the CLI may do in the checkout.
+    pub access: AccessMode,
 }
 
 /// One tool call the agent started, as a step of the chat's activity.
@@ -32,17 +36,35 @@ pub struct ToolStep {
     pub kind: StepKind,
     /// What it worked on: a path, a pattern or a command line.
     pub detail: String,
+    /// The whole of what the call was given, as far as the CLI's reader knows it.
+    pub input: ToolInput,
+    /// The id of the sub-agent's call ([`StepKind::Agent`]) this call was made under; `None` for
+    /// the main agent's own calls.
+    pub parent: Option<String>,
 }
 
 impl ToolStep {
-    /// The step with the first line of `detail`, at most [`DETAIL_CHARS`] characters of it.
-    pub(crate) fn new(id: String, tool: String, kind: StepKind, detail: &str) -> Self {
+    /// The step with the first line of `detail`, at most 160 characters of it; no
+    /// input known, and the main agent's own.
+    pub fn new(id: String, tool: String, kind: StepKind, detail: &str) -> Self {
         let first = detail.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
         let mut short: String = first.chars().take(DETAIL_CHARS).collect();
         if first.chars().count() > DETAIL_CHARS {
             short.push('…');
         }
-        Self { id, tool, kind, detail: short }
+        Self { id, tool, kind, detail: short, input: ToolInput::None, parent: None }
+    }
+
+    /// The step with the whole of its `input`.
+    #[must_use]
+    pub fn with_input(self, input: ToolInput) -> Self {
+        Self { input, ..self }
+    }
+
+    /// The step as a call of the sub-agent whose own call is `parent`.
+    #[must_use]
+    pub fn under(self, parent: &str) -> Self {
+        Self { parent: Some(parent.to_owned()), ..self }
     }
 }
 
@@ -61,7 +83,9 @@ pub struct Usage {
 /// first) or was interrupted. A failure of the whole session (the CLI is not signed in at the
 /// start, the process could not start or died) ends with [`AgentEvent::Closed`] instead.
 /// [`AgentEvent::Retrying`], [`AgentEvent::Silent`] and [`AgentEvent::Heard`] only say why a
-/// turn shows no progress; none of them ends a turn.
+/// turn shows no progress; none of them ends a turn. A request of the CLI ([`AgentEvent::Asks`])
+/// stays open until the user answers it ([`Session::answer`]) or [`AgentEvent::AskEnded`] ends it;
+/// the end of the process ends every open request before [`AgentEvent::Closed`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
     /// The CLI is ready: its session id (to continue it later) and the model that answers. Once
@@ -91,11 +115,28 @@ pub enum AgentEvent {
     Failed(AgentError),
     /// The process is gone; the session takes no more prompts.
     Closed,
+    /// What the tool call `id` gave back; comes before its [`AgentEvent::ToolDone`].
+    Output { id: String, output: StepOutput },
+    /// The CLI refused the tool call `id`, for `reason` in its own words; the call's
+    /// [`AgentEvent::ToolDone`] (failed) still follows.
+    Refused { id: String, reason: String },
+    /// Something the user must see that is no tool call: a request Code View cannot answer, a CLI
+    /// that runs in another mode than asked. `text` says it; `detail` is the CLI's own data.
+    Notice { id: String, text: String, detail: String },
+    /// The CLI asks the user something and waits for the answer.
+    Asks(Ask),
+    /// The request `id` is no longer open: withdrawn, resolved elsewhere, or the process ended.
+    AskEnded { id: String },
 }
 
 pub(crate) enum Command {
     Prompt(String),
     Interrupt,
+    /// The user's answer to the open request `id`.
+    Answer {
+        id: String,
+        answer: AskAnswer,
+    },
 }
 
 /// A running conversation with one CLI process. Dropping it ends the process.
@@ -132,35 +173,59 @@ impl Session {
         let _sent = self.commands.send(Command::Interrupt);
     }
 
+    /// Answers the CLI's open request `id`; only sends, never waits. Ignored once the session is
+    /// closed or the request ended.
+    pub fn answer(&self, id: &str, answer: AskAnswer) {
+        let _sent = self.commands.send(Command::Answer { id: id.to_owned(), answer });
+    }
+
     /// A session without a process for the app's walkthroughs: the returned [`FakeAgent`] sees
     /// every prompt and plays events back.
     #[cfg(feature = "test-support")]
     pub fn fake() -> (Self, mpsc::UnboundedReceiver<AgentEvent>, FakeAgent) {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, event_rx) = mpsc::unbounded_channel();
-        (Self { commands }, event_rx, FakeAgent { commands: command_rx, events })
+        let agent =
+            FakeAgent { commands: command_rx, events, prompts: Vec::new(), answers: Vec::new() };
+        (Self { commands }, event_rx, agent)
     }
 }
 
-/// The other end of [`Session::fake`].
+/// The other end of [`Session::fake`]. The session's commands arrive on one channel; each kind has
+/// its own buffer here, so taking the prompts never loses an answer, and the other way round.
 #[cfg(feature = "test-support")]
 pub struct FakeAgent {
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<AgentEvent>,
+    /// Prompts and interrupts received and not yet taken.
+    prompts: Vec<Option<String>>,
+    /// Answers received and not yet taken.
+    answers: Vec<(String, AskAnswer)>,
 }
 
 #[cfg(feature = "test-support")]
 impl FakeAgent {
     /// The prompts asked so far and not yet taken; interrupts show as `None`.
     pub fn take_prompts(&mut self) -> Vec<Option<String>> {
-        let mut taken = Vec::new();
+        self.receive();
+        std::mem::take(&mut self.prompts)
+    }
+
+    /// The answers to requests given so far and not yet taken, each with its request's id.
+    pub fn take_answers(&mut self) -> Vec<(String, AskAnswer)> {
+        self.receive();
+        std::mem::take(&mut self.answers)
+    }
+
+    /// Moves the commands that arrived into their buffers.
+    fn receive(&mut self) {
         while let Ok(command) = self.commands.try_recv() {
-            taken.push(match command {
-                Command::Prompt(prompt) => Some(prompt),
-                Command::Interrupt => None,
-            });
+            match command {
+                Command::Prompt(prompt) => self.prompts.push(Some(prompt)),
+                Command::Interrupt => self.prompts.push(None),
+                Command::Answer { id, answer } => self.answers.push((id, answer)),
+            }
         }
-        taken
     }
 
     pub fn emit(&self, event: AgentEvent) {
