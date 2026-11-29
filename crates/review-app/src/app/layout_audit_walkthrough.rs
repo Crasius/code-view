@@ -5,11 +5,11 @@
 //! (960 × 540 at 2x, a minimum-size window at a zoom above 100 %); the list of the user's pull
 //! requests, with its empty Favorites card, also at 720 points (a 960-pixel window at 133 %
 //! zoom); Settings → Assistant; the assistant's prompt view before a first question and in a
-//! conversation older than stored prompts, in the panel with the side column at its narrowest:
-//! no text cut without an ellipsis, drawn over other text or past the window, no colliding
-//! controls, no popup off the window, and every text cut with "…" tells its full wording on
-//! hover. In the card at that width, the prompt view's buttons are within the wheel's reach and
-//! inside the card.
+//! conversation older than stored prompts, in the card and in the panel with the side column at
+//! its narrowest: no text cut without an ellipsis, drawn over other text or past the window, no
+//! colliding controls, no popup off the window, and every text cut with "…" tells its full
+//! wording on hover. In the card at that width, the prompt view's buttons are also within the
+//! wheel's reach and inside the card.
 //! Offline: a local git repository is the remote and a scripted Azure DevOps provider describes
 //! the pull requests.
 
@@ -466,8 +466,8 @@ impl Audit {
 
     /// The prompt view of the pull request on screen, saying `text` over the buttons `first` and
     /// "Back to the conversation", at [`SMALLEST`]. In the card, low in the side column, the wheel
-    /// brings each button into the window, and each must lie inside the card. Then the expanded
-    /// panel is inspected whole.
+    /// brings each button into the window, and each must lie inside the card; then the card and
+    /// the expanded panel are each inspected whole.
     fn check_prompt_view(&mut self, state: &str, text: &str, first: &str) {
         let harness = &mut self.harness;
         show_prompt_view(harness, false);
@@ -486,7 +486,9 @@ impl Audit {
                 }
             }
         }
-        resize(harness, BASE_SIZE, 1.0);
+        // The card whole, its title line with the controls among it.
+        self.check_at(&format!("{state}-card"), &SMALLEST);
+        let harness = &mut self.harness;
         show_prompt_view(harness, true);
         wait_until(harness, "the prompt view's empty state", |harness| has(harness, text));
         self.check_at(&format!("{state}-panel"), &SMALLEST);

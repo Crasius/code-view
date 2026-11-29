@@ -512,9 +512,16 @@ pub(crate) fn section_card(
     section_card_with_action(ui, title, |_| (), |ui, ()| content(ui))
 }
 
-/// [`section_card`] with a control at the right end of the title line (an edit toggle, say),
-/// centred on the title. The control does not make the title line taller, so the content starts
-/// at the same height in every card; its result goes to `content`.
+/// [`section_card`] with controls at the right end of the title line (an edit toggle, say),
+/// centred on the title. The controls do not make the title line taller, so the content starts
+/// at the same height in every card; their result goes to `content`.
+///
+/// The controls are laid out first, right to left over the whole line, and keep the width they
+/// need; the title takes what is left of them and elides with "…" (its whole text on hover).
+/// Drawn the other way round, a title at its full width left the controls too little room in a
+/// narrow card, and their right-to-left row grew to the left, over the title. The title's child
+/// `Ui` is still created before the controls' one, so a screen reader reads the title first, as
+/// the eye does; it only gets its width once the controls are placed.
 pub(crate) fn section_card_with_action<A>(
     ui: &mut Ui,
     title: &str,
@@ -526,12 +533,21 @@ pub(crate) fn section_card_with_action<A>(
         .inner_margin(egui::Margin::same(CARD_PADDING))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let title_rect = ui
-                .label(RichText::new(title).font(theme::fonts::semibold_font(style::SECTION_SIZE)))
-                .rect;
+            let font = theme::fonts::semibold_font(style::SECTION_SIZE);
+            let line_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+            let line = egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(ui.available_width(), line_height),
+            );
+            // Created first for the reading order (see the doc), filled last.
+            let mut title_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(line)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
             let slot = egui::Rect::from_x_y_ranges(
-                title_rect.right()..=ui.max_rect().right(),
-                egui::Rangef::point(title_rect.center().y).expand(buttons::SUBTLE_HEIGHT / 2.0),
+                line.x_range(),
+                egui::Rangef::point(line.center().y).expand(buttons::SUBTLE_HEIGHT / 2.0),
             );
             let mut slot_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -539,6 +555,16 @@ pub(crate) fn section_card_with_action<A>(
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
             let picked = action(&mut slot_ui);
+            let controls = slot_ui.min_rect();
+            let title_right = if controls.width() > 0.0 {
+                controls.left() - style::SPACE_S
+            } else {
+                line.right()
+            };
+            // Controls wider than the card leave the title no room at all, never a negative one.
+            title_ui.set_max_width((title_right - line.left()).max(0.0));
+            title_ui.add(egui::Label::new(RichText::new(title).font(font)).truncate());
+            ui.advance_cursor_after_rect(line);
             ui.add_space(style::SPACE_S);
             content(ui, picked);
         })
@@ -550,7 +576,14 @@ mod tests {
     use review_core::{Connection, ProviderKind};
     use review_store::ConnectionStore;
 
-    use super::{linked_key, without_leading_heading};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{By, NodeT, Queryable};
+
+    use super::{
+        CARD_PADDING, buttons, linked_key, section_card, section_card_with_action,
+        without_leading_heading,
+    };
+    use cv_base::theme::{self, icons, style};
     use cv_runtime::load::Live;
     use cv_testkit::{ScratchDir, samples};
 
@@ -584,6 +617,162 @@ mod tests {
         assert_eq!(store.all().len(), 1, "an edit adds no connection");
         let after = linked_key(&detail, &threads, &commits, 0, &store);
         assert_ne!(after, before, "the edited connection rebuilds the rows");
+    }
+
+    /// Where the two cards of [`title_line`] put their content: its top below the card's top.
+    struct Drawn {
+        card: egui::Rect,
+        content_below_top: f32,
+        plain_content_below_top: f32,
+    }
+
+    const LONG_TITLE: &str = "Ask about this pull request and its pipelines";
+    const CONTROLS: [&str; 3] = ["Expand", "Continue in terminal", "New conversation"];
+
+    /// A card with three icon controls and a plain [`section_card`], both `width` points wide.
+    fn title_line(width: f32) -> Harness<'static, Drawn> {
+        let mut harness = Harness::builder()
+            .with_size([width + 40.0, 400.0])
+            .with_context_setup(theme::fonts::install)
+            .build_ui_state(
+                move |ui, drawn: &mut Drawn| {
+                    ui.allocate_ui(egui::vec2(width, 400.0), |ui| {
+                        let mut content_top = 0.0;
+                        let card = section_card_with_action(
+                            ui,
+                            LONG_TITLE,
+                            |ui| {
+                                for label in CONTROLS {
+                                    buttons::icon(ui, icons::PLUS, label);
+                                }
+                            },
+                            |ui, ()| content_top = ui.label("Body").rect.top(),
+                        );
+                        drawn.card = card.rect;
+                        drawn.content_below_top = content_top - card.rect.top();
+                        ui.add_space(style::SPACE_M);
+                        let plain = section_card(ui, "Labels", |ui| {
+                            content_top = ui.label("Body").rect.top();
+                        });
+                        drawn.plain_content_below_top = content_top - plain.rect.top();
+                    });
+                },
+                Drawn {
+                    card: egui::Rect::NOTHING,
+                    content_below_top: 0.0,
+                    plain_content_below_top: 0.0,
+                },
+            );
+        harness.run();
+        harness
+    }
+
+    /// The content starts as far below the card's top as in a card without controls, and as far
+    /// as before the controls moved: the frame's margin, one row of the title as a plain label,
+    /// the item spacing and the gap to the content. Both cards run the same code, so only the
+    /// fixed number catches a title line that grew.
+    fn assert_level(harness: &Harness<'_, Drawn>) {
+        let drawn = harness.state();
+        let (with, without) = (drawn.content_below_top, drawn.plain_content_below_top);
+        assert!((with - without).abs() <= 0.5, "content at {with} below the top, not {without}");
+        let palette = theme::palette(&harness.ctx);
+        let margin = style::card_frame(&palette)
+            .inner_margin(egui::Margin::same(CARD_PADDING))
+            .total_margin()
+            .top;
+        let font = theme::fonts::semibold_font(style::SECTION_SIZE);
+        let label_height = harness.ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(LONG_TITLE.to_owned(), font, egui::Color32::WHITE).size().y
+        });
+        let spacing = harness.ctx.global_style().spacing.item_spacing.y;
+        let expected = margin + label_height + spacing + style::SPACE_S;
+        assert!((with - expected).abs() <= 0.5, "content at {with} below the top, not {expected}");
+    }
+
+    /// What a screen reader reads, in its order: a text's value (AccessKit keeps a
+    /// [`Role::Label`](egui::accesskit::Role::Label)'s text there), every other node's label.
+    fn reading_order(harness: &Harness<'_, Drawn>) -> Vec<String> {
+        harness
+            .query_all(By::new())
+            .filter_map(|node| {
+                let node = node.accesskit_node();
+                if node.role() == egui::accesskit::Role::Label {
+                    node.value()
+                } else {
+                    node.label()
+                }
+            })
+            .collect()
+    }
+
+    /// A screen reader reads the title before the controls, as the eye does, although the
+    /// controls are laid out first.
+    #[test]
+    fn the_title_comes_before_the_controls_in_the_reading_order() {
+        let harness = title_line(240.0);
+        let order = reading_order(&harness);
+        let position = |label: &str| {
+            order
+                .iter()
+                .position(|read| read == label)
+                .unwrap_or_else(|| panic!("{label} in {order:?}"))
+        };
+        let title = position(LONG_TITLE);
+        for label in CONTROLS {
+            assert!(title < position(label), "{LONG_TITLE} after {label} in {order:?}");
+        }
+    }
+
+    fn rect_of(harness: &Harness<'_, Drawn>, label: &str) -> egui::Rect {
+        harness.get_by_label(label).rect()
+    }
+
+    /// The layout audit's narrowest side column: the controls drew over the title. Now they keep
+    /// their width and the title elides left of them, on the same line.
+    #[test]
+    fn controls_keep_their_width_and_the_title_elides_left_of_them_in_a_narrow_card() {
+        let harness = title_line(240.0);
+        let title = rect_of(&harness, LONG_TITLE);
+        let leftmost = rect_of(&harness, CONTROLS[2]);
+        for label in CONTROLS {
+            let control = rect_of(&harness, label);
+            let width = control.width();
+            assert!((width - buttons::SUBTLE_HEIGHT).abs() <= 0.5, "{label} is {width} wide");
+            assert!(!control.intersects(title), "{label} {control:?} overlaps {title:?}");
+            assert!(harness.state().card.contains_rect(control), "{label} stays in the card");
+        }
+        assert!(
+            title.right() <= leftmost.left() - style::SPACE_S + 0.5,
+            "{title:?} keeps a gap to {leftmost:?}"
+        );
+        assert_level(&harness);
+    }
+
+    /// Wide enough for everything: the title at its full width, the controls at the card's right
+    /// end and centred on the title, the content as high as in a card without controls.
+    #[test]
+    fn a_wide_card_keeps_the_title_whole_and_the_controls_at_the_right_end() {
+        let wide = title_line(600.0);
+        let narrow = title_line(240.0);
+        let title = rect_of(&wide, LONG_TITLE);
+        assert!(
+            title.width() > rect_of(&narrow, LONG_TITLE).width(),
+            "the narrow card cut the title"
+        );
+        let rightmost = rect_of(&wide, CONTROLS[0]);
+        let card = wide.state().card;
+        assert!(
+            (card.right() - f32::from(CARD_PADDING) - rightmost.right()).abs() <= 1.5,
+            "{rightmost:?} ends at the card's inner edge, {card:?}"
+        );
+        assert!((rightmost.center().y - title.center().y).abs() <= 0.5, "centred on the title");
+        let font = theme::fonts::semibold_font(style::SECTION_SIZE);
+        let whole = wide.ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(LONG_TITLE.to_owned(), font, egui::Color32::WHITE).size().x
+        });
+        assert!((title.width() - whole).abs() <= 0.5, "{title:?} is the whole title, {whole} wide");
+        assert!(rect_of(&wide, CONTROLS[2]).left() > title.right(), "the controls sit beside it");
+        assert_level(&wide);
     }
 
     #[test]
