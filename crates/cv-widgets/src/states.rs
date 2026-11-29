@@ -179,7 +179,10 @@ fn bar(ui: &mut Ui, tone: egui::Color32, text: &str, actions: &[Action<'_>]) -> 
                     ui.label(RichText::new(text).color(palette.text));
                     if !actions.is_empty() {
                         ui.add_space(style::SPACE_XS);
-                        ui.horizontal_wrapped(|ui| clicked = action_buttons(ui, actions));
+                        // A bar's row wraps its buttons and cuts none.
+                        ui.horizontal_wrapped(|ui| {
+                            clicked = action_buttons(ui, actions, f32::INFINITY);
+                        });
                     }
                 });
             });
@@ -188,14 +191,20 @@ fn bar(ui: &mut Ui, tone: egui::Color32, text: &str, actions: &[Action<'_>]) -> 
 }
 
 /// The buttons centred under the message, in as many rows as the column's width needs: a narrow
-/// column puts the later buttons on a line of their own, each line centred, every label whole.
+/// column puts the later buttons on a line of their own, each line centred. A button wider than
+/// the column on its own ends at the column's edges with its label cut
+/// ([`buttons::primary_icon_within`]): a column grows to its widest child, so at its full width
+/// the button pushed everything below it in the column past the column's edge.
 fn centered_actions(ui: &mut Ui, actions: &[Action<'_>]) -> Option<usize> {
     let gap = style::SPACE_S;
-    let widths: Vec<f32> =
-        actions.iter().map(|action| buttons::icon_button_width(ui, action.label)).collect();
+    let room = ui.available_width();
+    let widths: Vec<f32> = actions
+        .iter()
+        .map(|action| buttons::icon_button_width(ui, action.label).min(room))
+        .collect();
     let mut clicked = None;
     let mut start = 0;
-    for (line, (count, width)) in lines_within(&widths, gap, ui.available_width()).enumerate() {
+    for (line, (count, width)) in lines_within(&widths, gap, room).enumerate() {
         if line > 0 {
             ui.add_space(gap);
         }
@@ -206,7 +215,7 @@ fn centered_actions(ui: &mut Ui, actions: &[Action<'_>]) -> Option<usize> {
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = gap;
-                    action_buttons(ui, shown)
+                    action_buttons(ui, shown, room)
                 },
             )
             .inner;
@@ -232,13 +241,14 @@ fn lines_within(widths: &[f32], gap: f32, room: f32) -> impl Iterator<Item = (us
     lines.into_iter()
 }
 
-fn action_buttons(ui: &mut Ui, actions: &[Action<'_>]) -> Option<usize> {
+/// The buttons in a row, none wider than `room`.
+fn action_buttons(ui: &mut Ui, actions: &[Action<'_>], room: f32) -> Option<usize> {
     let mut clicked = None;
     for (index, action) in actions.iter().enumerate() {
         let response = if action.is_primary {
-            buttons::primary_icon(ui, action.icon, action.label)
+            buttons::primary_icon_within(ui, action.icon, action.label, room)
         } else {
-            buttons::secondary_icon(ui, action.icon, action.label)
+            buttons::secondary_icon_within(ui, action.icon, action.label, room)
         };
         if response.clicked() {
             clicked = Some(index);
@@ -255,13 +265,14 @@ mod tests {
 
     use cv_base::theme::{self, icons, motion};
     use egui::{
-        Color32, Context, Event, Modifiers, PointerButton, RawInput, Rect, ViewportId, pos2, vec2,
+        Color32, Context, Event, Modifiers, PointerButton, RawInput, Rect, Role, ViewportId, pos2,
+        vec2,
     };
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use review_store::ThemePreference;
 
-    use super::Action;
+    use super::{Action, buttons};
 
     /// How long egui waits before the next frame after a few that paint a spinner, and why it
     /// does not wait.
@@ -299,6 +310,54 @@ mod tests {
         assert_eq!(narrow, [(2, 258.0), (1, 80.0)]);
         let narrowest: Vec<(usize, f32)> = lines(120.0);
         assert_eq!(narrowest, [(1, 100.0), (1, 150.0), (1, 80.0)], "one alone when too wide");
+    }
+
+    /// Frames the pointer rests before a tooltip is looked for: two simulated seconds at
+    /// kittest's quarter second a frame, several times the tooltip delay.
+    const HOVER_FRAMES: usize = 8;
+
+    /// Regression: an action wider than its column kept its full width. In the assistant's card
+    /// at the side column's least width that widened the card with a wide font, and the composer
+    /// below ran past the window. The button ends at the column's edges with its label cut, says
+    /// the whole label to screen readers and on hover, and a button that fits keeps its width.
+    #[test]
+    fn an_action_wider_than_its_column_ends_at_its_edges() {
+        const COLUMN: f32 = 160.0;
+        const LONG: &str = "Edit the instructions in Settings";
+        let measured = Rc::new(Cell::new((egui::Rangef::NOTHING, 0.0)));
+        let seen = measured.clone();
+        let mut harness = Harness::builder()
+            .with_size([400.0, 400.0])
+            .with_context_setup(|ctx| {
+                theme::fonts::install(ctx);
+                theme::activate(ctx, ThemePreference::Light);
+            })
+            .build_ui(move |ui| {
+                ui.set_width(COLUMN);
+                seen.set((ui.max_rect().x_range(), buttons::icon_button_width(ui, "Back")));
+                let actions = [
+                    Action::secondary(icons::GEAR, LONG),
+                    Action::secondary(icons::ARROW_LEFT, "Back"),
+                ];
+                super::message_with_actions(ui, icons::FILE_TEXT, "No prompt yet", "", &actions);
+            });
+        harness.run();
+        let (column, planned) = measured.get();
+        let long = harness.get_by_role_and_label(Role::Button, LONG).rect();
+        assert!(
+            column.contains(long.left()) && column.contains(long.right()),
+            "the button {long:?} inside the column {column:?}"
+        );
+        let back = harness.get_by_role_and_label(Role::Button, "Back").rect();
+        assert!((back.width() - planned).abs() < 0.01, "{back:?} keeps its width {planned}");
+
+        assert_eq!(harness.query_all_by_label(LONG).count(), 1, "no tooltip before the hover");
+        harness.hover_at(long.center());
+        harness.run_steps(HOVER_FRAMES);
+        assert_eq!(harness.query_all_by_label(LONG).count(), 2, "the button and its tooltip");
+        harness.hover_at(back.center());
+        harness.run_steps(HOVER_FRAMES);
+        assert_eq!(harness.query_all_by_label("Back").count(), 1, "a whole label needs no tooltip");
     }
 
     #[test]

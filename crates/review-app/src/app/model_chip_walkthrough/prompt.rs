@@ -194,7 +194,11 @@ fn a_conversation_without_a_stored_prompt_offers_a_new_one() {
     wait_until(&mut harness, "the kept answer", |harness| harness.query_by_label(ANSWER).is_some());
     show_prompt(&mut harness);
     assert!(harness.query_by_label(BEFORE).is_some());
-    click(&mut harness, "New conversation");
+    // The card's view scrolls: the message wraps onto as many lines as the font needs, and its
+    // third line with DejaVu Sans puts the button's centre 6 points below the view's end. The
+    // button is scrolled into the view before the click, as a user's wheel brings it; a click at
+    // the button's place alone landed under the view and reached nothing.
+    press_button(&mut harness, "New conversation");
     wait_until(&mut harness, "a new conversation", |harness| {
         harness.query_by_label(BEFORE).is_none() && is_empty_conversation(harness)
     });

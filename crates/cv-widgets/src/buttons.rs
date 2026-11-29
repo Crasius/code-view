@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use cv_base::theme::{self, icons, motion, style};
 use egui::{
-    Color32, Galley, Rect, Response, Sense, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui,
-    WidgetText, pos2, vec2,
+    Color32, FontId, Galley, Rect, Response, Sense, Stroke, StrokeKind, TextStyle, TextWrapMode,
+    Ui, WidgetText, pos2, vec2,
 };
 
-use super::row;
+use super::{elide, row};
 
 /// Height of subtle and icon-only buttons.
 pub const SUBTLE_HEIGHT: f32 = 28.0;
@@ -88,6 +88,38 @@ pub fn secondary_busy(ui: &mut Ui, icon: &str, text: &str, is_busy: bool) -> Res
     let label = label_galley(ui, text, Kind::Secondary);
     let content = Content { icon: Some(icon), is_busy, label: Some(label), ..Content::default() };
     paint(ui, Kind::Secondary, content, style::CONTROL_HEIGHT)
+}
+
+/// [`primary_icon`] in a column `room` wide. A label too long for the column is cut with "…" and
+/// the button ends at the column's edge: at its full width it widened the column, and with it
+/// everything below. The whole label stays the button's name for screen readers and shows on
+/// hover while cut. A button that fits is [`primary_icon`], unchanged.
+pub fn primary_icon_within(ui: &mut Ui, icon: &str, text: &str, room: f32) -> Response {
+    icon_within(ui, Kind::Primary, icon, text, room)
+}
+
+/// [`secondary_icon`] in a column `room` wide, cut as [`primary_icon_within`] cuts.
+pub fn secondary_icon_within(ui: &mut Ui, icon: &str, text: &str, room: f32) -> Response {
+    icon_within(ui, Kind::Secondary, icon, text, room)
+}
+
+fn icon_within(ui: &mut Ui, kind: Kind, icon: &str, text: &str, room: f32) -> Response {
+    let whole = label_galley(ui, text, kind);
+    let natural = width(true, Some(whole.size().x), style::CONTROL_HEIGHT);
+    if natural <= room {
+        let content = Content { icon: Some(icon), label: Some(whole), ..Content::default() };
+        return paint(ui, kind, content, style::CONTROL_HEIGHT);
+    }
+    // The icon, its gap and the padding keep their widths; the label takes what is left.
+    let label_room = room - (natural - whole.size().x);
+    let cut = elide::line(ui.painter(), text, label_font(), label_color(ui, kind), label_room);
+    let content = Content {
+        icon: Some(icon),
+        label: Some(cut),
+        accessible: Some(text),
+        ..Content::default()
+    };
+    paint(ui, kind, content, style::CONTROL_HEIGHT).on_hover_text(text)
 }
 
 /// Bordered square icon button, e.g. the caret half of a split button.
@@ -250,19 +282,22 @@ fn width(has_icon: bool, label_width: Option<f32>, height: f32) -> f32 {
 }
 
 fn label_galley(ui: &Ui, text: &str, kind: Kind) -> Arc<Galley> {
+    ui.painter().layout_no_wrap(text.to_owned(), label_font(), label_color(ui, kind))
+}
+
+fn label_font() -> FontId {
+    FontId::proportional(style::BODY_SIZE)
+}
+
+fn label_color(ui: &Ui, kind: Kind) -> Color32 {
     let palette = theme::palette(ui.ctx());
-    let color = match kind {
+    match kind {
         Kind::Primary if ui.is_enabled() => palette.on_brand,
         Kind::Primary => palette.text_secondary,
         Kind::Danger => palette.on_accent,
         Kind::Secondary | Kind::Subtle if ui.is_enabled() => palette.text,
         Kind::Secondary | Kind::Subtle => palette.text_disabled,
-    };
-    ui.painter().layout_no_wrap(
-        text.to_owned(),
-        egui::FontId::proportional(style::BODY_SIZE),
-        color,
-    )
+    }
 }
 
 /// How a button stands this frame, for its fill and its icon.
