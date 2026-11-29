@@ -8,10 +8,12 @@
 //! who can open a pull request writes its labels, names and check names, and a label `/clear` or
 //! `@~/.ssh/id_rsa` would read there as the user's command. So only the state line, made of the
 //! app's own words and counts, may feed it. The turn's stored prompt stays without the note, so a
-//! Retry decides anew.
+//! Retry decides anew. A note counts as seen only once its turn is done: a turn that failed or was
+//! stopped may never have reached the CLI's conversation, so its Retry carries the note again.
 
-use review_store::Chat;
+use review_store::{Chat, TurnEnd};
 
+use crate::Assistant;
 use crate::brief::{self, Facts};
 
 /// The note's opening line, which frames the state as data.
@@ -29,19 +31,30 @@ pub(crate) fn seen_in_brief(chat: &mut Chat, facts: &Facts<'_>) {
 
 /// `prompt` as it goes to the session: after the note when the conversation has a session and the
 /// state changed since it saw it last (or it never recorded one, as in a conversation of an
-/// earlier version), which records the new line; else as it is. Without the facts the page has
-/// nothing to tell.
-pub(crate) fn outgoing(chat: &mut Chat, facts: Option<&Facts<'_>>, prompt: &str) -> String {
+/// earlier version); else as it is. Without the facts the page has nothing to tell. Returns the
+/// prompt and the state line its note carries, which [`turn_done`] records as seen.
+pub(crate) fn outgoing(
+    chat: &Chat,
+    facts: Option<&Facts<'_>>,
+    prompt: &str,
+) -> (String, Option<String>) {
     let Some(facts) = facts.filter(|_| chat.session_id.is_some()) else {
-        return prompt.to_owned();
+        return (prompt.to_owned(), None);
     };
     let state = brief::state(facts);
     if chat.state_seen.as_deref() == Some(state.as_str()) {
-        return prompt.to_owned();
+        return (prompt.to_owned(), None);
     }
-    let noted = with_state(prompt, &state);
-    chat.state_seen = Some(state);
-    noted
+    (with_state(prompt, &state), Some(state))
+}
+
+/// A turn ended: when it is done, the state line its note carried counts as seen.
+pub(crate) fn turn_done(assistant: &mut Assistant) {
+    let sent = assistant.state_sent.take();
+    let is_done = assistant.chat.turns.last().is_some_and(|turn| turn.end == TurnEnd::Done);
+    if is_done && let Some(state) = sent {
+        assistant.chat.state_seen = Some(state);
+    }
 }
 
 #[cfg(test)]

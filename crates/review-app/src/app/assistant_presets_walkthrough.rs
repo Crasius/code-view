@@ -4,12 +4,13 @@
 //! follow-up waits in its row and goes out once the answer is done; after a stopped answer it waits
 //! for "Send now", "Edit" brings it back into the composer and "Remove" drops it. The composer's
 //! "Review presets" menu offers the presets in a conversation with turns. Asserts labels and what
-//! the fake session received. Needs `git` on PATH, no network, no real CLI.
+//! the fake session received. Enter queues as "Queue" does, and a taken slot refuses both. Needs
+//! `git` on PATH, no network, no real CLI.
 //! `cargo test -p review-app assistant_presets`
 
 use egui::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use review_agent::{AgentEvent, FakeAgent, Usage};
 
 use super::ReviewApp;
@@ -123,6 +124,27 @@ fn a_follow_up_kept_after_a_stop_can_be_sent_edited_or_removed() {
         harness.query_by_label("The agent finished without an answer.").is_some()
     });
     assert!(agent.take_prompts().is_empty(), "nothing removed went out");
+}
+
+/// Enter in the busy composer queues as "Queue" does. With the slot taken, Enter does nothing,
+/// the composer keeps its text and "Queue" is disabled.
+#[test]
+fn enter_queues_while_the_answer_runs_and_a_taken_slot_refuses() {
+    let (mut harness, _agent, _scratch) = risk_review_asked("assistant-presets-enter");
+    type_into(&mut harness, FOLLOW_UP_HINT, "And the tests?");
+    harness.key_press(egui::Key::Enter);
+    wait_until(&mut harness, "the follow-up queued with Enter", |harness| {
+        has_group(harness, QUEUED) && composer_text(harness).is_empty()
+    });
+
+    type_into(&mut harness, FOLLOW_UP_HINT, "And the docs?");
+    harness.key_press(egui::Key::Enter);
+    // The frame that takes the key in.
+    harness.step();
+    assert_eq!(composer_text(&harness), "And the docs?", "the composer keeps its text");
+    assert!(harness.query_by_label("And the tests?").is_some(), "the first one stays queued");
+    let queue = harness.get_by_role_and_label(Role::Button, "Queue");
+    assert!(queue.accesskit_node().is_disabled(), "one follow-up is queued already");
 }
 
 /// In a conversation with turns the presets are in the composer's menu; picked while an answer

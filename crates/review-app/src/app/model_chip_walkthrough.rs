@@ -124,7 +124,9 @@ fn the_chip_offers_the_model_efforts_from_the_next_question() {
     open_menu(&mut harness, EFFORT);
     assert!(harness.query_by_label("Model default").is_some());
     harness.click_at(harness.get_by_label("high").rect());
-    harness.run_steps(4);
+    wait_until(&mut harness, "the menu closed on the pick", |harness| {
+        harness.query_by_label(EFFORT).is_none()
+    });
     follow_up(&mut harness, "And why?");
     let (config, _agent) = wait_for_session(&mut harness);
     assert_eq!(config.pick.effort.as_deref(), Some("high"), "the next session's effort");

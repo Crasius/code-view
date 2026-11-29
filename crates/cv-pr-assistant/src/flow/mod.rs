@@ -1,4 +1,4 @@
-//! How a conversation gets past a failure.
+//! How a question gets to the agent ([`drive`]), and how a conversation gets past a failure.
 //!
 //! A failure either blocks or ends the question. A missing CLI or sign-in, a usage limit, a model
 //! the account cannot use, an account problem, a conversation too long for the model and a CLI
@@ -17,6 +17,7 @@
 //! answer runs, and the [`state_note`] that tells a resumed conversation what changed on the pull
 //! request since it last looked.
 
+pub(crate) mod drive;
 pub(crate) mod failures;
 pub(crate) mod grace;
 pub(crate) mod presets;

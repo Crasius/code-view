@@ -1,7 +1,8 @@
 //! What the user does in the card or panel: ask (with attached lines, or a review preset), queue
-//! a follow-up while an answer runs, stop, retry, switch agent, model or effort, start over (and undo that), continue in a terminal, sign in or update the CLI, move
-//! the agent to new commits, and the fixes of a blocked question (ask the other agent, the CLI's
-//! default model, a new conversation). [`act`] carries out the [`Action`] a view returned.
+//! a follow-up while an answer runs, stop, retry, switch agent, model or effort, start over (and
+//! undo that), continue in a terminal, sign in or update the CLI, move the agent to new commits,
+//! and the fixes of a blocked question (ask the other agent, the CLI's default model, a new
+//! conversation). [`act`] carries out the [`Action`] a view returned.
 //!
 //! Terminals for the CLI's own account commands (sign in, update) open in the app's cache folder
 //! ([`agents::account_dir`]), never in the pull request's checkout, whose settings files the
@@ -29,41 +30,46 @@ pub(super) fn ask(assistant: &mut Assistant, question: &str, with_quote: bool) -
         return false;
     }
     let quote = if with_quote { assistant.quote.take() } else { None };
-    let prompt = match &quote {
-        Some(quote) => quoted_prompt(quote, question),
-        None => question.to_owned(),
-    };
-    ask_prompt(assistant, question, prompt, quote);
+    ask_prompt(assistant, Question::new(question, question, quote));
     true
 }
 
-/// Opens the turn for `question`, asked as `prompt` about `quote`; the prompt waits for checkout
-/// and session.
-pub(crate) fn ask_prompt(
-    assistant: &mut Assistant,
-    question: &str,
-    prompt: String,
-    quote: Option<ChatQuote>,
-) {
-    transcript::begin(&mut assistant.chat, TurnKind::Question, question, quote, prompt.clone());
+/// A question as it goes out: the text the conversation shows, the prompt that is sent and the
+/// attached lines it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Question {
+    pub text: String,
+    pub prompt: String,
+    pub quote: Option<ChatQuote>,
+}
+
+impl Question {
+    /// Shows `text` and sends `asked`, after the lines of `quote` when there are some.
+    pub(crate) fn new(text: &str, asked: &str, quote: Option<ChatQuote>) -> Self {
+        let prompt = match &quote {
+            Some(quote) => quoted_prompt(quote, asked),
+            None => asked.to_owned(),
+        };
+        Self { text: text.to_owned(), prompt, quote }
+    }
+}
+
+/// Opens the turn for `question`; its prompt waits for checkout and session. A follow-up still
+/// queued waits for "Send now" from here on: the answer it waited for is over.
+pub(crate) fn ask_prompt(assistant: &mut Assistant, question: Question) {
+    let Question { text, prompt, quote } = question;
+    transcript::begin(&mut assistant.chat, TurnKind::Question, &text, quote, prompt.clone());
     assistant.pending = Some(prompt);
     assistant.block = None;
     assistant.previous = None;
-}
-
-/// The waiting question: its text, prompt and attached lines.
-struct Waiting {
-    question: String,
-    prompt: String,
-    quote: Option<ChatQuote>,
+    queue::keep(assistant);
 }
 
 /// The question the running turn asks, if one runs.
-fn waiting(assistant: &mut Assistant) -> Option<Waiting> {
+fn waiting(assistant: &mut Assistant) -> Option<Question> {
     let turn = transcript::running(&mut assistant.chat)?;
-    let (question, prompt, quote) =
-        (turn.question.clone(), turn.prompt.clone(), turn.quote.clone());
-    Some(Waiting { question, prompt, quote })
+    let (text, prompt, quote) = (turn.question.clone(), turn.prompt.clone(), turn.quote.clone());
+    Some(Question { text, prompt, quote })
 }
 
 pub(crate) fn act(
@@ -128,6 +134,7 @@ pub(crate) fn act(
         Action::Collapse => assistant.is_expanded = false,
         Action::DropQuote => assistant.quote = None,
     }
+    queue::settle(assistant);
     assistant.save(services);
 }
 
@@ -217,7 +224,7 @@ pub(super) fn ask_other_agent(
     assistant.pending = None;
     assistant.save(services);
     assistant.show_conversation(agent, services);
-    ask_prompt(assistant, &waiting.question, waiting.prompt, waiting.quote);
+    ask_prompt(assistant, waiting);
 }
 
 /// The conversation is too long for the model: a new one starts, as "New conversation" does, and
@@ -227,7 +234,7 @@ pub(super) fn ask_in_new_conversation(assistant: &mut Assistant) {
         return;
     };
     new_conversation(assistant);
-    ask_prompt(assistant, &waiting.question, waiting.prompt, waiting.quote);
+    ask_prompt(assistant, waiting);
 }
 
 /// Puts this agent's conversation away for Undo and starts an empty one; a running answer stops,

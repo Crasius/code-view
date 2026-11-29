@@ -101,6 +101,12 @@ fn queued(ui: &mut Ui, assistant: &Assistant) -> Option<Action> {
     let palette = theme::palette(ui.ctx());
     let waits = queue::waits_for_answer(assistant);
     let can_edit = assistant.composer.trim().is_empty();
+    // While an answer runs the slot is taken by this follow-up, so the text can only be cleared.
+    let edit_blocked = if assistant.is_busy() {
+        "Clear the question you are writing first"
+    } else {
+        "Send or clear the question you are writing first"
+    };
     let mut action = None;
     turns::bubble(ui, "Queued follow-up", |ui| {
         row::with_trailing_block(
@@ -111,11 +117,7 @@ fn queued(ui: &mut Ui, assistant: &Assistant) -> Option<Action> {
                 }
                 let edit = ui
                     .add_enabled_ui(can_edit, |ui| buttons::icon(ui, icons::PENCIL_SIMPLE, "Edit"));
-                if edit
-                    .inner
-                    .on_disabled_hover_text("Send or clear the question you are writing first")
-                    .clicked()
-                {
+                if edit.inner.on_disabled_hover_text(edit_blocked).clicked() {
                     action = Some(Action::EditQueued);
                 }
                 if !waits
@@ -125,7 +127,7 @@ fn queued(ui: &mut Ui, assistant: &Assistant) -> Option<Action> {
                 }
             },
             |ui| {
-                let question = RichText::new(&queued.question).color(palette.text);
+                let question = RichText::new(&queued.question.text).color(palette.text);
                 ui.add(egui::Label::new(question).truncate());
                 let note = if waits {
                     "Sends when the answer is done"

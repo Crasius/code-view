@@ -1,8 +1,8 @@
 //! The pull request assistant's defaults: whether it is shown at all, which coding agent CLI
 //! answers and with which model and reasoning effort. The chat can switch agent, model and
-//! effort per conversation; these are what a new conversation starts with. The height of the card's conversation is kept here too,
-//! and whether a followed citation keeps the answer beside the code in a mini chat, in which
-//! corner of the Files tab.
+//! effort per conversation; these are what a new conversation starts with. The height of the
+//! card's conversation is kept here too, and whether a followed citation keeps the answer beside
+//! the code in a mini chat, in which corner of the Files tab.
 
 use review_core::{AgentKind, ModelChoice};
 use serde::{Deserialize, Serialize};

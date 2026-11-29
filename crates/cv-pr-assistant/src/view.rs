@@ -2,8 +2,8 @@
 //! show the same parts top to bottom: the menu of the title line's agent and model chip
 //! ([`super::chip`]), a blocking state with its fix and the line about a conversation the CLI
 //! could not continue ([`blocks`]), the note about new commits, the conversation
-//! ([`super::turns`]), what a waiting question waits for, and the bottom part ([`mod@composer`]: the
-//! attached lines, a queued follow-up and the composer). In the card the conversation fills the
+//! ([`super::turns`]), what a waiting question waits for, and the bottom part
+//! ([`mod@composer`]: the attached lines, a queued follow-up and the composer). In the card the conversation fills the
 //! side column's room down to its bottom edge until the user drags the flat splitter between
 //! conversation and composer; that height is kept in the settings. Every part returns what the
 //! user did as an [`Action`], which [`super::actions::act`] carries out after drawing. The card's
