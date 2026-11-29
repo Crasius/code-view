@@ -1,14 +1,14 @@
 //! The coding agent CLIs on this computer (Claude Code, Codex), for the pull request assistant and
-//! Settings. Each CLI is looked for once per app run, and its models are asked once after it was
-//! found; "Check again" asks anew. Everything runs on the [`Background`]; the views read what
-//! arrived.
+//! Settings. Each CLI is looked for once per app run, and its models and its sign-in are asked
+//! once after it was found; "Check again" asks anew. Everything runs on the [`Background`]; the
+//! views read what arrived.
 //!
 //! Tests never start a real CLI: in test builds (and with the `test-support` feature) the
 //! directory answers from `FakeAgents`, which reports every agent as not installed until a test
 //! sets it up, hands out scripted sessions and records the terminals the app would open.
 
 use review_agent::{
-    AgentCli, AgentError, AgentEvent, AgentKind, ModelInfo, Session, SessionConfig,
+    AgentCli, AgentError, AgentEvent, AgentKind, ModelInfo, Session, SessionConfig, SignIn,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -59,11 +59,19 @@ impl<T: Send + 'static> Probe<T> {
 struct AgentProbes {
     cli: Probe<Result<AgentCli, AgentError>>,
     models: Probe<Result<Vec<ModelInfo>, AgentError>>,
+    sign_in: Probe<SignIn>,
 }
 
 impl AgentProbes {
     fn new() -> Self {
-        Self { cli: Probe::Idle, models: Probe::Idle }
+        Self { cli: Probe::Idle, models: Probe::Idle, sign_in: Probe::Idle }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn is_idle(&self) -> bool {
+        matches!(self.cli, Probe::Idle)
+            && matches!(self.models, Probe::Idle)
+            && matches!(self.sign_in, Probe::Idle)
     }
 }
 
@@ -151,12 +159,45 @@ impl AgentDirectory {
         probes.models.done().map(|models| models.as_deref())
     }
 
-    /// Nothing looked for a CLI or its models since the start or the last [`Self::check_again`].
+    /// Whether `kind`'s CLI is signed in: `None` until the CLI was found and while it is asked.
+    /// Asked once the CLI was found, in `workdir` (the app's own folder, [`account_dir`]). Codex
+    /// cannot be asked and is [`SignIn::Unknown`] at once.
+    #[cfg_attr(
+        any(test, feature = "test-support"),
+        expect(unused_variables, reason = "test builds ask the fake, which runs in no folder")
+    )]
+    pub fn sign_in(
+        &mut self,
+        kind: AgentKind,
+        background: &Background,
+        workdir: &std::path::Path,
+    ) -> Option<SignIn> {
+        let cli = self.cli(kind, background)?;
+        if kind == AgentKind::Codex {
+            return Some(SignIn::Unknown);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        let fake = self.fake.clone();
+        let probes = self.probes(kind);
+        if matches!(probes.sign_in, Probe::Idle) {
+            #[cfg(not(any(test, feature = "test-support")))]
+            let task = {
+                let workdir = workdir.to_path_buf();
+                background.spawn(async move { review_agent::sign_in(&cli, &workdir).await })
+            };
+            #[cfg(any(test, feature = "test-support"))]
+            let task = background.spawn(async move { fake.sign_in(&cli) });
+            probes.sign_in = Probe::Running(task);
+        }
+        probes.sign_in.poll();
+        probes.sign_in.done().copied()
+    }
+
+    /// Nothing looked for a CLI, its models or its sign-in since the start or the last
+    /// [`Self::check_again`].
     #[cfg(any(test, feature = "test-support"))]
     pub fn is_untouched(&self) -> bool {
-        [&self.claude, &self.codex]
-            .iter()
-            .all(|probes| matches!(probes.cli, Probe::Idle) && matches!(probes.models, Probe::Idle))
+        [&self.claude, &self.codex].iter().all(|probes| probes.is_idle())
     }
 
     /// Looks for `kind`'s CLI and its models again (after an install or a sign-in).
@@ -242,10 +283,7 @@ pub fn run_in_terminal(
     args: &[String],
 ) {
     if let Err(error) = services.agents.open_terminal(dir, program, args) {
-        let command = std::iter::once(program)
-            .chain(args.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let command = review_agent::command_text(program, args);
         let ways_out = WaysOut::new(ToastAction::copy("Copy command", command))
             .and(ToastAction::open_folder(dir));
         services.toasts.error(format!("Could not open a terminal: {error}"), ways_out);

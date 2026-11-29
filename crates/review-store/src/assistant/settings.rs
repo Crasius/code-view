@@ -13,9 +13,13 @@ use serde::{Deserialize, Serialize};
 pub struct AssistantSettings {
     /// Off, the app shows no assistant anywhere and starts no agent CLI; kept conversations stay.
     pub enabled: bool,
-    /// The agent a new conversation starts with.
+    /// The agent a new conversation starts with. An agent this version does not know (one a newer
+    /// version added) falls back to the default and keeps the rest of the block; so do the models.
+    #[serde(deserialize_with = "crate::settings::or_default")]
     pub agent: AgentKind,
+    #[serde(deserialize_with = "crate::settings::or_default")]
     pub claude_model: ModelChoice,
+    #[serde(deserialize_with = "crate::settings::or_default")]
     pub codex_model: ModelChoice,
     /// Height of the conversation in the Overview's assistant card, in points, once the user set
     /// one; `None` fills the room the side column shows.

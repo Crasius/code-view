@@ -6,7 +6,9 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use review_agent::{AgentCli, AgentError, AgentKind, FakeAgent, ModelInfo, Session, SessionConfig};
+use review_agent::{
+    AgentCli, AgentError, AgentKind, FakeAgent, ModelInfo, Session, SessionConfig, SignIn,
+};
 
 use super::agents::Started;
 
@@ -29,6 +31,8 @@ pub enum FakeCli {
 #[derive(Default)]
 pub struct FakeAgents {
     clis: Mutex<HashMap<AgentKind, FakeCli>>,
+    /// Where an installed agent's program was found, when a test set it; else its bare name.
+    programs: Mutex<HashMap<AgentKind, PathBuf>>,
     /// Sessions started and not yet taken by the test, with what they were started with.
     sessions: Mutex<VecDeque<(SessionConfig, FakeAgent)>>,
     /// Terminals opened and not yet taken by the test.
@@ -48,6 +52,20 @@ impl FakeAgents {
         self.clis.lock().unwrap_or_else(PoisonError::into_inner).insert(kind, cli);
     }
 
+    /// Where detection says the installed agent `kind`'s program is.
+    pub fn set_program(&self, kind: AgentKind, program: PathBuf) {
+        self.programs.lock().unwrap_or_else(PoisonError::into_inner).insert(kind, program);
+    }
+
+    fn program(&self, kind: AgentKind) -> PathBuf {
+        self.programs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&kind)
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from(kind.label().to_lowercase()))
+    }
+
     fn cli(&self, kind: AgentKind) -> FakeCli {
         self.clis
             .lock()
@@ -65,7 +83,7 @@ impl FakeAgents {
             }
             FakeCli::Installed { .. } => Ok(AgentCli {
                 kind,
-                program: PathBuf::from(kind.label().to_lowercase()),
+                program: self.program(kind),
                 version: "9.9.9 (fake)".to_owned(),
             }),
         }
@@ -79,6 +97,15 @@ impl FakeAgents {
                 Err(AgentError::Outdated { kind, found, needed })
             }
             FakeCli::Installed { models, .. } => Ok(models),
+        }
+    }
+
+    /// Signed in or out as the test set the installed CLI up; anything else does not say.
+    pub(crate) fn sign_in(&self, cli: &AgentCli) -> SignIn {
+        match self.cli(cli.kind) {
+            FakeCli::Installed { is_signed_in: true, .. } => SignIn::SignedIn,
+            FakeCli::Installed { is_signed_in: false, .. } => SignIn::SignedOut,
+            FakeCli::Missing | FakeCli::Outdated { .. } => SignIn::Unknown,
         }
     }
 

@@ -8,11 +8,13 @@
 //! repository's own hooks, settings or MCP servers (a pull request can change those files), and
 //! without the hosts' access tokens in its environment, so it cannot post, vote or merge.
 //!
-//! Layout: `locate` finds the CLI, `process` runs it, `driver` runs one session over a
-//! `driver::Protocol`, which `claude` and `codex` implement on top of their pure stream readers;
-//! `models` picks the model, `steps` says what kind of work a tool call is. `platform` holds the
-//! only FFI (the Windows registry's `PATH`).
+//! Layout: `locate` finds the CLI and `version` says whether it is new enough, `auth` asks whether
+//! it is signed in, `process` runs it, `driver` runs one session over a `driver::Protocol`, which
+//! `claude` and `codex` implement on top of their pure stream readers; `models` picks the model,
+//! `steps` says what kind of work a tool call is. `platform` holds the only FFI (the Windows
+//! registry's `PATH`).
 
+mod auth;
 mod claude;
 mod codex;
 mod driver;
@@ -23,7 +25,9 @@ mod platform;
 mod process;
 mod session;
 mod steps;
+mod version;
 
+pub use auth::{SignIn, sign_in};
 pub use error::AgentError;
 pub use locate::find_program;
 pub use review_core::{AgentKind, ModelChoice};
@@ -58,7 +62,8 @@ pub struct ModelInfo {
 }
 
 /// Finds the CLI on `PATH` (on Windows through `PATHEXT`, never a `.ps1`) and reads its version.
-/// [`AgentError::NotInstalled`] when it is missing.
+/// [`AgentError::NotInstalled`] when it is missing, [`AgentError::Outdated`] when its version is
+/// older than the assistant needs.
 pub async fn detect(kind: AgentKind) -> Result<AgentCli, AgentError> {
     locate::detect(kind).await
 }
@@ -99,11 +104,12 @@ pub fn terminal_command(kind: AgentKind, session_id: Option<&str>) -> (String, V
     }
 }
 
-/// The command that signs the agent's CLI in, run in a terminal: program and arguments.
+/// The command that signs the agent's CLI in, run in a terminal: program and arguments
+/// (`claude auth login`, `codex login`).
 pub fn sign_in_command(kind: AgentKind) -> (String, Vec<String>) {
     let program = locate::program_name(kind).to_owned();
     match kind {
-        AgentKind::Claude => (program, Vec::new()),
+        AgentKind::Claude => (program, vec!["auth".to_owned(), "login".to_owned()]),
         AgentKind::Codex => (program, vec!["login".to_owned()]),
     }
 }
@@ -119,6 +125,12 @@ pub fn update_command(kind: AgentKind) -> Option<(String, Vec<String>)> {
     }
 }
 
+/// A command as one line of text, as a hover text names it and a toast hands it over to copy:
+/// the program and its arguments, separated by spaces.
+pub fn command_text(program: &str, args: &[String]) -> String {
+    std::iter::once(program).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,7 +140,10 @@ mod tests {
         let commands = AgentKind::ALL.map(sign_in_command);
         assert_eq!(
             commands,
-            [("claude".to_owned(), Vec::new()), ("codex".to_owned(), vec!["login".to_owned()])]
+            [
+                ("claude".to_owned(), vec!["auth".to_owned(), "login".to_owned()]),
+                ("codex".to_owned(), vec!["login".to_owned()])
+            ]
         );
     }
 
@@ -136,5 +151,12 @@ mod tests {
     fn only_claude_updates_itself() {
         let commands = AgentKind::ALL.map(update_command);
         assert_eq!(commands, [Some(("claude".to_owned(), vec!["update".to_owned()])), None]);
+    }
+
+    #[test]
+    fn a_command_reads_as_one_line() {
+        let (program, args) = sign_in_command(AgentKind::Claude);
+        assert_eq!(command_text(&program, &args), "claude auth login");
+        assert_eq!(command_text("claude", &[]), "claude", "a program alone");
     }
 }

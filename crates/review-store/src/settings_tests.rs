@@ -253,6 +253,34 @@ fn an_unreadable_value_resets_only_its_own_setting() {
     assert_eq!(load_text(&dir, beside).list_filters.state, StateFilter::Closed);
 }
 
+/// The assistant block exactly as 0.1.5 wrote it, every field off its default.
+const ASSISTANT_0_1_5: &str = r#"{"enabled":false,"agent":"Codex","claude_model":"CliDefault","codex_model":{"Named":"gpt-6-luna"},"card_height":520.0,"mini_chat_beside_code":false,"mini_chat_corner":{"left":true,"top":true}}"#;
+
+#[test]
+fn the_assistant_block_of_0_1_5_loads_unchanged() {
+    let dir = TestDir::new("settings-assistant-0-1-5");
+    let loaded = load_text(&dir, &format!(r#"{{"assistant":{ASSISTANT_0_1_5}}}"#));
+    assert_eq!(loaded.assistant, customized_assistant());
+}
+
+/// An agent a newer version added, or a model value of a shape this version cannot read, falls
+/// back for that field only; the switch, the other model, the card height and the mini chat stay.
+#[test]
+fn an_unknown_agent_or_model_resets_only_its_own_field() {
+    let dir = TestDir::new("settings-assistant-unknown");
+    let gemini = ASSISTANT_0_1_5.replace(r#""agent":"Codex""#, r#""agent":"gemini""#);
+    let loaded = load_text(&dir, &format!(r#"{{"assistant":{gemini}}}"#));
+    let expected = AssistantSettings { agent: AgentKind::default(), ..customized_assistant() };
+    assert_eq!(loaded.assistant, expected);
+
+    let odd_model =
+        ASSISTANT_0_1_5.replace(r#""claude_model":"CliDefault""#, r#""claude_model":{"Tier":3}"#);
+    let loaded = load_text(&dir, &format!(r#"{{"assistant":{odd_model}}}"#));
+    let expected =
+        AssistantSettings { claude_model: ModelChoice::default(), ..customized_assistant() };
+    assert_eq!(loaded.assistant, expected);
+}
+
 /// Settings saved while the tree had no side setting (also those of the build that put it on the
 /// right unconditionally) open with the tree on the left, where it sat before.
 #[test]
