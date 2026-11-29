@@ -1,0 +1,241 @@
+//! Settings → Assistant, the rows on what the agent may do and what it is told: "Access" picks
+//! Read only or Auto and says what each lets the agent do; "Instructions for the agent" edits the
+//! text a conversation starts with, in use at once and saved when the field is left or after a
+//! second without typing, never per key, with the way back to the default. Both read as inactive while the
+//! assistant is off, and the search finds them by the words people use for them.
+//! `cargo test -p review-app --bin CodeView app::settings_walkthrough::assistant`
+
+use egui::accesskit::Toggled;
+use egui::{Key, Modifiers, Role};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use review_core::AccessMode;
+use review_store::DEFAULT_INSTRUCTIONS;
+
+use super::super::ReviewApp;
+use super::super::walkthrough::{has, press, press_role, pump, saved_settings, shows, wait_until};
+use super::{harness, search, wait_for_no_results};
+use cv_runtime::route::Route;
+use cv_testkit::ScratchDir;
+
+const MINI_CHAT: &str = "Keep the answer beside the code";
+const ACCESS: &str = "Access";
+const INSTRUCTIONS: &str = "Instructions for the agent";
+const RESET: &str = "Reset to default";
+/// The start of each mode's text and of the line under both.
+const READ_ONLY_TEXT: &str = "The agent reads the pull request's checkout";
+const AUTO_TEXT: &str = "The agent runs in its CLI's own auto mode";
+const ALWAYS_TEXT: &str = "Applies from the next question.";
+
+/// The app on Settings → Assistant, the assistant on.
+fn assistant_settings(scratch: &ScratchDir) -> Harness<'static, ReviewApp> {
+    let mut harness = harness(scratch, 1280.0);
+    harness.state_mut().navigator.go(Route::Settings);
+    wait_until(&mut harness, "Settings", |harness| harness.state().route == Route::Settings);
+    press_role(&mut harness, Role::Tab, "Assistant");
+    wait_until(&mut harness, "the Assistant section", |harness| has(harness, ALWAYS_TEXT));
+    harness
+}
+
+/// The top of the label `label`.
+fn top_of(harness: &Harness<'_, ReviewApp>, label: &str) -> f32 {
+    harness.get_by_role_and_label(Role::Label, label).rect().top()
+}
+
+/// Whether the widget of `role` labelled `label` is disabled.
+fn is_disabled(harness: &Harness<'_, ReviewApp>, role: Role, label: &str) -> bool {
+    harness.get_by_role_and_label(role, label).accesskit_node().is_disabled()
+}
+
+/// The text in the instructions field.
+fn field_text(harness: &Harness<'_, ReviewApp>) -> String {
+    let field = harness.get_by_role_and_label(Role::MultilineTextInput, INSTRUCTIONS);
+    field.value().unwrap_or_default()
+}
+
+/// Gives the instructions field the focus.
+fn focus_field(harness: &mut Harness<'_, ReviewApp>) {
+    harness.get_by_role_and_label(Role::MultilineTextInput, INSTRUCTIONS).focus();
+    harness.step();
+    wait_until(harness, "the field to take the keys", |harness| harness.ctx.text_edit_focused());
+}
+
+/// The instructions the settings file holds.
+fn stored(harness: &Harness<'_, ReviewApp>) -> Option<String> {
+    saved_settings(harness).assistant.instructions
+}
+
+/// The instructions the settings in memory hold, the ones a new conversation takes.
+fn in_use(harness: &Harness<'_, ReviewApp>) -> Option<String> {
+    harness.state().services.settings.assistant.instructions.clone()
+}
+
+/// Replaces the whole text of the focused field with `text`.
+fn replace_text(harness: &mut Harness<'_, ReviewApp>, text: &str) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.event(egui::Event::Text(text.to_owned()));
+    harness.run_steps(2);
+}
+
+/// The two rows follow the mini chat's; Read only is chosen and says what it lets the agent do;
+/// Auto is stored and says what it lets the agent do; the line under both shows in each.
+#[test]
+fn access_starts_in_read_only_and_stores_auto() {
+    let scratch = ScratchDir::new("settings-access");
+    let mut harness = assistant_settings(&scratch);
+    let (mini, access, instructions) =
+        (top_of(&harness, MINI_CHAT), top_of(&harness, ACCESS), top_of(&harness, INSTRUCTIONS));
+    assert!(mini < access && access < instructions, "{mini} < {access} < {instructions}");
+
+    let read_only = harness.get_by_role_and_label(Role::RadioButton, "Read only");
+    assert_eq!(
+        read_only.accesskit_node().toggled(),
+        Some(Toggled::True),
+        "Read only is the default"
+    );
+    assert!(has(&harness, READ_ONLY_TEXT) && !has(&harness, AUTO_TEXT));
+    assert!(has(&harness, ALWAYS_TEXT));
+
+    press_role(&mut harness, Role::RadioButton, "Auto");
+    wait_until(&mut harness, "Auto to be saved", |harness| {
+        saved_settings(harness).assistant.access == AccessMode::Auto
+    });
+    assert!(has(&harness, AUTO_TEXT) && !has(&harness, READ_ONLY_TEXT));
+    assert!(has(&harness, ALWAYS_TEXT));
+}
+
+/// The field holds the default; leaving it after typing stores the text, leaving it empty stores
+/// the choice of none, and "Reset to default" brings the default back. Nothing is stored per key.
+#[test]
+fn instructions_are_stored_when_the_field_is_left_and_reset_to_the_default() {
+    let scratch = ScratchDir::new("settings-instructions");
+    let mut harness = assistant_settings(&scratch);
+    assert_eq!(field_text(&harness), DEFAULT_INSTRUCTIONS);
+    assert!(shows(&harness, "Default text"));
+    assert!(is_disabled(&harness, Role::Link, RESET), "nothing to reset");
+
+    let sentence = " Name the riskiest change first.";
+    focus_field(&mut harness);
+    harness.event(egui::Event::Text(sentence.to_owned()));
+    harness.run_steps(2);
+    assert!(field_text(&harness).contains(sentence), "{}", field_text(&harness));
+    assert_eq!(stored(&harness), None, "nothing is saved per key");
+    assert!(in_use(&harness).is_some_and(|text| text.contains(sentence)), "in use at once");
+    harness.key_press(Key::Tab);
+    harness.run_steps(2);
+    let text = stored(&harness).expect("stored when the field was left");
+    assert!(text.contains(sentence), "{text}");
+    assert!(shows(&harness, "Edited"));
+    assert!(!is_disabled(&harness, Role::Link, RESET));
+
+    focus_field(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.key_press(Key::Backspace);
+    harness.run_steps(2);
+    harness.key_press(Key::Tab);
+    harness.run_steps(2);
+    assert_eq!(stored(&harness), Some(String::new()), "an empty field stores no instructions");
+    assert!(shows(&harness, "Empty: the agent gets only what Code View adds"));
+
+    press(&mut harness, RESET);
+    wait_until(&mut harness, "the default to be stored", |harness| stored(harness).is_none());
+    assert_eq!(field_text(&harness), DEFAULT_INSTRUCTIONS, "the field shows the default again");
+    assert!(shows(&harness, "Default text"));
+}
+
+/// Typing the default back, with whitespace after it, stores nothing, and the field left alone
+/// shows the stored default without the whitespace.
+#[test]
+fn a_text_equal_to_the_default_stores_nothing_and_shows_the_default() {
+    let scratch = ScratchDir::new("settings-instructions-default");
+    let mut harness = assistant_settings(&scratch);
+    focus_field(&mut harness);
+    replace_text(&mut harness, "Be brief.");
+    harness.key_press(Key::Tab);
+    harness.run_steps(2);
+    assert_eq!(stored(&harness).as_deref(), Some("Be brief."));
+
+    focus_field(&mut harness);
+    replace_text(&mut harness, &format!("{DEFAULT_INSTRUCTIONS}\n  "));
+    harness.key_press(Key::Tab);
+    wait_until(&mut harness, "the default to be stored", |harness| stored(harness).is_none());
+    harness.run_steps(2);
+    assert_eq!(field_text(&harness), DEFAULT_INSTRUCTIONS, "the whitespace is gone");
+    assert!(shows(&harness, "Default text"));
+    assert!(is_disabled(&harness, Role::Link, RESET));
+}
+
+/// Text typed just before leaving Settings is in use at once and saved when the row is next
+/// drawn, though the field never lost the focus while it was shown.
+#[test]
+fn instructions_typed_before_leaving_settings_are_kept() {
+    let scratch = ScratchDir::new("settings-instructions-leave");
+    let mut harness = assistant_settings(&scratch);
+    focus_field(&mut harness);
+    harness.event(egui::Event::Text(" Left.".to_owned()));
+    harness.run_steps(2);
+    harness.state_mut().navigator.go(Route::MyPullRequests);
+    wait_until(&mut harness, "the pull requests", |harness| {
+        harness.state().route == Route::MyPullRequests
+    });
+    assert!(in_use(&harness).is_some_and(|text| text.contains(" Left.")), "in use elsewhere");
+
+    harness.state_mut().navigator.go(Route::Settings);
+    wait_until(&mut harness, "Settings", |harness| harness.state().route == Route::Settings);
+    press_role(&mut harness, Role::Tab, "Assistant");
+    wait_until(&mut harness, "the text to be saved", |harness| {
+        stored(harness).is_some_and(|text| text.contains(" Left."))
+    });
+    assert!(field_text(&harness).contains(" Left."), "{}", field_text(&harness));
+}
+
+/// A second without typing stores the text while the field keeps the focus.
+#[test]
+fn instructions_are_stored_after_a_second_without_typing() {
+    let scratch = ScratchDir::new("settings-instructions-quiet");
+    let mut harness = assistant_settings(&scratch);
+    focus_field(&mut harness);
+    harness.event(egui::Event::Text(" Quiet.".to_owned()));
+    harness.run_steps(2);
+    assert_eq!(stored(&harness), None);
+    pump(&mut harness, 1.5);
+    let text = stored(&harness).expect("stored after a quiet second");
+    assert!(text.contains(" Quiet."), "{text}");
+    assert!(harness.ctx.text_edit_focused(), "the field kept the focus");
+}
+
+/// While the assistant is off both rows stay, read as inactive.
+#[test]
+fn access_and_instructions_are_inactive_while_the_assistant_is_off() {
+    let scratch = ScratchDir::new("settings-assistant-off");
+    let mut harness = assistant_settings(&scratch);
+    harness.state_mut().services.settings.assistant.enabled = false;
+    wait_until(&mut harness, "the rows to read as inactive", |harness| {
+        is_disabled(harness, Role::RadioButton, "Auto")
+    });
+    assert!(is_disabled(&harness, Role::RadioButton, "Read only"));
+    assert!(is_disabled(&harness, Role::MultilineTextInput, INSTRUCTIONS));
+    assert!(is_disabled(&harness, Role::Link, RESET));
+}
+
+/// The search finds the rows by the words people use for them.
+#[test]
+fn the_search_finds_access_and_instructions() {
+    let scratch = ScratchDir::new("settings-assistant-search");
+    let mut harness = assistant_settings(&scratch);
+    let words = [
+        ("access", ACCESS),
+        ("auto", ACCESS),
+        ("read only", ACCESS),
+        ("permissions", ACCESS),
+        ("system prompt", INSTRUCTIONS),
+        ("instructions", INSTRUCTIONS),
+    ];
+    for (word, label) in words {
+        search(&mut harness, word);
+        let found = harness.query_by_role_and_label(Role::Label, label).is_some();
+        assert!(found, "{word:?} finds {label:?}");
+        harness.key_press(Key::Escape);
+        wait_for_no_results(&mut harness, word);
+    }
+}

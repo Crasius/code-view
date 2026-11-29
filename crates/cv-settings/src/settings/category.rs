@@ -66,7 +66,7 @@ impl Category {
                 "The merge button preselects your favourite when the target branch allows it. A repository's last used type comes first."
             }
             Self::Assistant => {
-                "Questions about a pull request go to your own, signed-in Claude Code or Codex CLI. It reads a read-only checkout of the pull request; no host tokens are passed to it."
+                "Questions about a pull request go to your own, signed-in Claude Code or Codex CLI, in a checkout of the pull request. Read only lets it read; Auto runs its CLI's auto mode with your own setup."
             }
             Self::LocalCheckouts => "Where Check out puts a pull request, and what opens after it.",
             Self::Links => "How pull request links reach the app.",

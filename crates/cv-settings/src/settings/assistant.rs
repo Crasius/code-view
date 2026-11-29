@@ -7,7 +7,14 @@
 //! come from the CLI itself, asked once per app run. A changed model applies to new conversations
 //! and to the next question of an open one that uses the default; a changed effort applies to new
 //! conversations. Whether a followed citation keeps the answer beside the code in a mini chat.
-//! While the assistant is off the other rows read as inactive and ask no CLI.
+//! What a session may do, Read only or Auto, with what each mode lets the agent do (`access`).
+//! The instructions a new conversation's system prompt starts with, editable, with the way back
+//! to the default (`instructions`). While the assistant is off the other rows read as inactive
+//! and ask no CLI. The section's rows are in `rows`.
+
+mod access;
+mod instructions;
+pub(super) mod rows;
 
 use cv_base::theme::{self, icons, style};
 use cv_services::Services;
@@ -18,7 +25,8 @@ use cv_widgets::{buttons, elide, glyph};
 use egui::{FontId, RichText, Ui};
 use review_agent::{AgentError, AgentKind, ModelChoice, SignIn};
 
-use super::rows::{self, AssistantRow, Row, RowId};
+use self::rows::AssistantRow;
+use super::rows::{Row, RowId, switch};
 
 /// Whether row `id` can be used: every Assistant row but the switch waits for the assistant to be
 /// on; rows of other sections always can.
@@ -30,11 +38,13 @@ pub(crate) fn is_active(id: RowId, services: &Services) -> bool {
 /// The control of Assistant row `id`; a switch takes its name from `row`.
 pub(crate) fn control(ui: &mut Ui, id: AssistantRow, row: &Row, services: &mut Services) {
     let changed = match id {
-        AssistantRow::Shown => rows::switch(ui, &mut services.settings.assistant.enabled, row),
+        AssistantRow::Shown => switch(ui, &mut services.settings.assistant.enabled, row),
         AssistantRow::Agent => agent(ui, services),
         AssistantRow::ClaudeModel => model(ui, AgentKind::Claude, services),
         AssistantRow::CodexModel => model(ui, AgentKind::Codex, services),
-        AssistantRow::MiniChat => rows::switch(ui, &mut services.settings.assistant.mini_chat, row),
+        AssistantRow::MiniChat => switch(ui, &mut services.settings.assistant.mini_chat, row),
+        AssistantRow::Access => access::control(ui, services),
+        AssistantRow::Instructions => instructions::control(ui, services),
     };
     if changed {
         services.save_settings();

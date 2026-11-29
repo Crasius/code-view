@@ -1,6 +1,7 @@
 //! Every setting as one row description: its section, label, description and search keywords. The
 //! section view and the search results draw the same rows from this table, so a setting is
 //! described once and found where it is shown. What a row's control does lives with its section.
+//! The Assistant section and Keyboard and mouse keep their rows in tables of their own.
 
 use std::ops::Range;
 
@@ -10,8 +11,9 @@ use cv_widgets::row;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Stroke, Ui};
 
+pub(crate) use super::assistant::rows::AssistantRow;
 use super::category::Category;
-use super::shortcuts;
+use super::{assistant, shortcuts};
 
 /// Which setting a row stands for; the page draws its control from this. A section with several
 /// rows has its own enum, so its control matches every one of them and a new row cannot fall
@@ -63,15 +65,6 @@ pub(crate) enum MergingRow {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AssistantRow {
-    Shown,
-    Agent,
-    ClaudeModel,
-    CodexModel,
-    MiniChat,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckoutRow {
     Clones,
     Search,
@@ -113,7 +106,7 @@ pub(crate) struct Row {
     pub placement: Placement,
 }
 
-const fn row(
+pub(super) const fn row(
     id: RowId,
     category: Category,
     label: &'static str,
@@ -327,50 +320,6 @@ const ROWS: &[Row] = &[
         Placement::Trailing,
     ),
     row(
-        RowId::Assistant(AssistantRow::Shown),
-        Category::Assistant,
-        "Show the assistant",
-        concat!(
-            "The Ask about this PR card on the Overview, ",
-            shortcut!(alt "A"),
-            " and Ask about these lines in the diff. Off, no agent CLI runs; conversations are kept."
-        ),
-        "ai enable disable turn off hide chat claude codex",
-        Placement::Trailing,
-    ),
-    row(
-        RowId::Assistant(AssistantRow::Agent),
-        Category::Assistant,
-        "Default agent",
-        "New conversations start with it; the chip in a conversation switches.",
-        "ai claude codex cli llm chat ask install",
-        Placement::Below,
-    ),
-    row(
-        RowId::Assistant(AssistantRow::ClaudeModel),
-        Category::Assistant,
-        "Claude Code model",
-        "Fastest takes the quickest model the CLI lists; CLI default leaves the choice to its own settings.",
-        "ai model haiku sonnet opus llm",
-        Placement::Below,
-    ),
-    row(
-        RowId::Assistant(AssistantRow::CodexModel),
-        Category::Assistant,
-        "Codex model",
-        "Fastest takes the quickest model the CLI lists; CLI default leaves the choice to its own settings.",
-        "ai model gpt llm",
-        Placement::Below,
-    ),
-    row(
-        RowId::Assistant(AssistantRow::MiniChat),
-        Category::Assistant,
-        "Keep the answer beside the code",
-        "A citation opens the Files tab with a small chat in its corner: the answer, its references and a follow-up. Off, a citation only opens the file.",
-        "ai mini chat floating card citation reference follow up files",
-        Placement::Trailing,
-    ),
-    row(
         RowId::Checkout(CheckoutRow::Clones),
         Category::LocalCheckouts,
         "Your clones",
@@ -470,9 +419,10 @@ const ROWS: &[Row] = &[
     ),
 ];
 
-/// Every row, in section order.
+/// Every row: this table's, then the Assistant section's and the shortcuts', each section's rows
+/// in their order. Views group them by section, so the order across sections does not show.
 pub(crate) fn all() -> impl Iterator<Item = Row> {
-    ROWS.iter().copied().chain(shortcuts::rows())
+    ROWS.iter().copied().chain(assistant::rows::rows()).chain(shortcuts::rows())
 }
 
 /// The rows of one section.
