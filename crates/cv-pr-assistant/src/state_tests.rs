@@ -3,11 +3,16 @@
 
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
+use cv_services::agents::{FakeCli, FakeTerminal, account_dir};
 use cv_testkit::{ScratchDir, poll_until};
-use review_agent::{AgentError, AgentEvent, AgentKind, Usage};
-use review_store::{TurnEnd, TurnKind};
+use review_agent::{
+    AgentCli, AgentError, AgentEvent, AgentKind, FakeAgent, ModelChoice, ModelPick, SessionConfig,
+    Usage,
+};
+use review_store::{ChatQuote, Stall, TurnEnd, TurnKind};
 
 use super::checkout::{self, Checkout};
+use super::flow::grace::STOP_GRACE_SECONDS;
 use super::runner::RunnerEvent;
 use super::{Assistant, Block, actions, links, transcript};
 
@@ -141,9 +146,309 @@ fn a_stopped_move_to_new_commits_keeps_the_head_the_agent_knows() {
     assistant.move_to = Some(new.clone());
     assistant.pending = Some(note);
 
-    actions::stop(&mut assistant);
+    actions::stop(&mut assistant, 0.0);
     assistant.take_in(RunnerEvent::CheckoutReady(Checkout { dir, head: new }), &mut services);
 
     assert_eq!(assistant.chat.turns[0].end, TurnEnd::Stopped);
     assert_eq!(assistant.chat.head, Some(old));
+}
+
+/// Starts the conversation's agent as the drive does once checkout and models are there: a fake
+/// session, resuming what the resume state says. Returns its config and its agent.
+fn start_session(assistant: &mut Assistant, services: &mut Services) -> (SessionConfig, FakeAgent) {
+    let kind = assistant.chat.agent;
+    services.agents.fake.set(kind, FakeCli::Installed { models: Vec::new(), is_signed_in: true });
+    let config = SessionConfig {
+        cli: AgentCli { kind, program: "claude".into(), version: "9.9.9".into() },
+        pick: ModelPick::default(),
+        workdir: services.paths.cache_dir().to_path_buf(),
+        brief: String::new(),
+        resume: assistant.resume.resume_for(assistant.chat.session_id.as_deref()),
+    };
+    assistant.runner.start(&services.agents, &services.background, config);
+    poll_until("the started session", || {
+        assert!(assistant.runner.poll(&services.background).is_empty(), "the start failed");
+        assistant.runner.has_session()
+    });
+    services.agents.fake.take_session().expect("the session just started")
+}
+
+fn exited() -> AgentError {
+    AgentError::Exited { code: Some(1), stderr_tail: "No conversation found".into() }
+}
+
+fn started(session_id: &str) -> AgentEvent {
+    AgentEvent::Started { session_id: session_id.into(), model: "claude-haiku".into() }
+}
+
+fn limit() -> AgentError {
+    AgentError::UsageLimit {
+        kind: AgentKind::Claude,
+        resets_at: Some(4_000_000_000),
+        message: "You've hit your limit".into(),
+    }
+}
+
+/// A usage limit blocks with its fix and keeps the question; "Try again" clears the block and the
+/// same prompt goes on.
+#[test]
+fn a_usage_limit_blocks_and_keeps_the_question_for_try_again() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-usage-limit");
+    let prompt = ask_agent(&mut assistant, "Why?");
+    let events = agent(vec![AgentEvent::Failed(limit()), AgentEvent::TurnDone(Usage::default())]);
+    assistant.take_in_all(events, &mut services);
+
+    let Some(Block::Limit { resets_at, .. }) = &assistant.block else {
+        panic!("a usage limit blocks: {:?}", assistant.block);
+    };
+    assert_eq!(*resets_at, Some(4_000_000_000));
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Running, "it waits");
+    assistant.block = None;
+    assert_eq!(assistant.pending, Some(prompt), "Try again asks the same prompt");
+}
+
+/// "Ask Codex instead" ends the question failed in the first conversation and asks it in the
+/// other agent's, with the same prompt and lines.
+#[test]
+fn asking_the_other_agent_moves_the_question_with_its_prompt_and_quote() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-ask-other");
+    let first = assistant.chat.agent;
+    let other = AgentKind::ALL.into_iter().find(|kind| *kind != first).unwrap();
+    let quote = ChatQuote {
+        path: "src/lib.rs".into(),
+        start: 1,
+        end: 1,
+        is_old_side: false,
+        text: "fn greet() {}".into(),
+    };
+    assistant.quote = Some(quote.clone());
+    let prompt = ask_agent(&mut assistant, "Why?");
+    assistant.take_in_all(agent(vec![AgentEvent::Failed(limit())]), &mut services);
+
+    actions::ask_other_agent(&mut assistant, other, &mut services);
+
+    assert_eq!(assistant.chat.agent, other);
+    assert_eq!(assistant.block, None);
+    let turn = assistant.chat.turns.last().expect("the question, asked again");
+    assert_eq!((turn.question.as_str(), &turn.end), ("Why?", &TurnEnd::Running));
+    assert_eq!((turn.prompt.as_str(), turn.quote.as_ref()), (prompt.as_str(), Some(&quote)));
+    assert_eq!(assistant.pending, Some(prompt));
+    let left = &assistant.chats.chat(first).expect("the first conversation").turns[0];
+    assert_eq!(left.end, TurnEnd::Failed("You've hit your limit".into()));
+}
+
+/// A model the account cannot use, and a conversation too long for the model, each go on with
+/// the waiting question once their fix ran.
+#[test]
+fn the_cli_default_model_and_a_new_conversation_go_on_with_the_question() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-model-and-full");
+    let prompt = ask_agent(&mut assistant, "Why?");
+    let model = AgentError::ModelUnavailable { kind: AgentKind::Claude, message: "No".into() };
+    assistant.take_in_all(agent(vec![AgentEvent::Failed(model)]), &mut services);
+    assert!(matches!(assistant.block, Some(Block::Model { .. })));
+
+    actions::use_cli_default_model(&mut assistant);
+    assert_eq!(assistant.chat.model, ModelChoice::CliDefault);
+    assert_eq!((assistant.block.as_ref(), assistant.pending.as_ref()), (None, Some(&prompt)));
+
+    assistant.pending = None;
+    assistant.take_in_all(agent(vec![AgentEvent::Text("Because.".into())]), &mut services);
+    assistant.take_in_all(agent(vec![AgentEvent::TurnDone(Usage::default())]), &mut services);
+    let second = ask_agent(&mut assistant, "And then?");
+    let full = AgentError::ContextFull { kind: AgentKind::Claude, message: "Too long".into() };
+    assistant.take_in_all(agent(vec![AgentEvent::Failed(full)]), &mut services);
+    assert_eq!(assistant.block, Some(Block::Full { kind: AgentKind::Claude }));
+
+    actions::ask_in_new_conversation(&mut assistant);
+    let questions: Vec<&str> =
+        assistant.chat.turns.iter().map(|turn| turn.question.as_str()).collect();
+    assert_eq!(questions, ["And then?"], "a new conversation asks it");
+    assert_eq!((assistant.block.as_ref(), assistant.pending.as_ref()), (None, Some(&second)));
+}
+
+/// An overloaded service is no block: the question fails, with Retry.
+#[test]
+fn an_overloaded_service_fails_the_turn_without_a_block() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-overloaded");
+    let prompt = ask_agent(&mut assistant, "Why?");
+    let (_, _agent) = start_session(&mut assistant, &mut services);
+    assistant.runner.ask(&services.background, &prompt);
+    let overloaded = AgentError::Overloaded { kind: AgentKind::Claude, message: "Busy".into() };
+    let events =
+        agent(vec![AgentEvent::Failed(overloaded), AgentEvent::TurnDone(Usage::default())]);
+    assistant.take_in_all(events, &mut services);
+
+    assert_eq!(assistant.block, None);
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Failed("Busy".into()));
+    assert_eq!(assistant.pending, None);
+}
+
+/// A Stop whose turn end never comes ends the process once the grace is over: the turn ends
+/// stopped and the session id stays for the next question.
+#[test]
+fn a_stop_that_hangs_ends_the_process_after_the_grace() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-stop-hangs");
+    let prompt = ask_agent(&mut assistant, "Why?");
+    let (_, _agent) = start_session(&mut assistant, &mut services);
+    assistant.runner.ask(&services.background, &prompt);
+    assistant.take_in_all(agent(vec![started("s-1")]), &mut services);
+    actions::stop(&mut assistant, 100.0);
+
+    assistant.settle_stop(100.0 + STOP_GRACE_SECONDS - 0.5, &mut services);
+    assert!(assistant.runner.has_session(), "the grace runs");
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Running);
+
+    assistant.settle_stop(100.0 + STOP_GRACE_SECONDS + 0.5, &mut services);
+    assert!(assistant.runner.is_idle(), "the process ended");
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Stopped);
+    assert!(!assistant.is_stopping);
+    assert_eq!(assistant.chat.session_id.as_deref(), Some("s-1"), "the next question resumes");
+}
+
+/// Stop pressed again (Esc while it hangs) keeps the first Stop's grace: pressing it every few
+/// seconds never puts the end of the process off.
+#[test]
+fn a_second_stop_keeps_the_grace_of_the_first() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-stop-again");
+    let prompt = ask_agent(&mut assistant, "Why?");
+    let (_, _agent) = start_session(&mut assistant, &mut services);
+    assistant.runner.ask(&services.background, &prompt);
+    actions::stop(&mut assistant, 100.0);
+    actions::stop(&mut assistant, 108.0);
+
+    assistant.settle_stop(100.0 + STOP_GRACE_SECONDS + 0.5, &mut services);
+    assert!(assistant.runner.is_idle(), "ended 10 s after the first Stop");
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Stopped);
+}
+
+/// A turn end that arrives in time ends the Stop; the grace does not end the session later.
+#[test]
+fn a_stop_answered_in_time_clears_the_grace() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-stop-in-time");
+    let prompt = ask_agent(&mut assistant, "Why?");
+    let (_, _agent) = start_session(&mut assistant, &mut services);
+    assistant.runner.ask(&services.background, &prompt);
+    actions::stop(&mut assistant, 100.0);
+    assistant.take_in_all(agent(vec![AgentEvent::TurnDone(Usage::default())]), &mut services);
+
+    assistant.settle_stop(100.0 + 2.0 * STOP_GRACE_SECONDS, &mut services);
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Stopped);
+    assert!(assistant.runner.has_session(), "the session goes on for the next question");
+}
+
+/// A resumed session that fails before its `Started` lost its conversation: the question starts
+/// once more without the id, and the stored id changes only once the fresh session started.
+#[test]
+fn a_lost_resume_starts_the_question_once_more_fresh() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-lost-resume");
+    assistant.chat.session_id = Some("s-1".into());
+    let prompt = ask_agent(&mut assistant, "Why?");
+    let (config, _agent) = start_session(&mut assistant, &mut services);
+    assert_eq!(config.resume.as_deref(), Some("s-1"));
+    let events = agent(vec![AgentEvent::Failed(exited()), AgentEvent::Closed]);
+    assistant.take_in_all(events, &mut services);
+
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Running, "asked again");
+    assert_eq!(assistant.pending.as_ref(), Some(&prompt));
+    assert_eq!(assistant.block, None);
+    assistant.pending = None;
+    let (config, _fresh) = start_session(&mut assistant, &mut services);
+    assert_eq!(config.resume, None, "the fresh start");
+    assert_eq!(assistant.chat.session_id.as_deref(), Some("s-1"), "until the fresh one started");
+    assert_eq!(assistant.resume.earlier(), None);
+
+    assistant.take_in_all(agent(vec![started("s-2")]), &mut services);
+    assert_eq!(assistant.chat.session_id.as_deref(), Some("s-2"));
+    assert_eq!(assistant.resume.earlier(), Some("s-1"), "the line names the lost one");
+}
+
+/// A fresh retry that fails too fails the question as usual and keeps the stored id; a failed
+/// spawn or a timeout of a resumed start is no lost conversation.
+#[test]
+fn a_failed_fresh_retry_and_a_spawn_or_timeout_fail_the_question() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-lost-resume-fails");
+    assistant.chat.session_id = Some("s-1".into());
+    ask_agent(&mut assistant, "Why?");
+    start_session(&mut assistant, &mut services);
+    assistant.take_in_all(agent(vec![AgentEvent::Failed(exited())]), &mut services);
+    assistant.pending = None;
+    start_session(&mut assistant, &mut services);
+    assistant.take_in_all(agent(vec![AgentEvent::Failed(exited())]), &mut services);
+
+    assert!(matches!(assistant.chat.turns[0].end, TurnEnd::Failed(_)));
+    assert_eq!(assistant.pending, None);
+    assert_eq!(assistant.chat.session_id.as_deref(), Some("s-1"), "kept for the next try");
+    assert_eq!(assistant.resume.earlier(), None);
+
+    for error in [AgentError::Spawn("denied".into()), AgentError::Timeout("the start")] {
+        ask_agent(&mut assistant, "Again?");
+        let (config, _agent) = start_session(&mut assistant, &mut services);
+        assert_eq!(config.resume.as_deref(), Some("s-1"));
+        assistant.take_in(RunnerEvent::SessionFailed(error.clone()), &mut services);
+        let turn = assistant.chat.turns.last().unwrap();
+        assert_eq!(turn.end, TurnEnd::Failed(error.to_string()), "{error:?} is not retried");
+        assert_eq!(assistant.pending, None);
+    }
+}
+
+/// A fresh retry whose session only closes (no failure event) fails the question like any other
+/// failure of it: the next question resumes the stored id again.
+#[test]
+fn a_fresh_retry_that_only_closes_keeps_the_stored_id_for_the_next_try() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-lost-resume-closes");
+    assistant.chat.session_id = Some("s-1".into());
+    ask_agent(&mut assistant, "Why?");
+    start_session(&mut assistant, &mut services);
+    let events = agent(vec![AgentEvent::Failed(exited()), AgentEvent::Closed]);
+    assistant.take_in_all(events, &mut services);
+    assistant.pending = None;
+    let (config, _fresh) = start_session(&mut assistant, &mut services);
+    assert_eq!(config.resume, None, "the fresh start");
+    assistant.take_in_all(agent(vec![AgentEvent::Closed]), &mut services);
+    assert!(matches!(assistant.chat.turns[0].end, TurnEnd::Failed(_)));
+
+    ask_agent(&mut assistant, "Again?");
+    let (config, _agent) = start_session(&mut assistant, &mut services);
+    assert_eq!(config.resume.as_deref(), Some("s-1"), "the next try resumes it again");
+}
+
+/// A failed or blocked turn keeps no stall: no event of the ended session comes to end it.
+#[test]
+fn a_failed_blocked_or_retried_turn_keeps_no_stall() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-stall-ends");
+    let silent = || agent(vec![AgentEvent::Silent { seconds: 45 }]);
+    ask_agent(&mut assistant, "Why?");
+    assistant.take_in_all(silent(), &mut services);
+    assert!(assistant.chat.turns[0].stall.is_some());
+    let failed = RunnerEvent::SessionFailed(AgentError::Turn("cut off".into()));
+    assistant.take_in(failed, &mut services);
+    assert!(matches!(assistant.chat.turns[0].end, TurnEnd::Failed(_)));
+    assert_eq!(assistant.chat.turns[0].stall, None, "a failed turn");
+
+    assistant.chat.turns[0].stall = Some(Stall::Silent { seconds: 45 });
+    actions::retry(&mut assistant);
+    assert_eq!(assistant.chat.turns[0].stall, None, "a turn asked again");
+
+    assistant.take_in_all(silent(), &mut services);
+    let signed_out = RunnerEvent::SessionFailed(AgentError::NotSignedIn(AgentKind::Claude));
+    assistant.take_in(signed_out, &mut services);
+    assert_eq!(assistant.block, Some(Block::NotSignedIn(AgentKind::Claude)));
+    assert_eq!(assistant.chat.turns[0].stall, None, "a blocked turn");
+}
+
+/// Sign-in runs the CLI's own account command: its terminal opens in the cache folder, never in
+/// the pull request's checkout, whose settings files the author writes.
+#[test]
+fn signing_in_opens_the_terminal_in_the_cache_folder_not_the_checkout() {
+    let (_scratch, mut services, assistant) = scene("assistant-sign-in-folder");
+    let dir = checkout::dir(&services.paths, REPOSITORY, NUMBER);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    actions::sign_in(&assistant, &mut services);
+
+    let (program, args) = review_agent::sign_in_command(assistant.chat.agent);
+    let terminals = services.agents.fake.take_terminals();
+    let expected = FakeTerminal { dir: account_dir(&services.paths), program, args };
+    assert_eq!(terminals, [expected]);
+    assert!(!terminals[0].dir.starts_with(&dir), "not in the checkout");
 }

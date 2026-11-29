@@ -12,7 +12,8 @@
 //! pull request's `brief` → the answer streaming in (`transcript`). Each step runs on the
 //! background (`runner`); [`Assistant::update`] advances them every frame on every tab, so an
 //! answer keeps arriving while the Files tab shows. A step that cannot go on (no CLI, no sign-in,
-//! a failed checkout, a stopped agent) shows its own fix (`Block`).
+//! a usage limit, a failed checkout, a stopped agent) shows its own fix (`Block`); `flow` holds
+//! how a conversation gets past a failure, a Stop that hangs and a lost resume.
 //!
 //! Answers cite code as `path:line`; [`citations`] checks each against the checkout and links the
 //! ones that exist into the Files tab, where the [`mini`] chat can keep the answer beside the code.
@@ -39,6 +40,7 @@ mod brief;
 mod checkout;
 mod chip;
 pub mod citations;
+mod flow;
 pub mod mini;
 mod runner;
 mod title;
@@ -47,39 +49,32 @@ mod turns;
 mod view;
 mod wheel;
 
+use std::time::Duration;
+
 use cv_pr_session::session::PullRequestSession;
 use cv_runtime::background::Background;
 use cv_runtime::route::PullRequestKey;
 use cv_runtime::toasts::ToastAction;
 use cv_services::Services;
 use cv_services::agents::Detection;
-use review_agent::{AgentError, AgentKind, ModelChoice, SessionConfig};
+use review_agent::{AgentKind, ModelChoice, SessionConfig};
 use review_store::{AssistantChats, Chat, ChatQuote, TurnEnd, chats_dir};
 
 use self::checkout::Checkout;
 use self::citations::{CitedLines, links};
+use self::flow::failures;
+use self::flow::grace::StopGrace;
+use self::flow::resume::ResumeState;
 use self::runner::{Runner, RunnerEvent};
 use self::transcript::Applied;
 use self::transcript::saver::Saver;
 
+pub(crate) use self::flow::failures::Block;
 pub(crate) use self::title::TitleLine;
 pub use self::title::card_action;
 pub use self::view::{TITLE, card, card_drawn, panel};
 #[cfg(any(test, feature = "test-support"))]
 pub const CARD_LABEL: &str = view::CARD_LABEL;
-
-/// Why the conversation cannot go on, each with its own fix in the card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Block {
-    /// The install guide, and "Check again".
-    NotInstalled(AgentKind),
-    /// A terminal to sign in, and "Check again".
-    NotSignedIn(AgentKind),
-    /// Git's message, and "Retry".
-    Checkout(String),
-    /// The agent's process ended: why, and "Restart".
-    Stopped(String),
-}
 
 /// What the user did in the card or panel this frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +94,18 @@ enum Action {
     /// Clears the block and goes on where it stopped.
     Resume,
     UpdateAgent,
+    /// Moves the waiting question to the other agent's conversation and asks it there.
+    AskOtherAgent(AgentKind),
+    /// The conversation's model becomes the CLI's default; the waiting question goes on.
+    UseCliDefaultModel,
+    /// Starts a new conversation and asks the waiting question there.
+    AskInNewConversation,
+    /// Updates the agent's CLI in a terminal.
+    UpdateCli,
+    /// The conversation the CLI could not continue, in a terminal.
+    OpenEarlierConversation,
+    /// Hides the line about the conversation that started anew.
+    DismissRestarted,
     Expand,
     Collapse,
     DropQuote,
@@ -128,6 +135,10 @@ pub struct Assistant {
     /// What the conversation waits for, while a question waits.
     waiting: Option<&'static str>,
     is_stopping: bool,
+    /// How long a Stop may wait for its turn's end.
+    grace: StopGrace,
+    /// What the running start resumed, and the conversation the CLI could not continue.
+    resume: ResumeState,
     is_expanded: bool,
     focus_composer: bool,
     /// The conversation "New conversation" put away, until the next question goes out.
@@ -167,6 +178,8 @@ impl Assistant {
             block: None,
             waiting: None,
             is_stopping: false,
+            grace: StopGrace::default(),
+            resume: ResumeState::default(),
             is_expanded: false,
             focus_composer: false,
             previous: None,
@@ -193,7 +206,8 @@ impl Assistant {
         self.move_to = None;
         self.block = None;
         self.model_in_use = None;
-        self.is_stopping = false;
+        self.stop_settled();
+        self.resume.forget();
         self.links = links::LinkedAnswers::default();
         self.links.to_check = (0..self.chat.turns.len()).collect();
         self.mini.close();
@@ -222,6 +236,8 @@ impl Assistant {
         self.take_in_saves(services);
         let finished = self.runner.poll(&services.background);
         self.take_in_all(finished, services);
+        let now = services.now();
+        self.settle_stop(now, services);
         self.drive(session, services);
         links::check_links(self, services);
     }
@@ -241,9 +257,30 @@ impl Assistant {
         self.pending = None;
         self.move_to = None;
         self.waiting = None;
-        self.is_stopping = false;
+        self.stop_settled();
+        self.resume.end_start();
         transcript::stop(&mut self.chat);
         self.save(services);
+    }
+
+    /// The Stop is over: its turn ended, or the process did.
+    fn stop_settled(&mut self) {
+        self.is_stopping = false;
+        self.grace.clear();
+    }
+
+    /// A Stop whose turn's end did not come within the grace ends the process: the turn ends as
+    /// stopped, and the session id stays, so the next question resumes it. While the grace runs,
+    /// a frame is asked for when it ends.
+    fn settle_stop(&mut self, now: f64, services: &mut Services) {
+        if self.grace.is_over(now) {
+            self.runner.end();
+            transcript::stop(&mut self.chat);
+            self.stop_settled();
+            self.save(services);
+        } else if let Some(left) = self.grace.remaining(now) {
+            services.background.ctx().request_repaint_after(Duration::from_secs_f64(left));
+        }
     }
 
     /// Takes in what finished since the last frame, in order. Once an event ended the session (a
@@ -271,15 +308,21 @@ impl Assistant {
             RunnerEvent::CheckoutFailed(message) => {
                 self.block = Some(Block::Checkout(message));
             }
-            RunnerEvent::SessionFailed(error) => self.fail(&error),
+            RunnerEvent::SessionFailed(error) => failures::fail(self, &error),
             RunnerEvent::Agent(event) => match transcript::apply(&mut self.chat, event) {
                 Applied::Progress => {}
-                Applied::Started { model } => self.model_in_use = Some(model),
+                Applied::Started { model } => {
+                    self.model_in_use = Some(model);
+                    self.resume.started();
+                }
                 Applied::TurnDone => self.turn_done(),
-                Applied::Failed(error) => self.fail(&error),
+                Applied::Failed(error) => failures::fail(self, &error),
                 Applied::Closed => {
+                    // A fresh retry that closes before its `Started` failed: the stored id stays
+                    // for the next try, which resumes it again.
+                    self.resume.end_start();
                     self.runner.end();
-                    self.is_stopping = false;
+                    self.stop_settled();
                     if self.pending.is_none() && !self.is_busy() {
                         self.block = Some(Block::Stopped("The agent's process ended.".to_owned()));
                     }
@@ -296,50 +339,8 @@ impl Assistant {
         {
             turn.end = TurnEnd::Stopped;
         }
-        self.is_stopping = false;
+        self.stop_settled();
         self.links.to_check.push(index);
-    }
-
-    /// A failure of the start, the session or the turn. A missing CLI or sign-in blocks and keeps
-    /// the question to ask again once fixed; anything else ends the question with its message.
-    fn fail(&mut self, error: &AgentError) {
-        self.is_stopping = false;
-        let block = match error {
-            AgentError::NotInstalled(kind) => Some(Block::NotInstalled(*kind)),
-            AgentError::NotSignedIn(kind) => Some(Block::NotSignedIn(*kind)),
-            AgentError::Spawn(_)
-            | AgentError::Protocol(_)
-            | AgentError::Turn(_)
-            | AgentError::Exited { .. }
-            | AgentError::Timeout(_)
-            | AgentError::UsageLimit { .. }
-            | AgentError::ModelUnavailable { .. }
-            | AgentError::Account { .. }
-            | AgentError::Overloaded { .. }
-            | AgentError::ContextFull { .. }
-            | AgentError::Outdated { .. } => None,
-        };
-        if let Some(block) = block {
-            self.runner.end();
-            self.block = Some(block);
-            if let Some(turn) = self.chat.turns.last_mut()
-                && matches!(turn.end, TurnEnd::Running | TurnEnd::Failed(_))
-                && self.pending.is_none()
-            {
-                turn.end = TurnEnd::Running;
-                turn.answer.clear();
-                self.pending = Some(turn.prompt.clone());
-            }
-            return;
-        }
-        self.pending = None;
-        match transcript::running(&mut self.chat) {
-            Some(turn) => turn.end = TurnEnd::Failed(error.to_string()),
-            None if !self.runner.has_session() => {
-                self.block = Some(Block::Stopped(error.to_string()));
-            }
-            None => {}
-        }
     }
 
     /// Moves a waiting question on: checkout, then session, then the prompt.
@@ -402,7 +403,7 @@ impl Assistant {
             Detection::Checking => return,
             Detection::Missing(error) => {
                 let error = error.clone();
-                self.fail(&error);
+                failures::fail(self, &error);
                 return;
             }
             Detection::Installed(cli) => cli.clone(),
@@ -432,7 +433,7 @@ impl Assistant {
             pick,
             workdir: checkout.dir.clone(),
             brief: brief::brief(&facts),
-            resume: self.chat.session_id.clone(),
+            resume: self.resume.resume_for(self.chat.session_id.as_deref()),
         };
         self.runner.start(&services.agents, &services.background, config);
     }

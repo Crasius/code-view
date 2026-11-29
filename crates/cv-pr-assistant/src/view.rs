@@ -1,6 +1,7 @@
 //! The assistant on screen: the card in the Overview's side column and the full-height panel. Both
 //! show the same parts top to bottom: the menu of the title line's agent and model chip
-//! ([`super::chip`]), a blocking state with its fix, the note about new commits, the conversation
+//! ([`super::chip`]), a blocking state with its fix and the line about a conversation the CLI
+//! could not continue ([`blocks`]), the note about new commits, the conversation
 //! ([`super::turns`]), what a waiting question waits for, the attached lines and the composer. In
 //! the card the conversation fills the side column's room down to its bottom edge until the user
 //! drags the flat splitter between conversation and composer; that height is kept in the
@@ -13,14 +14,18 @@
 use cv_base::theme::{self, icons, style};
 use cv_pr_session::session::PullRequestSession;
 use cv_services::Services;
-use cv_services::agent_names::{cli_name, install_url};
+use cv_services::agents::Detection;
 use cv_widgets::splitter::Splitter;
 use cv_widgets::states::{self, Action as StateAction};
 use cv_widgets::{buttons, glyph, row};
 use egui::{Event, Id, Key, KeyboardShortcut, Modifiers, Response, RichText, TextEdit, Ui};
 
+use review_agent::AgentKind;
+
 use super::title::{self, NEW_KEY, TitleOutput};
-use super::{Action, Assistant, Block, chip, turns};
+use super::{Action, Assistant, Block, chip, transcript, turns};
+
+mod blocks;
 
 /// The card's conversation is never shorter than this, however little room the side column has:
 /// an answer of about ten lines, or a question and the start of its answer, shows without
@@ -244,7 +249,8 @@ fn finish(
     }
 }
 
-/// The menu of the chip in the title line, a blocking state and the note about new commits.
+/// The menu of the chip in the title line, a blocking state, the line about a conversation that
+/// started anew and the note about new commits.
 fn head(
     ui: &mut Ui,
     assistant: &mut Assistant,
@@ -254,7 +260,15 @@ fn head(
 ) -> Option<Action> {
     let mut action = chip::menu(chip, assistant, services);
     if let Some(block) = assistant.block.clone() {
-        action = action.or(block_state(ui, &block));
+        let seen = blocks::Seen {
+            other: other_agent(&block, assistant.chat.agent, services),
+            now: transcript::now_ms() / 1000,
+        };
+        action = action.or(blocks::block_state(ui, &block, &seen));
+        ui.add_space(style::SPACE_S);
+    }
+    if assistant.resume.earlier().is_some() {
+        action = action.or(blocks::restarted(ui, assistant.chat.agent));
         ui.add_space(style::SPACE_S);
     }
     if assistant.has_new_commits(session) {
@@ -378,51 +392,14 @@ fn jump_to_latest(ui: &mut Ui, rect: egui::Rect) -> bool {
     buttons::secondary_icon(&mut child, icons::ARROW_DOWN, label).clicked()
 }
 
-/// A blocking state and its fix.
-fn block_state(ui: &mut Ui, block: &Block) -> Option<Action> {
-    match block {
-        Block::NotInstalled(kind) => {
-            let install = format!("Install {}", cli_name(*kind));
-            let actions = [
-                StateAction::primary(icons::ARROW_SQUARE_OUT, &install),
-                StateAction::secondary(icons::ARROW_CLOCKWISE, "Check again"),
-            ];
-            let text = format!("{} is not installed on this computer.", cli_name(*kind));
-            match states::warning_with_actions(ui, &text, &actions) {
-                Some(0) => {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(install_url(*kind)));
-                    None
-                }
-                Some(_) => Some(Action::CheckAgain),
-                None => None,
-            }
-        }
-        Block::NotSignedIn(kind) => {
-            let actions = [
-                StateAction::primary(icons::TERMINAL_WINDOW, "Sign in in a terminal"),
-                StateAction::secondary(icons::ARROW_CLOCKWISE, "Check again"),
-            ];
-            let text = format!(
-                "{} is installed but not signed in. You sign in in the terminal; Code View never \
-                 sees the login.",
-                cli_name(*kind)
-            );
-            match states::warning_with_actions(ui, &text, &actions)? {
-                0 => Some(Action::SignIn),
-                _ => Some(Action::CheckAgain),
-            }
-        }
-        Block::Checkout(message) => {
-            let actions = [StateAction::primary(icons::ARROW_CLOCKWISE, "Retry")];
-            let text = format!("The checkout for the agent failed: {message}");
-            states::error_with_actions(ui, &text, &actions).map(|_| Action::Resume)
-        }
-        Block::Stopped(message) => {
-            let actions = [StateAction::primary(icons::ARROW_CLOCKWISE, "Restart")];
-            let text = format!("The agent stopped: {message}");
-            states::error_with_actions(ui, &text, &actions).map(|_| Action::Resume)
-        }
+/// The installed agent other than `current`, which a usage limit offers; only a limit asks.
+fn other_agent(block: &Block, current: AgentKind, services: &mut Services) -> Option<AgentKind> {
+    if !matches!(block, Block::Limit { .. }) {
+        return None;
     }
+    let other = AgentKind::ALL.into_iter().find(|kind| *kind != current)?;
+    let detection = services.agents.detection(other, &services.background);
+    matches!(detection, Detection::Installed(_)).then_some(other)
 }
 
 /// The attached lines and the composer.

@@ -1,15 +1,22 @@
 //! What the user does in the card or panel: ask (with attached lines), stop, retry, switch agent
-//! or model, start over (and undo that), continue in a terminal, sign in, and move the agent to
-//! new commits. [`act`] carries out the [`Action`] a view returned.
+//! or model, start over (and undo that), continue in a terminal, sign in or update the CLI, move
+//! the agent to new commits, and the fixes of a blocked question (ask the other agent, the CLI's
+//! default model, a new conversation). [`act`] carries out the [`Action`] a view returned.
+//!
+//! Terminals for the CLI's own account commands (sign in, update) open in the app's cache folder
+//! ([`agents::account_dir`]), never in the pull request's checkout, whose settings files the
+//! pull request's author writes; only the terminals that go on with a conversation open there.
 
 use std::path::PathBuf;
 
 use cv_pr_session::session::PullRequestSession;
+use cv_services::agent_names::cli_name;
 use cv_services::{Services, agents};
+use review_agent::{AgentKind, ModelChoice};
 use review_core::short_sha;
 use review_store::{Chat, ChatQuote, TurnEnd, TurnKind};
 
-use super::{Action, Assistant, brief, checkout, links, transcript};
+use super::{Action, Assistant, Block, brief, checkout, links, transcript};
 
 /// Asks `question`, with the attached lines when `with_quote` (the mini chat's follow-up leaves
 /// them for the card); the prompt goes once checkout and session are there. Returns whether the
@@ -24,11 +31,32 @@ pub(super) fn ask(assistant: &mut Assistant, question: &str, with_quote: bool) -
         Some(quote) => quoted_prompt(quote, question),
         None => question.to_owned(),
     };
+    ask_prompt(assistant, question, prompt, quote);
+    true
+}
+
+/// Opens the turn for `question`, asked as `prompt` about `quote`; the prompt waits for checkout
+/// and session.
+fn ask_prompt(assistant: &mut Assistant, question: &str, prompt: String, quote: Option<ChatQuote>) {
     transcript::begin(&mut assistant.chat, TurnKind::Question, question, quote, prompt.clone());
     assistant.pending = Some(prompt);
     assistant.block = None;
     assistant.previous = None;
-    true
+}
+
+/// The waiting question: its text, prompt and attached lines.
+struct Waiting {
+    question: String,
+    prompt: String,
+    quote: Option<ChatQuote>,
+}
+
+/// The question the running turn asks, if one runs.
+fn waiting(assistant: &mut Assistant) -> Option<Waiting> {
+    let turn = transcript::running(&mut assistant.chat)?;
+    let (question, prompt, quote) =
+        (turn.question.clone(), turn.prompt.clone(), turn.quote.clone());
+    Some(Waiting { question, prompt, quote })
 }
 
 pub(crate) fn act(
@@ -43,7 +71,7 @@ pub(crate) fn act(
                 assistant.composer.clear();
             }
         }
-        Action::Stop => stop(assistant),
+        Action::Stop => stop(assistant, services.now()),
         Action::Retry => retry(assistant),
         Action::SwitchAgent(agent) => {
             if agent != assistant.chat.agent {
@@ -51,27 +79,23 @@ pub(crate) fn act(
                 assistant.show_conversation(agent, services);
             }
         }
-        Action::SwitchModel(choice) => {
-            assistant.chat.model = choice;
-            // The chip offers no model while an answer runs; the next question starts the CLI on
-            // this one, resumed.
-            assistant.runner.end();
-            assistant.model_in_use = None;
-        }
+        Action::SwitchModel(choice) => switch_model(assistant, choice),
         Action::NewConversation => new_conversation(assistant),
         Action::UndoNewConversation => undo_new_conversation(assistant),
         Action::ContinueInTerminal => continue_in_terminal(assistant, services),
-        Action::SignIn => {
-            let dir = terminal_dir(assistant, services);
-            let (program, args) = review_agent::sign_in_command(assistant.chat.agent);
-            agents::run_in_terminal(services, &dir, &program, &args);
-        }
+        Action::SignIn => sign_in(assistant, services),
+        Action::UpdateCli => update_cli(assistant, services),
         Action::CheckAgain => {
             services.agents.check_again(assistant.chat.agent);
             assistant.block = None;
         }
         Action::Resume => assistant.block = None,
         Action::UpdateAgent => update_agent(assistant, session),
+        Action::AskOtherAgent(agent) => ask_other_agent(assistant, agent, services),
+        Action::UseCliDefaultModel => use_cli_default_model(assistant),
+        Action::AskInNewConversation => ask_in_new_conversation(assistant),
+        Action::OpenEarlierConversation => open_earlier_conversation(assistant, services),
+        Action::DismissRestarted => assistant.resume.dismiss(),
         Action::Expand => {
             assistant.is_expanded = true;
             assistant.focus_composer = true;
@@ -82,11 +106,14 @@ pub(crate) fn act(
     assistant.save(services);
 }
 
-/// Stops the answer; a question still waiting for its checkout or session is dropped.
-pub(super) fn stop(assistant: &mut Assistant) {
+/// Stops the answer, asked at `now` (egui's clock): the grace for its end starts; Stop asked again
+/// (Esc while it hangs) keeps the grace's first time. A question still waiting for its checkout or
+/// session is dropped.
+pub(super) fn stop(assistant: &mut Assistant, now: f64) {
     if assistant.runner.has_session() && assistant.pending.is_none() {
         assistant.runner.interrupt();
         assistant.is_stopping = true;
+        assistant.grace.ask(now);
     } else {
         assistant.pending = None;
         assistant.move_to = None;
@@ -101,10 +128,57 @@ pub(super) fn retry(assistant: &mut Assistant) {
         turn.answer.clear();
         turn.steps.clear();
         turn.usage = None;
+        turn.stall = None;
         turn.end = TurnEnd::Running;
         assistant.pending = Some(turn.prompt.clone());
         assistant.block = None;
     }
+}
+
+/// The conversation's model from the next start on; the chip offers no model while an answer
+/// runs, so the next question starts the CLI on this one, resumed.
+fn switch_model(assistant: &mut Assistant, choice: ModelChoice) {
+    assistant.chat.model = choice;
+    assistant.runner.end();
+    assistant.model_in_use = None;
+}
+
+/// The model was not available: the CLI's default answers, and the waiting question goes on.
+pub(super) fn use_cli_default_model(assistant: &mut Assistant) {
+    switch_model(assistant, ModelChoice::CliDefault);
+    assistant.block = None;
+}
+
+/// The usage limit of this agent was reached: the waiting question ends failed here, and the
+/// conversation with `agent` shows and asks it, with the same prompt and lines.
+pub(super) fn ask_other_agent(
+    assistant: &mut Assistant,
+    agent: AgentKind,
+    services: &mut Services,
+) {
+    let reason = assistant.block.as_ref().and_then(Block::message).map(str::to_owned);
+    let Some(waiting) = waiting(assistant) else {
+        return;
+    };
+    let message = reason.unwrap_or_else(|| format!("Asked {} instead.", cli_name(agent)));
+    if let Some(turn) = transcript::running(&mut assistant.chat) {
+        turn.stall = None;
+        turn.end = TurnEnd::Failed(message);
+    }
+    assistant.pending = None;
+    assistant.save(services);
+    assistant.show_conversation(agent, services);
+    ask_prompt(assistant, &waiting.question, waiting.prompt, waiting.quote);
+}
+
+/// The conversation is too long for the model: a new one starts, as "New conversation" does, and
+/// asks the waiting question.
+pub(super) fn ask_in_new_conversation(assistant: &mut Assistant) {
+    let Some(waiting) = waiting(assistant) else {
+        return;
+    };
+    new_conversation(assistant);
+    ask_prompt(assistant, &waiting.question, waiting.prompt, waiting.quote);
 }
 
 /// Puts this agent's conversation away for Undo and starts an empty one; a running answer stops,
@@ -123,6 +197,7 @@ fn new_conversation(assistant: &mut Assistant) {
     }
     assistant.chats.remove(assistant.chat.agent);
     restart(assistant);
+    assistant.resume.forget();
 }
 
 /// Brings back the conversation [`new_conversation`] put away; its session resumes with the next
@@ -142,7 +217,8 @@ fn restart(assistant: &mut Assistant) {
     assistant.pending = None;
     assistant.move_to = None;
     assistant.block = None;
-    assistant.is_stopping = false;
+    assistant.stop_settled();
+    assistant.resume.end_start();
     assistant.model_in_use = None;
     assistant.links = links::LinkedAnswers::default();
     assistant.mini.close();
@@ -163,6 +239,7 @@ fn update_agent(assistant: &mut Assistant, session: &PullRequestSession) {
     assistant.pending = Some(prompt);
 }
 
+/// Where a terminal that goes on with this conversation opens: the checkout, once there is one.
 fn terminal_dir(assistant: &Assistant, services: &Services) -> PathBuf {
     let dir = checkout::dir(&services.paths, &assistant.key.repository_key, assistant.key.number);
     if dir.is_dir() { dir } else { services.paths.cache_dir().to_path_buf() }
@@ -176,6 +253,32 @@ fn continue_in_terminal(assistant: &Assistant, services: &mut Services) {
     }
     let session_id = assistant.chat.session_id.as_deref();
     let (program, args) = review_agent::terminal_command(assistant.chat.agent, session_id);
+    let dir = terminal_dir(assistant, services);
+    agents::run_in_terminal(services, &dir, &program, &args);
+}
+
+/// The agent's CLI signs in, in a terminal in the cache folder.
+pub(super) fn sign_in(assistant: &Assistant, services: &mut Services) {
+    let (program, args) = review_agent::sign_in_command(assistant.chat.agent);
+    agents::run_in_terminal(services, &agents::account_dir(&services.paths), &program, &args);
+}
+
+/// The agent's CLI updates itself, in a terminal in the cache folder; a CLI without its own update
+/// command offers none.
+fn update_cli(assistant: &Assistant, services: &mut Services) {
+    let Some((program, args)) = review_agent::update_command(assistant.chat.agent) else {
+        return;
+    };
+    agents::run_in_terminal(services, &agents::account_dir(&services.paths), &program, &args);
+}
+
+/// The conversation the CLI could not continue, resumed in a terminal in the checkout: it may
+/// still open there, where the app's session could not.
+fn open_earlier_conversation(assistant: &Assistant, services: &mut Services) {
+    let Some(earlier) = assistant.resume.earlier() else {
+        return;
+    };
+    let (program, args) = review_agent::terminal_command(assistant.chat.agent, Some(earlier));
     let dir = terminal_dir(assistant, services);
     agents::run_in_terminal(services, &dir, &program, &args);
 }
