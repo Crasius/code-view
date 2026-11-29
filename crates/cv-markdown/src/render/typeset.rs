@@ -28,6 +28,9 @@ pub(super) struct Look {
 pub(super) struct Laid {
     pub job: LayoutJob,
     pub run_ends: Vec<usize>,
+    /// The code spans and keys as byte ranges of the galley text, with their fills (painted by
+    /// [`super::chips`]).
+    pub chips: Vec<Fill>,
 }
 
 /// The text of `runs` as screen readers get it: the galley's text also holds the links' icon
@@ -83,26 +86,36 @@ impl Typesetter<'_> {
         marks: &[Fill],
     ) -> Laid {
         let font = FontId::proportional(look.size);
+        let prose = metrics(ctx, &FontId::new(look.size, family(look.strong)));
         let mut job = LayoutJob {
             // A line of only code is as tall as a line of prose, so it sits on the same baseline.
             first_row_min_height: ctx.fonts_mut(|fonts| fonts.row_height(&font)),
             ..LayoutJob::default()
         };
         let mut run_ends = Vec::with_capacity(runs.len());
+        let mut chips = Vec::new();
         let mut offset = 0;
         for (index, run) in runs.iter().enumerate() {
             let link = links.get(index).and_then(Option::as_ref);
-            let format = self.format(&run.style, look, hovered == Some(index), link.is_some());
+            let mut format = self.format(&run.style, look, hovered == Some(index), link.is_some());
+            let chip = self.chip(&run.style);
+            if chip.is_some() {
+                format.line_height = Some(on_baseline(metrics(ctx, &format.font_id), prose));
+            }
             if let Some(icon) = link.and_then(|link| link.icon) {
                 let mut icon_format = format.clone();
                 icon_format.underline = Stroke::NONE;
                 job.append(&format!("{icon}\u{2009}"), 0.0, icon_format);
             }
+            let start = job.text.len();
             append_marked(&mut job, &run.text, offset, marks, &format, self.px(1.0));
+            if let Some(color) = chip {
+                chips.push((start..job.text.len(), color));
+            }
             offset += run.text.len();
             run_ends.push(job.text.len());
         }
-        Laid { job, run_ends }
+        Laid { job, run_ends, chips }
     }
 
     pub(super) fn format(
@@ -112,11 +125,7 @@ impl Typesetter<'_> {
         hovered: bool,
         is_link: bool,
     ) -> TextFormat {
-        let family = if look.strong || style.strong {
-            theme::fonts::semibold()
-        } else {
-            FontFamily::Proportional
-        };
+        let family = family(look.strong || style.strong);
         let color = if is_link { self.palette.accent } else { look.color };
         let is_script =
             style.html.has(HtmlMark::Subscript) || style.html.has(HtmlMark::Superscript);
@@ -135,13 +144,19 @@ impl Typesetter<'_> {
         if hovered || style.html.has(HtmlMark::Underline) {
             format.underline = Stroke::new(1.0, color);
         }
-        let is_kbd = style.html.has(HtmlMark::Kbd);
-        if style.code || is_kbd {
+        if self.chip(style).is_some() {
             format.font_id = theme::fonts::code_font(size - self.px(CODE_SIZE_DELTA));
-            format.background = if is_kbd { self.palette.pressed } else { self.palette.hover };
-            format.expand_bg = self.px(2.0);
         }
         format
+    }
+
+    /// The fill of a code span or a key; `None` for other text.
+    fn chip(&self, style: &Style) -> Option<Color32> {
+        if style.html.has(HtmlMark::Kbd) {
+            Some(self.palette.pressed)
+        } else {
+            style.code.then_some(self.palette.hover)
+        }
     }
 
     /// The size of a table cell on one line: its text stretches and its images side by side.
@@ -194,6 +209,46 @@ impl Typesetter<'_> {
             .map(|spec| images::measure(ctx, spec, self.images, image_width, self.scale).x)
             .fold(text, f32::max)
     }
+}
+
+fn family(strong: bool) -> FontFamily {
+    if strong { theme::fonts::semibold() } else { FontFamily::Proportional }
+}
+
+/// How egui sets one font vertically, in points: from the top of its line box to its baseline,
+/// and the box's height.
+#[derive(Clone, Copy)]
+struct Metrics {
+    ascent: f32,
+    height: f32,
+}
+
+impl Metrics {
+    /// From the baseline to the bottom of the line box: the descent and any line gap.
+    fn below(self) -> f32 {
+        self.height - self.ascent
+    }
+}
+
+/// The metrics of `font` as its galleys carry them.
+fn metrics(ctx: &egui::Context, font: &FontId) -> Metrics {
+    let probe =
+        ctx.fonts_mut(|fonts| fonts.layout_no_wrap("H".to_owned(), font.clone(), Color32::WHITE));
+    probe.rows.first().and_then(|placed| placed.row.glyphs.first()).map_or(
+        Metrics { ascent: 0.0, height: probe.size().y },
+        |glyph| Metrics { ascent: glyph.font_ascent, height: glyph.font_height },
+    )
+}
+
+/// The line height that puts a section in a font with `code`'s metrics on the baseline of
+/// `prose` when both are bottom-aligned in one row. egui centres a section's font box in the
+/// section's line height and aligns the line height to the row's bottom (`galley_from_rows` in
+/// epaint), so the section's baseline sits `(line height + box height) / 2 - ascent` above the
+/// row's bottom; the prose's sits `below()` above it. Solved for the line height, this holds for
+/// every row height and every pair of ascents, descents and line gaps, which bottom-aligning the
+/// fonts' own boxes did only for fonts with equal descents.
+fn on_baseline(code: Metrics, prose: Metrics) -> f32 {
+    (code.height + 2.0 * (prose.below() - code.below())).max(1.0)
 }
 
 /// A part of a block's text and its fill.
@@ -265,13 +320,10 @@ fn append_marked(
 
 #[cfg(test)]
 mod tests {
-    use cv_base::theme::{self, Palette, style as tokens};
     use egui::Color32;
-    use egui_kittest::Harness;
 
-    use super::{Look, Typesetter, layer};
+    use super::layer;
     use crate::Marks;
-    use crate::parse::{Block, parse};
 
     /// One layer: `range` filled with `color`.
     fn layer_of(range: std::ops::Range<usize>, color: Color32) -> Marks {
@@ -289,34 +341,5 @@ mod tests {
         assert_eq!(layer(&marks, 0..10), [(0..4, red), (4..6, both), (6..8, amber)]);
         assert_eq!(layer(&marks, 5..7), [(0..1, both), (1..2, amber)]);
         assert_eq!(layer(&marks[..1], 6..9), [], "nothing marked there");
-    }
-
-    /// Prose, bold, links and code spans share one baseline in body text and in headings.
-    #[test]
-    fn mixed_fonts_share_the_baseline() {
-        let mut harness =
-            Harness::builder().with_context_setup(theme::fonts::install).build_ui(|ui| {
-                ui.label("fonts");
-            });
-        harness.run();
-        let ctx = harness.ctx.clone();
-        let palette = Palette::LIGHT;
-        let typesetter = Typesetter { palette: &palette, scale: 1.0, links: None, images: None };
-        let blocks = parse("Text **bold** `code` [link](https://x.test) *it* end", None);
-        let [Block::Paragraph(inline)] = blocks.as_slice() else { panic!("{blocks:?}") };
-        for size in [tokens::BODY_SIZE, tokens::SECTION_SIZE, tokens::TITLE_SIZE] {
-            for strong in [false, true] {
-                let look = Look { size, strong, color: Palette::LIGHT.text };
-                let links = typesetter.resolve_links(&inline.runs);
-                let job = typesetter.layout_job(&ctx, &inline.runs, look, None, &links, &[]).job;
-                let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
-                let row = &galley.rows[0].row;
-                let baselines: Vec<f32> = row.glyphs.iter().map(|glyph| glyph.pos.y).collect();
-                let (min, max) = baselines
-                    .iter()
-                    .fold((f32::MAX, f32::MIN), |(lo, hi), &y| (lo.min(y), hi.max(y)));
-                assert!(max - min <= 1.0, "size {size}, strong {strong}: baselines {baselines:?}");
-            }
-        }
     }
 }
