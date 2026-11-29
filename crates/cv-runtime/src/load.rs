@@ -16,6 +16,10 @@ pub enum Load<T> {
 }
 
 impl<T: Send + 'static> Load<T> {
+    /// Test builds name the caller as the task's spawn place (the tasks in flight a hung test
+    /// lists, [`crate::background`]), not this line; so do [`Live::start`] and
+    /// [`Live::start_streaming`].
+    #[cfg_attr(any(test, feature = "test-support"), track_caller)]
     pub fn start<F>(&mut self, background: &Background, future: F)
     where
         F: Future<Output = Result<T, ProviderError>> + Send + 'static,
@@ -102,6 +106,7 @@ impl<T> Default for Live<T> {
 }
 
 impl<T: Send + 'static> Live<T> {
+    #[cfg_attr(any(test, feature = "test-support"), track_caller)]
     pub fn start<F>(&mut self, background: &Background, future: F)
     where
         F: Future<Output = Result<T, ProviderError>> + Send + 'static,
@@ -112,6 +117,7 @@ impl<T: Send + 'static> Live<T> {
 
     /// [`Self::start`] for a load that hands over values on the way to its result through the
     /// [`Publisher`] `load` gets.
+    #[cfg_attr(any(test, feature = "test-support"), track_caller)]
     pub fn start_streaming<F>(
         &mut self,
         background: &Background,
@@ -249,6 +255,33 @@ mod tests {
         });
         assert!(load.take_finished().is_none());
         assert!(load.is_loading());
+    }
+
+    /// A hung test names the code that started a load, not the line in here that spawns for it:
+    /// the three ways to start one hand their caller on.
+    #[test]
+    fn a_load_in_flight_is_named_by_the_code_that_started_it() {
+        let background = Background::new(egui::Context::default());
+        let (_release, released) = tokio::sync::watch::channel(());
+        let held = |mut released: tokio::sync::watch::Receiver<()>| async move {
+            let _released_or_test_gone = released.changed().await;
+            Ok(3)
+        };
+        let mut load = Load::default();
+        let (mut live, mut streaming) = (Live::default(), Live::default());
+        let first = line!() + 1;
+        load.start(&background, held(released.clone()));
+        live.start(&background, held(released.clone()));
+        streaming.start_streaming(&background, |_publisher| held(released));
+
+        let mut places: Vec<(&str, u32)> = background
+            .in_flight()
+            .iter()
+            .map(|(place, _started)| (place.file(), place.line()))
+            .collect();
+        places.sort_unstable();
+        let here = |line| (file!(), line);
+        assert_eq!(places, [here(first), here(first + 1), here(first + 2)]);
     }
 
     #[test]
