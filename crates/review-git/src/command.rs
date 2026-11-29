@@ -181,29 +181,19 @@ impl<'a> GitCommand<'a> {
             child.stdout.take().ok_or_else(|| ProviderError::Local("git stdout missing".into()))?;
         let mut stderr =
             child.stderr.take().ok_or_else(|| ProviderError::Local("git stderr missing".into()))?;
-        // The pipe moves into the read, which drops it at its end: git's next write then fails
-        // and git exits, which ends stderr too.
-        let read_stdout = async move {
-            let mut output = Vec::new();
-            let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-            stdout.take(cap).read_to_end(&mut output).await.map(|_| output)
-        };
-        let read_stderr = async {
-            let mut messages = Vec::new();
-            stderr.read_to_end(&mut messages).await.map(|_| messages)
-        };
-        let (stdout_result, stderr_result) = tokio::join!(read_stdout, read_stderr);
-        let output = stdout_result?;
+        let (mut output, mut messages) = (Vec::new(), Vec::new());
+        let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+        // The pipe moves into the read and closes at its end: git's next write then fails and git
+        // exits, which ends stderr too; `kill_on_drop` ends a git that still runs.
+        let read_stdout = async { stdout.take(cap).read_to_end(&mut output).await };
+        let (read, errors) = tokio::join!(read_stdout, stderr.read_to_end(&mut messages));
+        read?;
         if output.len() > limit {
-            // `kill_on_drop` ends git should it still run.
             return Ok(None);
         }
+        errors?;
         let status = child.wait().await.map_err(|error| spawn_error(&error))?;
-        let messages = stderr_result?;
-        if status.success() {
-            return Ok(Some(output));
-        }
-        Err(failure(&String::from_utf8_lossy(&messages)))
+        checked(std::process::Output { status, stdout: output, stderr: messages }).map(Some)
     }
 
     /// [`Self::run_offline`] with `input` on stdin, written while git already answers.
