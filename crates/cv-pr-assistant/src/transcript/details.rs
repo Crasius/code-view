@@ -32,7 +32,7 @@ impl StepDetail {
     /// the raw input. Empty for [`ToolInput::None`].
     pub(crate) fn call(&self) -> Cow<'_, str> {
         match &self.input {
-            ToolInput::Command { line, .. } => joined(line),
+            ToolInput::Command { line, .. } => line.joined(),
             ToolInput::Edit { path, .. } | ToolInput::Write { path, .. } => Cow::Borrowed(path),
             ToolInput::Agent { agent, description, .. } if agent.is_empty() => {
                 Cow::Borrowed(description)
@@ -40,20 +40,11 @@ impl StepDetail {
             ToolInput::Agent { agent, description, .. } => {
                 Cow::Owned(format!("{description} ({agent})"))
             }
-            ToolInput::Other { json } => joined(json),
+            ToolInput::Other { json } => json.joined(),
             ToolInput::None | ToolInput::Read { .. } | ToolInput::Search { .. } => {
                 Cow::Owned(self.input.stored_text())
             }
         }
-    }
-}
-
-/// The kept text of `text`, "…" where the cut is.
-fn joined(text: &Bounded) -> Cow<'_, str> {
-    if text.is_cut() {
-        Cow::Owned(format!("{}…{}", text.head, text.tail))
-    } else {
-        Cow::Borrowed(&text.head)
     }
 }
 

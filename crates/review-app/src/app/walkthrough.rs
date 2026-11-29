@@ -41,6 +41,13 @@ pub(super) use cv_testkit::WAIT_LIMIT as LIMIT;
 /// what it waits for did not come.
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
 
+/// The most one frame adds to the idle time; our own bound. A frame that took longer was not the
+/// app sitting idle: the test process was stopped (the resource guard pauses a test run while
+/// the machine is over its load limit, once for 31 s here) or starved. What the wait is for often
+/// comes due on the frames' simulated time, so a stopped process must not use the idle time up.
+/// [`LIMIT`] still bounds the whole wait in real time.
+const IDLE_FRAME_CAP: Duration = Duration::from_secs(1);
+
 /// `scratch`'s data folders with `connections` saved.
 pub(super) fn saved_paths(scratch: &ScratchDir, connections: &[Connection]) -> AppPaths {
     let paths = scratch.app_paths();
@@ -134,7 +141,7 @@ pub(super) fn wait_for<T>(
         }
         cv_testkit::let_threads_run(Duration::from_millis(20));
         if !is_busy {
-            idle += frame.elapsed();
+            idle += frame.elapsed().min(IDLE_FRAME_CAP);
         }
     }
 }

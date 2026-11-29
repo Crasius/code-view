@@ -10,6 +10,8 @@
 
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 /// Our own budget for one input: one command line, one written file's content, one raw JSON input.
@@ -57,8 +59,12 @@ impl Bounded {
     }
 
     /// The kept text as one string, with "…" where the cut is.
-    fn joined(&self) -> String {
-        if self.is_cut() { format!("{}…{}", self.head, self.tail) } else { self.head.clone() }
+    pub fn joined(&self) -> Cow<'_, str> {
+        if self.is_cut() {
+            Cow::Owned(format!("{}…{}", self.head, self.tail))
+        } else {
+            Cow::Borrowed(&self.head)
+        }
     }
 }
 
@@ -120,7 +126,7 @@ impl ToolInput {
     pub fn stored_text(&self) -> String {
         match self {
             Self::None => String::new(),
-            Self::Command { line, .. } => line.joined(),
+            Self::Command { line, .. } => line.joined().into_owned(),
             Self::Read { path, start, count } => match (start, count) {
                 (Some(start), Some(count)) if *count > 1 => {
                     format!("{path}:{start}-{}", start.saturating_add(count - 1))
@@ -142,7 +148,7 @@ impl ToolInput {
             Self::Agent { agent, description, prompt } => {
                 format!("{description} ({agent})\n{}", prompt.joined())
             }
-            Self::Other { json } => json.joined(),
+            Self::Other { json } => json.joined().into_owned(),
         }
     }
 }

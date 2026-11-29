@@ -43,10 +43,6 @@ pub(crate) enum Env {
     /// The user's environment without the hosts' access tokens.
     WithoutHostTokens,
     /// The user's environment as it is.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only a session in Auto starts with it, and none does yet")
-    )]
     AsIs,
 }
 
