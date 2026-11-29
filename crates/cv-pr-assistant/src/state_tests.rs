@@ -696,3 +696,106 @@ fn a_conversation_without_a_seen_state_gets_the_note_without_any_written_text() 
         assert!(!sent[0].contains(written), "{written:?} in {:?}", sent[0]);
     }
 }
+
+/// The changes the block about a changed checkout names in these tests.
+fn agent_changes() -> review_git::agent_tree::TreeChanges {
+    let files = vec!["src/lib.rs".to_owned(), "notes.txt".to_owned()];
+    review_git::agent_tree::TreeChanges { files, more: 0, commits: 0 }
+}
+
+/// A checkout that holds the agent's changes blocks the question with its choices, and the
+/// question waits for them.
+#[test]
+fn a_changed_checkout_blocks_and_keeps_the_question() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-checkout-changed");
+    assert!(actions::ask(&mut assistant, "Why?", true));
+    let changed = RunnerEvent::CheckoutChanged(agent_changes());
+    drive::take_in(&mut assistant, changed, &mut services);
+
+    let files = agent_changes().files;
+    assert_eq!(assistant.block, Some(Block::CheckoutChanged { files, more: 0, commits: 0 }));
+    assert_eq!(assistant.pending.as_deref(), Some("Why?"), "the question waits");
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Running);
+}
+
+/// "Discard and move" and "Not now" each clear the block and let the question go on, with the
+/// choice for the next checkout.
+#[test]
+fn discard_and_move_and_not_now_let_the_question_go_on() {
+    use super::checkout::OnChanges;
+    use super::flow::changes;
+
+    for (choose, chosen) in [
+        (changes::discard_and_move as fn(&mut super::Assistant), OnChanges::Discard),
+        (changes::keep, OnChanges::Keep),
+    ] {
+        let (_scratch, mut services, mut assistant) = scene("assistant-checkout-choice");
+        assert!(actions::ask(&mut assistant, "Why?", true));
+        drive::take_in(
+            &mut assistant,
+            RunnerEvent::CheckoutChanged(agent_changes()),
+            &mut services,
+        );
+        choose(&mut assistant);
+        assert_eq!(assistant.block, None);
+        assert_eq!(assistant.on_changes, chosen);
+        assert_eq!(assistant.pending.as_deref(), Some("Why?"), "the question goes on");
+        assert_eq!(assistant.chat.turns[0].end, TurnEnd::Running);
+    }
+}
+
+/// "Not now" on a move to new commits forgets the move: the turn that would have told the agent
+/// about it ends stopped, and the conversation keeps the head its agent knows.
+#[test]
+fn not_now_forgets_a_move_to_new_commits() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-checkout-keep-move");
+    let (old, new) = ("a".repeat(40), "b".repeat(40));
+    assistant.chat.head = Some(old.clone());
+    let note = brief::update_note(&old, &new);
+    transcript::begin(&mut assistant.chat, TurnKind::Update, "Moved", None, note.clone());
+    assistant.move_to = Some(new);
+    assistant.pending = Some(note);
+    drive::take_in(&mut assistant, RunnerEvent::CheckoutChanged(agent_changes()), &mut services);
+
+    super::flow::changes::keep(&mut assistant);
+    assert_eq!((assistant.move_to.as_ref(), assistant.pending.as_ref()), (None, None));
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Stopped);
+    assert_eq!(assistant.chat.head, Some(old));
+}
+
+/// A session in Auto starts only once its checkout is marked; one in Read only starts at once and
+/// marks nothing.
+#[test]
+fn an_auto_start_marks_the_checkout_and_a_read_only_start_does_not() {
+    use review_agent::AccessMode;
+    use review_store::has_agent_work;
+
+    let (_scratch, services, mut assistant) = scene("assistant-checkout-mark");
+    let dir = checkout::dir(&services.paths, REPOSITORY, NUMBER);
+    std::fs::create_dir_all(&dir).unwrap();
+    let background = &services.background;
+    assert!(drive::is_marked_for(&mut assistant, background, AccessMode::ReadOnly, &dir));
+    poll_until("the background work", || background.running() == 0);
+    assert!(!has_agent_work(&dir), "Read only marks nothing");
+
+    assert!(!drive::is_marked_for(&mut assistant, background, AccessMode::Auto, &dir));
+    poll_until("the marked checkout", || {
+        assert!(assistant.runner.poll(background).is_empty());
+        drive::is_marked_for(&mut assistant, background, AccessMode::Auto, &dir)
+    });
+    assert!(has_agent_work(&dir), "marked before the start");
+}
+
+/// "Continue in terminal" marks the checkout it opens in.
+#[test]
+fn continue_in_terminal_marks_the_checkout() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-checkout-terminal-mark");
+    let dir = checkout::dir(&services.paths, REPOSITORY, NUMBER);
+    std::fs::create_dir_all(&dir).unwrap();
+    assistant.checkout = Some(Checkout { dir: dir.clone(), head: "a".repeat(40) });
+
+    actions::continue_in_terminal(&assistant, &mut services);
+    let terminals = services.agents.fake.take_terminals();
+    assert_eq!(terminals.iter().map(|terminal| &terminal.dir).collect::<Vec<_>>(), [&dir]);
+    poll_until("the marker", || review_store::has_agent_work(&dir));
+}

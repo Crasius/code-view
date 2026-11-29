@@ -67,7 +67,7 @@ use cv_services::Services;
 use review_agent::{AccessMode, AgentKind, Ask, AskAnswer, ModelChoice};
 use review_store::{AssistantChats, Chat, ChatQuote, TurnEnd, chats_dir};
 
-use self::checkout::Checkout;
+use self::checkout::{Checkout, OnChanges};
 use self::citations::{CitedLines, links};
 use self::flow::drive;
 use self::flow::grace::StopGrace;
@@ -140,6 +140,16 @@ enum Action {
     /// Shows or hides the prompt the conversation started with.
     #[expect(dead_code, reason = "the prompt view is not drawn yet")]
     ShowPrompt(bool),
+    /// The changes in the checkout, as a patch on the clipboard.
+    CopyChanges,
+    /// The checkout in the file manager.
+    OpenCheckout,
+    /// Throws the changes in the checkout away and moves it; the waiting question goes on.
+    DiscardAndMove,
+    /// Keeps the checkout and its changes at its commit; the waiting question goes on there.
+    KeepCheckout,
+    /// Empties the checkout that lost its repository copy and checks it out again.
+    DiscardOrphan,
 }
 
 #[expect(clippy::struct_excessive_bools, reason = "four independent switches of the view")]
@@ -166,6 +176,8 @@ pub struct Assistant {
     checkout: Option<Checkout>,
     /// "Update the agent": the head the checkout moves to before the agent is told.
     move_to: Option<String>,
+    /// What the next checkout does with a changed tree ([`flow::changes`]).
+    on_changes: OnChanges,
     /// What the session answers with, as the CLI reported it.
     model_in_use: Option<String>,
     block: Option<Block>,
@@ -221,6 +233,7 @@ impl Assistant {
             state_sent: None,
             checkout: None,
             move_to: None,
+            on_changes: OnChanges::Ask,
             model_in_use: None,
             block: None,
             waiting: None,

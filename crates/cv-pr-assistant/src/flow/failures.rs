@@ -38,6 +38,12 @@ pub(crate) enum Block {
     /// The CLI did not say which instruction and configuration files it loaded, which Auto needs:
     /// "Switch to Read only", the other agent, and "Copy details".
     ConfigNotReported { kind: AgentKind },
+    /// The checkout holds the agent's changes and would have to move ([`changed_text`]): copy
+    /// them as a patch, open the folder, discard them and move, or keep the checkout where it is.
+    CheckoutChanged { files: Vec<String>, more: usize, commits: u32 },
+    /// The checkout lost its repository copy and is marked as holding the agent's work: open the
+    /// folder, or discard it and start over.
+    CheckoutOrphaned,
 }
 
 impl Block {
@@ -54,9 +60,44 @@ impl Block {
             | Block::Full { .. }
             | Block::Outdated { .. }
             | Block::CheckoutConfig { .. }
-            | Block::ConfigNotReported { .. } => None,
+            | Block::ConfigNotReported { .. }
+            | Block::CheckoutChanged { .. }
+            | Block::CheckoutOrphaned => None,
         }
     }
+}
+
+/// What the block about a changed checkout says: how many commits and files, up to three of the
+/// files by name, and what moving does to them.
+pub(crate) fn changed_text(files: &[String], more: usize, commits: u32) -> String {
+    const NAMED: usize = 3;
+    let count = files.len() + more;
+    let made = match commits {
+        0 => String::new(),
+        1 => "made 1 commit".to_owned(),
+        commits => format!("made {commits} commits"),
+    };
+    let changed = match count {
+        0 => String::new(),
+        1 => "changed 1 file".to_owned(),
+        count => format!("changed {count} files"),
+    };
+    let did = match (made.is_empty(), changed.is_empty()) {
+        (false, false) => format!("{made} and {changed}"),
+        (true, _) => changed,
+        (false, true) => made,
+    };
+    let named: Vec<&str> = files.iter().take(NAMED).map(String::as_str).collect();
+    let rest = count.saturating_sub(named.len());
+    let list = match (named.split_last(), rest) {
+        (None, _) => String::new(),
+        (Some((last, [])), 0) => format!(": {last}"),
+        (Some((last, first)), 0) => format!(": {} and {last}", first.join(", ")),
+        (Some(_), rest) => format!(": {} and {rest} more", named.join(", ")),
+    };
+    format!(
+        "The agent {did} in this checkout{list}. Moving it to the new head discards these changes."
+    )
 }
 
 /// The block `error` stands for, or `None` for a failure that ends the question.
@@ -171,7 +212,42 @@ fn start_fresh(assistant: &mut Assistant) -> bool {
 mod tests {
     use review_agent::{AgentError, AgentKind};
 
-    use super::{Block, block_for, resets_in, resets_in_changes};
+    use super::{Block, block_for, changed_text, resets_in, resets_in_changes};
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_changed_checkout_names_up_to_three_files_and_the_commits() {
+        let moving = "Moving it to the new head discards these changes.";
+        assert_eq!(
+            changed_text(&names(&["src/lib.rs"]), 0, 0),
+            format!("The agent changed 1 file in this checkout: src/lib.rs. {moving}")
+        );
+        assert_eq!(
+            changed_text(&names(&["a.rs", "b.rs", "c.rs"]), 0, 0),
+            format!("The agent changed 3 files in this checkout: a.rs, b.rs and c.rs. {moving}")
+        );
+        let five = names(&["a.rs", "b.rs", "c.rs", "d.rs"]);
+        assert_eq!(
+            changed_text(&five, 1, 0),
+            format!(
+                "The agent changed 5 files in this checkout: a.rs, b.rs, c.rs and 2 more. {moving}"
+            )
+        );
+        assert_eq!(
+            changed_text(&names(&["a.rs", "b.rs"]), 0, 2),
+            format!(
+                "{} {moving}",
+                "The agent made 2 commits and changed 2 files in this checkout: a.rs and b.rs."
+            )
+        );
+        assert_eq!(
+            changed_text(&[], 0, 1),
+            format!("The agent made 1 commit in this checkout. {moving}")
+        );
+    }
 
     #[test]
     fn each_failure_with_a_fix_blocks_and_the_others_end_the_question() {

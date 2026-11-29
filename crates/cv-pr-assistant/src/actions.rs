@@ -2,14 +2,14 @@
 //! a follow-up while an answer runs, stop, retry, switch agent, model or effort, start over (and
 //! undo that), continue in a terminal, sign in or update the CLI, move the agent to new commits,
 //! and the fixes of a blocked question (ask the other agent, the CLI's default model, a new
-//! conversation), the access mode and the answers to the agent's requests. [`act`] carries out
-//! the [`Action`] a view returned.
+//! conversation), the access mode and the answers to the agent's requests, and what becomes of a
+//! checkout that holds the agent's changes ([`changes`]). [`act`] carries out the [`Action`] a
+//! view returned.
 //!
 //! Terminals for the CLI's own account commands (sign in, update) open in the app's cache folder
 //! ([`agents::account_dir`]), never in the pull request's checkout, whose settings files the
-//! pull request's author writes; only the terminals that go on with a conversation open there.
-
-use std::path::PathBuf;
+//! pull request's author writes; only the terminals that go on with a conversation open there,
+//! and they mark the checkout as holding an agent's work: whatever runs in them can write.
 
 use cv_pr_session::session::PullRequestSession;
 use cv_services::agent_names::cli_name;
@@ -19,8 +19,8 @@ use review_core::short_sha;
 use review_store::{Chat, ChatQuote, TurnEnd, TurnKind};
 
 use super::flow::presets::PRESETS;
-use super::flow::{access, asks, queue};
-use super::{Action, Assistant, Block, brief, checkout, links, transcript};
+use super::flow::{access, asks, changes, queue};
+use super::{Action, Assistant, Block, brief, checkout, links, runner, transcript};
 
 /// Asks `question`, with the attached lines when `with_quote` (the mini chat's follow-up leaves
 /// them for the card); the prompt goes once checkout and session are there. Returns whether the
@@ -139,6 +139,11 @@ pub(crate) fn act(
         Action::AnswerAsk(id, answer) => asks::answer(assistant, &id, answer),
         Action::AskAgainInAuto(turn) => access::ask_again_in_auto(assistant, services, turn),
         Action::ShowPrompt(shows) => assistant.shows_prompt = shows,
+        Action::CopyChanges => changes::copy(assistant, services),
+        Action::OpenCheckout => changes::open(assistant, services),
+        Action::DiscardAndMove => changes::discard_and_move(assistant),
+        Action::KeepCheckout => changes::keep(assistant),
+        Action::DiscardOrphan => changes::discard_orphan(assistant),
     }
     queue::settle(assistant);
     assistant.save(services);
@@ -308,22 +313,35 @@ fn update_agent(assistant: &mut Assistant, session: &PullRequestSession) {
     assistant.pending = Some(prompt);
 }
 
-/// Where a terminal that goes on with this conversation opens: the checkout, once there is one.
-fn terminal_dir(assistant: &Assistant, services: &Services) -> PathBuf {
+/// Runs `program` with `args` in a terminal that goes on with this conversation: in the checkout,
+/// once there is one, which is first marked on the background as holding an agent's work. The
+/// terminal does not wait for the marker: while the pull request is open, its repository copy is
+/// held anyway.
+fn go_on_in_terminal(
+    assistant: &Assistant,
+    services: &mut Services,
+    program: &str,
+    args: &[String],
+) {
     let dir = checkout::dir(&services.paths, &assistant.key.repository_key, assistant.key.number);
-    if dir.is_dir() { dir } else { services.paths.cache_dir().to_path_buf() }
+    let dir = if dir.is_dir() {
+        runner::mark_work(&services.background, &dir);
+        dir
+    } else {
+        services.paths.cache_dir().to_path_buf()
+    };
+    agents::run_in_terminal(services, &dir, program, args);
 }
 
 /// The agent's CLI in a terminal: this conversation's session resumed, or a fresh one in the
 /// checkout before the first answer.
-fn continue_in_terminal(assistant: &Assistant, services: &mut Services) {
+pub(super) fn continue_in_terminal(assistant: &Assistant, services: &mut Services) {
     if assistant.terminal_block().is_some() {
         return;
     }
     let session_id = assistant.chat.session_id.as_deref();
     let (program, args) = review_agent::terminal_command(assistant.chat.agent, session_id);
-    let dir = terminal_dir(assistant, services);
-    agents::run_in_terminal(services, &dir, &program, &args);
+    go_on_in_terminal(assistant, services, &program, &args);
 }
 
 /// The agent's CLI signs in, in a terminal in the cache folder.
@@ -348,8 +366,7 @@ fn open_earlier_conversation(assistant: &Assistant, services: &mut Services) {
         return;
     };
     let (program, args) = review_agent::terminal_command(assistant.chat.agent, Some(earlier));
-    let dir = terminal_dir(assistant, services);
-    agents::run_in_terminal(services, &dir, &program, &args);
+    go_on_in_terminal(assistant, services, &program, &args);
 }
 
 /// The prompt for a question about quoted lines.
