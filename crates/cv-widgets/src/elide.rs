@@ -1,6 +1,7 @@
 //! Text cut to fit a width with an ellipsis, and the width a text takes. Plain lines are cut at
 //! the end ([`line()`], [`job`]). References (`owner/repo#59`, `group/project!12`)
-//! are cut in the middle so the number stays readable: `owner…/repo#59`, then `re…#59`.
+//! are cut in the middle so the number stays readable: `owner…/repo#59`, then `re…#59`. Paths
+//! keep their end ([`path_end`]): `…/bin/claude`.
 //!
 //! Rows lay out their trailing parts (pills, durations, buttons) first and hand the remaining
 //! width to these helpers; the full text belongs in the row's tooltip.
@@ -65,6 +66,23 @@ fn fit_reference(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> Strin
         .unwrap_or_else(|| number.to_owned())
 }
 
+/// `text` cut to fit `width` when painted in `font`, keeping its end behind a leading ellipsis:
+/// for a path, whose end (the file or program name) says the most.
+pub fn path_end(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
+    fit_end(text, width, |text| text_width(ui, text, font))
+}
+
+/// `text`, or its longest end after "…" that `measure` says fits `width`; "…" alone when none
+/// does.
+fn fit_end(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= width {
+        return text.to_owned();
+    }
+    let fits = |candidate: &str| measure(candidate) <= width;
+    longest_end(text, |tail| format!("{ELLIPSIS}{tail}"), &fits)
+        .unwrap_or_else(|| ELLIPSIS.to_owned())
+}
+
 /// Byte index of a trailing `#123` / `!123`.
 fn number_start(text: &str) -> Option<usize> {
     let start = text.rfind(['#', '!'])?;
@@ -96,9 +114,43 @@ fn longest(
     Some(shape(&source[..ends[low]]))
 }
 
+/// `shape(suffix)` for the longest suffix of `source` (by characters, empty included) that fits:
+/// the suffix form of [`longest`].
+fn longest_end(
+    source: &str,
+    shape: impl Fn(&str) -> String,
+    fits: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let starts: Vec<usize> =
+        source.char_indices().map(|(index, _)| index).chain([source.len()]).collect();
+    // Binary search over suffix starts: later starts give shorter suffixes, which never get wider.
+    let (mut low, mut high) = (0usize, starts.len() - 1);
+    if !fits(&shape(&source[starts[high]..])) {
+        return None;
+    }
+    while low < high {
+        let middle = usize::midpoint(low, high);
+        if fits(&shape(&source[starts[middle]..])) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    Some(shape(&source[starts[low]..]))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fit_reference;
+    use super::{fit_end, fit_reference};
+
+    #[test]
+    fn a_long_program_path_keeps_its_end() {
+        let width = |text: &str| text.chars().count() as f32;
+        let path = "/usr/local/bin/claude";
+        assert_eq!(fit_end(path, 30.0, width), path, "fits whole");
+        assert_eq!(fit_end(path, 10.0, width), "…in/claude");
+        assert_eq!(fit_end(path, 0.0, width), "…", "no room");
+    }
 
     /// One unit per character.
     fn fit(text: &str, width: usize) -> String {

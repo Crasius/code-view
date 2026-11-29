@@ -167,24 +167,10 @@ fn program_path(ui: &mut Ui, path: &str, indent: f32) {
     ui.horizontal(|ui| {
         ui.add_space(indent);
         let width = (ui.available_width() - indent).max(0.0);
-        let shown = end_that_fits(path, width, |text| elide::text_width(ui, text, &font));
+        let shown = elide::path_end(ui, path, &font, width);
         let text = RichText::new(shown).font(font).color(palette.text_secondary);
         ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend)).on_hover_text(path);
     });
-}
-
-/// `text`, or its longest end after "…" that `measure` says fits `width`.
-fn end_that_fits(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
-    if measure(text) <= width {
-        return text.to_owned();
-    }
-    let starts: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
-    // Later starts give shorter ends, which never get wider.
-    let first_fitting =
-        starts.partition_point(|&start| measure(&format!("…{}", &text[start..])) > width);
-    starts
-        .get(first_fitting)
-        .map_or_else(|| "…".to_owned(), |&start| format!("…{}", &text[start..]))
 }
 
 /// Why a CLI is not usable. A timeout names what did not answer once, not as a nested reason.
@@ -327,7 +313,7 @@ fn typed_model(id: &str) -> ModelChoice {
 mod tests {
     use review_agent::{AgentError, AgentKind, ModelChoice};
 
-    use super::{end_that_fits, missing_text, typed_model};
+    use super::{missing_text, typed_model};
 
     #[test]
     fn a_cli_that_does_not_answer_in_time_names_what_timed_out_once() {
@@ -347,15 +333,6 @@ mod tests {
             missing_text(&outdated),
             "Found 2.1.100, but the assistant needs 2.1.248 or newer"
         );
-    }
-
-    #[test]
-    fn a_long_program_path_keeps_its_end() {
-        let width = |text: &str| text.chars().count() as f32;
-        let path = "/usr/local/bin/claude";
-        assert_eq!(end_that_fits(path, 30.0, width), path, "fits whole");
-        assert_eq!(end_that_fits(path, 10.0, width), "…in/claude");
-        assert_eq!(end_that_fits(path, 0.0, width), "…", "no room");
     }
 
     #[test]

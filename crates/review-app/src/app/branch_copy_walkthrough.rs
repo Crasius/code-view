@@ -11,13 +11,11 @@
 //! header's number and Enter on it, with the check mark that replaces its prefix for a moment.
 //! `cargo test -p review-app --bin CodeView app::branch_copy_walkthrough::number_copy_from_the_row_menu_and_the_header_number`
 
-use egui::{OutputCommand, Role};
-use egui_kittest::Harness;
+use egui::Role;
 use egui_kittest::kittest::Queryable;
 
-use super::ReviewApp;
 use super::github_mock::{GitHubHost, NUMBER, REPOSITORY, TITLE, open_pull_request};
-use super::walkthrough::{app, hover_until, secondary_press, shows, wait_until};
+use super::walkthrough::{app, copied, hover_until, secondary_press, shows, wait_until};
 use cv_runtime::route::Route;
 use cv_testkit::Clicks;
 use cv_testkit::ScratchDir;
@@ -127,15 +125,4 @@ fn number_copy_from_the_row_menu_and_the_header_number() {
     harness.key_up(egui::Key::Enter);
     harness.step();
     assert!(harness.query_by_role_and_label(Role::Button, "Copied link to #7").is_some());
-}
-
-/// The text the app put on the clipboard in the next few frames, if any.
-fn copied(harness: &mut Harness<'_, ReviewApp>) -> Option<String> {
-    (0..4).find_map(|_| {
-        harness.step();
-        harness.output().platform_output.commands.iter().find_map(|command| match command {
-            OutputCommand::CopyText(text) => Some(text.clone()),
-            _ => None,
-        })
-    })
 }

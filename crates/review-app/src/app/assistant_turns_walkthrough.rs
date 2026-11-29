@@ -6,7 +6,7 @@
 //! terminal" and "Copy details", and each asks the same prompt again. Needs `git` on PATH, no
 //! network, no real CLI.
 
-use egui::{OutputCommand, Role};
+use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_agent::{AgentError, AgentEvent, FakeAgent, Usage};
@@ -14,7 +14,7 @@ use review_agent::{AgentError, AgentEvent, FakeAgent, Usage};
 use super::ReviewApp;
 use super::assistant_script::{ask, install_claude, wait_for_prompts, wait_for_session};
 use super::github_mock::{GitHubHost, open_pull_request};
-use super::walkthrough::{app, has, press_button, press_role, wait_until};
+use super::walkthrough::{app, copied, has, press_button, press_role, wait_until};
 use cv_testkit::{Clicks, ScratchDir};
 
 const QUESTION: &str = "Does the parser keep the last newline?";
@@ -45,20 +45,14 @@ fn buttons(harness: &Harness<'_, ReviewApp>, label: &str) -> usize {
 }
 
 /// Clicks "Copy details" with the pointer resting on it first and returns the text the app put
-/// on the clipboard in the next few frames, if any. [`press_button`] settles past the frame that
-/// carries the copy command, so this reads each frame's output itself.
+/// on the clipboard in the next few frames, if any ([`copied`]: [`press_button`] settles past the
+/// frame that carries the copy command).
 fn copy_details(harness: &mut Harness<'_, ReviewApp>) -> Option<String> {
     let rect = harness.get_by_role_and_label(Role::Button, "Copy details").rect();
     harness.hover_at(rect.center());
     harness.step();
     harness.click_at(rect);
-    (0..4).find_map(|_| {
-        harness.step();
-        harness.output().platform_output.commands.iter().find_map(|command| match command {
-            OutputCommand::CopyText(text) => Some(text.clone()),
-            _ => None,
-        })
-    })
+    copied(harness)
 }
 
 /// A retry shows its line until the next text; a silence shows its line, follows the engine's
