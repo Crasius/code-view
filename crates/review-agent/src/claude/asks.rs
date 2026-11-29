@@ -50,6 +50,8 @@ pub(super) struct Asks {
     open: Vec<Open>,
     /// The `system/init` line's permission mode was checked.
     is_mode_checked: bool,
+    /// Whether a file exists, which tells a Write that creates from one that replaces.
+    exists: fn(&Path) -> bool,
 }
 
 /// A request that waits for the user, with the tool input an allow sends back.
@@ -61,7 +63,7 @@ struct Open {
 
 impl Asks {
     pub(super) fn new(access: AccessMode) -> Self {
-        Self { access, open: Vec::new(), is_mode_checked: false }
+        Self { access, open: Vec::new(), is_mode_checked: false, exists: Path::exists }
     }
 
     pub(super) fn read(&mut self, line: &Value) -> Seen {
@@ -86,7 +88,7 @@ impl Asks {
             },
             ("can_use_tool", AccessMode::Auto) => {
                 let request_id = id_text(&raw_id);
-                let ask = ask_of(&request_id, request);
+                let ask = ask_of(&request_id, request, self.exists);
                 let input = request.get("input").cloned().unwrap_or(Value::Null);
                 self.open.push(Open { request_id, input });
                 Reaction { events: vec![AgentEvent::Asks(ask)], ..Reaction::default() }
@@ -165,14 +167,14 @@ impl Asks {
     }
 }
 
-/// The card for a `can_use_tool` request.
-fn ask_of(request_id: &str, request: &Value) -> Ask {
+/// The card for a `can_use_tool` request; `exists` tells whether a file is already there.
+fn ask_of(request_id: &str, request: &Value, exists: fn(&Path) -> bool) -> Ask {
     let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
     let tool = text("tool_name");
     let input = request.get("input").unwrap_or(&Value::Null);
     let parsed = match tool {
         "Bash" => command_kind(input, text("description")),
-        "Write" => write_kind(input),
+        "Write" => write_kind(input, exists),
         "Edit" => edit_kind(input),
         "AskUserQuestion" => questions(input).map(|questions| AskKind::Question { questions }),
         _ => None,
@@ -207,12 +209,12 @@ fn command_kind(input: &Value, description: &str) -> Option<AskKind> {
     })
 }
 
-fn write_kind(input: &Value) -> Option<AskKind> {
+fn write_kind(input: &Value, exists: fn(&Path) -> bool) -> Option<AskKind> {
     let path = input.get("file_path")?.as_str()?;
     let content = input.get("content")?.as_str()?;
     Some(AskKind::File {
         path: path.to_owned(),
-        is_new: !Path::new(path).exists(),
+        is_new: !exists(Path::new(path)),
         hunks: Hunk::within(vec![Hunk::from_new_file(content)], PATCH_MAX),
     })
 }

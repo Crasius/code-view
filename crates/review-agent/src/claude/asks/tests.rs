@@ -1,6 +1,8 @@
 //! Claude Code's requests, replayed from the recordings: Read only refuses each at once, Auto
 //! hands each to the user and writes the user's answer as the recording's host did.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use super::{Asks, MODE_NOTICE, Seen};
@@ -57,9 +59,15 @@ fn recorded_answers(control: &str) -> Vec<Value> {
     lines(control).into_iter().filter_map(|entry| entry.get("answer").cloned()).collect()
 }
 
+/// An Auto session on a disk where no file exists, or every file does.
+fn auto_where_files(exist: bool) -> Asks {
+    let exists: fn(&Path) -> bool = if exist { |_: &Path| true } else { |_: &Path| false };
+    Asks { exists, ..Asks::new(AccessMode::Auto) }
+}
+
 #[test]
 fn auto_hands_the_recorded_requests_to_the_user_and_writes_the_recorded_answers() {
-    let mut asks = Asks::new(AccessMode::Auto);
+    let mut asks = auto_where_files(false);
     let (sent, events) = replay(&mut asks, APPROVALS);
     assert!(sent.is_empty(), "nothing is answered before the user: {sent:?}");
     let [write, bash] = asks_in(&events).try_into().expect("two requests");
@@ -84,6 +92,15 @@ fn auto_hands_the_recorded_requests_to_the_user_and_writes_the_recorded_answers(
     assert_eq!(asks.answer("uuid-84", &AskAnswer::Deny("Not now.".into())), [answers[1].clone()]);
     assert_eq!(asks.open_count(), 0);
     assert!(asks.answer("uuid-84", &AskAnswer::Allow).is_empty(), "answered once");
+}
+
+/// A Write to a file that is already there replaces it rather than creating it.
+#[test]
+fn a_write_over_an_existing_file_is_no_new_file() {
+    let mut asks = auto_where_files(true);
+    let (_, events) = replay(&mut asks, APPROVALS);
+    let write = asks_in(&events).into_iter().next().expect("the Write request");
+    assert!(matches!(write.kind, AskKind::File { is_new: false, .. }), "{write:?}");
 }
 
 /// "Allow for this conversation" would write the CLI's suggestion into a settings file or switch

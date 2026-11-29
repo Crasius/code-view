@@ -264,7 +264,7 @@ async fn claude_auto_session_asks_and_takes_the_answer() {
         start_in(AgentKind::Claude, &scratch.0, ModelPick::default(), AccessMode::Auto);
     session.ask("Write the file and tag the commit.");
     let (_, write) = until_ask(&mut events).await;
-    assert!(matches!(&write.kind, AskKind::File { is_new: true, .. }), "{write:?}");
+    assert!(matches!(&write.kind, AskKind::File { .. }), "{write:?}");
     session.answer(&write.id, AskAnswer::Allow);
     let (_, bash) = until_ask(&mut events).await;
     assert!(matches!(&bash.kind, AskKind::Command { .. }), "{bash:?}");
