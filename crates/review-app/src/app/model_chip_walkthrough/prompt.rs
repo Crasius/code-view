@@ -76,10 +76,16 @@ fn composer(harness: &Harness<'_, ReviewApp>) -> Rect {
     harness.get_by_role_and_label(Role::Group, "Question composer").rect()
 }
 
+/// Where the assistant's card is: it keeps its size while the view shows.
+fn card(harness: &Harness<'_, ReviewApp>) -> Rect {
+    harness.get_by_role_and_label(Role::Group, "Assistant card").rect()
+}
+
 #[test]
 fn the_view_shows_and_copies_the_prompt_and_leads_back() {
     let (mut harness, _scratch) = answered("prompt-view");
     let before = composer(&harness);
+    let unshown = card(&harness);
     show_prompt(&mut harness);
     let group = harness.get_by_role_and_label(Role::Group, "Conversation prompt").rect();
     assert!(group.contains_rect(harness.get_by_label(TITLE).rect()), "the view is the group");
@@ -87,6 +93,12 @@ fn the_view_shows_and_copies_the_prompt_and_leads_back() {
     assert!((after.top() - before.top()).abs() <= 1.0, "the composer stays: {before:?} {after:?}");
     assert!(group.bottom() <= after.top(), "the view sits above the composer");
     assert!(has(&harness, SESSION), "the stored prompt");
+    // The prompt with its access guide is longer than the view: it scrolls inside the view, and
+    // the card keeps its size.
+    let text = harness.get_by_label_contains(SESSION).rect();
+    assert!(text.height() > group.height(), "the text {text:?} scrolls in the view {group:?}");
+    let shown = card(&harness);
+    assert!((shown.height() - unshown.height()).abs() <= 1.0, "{unshown:?} became {shown:?}");
     assert!(has(&harness, "Read only · Default instructions · started "), "the facts line");
     assert!(has(&harness, "Claude Code adds its own system prompt; Code View cannot show it."));
     assert!(harness.query_by_label(ANSWER).is_none(), "the view replaces the transcript");

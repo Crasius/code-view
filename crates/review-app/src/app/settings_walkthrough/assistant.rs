@@ -6,8 +6,9 @@
 //! words people use for them.
 //! `cargo test -p review-app --bin CodeView app::settings_walkthrough::assistant`
 
+use cv_base::theme::{self, style};
 use egui::accesskit::Toggled;
-use egui::{Key, Modifiers, Role};
+use egui::{Key, Modifiers, Rect, Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::AccessMode;
@@ -221,6 +222,121 @@ fn instructions_are_stored_after_a_second_without_typing() {
     let text = stored(&harness).expect("stored after a quiet second");
     assert!(text.contains(" Quiet."), "{text}");
     assert!(harness.ctx.text_edit_focused(), "the field kept the focus");
+}
+
+/// The app's default window (`main.rs`, `with_inner_size`) and the smallest window the layout
+/// audit inspects, in points.
+const WINDOWS: [(f32, f32); 2] = [(1440.0, 900.0), (960.0, 540.0)];
+
+/// The view of the smallest window at 175 % zoom, in points (960 × 540 pixels): its page shows
+/// less than the field's cap, so the field can cover the whole view.
+const ZOOMED_SMALL_WINDOW: (f32, f32) = (548.0, 308.0);
+
+/// The instructions field's node, which spans its whole text, and the scroll bar of its own
+/// scroll area while one shows: its height is the part of the text the field shows.
+fn field_and_bar(harness: &Harness<'_, ReviewApp>) -> (Rect, Option<Rect>) {
+    let field = harness.get_by_role_and_label(Role::MultilineTextInput, INSTRUCTIONS).rect();
+    let bar = harness.query_all_by_role(Role::ScrollBar).map(|bar| bar.rect()).find(|bar| {
+        field.x_range().contains(bar.center().x) && bar.y_range().intersects(field.y_range())
+    });
+    (field, bar)
+}
+
+/// The height of the part of the text the field shows: its scroll bar's while one shows, the
+/// whole text's otherwise.
+fn shown_height(field: Rect, bar: Option<Rect>) -> f32 {
+    bar.map_or(field.height(), |bar| bar.height())
+}
+
+/// The height of a line of the field's font.
+fn line_height(harness: &Harness<'_, ReviewApp>) -> f32 {
+    let font = theme::fonts::code_font(style::BODY_SIZE);
+    harness.ctx.fonts_mut(|fonts| fonts.row_height(&font))
+}
+
+/// Scrolls the page to the row's label, as a user reaches the field.
+fn reach_the_field(harness: &mut Harness<'_, ReviewApp>) {
+    harness.get_by_role_and_label(Role::Label, INSTRUCTIONS).scroll_to_me();
+    pump(harness, 1.0);
+}
+
+/// Regression: the field sat in the scrolling Settings page, and egui sized its own scroll area
+/// by the height left below the field's place in the page's view; below the view's first screen
+/// that fell to egui's least, 64 points, three and a half lines. At the default window and at the
+/// smallest one, the field shows its whole text, at least twelve lines of the code font, and the
+/// line under it follows the whole field.
+#[test]
+fn the_instructions_field_shows_twelve_lines_wherever_it_sits_in_the_page() {
+    let scratch = ScratchDir::new("settings-instructions-height");
+    let mut harness = assistant_settings(&scratch);
+    let line = line_height(&harness);
+    for (width, height) in WINDOWS {
+        harness.set_size(vec2(width, height));
+        pump(&mut harness, 0.5);
+        reach_the_field(&mut harness);
+        let (field, bar) = field_and_bar(&harness);
+        let reset = harness.get_by_role_and_label(Role::Link, RESET).rect();
+        let shown = shown_height(field, bar);
+        println!("window {width}x{height}: the field shows {shown:.1} points, a line {line:.1}");
+        assert!(shown >= 12.0 * line, "{shown} of {field:?} at {width}x{height}, a line {line}");
+        assert_eq!(bar, None, "nothing of the text is hidden at {width}x{height}: {field:?}");
+        assert!(reset.top() >= field.bottom(), "{reset:?} under {field:?} at {width}x{height}");
+    }
+}
+
+/// Text longer than the field's cap scrolls inside the field; typing at its end keeps the caret's
+/// line, the field's last, in the window; and the page still reaches the lines under the field.
+#[test]
+fn a_long_text_scrolls_inside_the_field_with_the_caret_in_view() {
+    let scratch = ScratchDir::new("settings-instructions-long");
+    let mut harness = assistant_settings(&scratch);
+    let line = line_height(&harness);
+    let (width, height) = WINDOWS[0];
+    harness.set_size(vec2(width, height));
+    pump(&mut harness, 0.5);
+    reach_the_field(&mut harness);
+    focus_field(&mut harness);
+    replace_text(&mut harness, &"Name the riskiest change first.\n".repeat(40));
+    harness.event(egui::Event::Text("The last line.".to_owned()));
+    pump(&mut harness, 1.0);
+    let (field, bar) = field_and_bar(&harness);
+    let bar = bar.expect("the field scrolls its long text");
+    assert!(bar.height() >= 12.0 * line && bar.height() < field.height(), "{bar:?} {field:?}");
+    assert!((field.bottom() - bar.bottom()).abs() <= 2.0, "at the end: {field:?} {bar:?}");
+    let window = harness.ctx.content_rect();
+    assert!(window.contains_rect(bar), "the caret's end of the field {bar:?} in {window:?}");
+
+    harness.key_press(Key::Tab);
+    harness.get_by_label_contains("Applies to new conversations").scroll_to_me();
+    pump(&mut harness, 1.0);
+    let applies = harness.get_by_label_contains("Applies to new conversations").rect();
+    assert!(window.contains_rect(applies), "the page reaches {applies:?} in {window:?}");
+}
+
+/// Regression: the page brought the field's whole shown part into its view as the text changed,
+/// and egui leaves a page alone when that part is taller than the view, so with a zoomed small
+/// window the caret's line stayed below the view while typing at the end of a long text. The page
+/// now follows the caret itself.
+#[test]
+fn typing_at_the_end_keeps_the_caret_in_a_view_shorter_than_the_field() {
+    let scratch = ScratchDir::new("settings-instructions-zoomed");
+    let mut harness = assistant_settings(&scratch);
+    let line = line_height(&harness);
+    let (width, height) = ZOOMED_SMALL_WINDOW;
+    harness.set_size(vec2(width, height));
+    pump(&mut harness, 0.5);
+    reach_the_field(&mut harness);
+    focus_field(&mut harness);
+    replace_text(&mut harness, &"Name the riskiest change first.\n".repeat(40));
+    harness.event(egui::Event::Text("The last line.".to_owned()));
+    pump(&mut harness, 1.0);
+    let (field, bar) = field_and_bar(&harness);
+    let bar = bar.expect("the field scrolls its long text");
+    let window = harness.ctx.content_rect();
+    assert!(bar.height() > window.height() * 0.8, "the field nearly fills the view: {bar:?}");
+    assert!((field.bottom() - bar.bottom()).abs() <= 2.0, "at the end: {field:?} {bar:?}");
+    let caret_line = Rect::from_min_max(bar.left_bottom() - vec2(0.0, line), bar.right_bottom());
+    assert!(window.contains_rect(caret_line), "the caret's line {caret_line:?} in {window:?}");
 }
 
 /// While the assistant is off both rows stay, read as inactive.
