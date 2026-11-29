@@ -9,7 +9,8 @@
 //! the totals at its start and at its end.
 //!
 //! A tool item starts with `item/started` and ends with `item/completed`, whose `status` says
-//! `failed` (a command that exited non-zero, observed) or `declined`. A command Codex could not
+//! `failed` (a command that exited non-zero, observed) or `declined`; what each item shows is in
+//! `items.rs`. A command Codex could not
 //! start at all (its sandbox failed) fails the same way; the turn then ends with a
 //! [`AgentEvent::Failed`] that says what to do, since its other commands fail alike. Reasoning is a `reasoning`
 //! item: its summary streams as `item/reasoning/summaryTextDelta`, raw reasoning (where the model
@@ -26,8 +27,9 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::failure::{not_started_error, not_started_reason, turn_error};
+use super::items::{self, FileChanges};
 use crate::driver::AnswerText;
-use crate::{AgentEvent, ModelInfo, StepKind, StepOutcome, ToolStep, Usage};
+use crate::{AccessMode, AgentEvent, ModelInfo, Usage};
 
 /// What a session's thread starts with.
 #[derive(Debug, Clone)]
@@ -37,35 +39,61 @@ pub(crate) struct ThreadSetup {
     pub(crate) brief: String,
     /// The thread to continue instead of starting one.
     pub(crate) resume: Option<String>,
+    pub(crate) access: AccessMode,
 }
 
-/// `thread/start` (or `thread/resume` with [`ThreadSetup::resume`]) parameters: read-only
-/// sandbox, no approvals, the brief as developer instructions, and the config overrides that
-/// switch off every MCP server in `mcp_servers` (the effective config's names), the apps and
-/// plugins (which bring their own MCP servers) and hooks, the user's and the repository's.
+/// The sandbox an Auto thread asks for: Codex's own Auto preset, writes in the workspace (the
+/// documentation's preset; the value from the protocol source's `SandboxMode`).
+pub(crate) const AUTO_SANDBOX: &str = "workspace-write";
+/// The approval policy an Auto thread asks for: the model asks when it needs more than the
+/// sandbox gives (the protocol source's `AskForApproval`).
+pub(crate) const AUTO_APPROVAL: &str = "on-request";
+
+/// `thread/start` (or `thread/resume` with [`ThreadSetup::resume`]) parameters, per access, with
+/// the brief as developer instructions. A resume sends the same sandbox and approval policy:
+/// without them Codex restores the thread's stored ones, and a switched mode would not take
+/// (protocol source, `thread_processor.rs`). Neither mode sends `approvalsReviewer`: the user's
+/// config or Codex's default decides who answers.
 ///
-/// On Windows the thread also prefers the MXC sandbox (`features.prefer_mxc`). The elevated
-/// sandbox, the usual `windows.sandbox` choice, runs a setup refresh before every command that
-/// re-grants read access on Codex's runtime files under `%LOCALAPPDATA%\OpenAI\Codex`; one file
-/// it cannot change fails every command of the session with `setup refresh had errors`
-/// (observed). MXC needs no setup and still denies writes to the checkout, the user's profile
-/// and their temp folder, and network access; a command writes only to the temp folder of its
-/// own app container (observed). Where MXC is unavailable Codex keeps the configured sandbox.
+/// - Read only: a read-only sandbox, no approvals, and the config overrides that switch off every
+///   MCP server in `mcp_servers` (the effective config's names), the apps and plugins (which bring
+///   their own MCP servers) and hooks, the user's and the repository's.
+/// - Auto: [`AUTO_SANDBOX`] and [`AUTO_APPROVAL`], with the user's own MCP servers, apps, plugins
+///   and hooks; what Codex asks becomes a request for the user (`asks.rs`).
+///
+/// Both set `project_doc_max_bytes` to 0, which makes Codex load no project instructions, so the
+/// checkout's AGENTS.md stays out (protocol source, `agents_md.rs`; NOT-VERIFIED live).
+///
+/// On Windows both also prefer the MXC sandbox (`features.prefer_mxc`). The elevated sandbox, the
+/// usual `windows.sandbox` choice, runs a setup refresh before every command that re-grants read
+/// access on Codex's runtime files under `%LOCALAPPDATA%\OpenAI\Codex`; one file it cannot change
+/// fails every command of the session with `setup refresh had errors` (observed, read-only). MXC
+/// needs no setup and still denies writes to the checkout, the user's profile and their temp
+/// folder, and network access; a command writes only to the temp folder of its own app container
+/// (observed, read-only). Where MXC is unavailable Codex keeps the configured sandbox. Whether
+/// workspace-write needs it is not verified; Auto keeps it so the observed failure cannot return.
 pub(crate) fn thread_params(setup: &ThreadSetup, mcp_servers: &[String]) -> Value {
     let mut overrides = Map::new();
-    for feature in ["apps", "plugins", "hooks"] {
-        overrides.insert(format!("features.{feature}"), Value::Bool(false));
-    }
+    overrides.insert("project_doc_max_bytes".to_owned(), json!(0));
     if cfg!(windows) {
         overrides.insert("features.prefer_mxc".to_owned(), Value::Bool(true));
     }
-    for name in mcp_servers {
-        overrides.insert(format!("mcp_servers.{name}.enabled"), Value::Bool(false));
-    }
+    let (sandbox, approval) = match setup.access {
+        AccessMode::ReadOnly => {
+            for feature in ["apps", "plugins", "hooks"] {
+                overrides.insert(format!("features.{feature}"), Value::Bool(false));
+            }
+            for name in mcp_servers {
+                overrides.insert(format!("mcp_servers.{name}.enabled"), Value::Bool(false));
+            }
+            ("read-only", "never")
+        }
+        AccessMode::Auto => (AUTO_SANDBOX, AUTO_APPROVAL),
+    };
     let mut params = Map::new();
     params.insert("cwd".to_owned(), json!(setup.workdir));
-    params.insert("sandbox".to_owned(), json!("read-only"));
-    params.insert("approvalPolicy".to_owned(), json!("never"));
+    params.insert("sandbox".to_owned(), json!(sandbox));
+    params.insert("approvalPolicy".to_owned(), json!(approval));
     params.insert("developerInstructions".to_owned(), json!(setup.brief));
     params.insert("config".to_owned(), Value::Object(overrides));
     with_optional(
@@ -167,6 +195,8 @@ pub(crate) struct TurnReader {
     text: AnswerText,
     /// Why Codex could not start a command of the running turn, the first time it could not.
     not_started: Option<String>,
+    /// The file changes started and not completed, for the approvals that name them.
+    changes: FileChanges,
 }
 
 impl TurnReader {
@@ -176,6 +206,11 @@ impl TurnReader {
 
     pub(crate) fn thread_id(&self) -> &str {
         &self.thread_id
+    }
+
+    /// The file changes of the running items.
+    pub(crate) fn changes(&self) -> &FileChanges {
+        &self.changes
     }
 
     pub(crate) fn notification(&mut self, method: &str, params: &Value) -> Vec<AgentEvent> {
@@ -190,23 +225,22 @@ impl TurnReader {
         let item = params.get("item").unwrap_or(&Value::Null);
         let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
         match method {
-            "turn/started" => {
-                self.at_turn_start = self.total;
-                self.streamed.clear();
-                self.text = AnswerText::default();
-                self.not_started = None;
-            }
+            "turn/started" => self.turn_started(),
             "item/started" if item_type == "agentMessage" => self.text.new_block(),
             "item/started" if item_type == "reasoning" => {
                 events.push(AgentEvent::Thinking(String::new()));
             }
-            "item/started" => events.extend(tool_step(item).map(AgentEvent::Tool)),
+            "item/started" => {
+                self.changes.started(item);
+                events.extend(items::step(item).map(AgentEvent::Tool));
+            }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                 let delta = params.get("delta").and_then(Value::as_str).unwrap_or("");
                 if !delta.is_empty() {
                     events.push(AgentEvent::Thinking(delta.to_owned()));
                 }
             }
+            "item/fileChange/patchUpdated" => self.changes.updated(params),
             "item/reasoning/summaryPartAdded" => {
                 events.push(AgentEvent::Thinking("\n\n".to_owned()));
             }
@@ -229,7 +263,8 @@ impl TurnReader {
                 if self.not_started.is_none() {
                     self.not_started = not_started_reason(item).map(str::to_owned);
                 }
-                events.extend(tool_done(item));
+                self.changes.completed(item);
+                events.extend(items::done(item));
             }
             // A failure Codex gives up on arrives again with `turn/completed`.
             "error" if params.get("willRetry").and_then(Value::as_bool) == Some(true) => {
@@ -246,97 +281,34 @@ impl TurnReader {
                     self.total = usage(total);
                 }
             }
-            "turn/completed" => {
-                let turn = params.get("turn").unwrap_or(&Value::Null);
-                let not_started = self.not_started.take();
-                if turn.get("status").and_then(Value::as_str) == Some("failed") {
-                    let error = turn.get("error").unwrap_or(&Value::Null);
-                    events.push(AgentEvent::Failed(turn_error(error)));
-                } else if let Some(reason) = not_started {
-                    events.push(AgentEvent::Failed(not_started_error(&reason)));
-                }
-                events.push(AgentEvent::TurnDone(difference(self.total, self.at_turn_start)));
-            }
+            "turn/completed" => events.extend(self.turn_completed(params)),
             _ => {}
         }
         events
     }
-}
 
-/// The step of a tool item; `None` for items that are not tool calls.
-fn tool_step(item: &Value) -> Option<ToolStep> {
-    let item_type = item.get("type").and_then(Value::as_str)?;
-    let field = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("");
-    let kind = if item_type == "commandExecution" {
-        StepKind::of_command(first_action(item).and_then(|action| action.get("type")?.as_str()))
-    } else {
-        StepKind::of_tool(item_type)
-    };
-    let detail = match item_type {
-        "commandExecution" => command_detail(item),
-        "fileChange" => {
-            let changes = item.get("changes").and_then(Value::as_array);
-            let paths: Vec<&str> = changes
-                .into_iter()
-                .flatten()
-                .filter_map(|change| change.get("path").and_then(Value::as_str))
-                .collect();
-            paths.join(", ")
+    fn turn_started(&mut self) {
+        self.at_turn_start = self.total;
+        self.streamed.clear();
+        self.text = AnswerText::default();
+        self.not_started = None;
+        self.changes = FileChanges::default();
+    }
+
+    /// The end of the turn: its failure, if any, then its usage.
+    fn turn_completed(&mut self, params: &Value) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        let turn = params.get("turn").unwrap_or(&Value::Null);
+        let not_started = self.not_started.take();
+        if turn.get("status").and_then(Value::as_str) == Some("failed") {
+            let error = turn.get("error").unwrap_or(&Value::Null);
+            events.push(AgentEvent::Failed(turn_error(error)));
+        } else if let Some(reason) = not_started {
+            events.push(AgentEvent::Failed(not_started_error(&reason)));
         }
-        "mcpToolCall" => format!("{}/{}", field("server"), field("tool")),
-        "dynamicToolCall" => field("tool").to_owned(),
-        "webSearch" => field("query").to_owned(),
-        "imageView" => field("path").to_owned(),
-        _ => return None,
-    };
-    Some(ToolStep::new(field("id").to_owned(), item_type.to_owned(), kind, &detail))
-}
-
-/// The end of a tool item, with how it went; `None` for items that are not tool calls.
-fn tool_done(item: &Value) -> Option<AgentEvent> {
-    let step = tool_step(item)?;
-    let status = item.get("status").and_then(Value::as_str);
-    let succeeded = item.get("success").and_then(Value::as_bool);
-    let failed = matches!(status, Some("failed" | "declined")) || succeeded == Some(false);
-    let outcome = if failed { StepOutcome::Failed } else { StepOutcome::Ok };
-    Some(AgentEvent::ToolDone { id: step.id, outcome })
-}
-
-/// The first action Codex parsed out of a command.
-fn first_action(item: &Value) -> Option<&Value> {
-    item.get("commandActions").and_then(Value::as_array).and_then(|actions| actions.first())
-}
-
-/// What a command does: the path or pattern Codex parsed out of it, else the command as Codex
-/// parsed it, else the command line without the shell that runs it.
-fn command_detail(item: &Value) -> String {
-    let action = first_action(item);
-    let action_field = |key: &str| {
-        action
-            .and_then(|action| action.get(key))
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-    };
-    let parsed = match action.and_then(|action| action.get("type")).and_then(Value::as_str) {
-        Some("read" | "listFiles") => action_field("path"),
-        Some("search") => action_field("query").or_else(|| action_field("path")),
-        _ => action_field("command"),
-    };
-    let command = item.get("command").and_then(Value::as_str).unwrap_or("");
-    parsed.map_or_else(|| without_shell(command).to_owned(), str::to_owned)
-}
-
-/// `"...\pwsh.exe" -Command 'git log -1'` or `bash -lc 'git log -1'` → `git log -1`.
-fn without_shell(command: &str) -> &str {
-    let script = [" -Command ", " -lc ", " -c "]
-        .iter()
-        .find_map(|flag| command.split_once(flag).map(|(_, script)| script))
-        .unwrap_or(command)
-        .trim();
-    ['\'', '"']
-        .iter()
-        .find_map(|quote| script.strip_prefix(*quote).and_then(|inner| inner.strip_suffix(*quote)))
-        .unwrap_or(script)
+        events.push(AgentEvent::TurnDone(difference(self.total, self.at_turn_start)));
+        events
+    }
 }
 
 fn usage(breakdown: &Value) -> Usage {

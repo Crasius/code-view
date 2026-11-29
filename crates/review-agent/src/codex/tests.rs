@@ -11,13 +11,15 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::CodexProtocol;
 use super::failure::turn_error;
 use super::protocol::{self, ThreadSetup, TurnReader};
+use super::{CodexProtocol, env_of, launch};
 use crate::driver::Protocol;
+use crate::process::Env;
 use crate::{
-    AccessMode, AgentCli, AgentError, AgentEvent, AgentKind, ModelChoice, ModelPick, SessionConfig,
-    StepKind, StepOutcome, ToolStep, Usage, resolve_model,
+    AccessMode, AgentCli, AgentError, AgentEvent, AgentKind, Bounded, Hunk, ModelChoice, ModelPick,
+    OUTPUT_HEAD, OUTPUT_TAIL, SessionConfig, StepKind, StepOutcome, StepOutput, ToolInput,
+    ToolStep, Usage, resolve_model,
 };
 
 const MODEL_LIST: &str = include_str!("../../tests/fixtures/codex/model-list.jsonl");
@@ -102,19 +104,32 @@ fn a_tool_turn_shows_each_command_its_paragraphs_and_its_own_token_counts() {
 fn reasoning_streams_as_thinking_and_parsed_commands_read_and_search() {
     let mut reader = TurnReader::new(THREAD);
     let events = notifications(&mut reader, TURN_REASONING);
-    let step = |id: &str, kind: StepKind, detail: &str| {
-        AgentEvent::Tool(ToolStep::new(id.to_owned(), "commandExecution".to_owned(), kind, detail))
+    let step = |id: &str, kind: StepKind, detail: &str, command: &str| {
+        let step = ToolStep::new(id.to_owned(), "commandExecution".to_owned(), kind, detail);
+        AgentEvent::Tool(step.with_input(ToolInput::command(command, "")))
+    };
+    let exit = |id: &str, code: i32| AgentEvent::Output {
+        id: id.to_owned(),
+        output: StepOutput { exit_code: Some(code), ..StepOutput::default() },
     };
     let done = |id: &str, outcome: StepOutcome| AgentEvent::ToolDone { id: id.to_owned(), outcome };
     let thinking = |text: &str| AgentEvent::Thinking(text.to_owned());
+    let shell = "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command";
     let expected = [
         thinking(""),
         thinking("\n\n"),
         thinking("**Checking the parser**"),
         AgentEvent::ThinkingDone,
-        step("exec-read-1", StepKind::Read, "src/parse.rs"),
+        step(
+            "exec-read-1",
+            StepKind::Read,
+            "src/parse.rs",
+            &format!("{shell} 'Get-Content src/parse.rs'"),
+        ),
+        exit("exec-read-1", 0),
         done("exec-read-1", StepOutcome::Ok),
-        step("exec-search-1", StepKind::Search, "hunk_len"),
+        step("exec-search-1", StepKind::Search, "hunk_len", &format!("{shell} 'rg hunk_len'")),
+        exit("exec-search-1", 1),
         done("exec-search-1", StepOutcome::Failed),
         AgentEvent::TurnDone(Usage::default()),
     ];
@@ -253,6 +268,10 @@ fn the_model_list_keeps_its_order_skips_hidden_models_and_the_fastest_is_the_fas
 }
 
 fn config(resume: Option<&str>) -> SessionConfig {
+    config_in(AccessMode::ReadOnly, resume)
+}
+
+fn config_in(access: AccessMode, resume: Option<&str>) -> SessionConfig {
     SessionConfig {
         cli: AgentCli {
             kind: AgentKind::Codex,
@@ -263,7 +282,7 @@ fn config(resume: Option<&str>) -> SessionConfig {
         workdir: PathBuf::from("C:\\work\\pr-1"),
         brief: "The brief.".to_owned(),
         resume: resume.map(str::to_owned),
-        access: AccessMode::ReadOnly,
+        access,
     }
 }
 
@@ -286,7 +305,7 @@ fn a_session_signs_in_switches_off_mcp_servers_and_starts_a_read_only_thread() {
         &json!({"id": 2, "result": {"account": {"type": "chatgpt"}, "requiresOpenaiAuth": true}}),
     )
     .send;
-    assert_eq!(config_read[0]["params"]["cwd"], "C:\\work\\pr-1");
+    assert_eq!(config_read[0]["params"], json!({"cwd": "C:\\work\\pr-1", "includeLayers": true}));
     let mcp =
         json!({"id": 3, "result": {"config": {"mcp_servers": {"playwright": {}, "rider": {}}}}});
     let thread = answer_with(&mut codex, &mcp).send;
@@ -307,6 +326,8 @@ fn a_session_signs_in_switches_off_mcp_servers_and_starts_a_read_only_thread() {
     ] {
         assert_eq!(params["config"][key], false, "{key}");
     }
+    assert_eq!(params["config"]["project_doc_max_bytes"], 0, "no project instructions");
+    assert!(params.get("approvalsReviewer").is_none(), "the user's reviewer");
     assert!(!codex.is_ready());
 
     let started = codex.read(THREAD_START.trim()).events;
@@ -372,21 +393,185 @@ fn approval_requests_get_an_answer_with_their_id() {
     assert_eq!(answer_with(&mut codex, &unknown).send[0]["error"]["code"], -32601);
 }
 
+fn setup(access: AccessMode, resume: Option<&str>) -> ThreadSetup {
+    ThreadSetup {
+        workdir: "w".to_owned(),
+        model: None,
+        brief: String::new(),
+        resume: resume.map(str::to_owned),
+        access,
+    }
+}
+
 #[test]
 fn thread_setup_without_model_or_resume_leaves_both_to_the_cli() {
-    let setup =
-        ThreadSetup { workdir: "w".to_owned(), model: None, brief: String::new(), resume: None };
-    let params = protocol::thread_params(&setup, &[]);
+    let params = protocol::thread_params(&setup(AccessMode::ReadOnly, None), &[]);
     assert!(params.get("model").is_none() && params.get("threadId").is_none());
 }
 
 #[test]
 fn on_windows_the_read_only_thread_prefers_the_mxc_sandbox() {
-    let setup =
-        ThreadSetup { workdir: "w".to_owned(), model: None, brief: String::new(), resume: None };
-    let params = protocol::thread_params(&setup, &[]);
+    let params = protocol::thread_params(&setup(AccessMode::ReadOnly, None), &[]);
     assert_eq!(params["sandbox"], "read-only");
     let prefer_mxc = params["config"].get("features.prefer_mxc");
     assert_eq!(prefer_mxc, cfg!(windows).then_some(&Value::Bool(true)));
     assert!(params["config"].get("windows.sandbox").is_none(), "the user's fallback stays");
+}
+
+#[test]
+fn auto_asks_for_the_workspace_sandbox_with_requests_and_keeps_the_user_setup() {
+    let servers = ["playwright".to_owned()];
+    for resume in [None, Some(THREAD)] {
+        let params = protocol::thread_params(&setup(AccessMode::Auto, resume), &servers);
+        assert_eq!(
+            (params["sandbox"].as_str(), params["approvalPolicy"].as_str()),
+            (Some("workspace-write"), Some("on-request")),
+            "{resume:?}: a resume sends both again"
+        );
+        assert_eq!(params["threadId"].as_str(), resume);
+        assert!(params.get("approvalsReviewer").is_none(), "the user's reviewer");
+        let mut expected = json!({"project_doc_max_bytes": 0});
+        if cfg!(windows) {
+            expected["features.prefer_mxc"] = json!(true);
+        }
+        assert_eq!(params["config"], expected, "nothing of the user's setup is switched off");
+    }
+}
+
+#[test]
+fn the_session_runs_with_the_user_environment_only_in_auto() {
+    assert_eq!(env_of(AccessMode::ReadOnly), Env::WithoutHostTokens);
+    assert_eq!(env_of(AccessMode::Auto), Env::AsIs);
+    let command = launch(&config_in(AccessMode::Auto, None)).command;
+    assert_eq!(command.as_std().get_envs().count(), 0, "the environment as it is");
+}
+
+/// A session of `access` up to its `config/read`, which `layers` answers.
+fn after_config(
+    access: AccessMode,
+    config_read: &Value,
+) -> (CodexProtocol, crate::driver::Reaction) {
+    let mut codex = CodexProtocol::new(&config_in(access, None));
+    codex.opening();
+    answer_with(&mut codex, &json!({"id": 1, "result": {}}));
+    let sent =
+        answer_with(&mut codex, &json!({"id": 2, "result": {"account": {"type": "chatgpt"}}}));
+    assert_eq!(sent.send[0]["params"]["includeLayers"], true, "{access:?}");
+    let reaction = answer_with(&mut codex, config_read);
+    (codex, reaction)
+}
+
+const LAYERS: &str =
+    include_str!("../../tests/fixtures/codex/from-source/config-read-layers.jsonl");
+const STARTS: &str =
+    include_str!("../../tests/fixtures/codex/from-source/thread-start-instruction-sources.jsonl");
+const TURN_FILE_CHANGE: &str =
+    include_str!("../../tests/fixtures/codex/from-source/turn-file-change.jsonl");
+
+fn fixture_lines(text: &str) -> Vec<Value> {
+    text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+#[test]
+fn a_project_layer_of_the_checkout_stops_the_session_before_its_thread() {
+    let layers = fixture_lines(LAYERS);
+    let checkout = AgentError::CheckoutConfig {
+        kind: AgentKind::Codex,
+        file: "C:\\work\\pr-1\\.codex".to_owned(),
+    };
+    for access in AccessMode::ALL {
+        let (_, stopped) = after_config(access, &layers[0]);
+        assert_eq!(stopped.events, [AgentEvent::Failed(checkout.clone())], "{access:?}");
+        assert!(stopped.close && stopped.send.is_empty(), "no thread starts");
+        let (_, disabled) = after_config(access, &layers[1]);
+        assert_eq!(disabled.send[0]["method"], "thread/start", "a disabled layer passes");
+    }
+    let (_, read_only) = after_config(AccessMode::ReadOnly, &layers[3]);
+    assert_eq!(read_only.send[0]["method"], "thread/start", "Read only goes on without layers");
+    let (_, auto) = after_config(AccessMode::Auto, &layers[3]);
+    let not_reported = AgentEvent::Failed(AgentError::ConfigNotReported { kind: AgentKind::Codex });
+    assert_eq!((auto.events, auto.close), (vec![not_reported.clone()], true));
+    let (_, failed) = after_config(AccessMode::Auto, &json!({"id": 3, "error": {"message": "no"}}));
+    assert_eq!(failed.events, [not_reported], "an unreadable config reports no layers");
+}
+
+#[test]
+fn an_instruction_file_of_the_checkout_stops_the_session_before_it_starts() {
+    let starts = fixture_lines(STARTS);
+    for access in AccessMode::ALL {
+        let (mut codex, _) = after_config(access, &fixture_lines(LAYERS)[2]);
+        let reaction = codex.read(&starts[0].to_string());
+        let file = "C:\\work\\pr-1\\AGENTS.md".to_owned();
+        let failed =
+            AgentEvent::Failed(AgentError::CheckoutConfig { kind: AgentKind::Codex, file });
+        assert_eq!((reaction.events, reaction.close), (vec![failed], true), "{access:?}");
+        assert!(!codex.is_ready(), "never started");
+    }
+    let (mut read_only, _) = after_config(AccessMode::ReadOnly, &fixture_lines(LAYERS)[2]);
+    let started = read_only.read(&starts[2].to_string()).events;
+    assert!(matches!(started.as_slice(), [AgentEvent::Started { .. }]), "{started:?}");
+    let (mut auto, _) = after_config(AccessMode::Auto, &fixture_lines(LAYERS)[2]);
+    let stopped = auto.read(&starts[2].to_string());
+    let not_reported = AgentEvent::Failed(AgentError::ConfigNotReported { kind: AgentKind::Codex });
+    assert_eq!((stopped.events, stopped.close), (vec![not_reported], true));
+}
+
+#[test]
+fn a_command_shows_its_line_and_its_output_with_the_exit_code() {
+    let mut reader = TurnReader::new(THREAD);
+    let events = notifications(&mut reader, TURN_TOOLS);
+    let id = "exec-a96b291a-e62c-4db1-96c2-68dd50abafbf";
+    let step = events.iter().find_map(|event| match event {
+        AgentEvent::Tool(step) if step.id == id => Some(step),
+        _ => None,
+    });
+    let line = "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command 'git log -1'";
+    assert_eq!(step.map(|step| &step.input), Some(&ToolInput::command(line, "")));
+    let text = "fatal: not a git repository (or any of the parent directories): .git\n";
+    let output = StepOutput {
+        text: Bounded::of(text, OUTPUT_HEAD, OUTPUT_TAIL),
+        exit_code: Some(1),
+        ..StepOutput::default()
+    };
+    let at = events.iter().position(|event| {
+        *event == AgentEvent::Output { id: id.to_owned(), output: output.clone() }
+    });
+    let done = AgentEvent::ToolDone { id: id.to_owned(), outcome: StepOutcome::Failed };
+    assert_eq!(at.and_then(|at| events.get(at + 1)), Some(&done), "the output, then the end");
+    assert!(
+        !events.iter().any(|event| matches!(event, AgentEvent::Refused { .. })),
+        "failed, not refused"
+    );
+}
+
+#[test]
+fn a_file_change_is_an_edit_with_its_hunks_and_a_declined_call_is_refused() {
+    let mut reader = TurnReader::new("thread-1");
+    let events = notifications(&mut reader, TURN_FILE_CHANGE);
+    let diff = "@@ -10,3 +10,3 @@\n fn hunk_len(line: &str) -> usize {\n-    line.len()\n+    line.chars().count()\n }\n";
+    let path = "C:\\work\\pr-1\\src\\parse.rs";
+    let edit = ToolInput::Edit { path: path.to_owned(), hunks: Hunk::parse_unified(diff) };
+    let AgentEvent::Tool(change) = &events[0] else { unreachable!("{events:?}") };
+    assert_eq!(
+        (change.detail.as_str(), &change.input, change.kind),
+        (path, &edit, StepKind::of_tool("fileChange"))
+    );
+    assert_eq!(
+        events[1],
+        AgentEvent::ToolDone { id: "patch-3".to_owned(), outcome: StepOutcome::Ok }
+    );
+    let push = "exec-7".to_owned();
+    assert_eq!(
+        events.get(3..6),
+        Some(
+            &[
+                AgentEvent::Refused {
+                    id: push.clone(),
+                    reason: "Codex declined this call.".to_owned()
+                },
+                AgentEvent::ToolDone { id: push, outcome: StepOutcome::Failed },
+                AgentEvent::TurnDone(Usage::default()),
+            ][..]
+        )
+    );
 }

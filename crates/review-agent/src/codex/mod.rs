@@ -2,21 +2,42 @@
 //!
 //! A session sets itself up before the first question: `initialize` and `initialized`, then
 //! `account/read` (a missing sign-in ends the session at once instead of a turn that retries for
-//! seconds against a 401), `config/read` for the MCP server names to switch off, and
-//! `thread/start` or `thread/resume`. Each question is a `turn/start`; `turn/interrupt` stops one.
-//! Every approval the server asks for is declined; the sandbox is read-only anyway.
+//! seconds against a 401), `config/read` with its layers (the MCP server names to switch off, and
+//! the checkout check), and `thread/start` or `thread/resume`. Each question is a `turn/start`;
+//! `turn/interrupt` stops one.
+//!
+//! The session follows its access ([`crate::AccessMode`]; the thread's parameters per mode are in
+//! `protocol.rs`):
+//!
+//! - Read only: a read-only sandbox without approvals, without the user's MCP servers, apps,
+//!   plugins and hooks, and without the hosts' access tokens in the environment. Every request the
+//!   server makes is declined at once; the user sees none of them.
+//! - Auto: Codex's workspace-write sandbox, which asks when it needs more, with the user's own
+//!   setup and environment. What it asks becomes a request for the user (`asks.rs`); a request this
+//!   version cannot answer gets an error reply and a notice, so nothing is declined unseen.
+//!
+//! Neither mode loads the checkout's own AGENTS.md (`project_doc_max_bytes` 0) or `.codex` folder,
+//! and the session stops before it reports itself started when Codex says it loaded either
+//! (`checkout_check.rs`). All of it follows the protocol source; NOT-VERIFIED live.
 
+mod asks;
+mod checkout_check;
 mod failure;
+mod items;
 mod protocol;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
 use crate::driver::{Launch, Protocol, Reaction};
 use crate::process::{self, AgentProcess, Env};
-use crate::{AgentCli, AgentError, AgentEvent, AgentKind, ModelInfo, SessionConfig};
+use crate::{
+    AccessMode, AgentCli, AgentError, AgentEvent, AgentKind, AskAnswer, ModelInfo, SessionConfig,
+};
+use asks::Asks;
 use protocol::{ThreadSetup, TurnReader};
 
 /// How long the server may take to list its models.
@@ -29,9 +50,17 @@ pub(crate) fn launch(config: &SessionConfig) -> Launch {
         &config.cli.program,
         ["app-server"],
         &config.workdir,
-        Env::WithoutHostTokens,
+        env_of(config.access),
     );
     Launch { command, protocol: Box::new(CodexProtocol::new(config)), temporary_file: None }
+}
+
+/// The session's environment: the user's own in Auto, without the hosts' tokens in Read only.
+fn env_of(access: AccessMode) -> Env {
+    match access {
+        AccessMode::ReadOnly => Env::WithoutHostTokens,
+        AccessMode::Auto => Env::AsIs,
+    }
 }
 
 fn initialize_params() -> Value {
@@ -74,6 +103,8 @@ struct CodexProtocol {
     /// The thread's reader, once `thread/start` answered.
     thread: Option<TurnReader>,
     turn: Turn,
+    /// The requests that wait for the user (Auto only).
+    asks: Asks,
 }
 
 impl CodexProtocol {
@@ -83,6 +114,7 @@ impl CodexProtocol {
             model: config.pick.model.clone(),
             brief: config.brief.clone(),
             resume: config.resume.clone(),
+            access: config.access,
         };
         Self {
             setup,
@@ -91,7 +123,12 @@ impl CodexProtocol {
             waiting: HashMap::new(),
             thread: None,
             turn: Turn::Idle,
+            asks: Asks::default(),
         }
+    }
+
+    fn workdir(&self) -> &Path {
+        Path::new(&self.setup.workdir)
     }
 
     fn request(&mut self, kind: Request, method: &str, params: Value) -> Value {
@@ -135,8 +172,15 @@ impl CodexProtocol {
                 }
                 self.turn = Turn::Running { id };
             }
-            // A config that cannot be read leaves only the user's MCP servers on; go on without.
+            // A config that cannot be read reports no layers: Read only goes on without (only the
+            // user's MCP servers stay on), Auto stops.
             (Request::Config, _) => {
+                let access = self.setup.access;
+                if let Err(error) = checkout_check::config_layers(result, self.workdir(), access) {
+                    reaction.events.push(AgentEvent::Failed(error));
+                    reaction.close = true;
+                    return reaction;
+                }
                 let params =
                     protocol::thread_params(&self.setup, &protocol::mcp_server_names(result));
                 let method =
@@ -156,20 +200,53 @@ impl CodexProtocol {
                 reaction.close = true;
             }
             (Request::Account, None) => {
-                let params = json!({"cwd": self.setup.workdir});
+                let params = json!({"cwd": self.setup.workdir, "includeLayers": true});
                 reaction.send.push(self.request(Request::Config, "config/read", params));
             }
             (Request::Thread, None) => {
+                let access = self.setup.access;
+                let checked = checkout_check::instruction_sources(result, self.workdir(), access);
+                if let Err(error) = checked {
+                    reaction.events.push(AgentEvent::Failed(error));
+                    reaction.close = true;
+                    return reaction;
+                }
                 let thread_id = result.pointer("/thread/id").and_then(Value::as_str).unwrap_or("");
                 let model = result.get("model").and_then(Value::as_str).unwrap_or("");
                 reaction.events.push(AgentEvent::Started {
                     session_id: thread_id.to_owned(),
                     model: model.to_owned(),
                 });
+                if access == AccessMode::Auto {
+                    reaction.events.extend(asks::access_notice(result));
+                }
                 self.thread = Some(TurnReader::new(thread_id));
             }
         }
         reaction
+    }
+
+    /// A request of the server `message` with `method` and `id`. Read only declines it at once;
+    /// Auto shows it to the user, or, for a method this version cannot answer, gives the decline
+    /// and tells the user.
+    fn server_request(&mut self, message: &Value, method: &str, id: &Value) -> Reaction {
+        if self.setup.access == AccessMode::Auto {
+            let changes = self.thread.as_ref().map(TurnReader::changes);
+            if let Some(ask) = self.asks.request(message, changes) {
+                return Reaction { events: vec![AgentEvent::Asks(ask)], ..Reaction::default() };
+            }
+        }
+        let reply = match protocol::decline(method) {
+            Some(result) => json!({"id": id, "result": result}),
+            None => {
+                json!({"id": id, "error": {"code": METHOD_NOT_FOUND, "message": format!("CodeView does not support {method}")}})
+            }
+        };
+        let events = match self.setup.access {
+            AccessMode::ReadOnly => Vec::new(),
+            AccessMode::Auto => vec![asks::unanswerable(message, method)],
+        };
+        Reaction { events, send: vec![reply], close: false }
     }
 }
 
@@ -189,19 +266,20 @@ impl Protocol for CodexProtocol {
         vec![self.request(Request::Turn, "turn/start", params)]
     }
 
+    /// The open requests' answers go first, so the turn is not left waiting on them.
     fn interrupt(&mut self) -> Vec<Value> {
+        let mut lines = self.asks.on_interrupt();
         match &self.turn {
-            Turn::Idle => Vec::new(),
-            Turn::Starting { .. } => {
-                self.turn = Turn::Starting { interrupt_due: true };
-                Vec::new()
-            }
+            Turn::Idle => {}
+            Turn::Starting { .. } => self.turn = Turn::Starting { interrupt_due: true },
             Turn::Running { id } => {
-                let Some(reader) = &self.thread else { return Vec::new() };
-                let params = interrupt_params(reader.thread_id(), id);
-                vec![self.request(Request::Interrupt, "turn/interrupt", params)]
+                if let Some(reader) = &self.thread {
+                    let params = interrupt_params(reader.thread_id(), id);
+                    lines.push(self.request(Request::Interrupt, "turn/interrupt", params));
+                }
             }
         }
+        lines
     }
 
     fn read(&mut self, line: &str) -> Reaction {
@@ -209,14 +287,11 @@ impl Protocol for CodexProtocol {
         let method = message.get("method").and_then(Value::as_str);
         let id = message.get("id");
         match (method, id) {
-            (Some(method), Some(id)) => {
-                let reply = match protocol::decline(method) {
-                    Some(result) => json!({"id": id, "result": result}),
-                    None => {
-                        json!({"id": id, "error": {"code": METHOD_NOT_FOUND, "message": format!("CodeView does not support {method}")}})
-                    }
-                };
-                Reaction { send: vec![reply], ..Reaction::default() }
+            (Some(method), Some(id)) => self.server_request(&message, method, id),
+            (Some("serverRequest/resolved"), None) => {
+                let request_id = message.pointer("/params/requestId").unwrap_or(&Value::Null);
+                let ended = self.asks.resolved(request_id).map(|id| AgentEvent::AskEnded { id });
+                Reaction { events: ended.into_iter().collect(), ..Reaction::default() }
             }
             (Some(method), None) => {
                 let params = message.get("params").unwrap_or(&Value::Null);
@@ -235,6 +310,18 @@ impl Protocol for CodexProtocol {
             }
             (None, None) => Reaction::default(),
         }
+    }
+
+    fn answer_ask(&mut self, id: &str, answer: &AskAnswer) -> Vec<Value> {
+        self.asks.answer(id, answer)
+    }
+
+    fn open_asks(&self) -> usize {
+        self.asks.open_count()
+    }
+
+    fn take_open_asks(&mut self) -> Vec<String> {
+        self.asks.take_open()
     }
 }
 
