@@ -8,7 +8,7 @@ use cv_services::Services;
 use cv_services::agents::Detection;
 use cv_widgets::buttons;
 use egui::{Response, RichText, Ui};
-use review_agent::{AgentKind, ModelChoice};
+use review_agent::{AgentError, AgentKind, ModelChoice};
 
 use super::{Action, Assistant};
 
@@ -96,13 +96,11 @@ fn switch(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
 fn agents(ui: &mut Ui, assistant: &Assistant, services: &mut Services) -> Option<Action> {
     let mut action = None;
     for kind in AgentKind::ALL {
-        let is_installed = matches!(
-            services.agents.detection(kind, &services.background),
-            Detection::Installed(_)
-        );
+        let detection = services.agents.detection(kind, &services.background);
+        let is_installed = matches!(detection, Detection::Installed(_));
+        let hint = unusable_hint(&detection);
         let is_current = kind == assistant.chat.agent;
         let mark = if is_current { icons::CHECK } else { "" };
-        let hint = (!is_installed).then_some("Not installed");
         let item = ui.add_enabled_ui(is_installed || is_current, |ui| {
             buttons::menu_item(ui, mark, kind.label(), hint, None)
         });
@@ -143,6 +141,17 @@ fn models(ui: &mut Ui, assistant: &Assistant, services: &mut Services) -> Option
     action
 }
 
+/// Why an agent of the menu cannot be picked, from its detection: "Update needed" for a CLI that
+/// is too old, "Not installed" for a missing one, "Not usable" for any other failed look.
+fn unusable_hint(detection: &Detection<'_>) -> Option<&'static str> {
+    match detection {
+        Detection::Installed(_) | Detection::Checking => None,
+        Detection::Missing(AgentError::Outdated { .. }) => Some("Update needed"),
+        Detection::Missing(AgentError::NotInstalled(_)) => Some("Not installed"),
+        Detection::Missing(_) => Some("Not usable"),
+    }
+}
+
 /// The model "Fastest" stands for with this agent's CLI, once its models are known.
 fn fastest_model(assistant: &Assistant, services: &mut Services) -> Option<String> {
     let kind = assistant.chat.agent;
@@ -150,4 +159,25 @@ fn fastest_model(assistant: &Assistant, services: &mut Services) -> Option<Strin
         return None;
     };
     review_agent::resolve_model(kind, &ModelChoice::Fastest, models).model
+}
+
+#[cfg(test)]
+mod tests {
+    use cv_services::agents::Detection;
+    use review_agent::{AgentError, AgentKind};
+
+    use super::unusable_hint;
+
+    #[test]
+    fn an_agent_too_old_needs_an_update_and_a_missing_one_an_install() {
+        let kind = AgentKind::Claude;
+        let outdated =
+            AgentError::Outdated { kind, found: "2.1.100".into(), needed: "2.1.248".into() };
+        assert_eq!(unusable_hint(&Detection::Missing(&outdated)), Some("Update needed"));
+        let missing = AgentError::NotInstalled(kind);
+        assert_eq!(unusable_hint(&Detection::Missing(&missing)), Some("Not installed"));
+        let broken = AgentError::Spawn("access denied".into());
+        assert_eq!(unusable_hint(&Detection::Missing(&broken)), Some("Not usable"));
+        assert_eq!(unusable_hint(&Detection::Checking), None);
+    }
 }

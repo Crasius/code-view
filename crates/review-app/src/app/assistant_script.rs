@@ -113,3 +113,16 @@ pub(super) fn answered(
     wait_for_link(&mut harness, FIRST);
     (harness, agent, scratch)
 }
+
+/// Codex is installed and signed in, with one model of its own.
+pub(super) fn install_codex(harness: &Harness<'_, ReviewApp>) {
+    let model = ModelInfo {
+        id: "gpt-5-codex".to_owned(),
+        display_name: "GPT-5 Codex".to_owned(),
+        description: String::new(),
+        is_default: true,
+        efforts: Vec::new(),
+    };
+    let cli = FakeCli::Installed { models: vec![model], is_signed_in: true };
+    harness.state().services.agents.fake.set(AgentKind::Codex, cli);
+}
