@@ -1,0 +1,1 @@
+{"id":50,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"tracker","environmentId":null,"mode":"form","message":"Pick a project.","requestedSchema":{"type":"object","properties":{"project":{"type":"string"}},"required":["project"]}}}

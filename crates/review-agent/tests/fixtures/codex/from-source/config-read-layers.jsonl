@@ -1,0 +1,4 @@
+{"id":3,"result":{"config":{},"origins":{},"layers":[{"name":{"type":"user","file":"C:\\home\\.codex\\config.toml","profile":null},"version":"1","config":{}},{"name":{"type":"project","dotCodexFolder":"C:\\work\\pr-1\\.codex"},"version":"1","config":{}}]}}
+{"id":3,"result":{"config":{},"origins":{},"layers":[{"name":{"type":"user","file":"C:\\home\\.codex\\config.toml","profile":null},"version":"1","config":{}},{"name":{"type":"project","dotCodexFolder":"C:\\work\\pr-1\\.codex"},"version":"1","config":{},"disabledReason":"The project is not trusted."}]}}
+{"id":3,"result":{"config":{},"origins":{},"layers":[{"name":{"type":"user","file":"C:\\home\\.codex\\config.toml","profile":null},"version":"1","config":{}}]}}
+{"id":3,"result":{"config":{},"origins":{}}}

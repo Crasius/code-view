@@ -1,0 +1,1 @@
+{"id":40,"method":"item/permissions/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"exec-9","environmentId":null,"startedAtMs":1792500040000,"cwd":"C:\\work\\pr-1","reason":"Download the dependencies.","permissions":{"network":{"enabled":true}}}}

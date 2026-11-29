@@ -1,6 +1,7 @@
 //! Whole sessions against fake CLIs, through real processes and pipes: the questions queue, the
 //! events arrive in order, interrupts end a turn, a crash reports its exit, a usage limit fails
-//! only its turn, and models list.
+//! only its turn, an Auto session's request reaches the user and the answer the CLI, and models
+//! list.
 //!
 //! The fake is this test binary itself (`harness = false`): started with Claude's arguments
 //! (`-p ...`) or Codex's (`app-server`) it plays recorded fixtures back (`sessions/fake.rs`);
@@ -44,6 +45,7 @@ async fn checks() {
     claude_usage_limit_fails_the_turn_and_the_session_goes_on().await;
     claude_auto_session_asks_and_takes_the_answer().await;
     codex_session_declines_approvals_and_streams_the_turn().await;
+    codex_auto_session_asks_and_takes_the_answer().await;
     codex_interrupt_ends_the_turn().await;
     both_clis_list_their_models().await;
 }
@@ -305,12 +307,40 @@ async fn codex_session_declines_approvals_and_streams_the_turn() {
     let method = |line: &Value| line["method"].as_str().unwrap_or("").to_owned();
     let thread = sent.iter().find(|line| method(line) == "thread/start").expect("a thread starts");
     assert_eq!(thread["params"]["config"]["mcp_servers.playwright.enabled"], false);
+    assert_eq!(thread["params"]["config"]["project_doc_max_bytes"], 0);
     assert_eq!(thread["params"]["developerInstructions"], "The pull request brief.");
     let turn_start = sent.iter().find(|line| method(line) == "turn/start").expect("a turn starts");
     assert_eq!(turn_start["params"]["effort"], "low");
     let approval =
         sent.iter().find(|line| line["id"] == "approve-1").expect("the approval is answered");
     assert_eq!(approval["result"]["decision"], "decline");
+}
+
+/// The fake fails the turn of an Auto session that does not accept its approval, so this check
+/// also proves that the user's allow reaches Codex.
+async fn codex_auto_session_asks_and_takes_the_answer() {
+    let scratch = Scratch::new("codex-auto");
+    let (session, mut events) =
+        start_in(AgentKind::Codex, &scratch.0, ModelPick::default(), AccessMode::Auto);
+    session.ask("Look at the last commit.");
+    let (before, ask) = until_ask(&mut events).await;
+    assert!(matches!(before.first(), Some(AgentEvent::Started { .. })), "{before:?}");
+    assert!(!before.iter().any(|event| matches!(event, AgentEvent::Notice { .. })), "{before:?}");
+    assert_eq!(ask.id, "approve-1");
+    assert!(matches!(&ask.kind, AskKind::Command { line, .. } if line == "git log -1"), "{ask:?}");
+    session.answer(&ask.id, AskAnswer::Allow);
+    let rest = turn(&mut events).await;
+    assert!(!rest.iter().any(|event| matches!(event, AgentEvent::Failed(_))), "{rest:?}");
+    assert!(text(&rest).ends_with("- `brief.md` exists and contains `# brief`."));
+
+    let sent = scratch.stdin();
+    let thread = sent.iter().find(|line| line["method"] == "thread/start").expect("a thread");
+    assert_eq!(
+        (&thread["params"]["sandbox"], &thread["params"]["approvalPolicy"]),
+        (&json!("workspace-write"), &json!("on-request"))
+    );
+    let approval = sent.iter().find(|line| line["id"] == "approve-1").expect("answered");
+    assert_eq!(approval["result"], json!({"decision": "accept"}));
 }
 
 async fn codex_interrupt_ends_the_turn() {

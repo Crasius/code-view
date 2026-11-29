@@ -146,10 +146,13 @@ fn await_answer(lines: &mut impl Iterator<Item = std::io::Result<String>>, reque
     std::process::exit(4);
 }
 
-/// `codex app-server`.
+/// `codex app-server`. The thread's sandbox tells the mode: in Auto (`workspace-write`) the
+/// thread answers with what an Auto session checks, and the turn fails unless the session
+/// accepts the approval.
 pub(crate) fn codex(args: &[String]) {
     record(&json!({"args": args}));
     let mut lines = std::io::stdin().lock().lines();
+    let mut is_auto = false;
     while let Some(line) = lines.next() {
         let line = line.expect("read from the session");
         record(&json!({"stdin": line}));
@@ -162,10 +165,13 @@ pub(crate) fn codex(args: &[String]) {
                 answer(json!({"account": {"type": "apiKey"}, "requiresOpenaiAuth": true}));
             }
             Some("config/read") => {
-                answer(json!({"config": {"mcp_servers": {"playwright": {"enabled": true}}}}));
+                let user = json!({"name": {"type": "user", "file": "C:\\home\\.codex\\config.toml"}, "version": "1", "config": {}});
+                let servers = json!({"playwright": {"enabled": true}});
+                answer(json!({"config": {"mcp_servers": servers}, "layers": [user]}));
             }
             Some("thread/start" | "thread/resume") => {
-                answer(parse(CODEX_THREAD.trim())["result"].clone());
+                is_auto = message.pointer("/params/sandbox") == Some(&json!("workspace-write"));
+                answer(thread_answer(is_auto));
             }
             Some("model/list") => answer(model_page(message.pointer("/params/cursor"))),
             Some("turn/start") => {
@@ -173,9 +179,12 @@ pub(crate) fn codex(args: &[String]) {
                 let text = message.pointer("/params/input/0/text").and_then(Value::as_str);
                 if text == Some("slow") {
                     play_until_interrupted(&mut lines);
-                } else {
-                    ask_approval(&mut lines);
+                } else if ask_approval(&mut lines, is_auto) {
                     notifications(CODEX_TOOLS).for_each(|line| emit(&line));
+                } else {
+                    let failed = json!({"id": "turn-1", "status": "failed", "error": {"message": "fake: the approval was not accepted"}});
+                    let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": failed}});
+                    emit(&completed.to_string());
                 }
             }
             _ => {}
@@ -183,17 +192,34 @@ pub(crate) fn codex(args: &[String]) {
     }
 }
 
+/// The recorded thread answer; in Auto with the instruction files (none), the sandbox and the
+/// approval policy an Auto session checks.
+fn thread_answer(is_auto: bool) -> Value {
+    let mut result = parse(CODEX_THREAD.trim())["result"].clone();
+    if is_auto {
+        result["instructionSources"] = json!([]);
+        result["sandbox"] =
+            json!({"type": "workspaceWrite", "writableRoots": [], "networkAccess": false});
+        result["approvalPolicy"] = json!("on-request");
+    }
+    result
+}
+
 /// The recorded notifications of `lines`, without the recorded answers to requests.
 fn notifications(lines: &str) -> impl Iterator<Item = String> + '_ {
     lines.lines().filter(|line| parse(line).get("id").is_none()).map(str::to_owned)
 }
 
-/// Asks the session to approve a command and records its answer.
-fn ask_approval(lines: &mut impl Iterator<Item = std::io::Result<String>>) {
-    let request = json!({"id": "approve-1", "method": "item/commandExecution/requestApproval", "params": {"threadId": THREAD}});
+/// Asks the session to approve a command and records its answer; in Auto, true only when the
+/// session accepted it, as a card the user allowed answers.
+fn ask_approval(lines: &mut impl Iterator<Item = std::io::Result<String>>, is_auto: bool) -> bool {
+    let params = json!({"kind": "command", "threadId": THREAD, "turnId": "turn-1", "itemId": "exec-approve", "command": "git log -1"});
+    let request = json!({"id": "approve-1", "method": "item/commandExecution/requestApproval", "params": params});
     emit(&request.to_string());
     let answer = lines.next().expect("the session answers").expect("read the answer");
     record(&json!({"stdin": answer}));
+    let accepted = parse(&answer).pointer("/result/decision") == Some(&json!("accept"));
+    !is_auto || accepted
 }
 
 /// The slow turn up to its first text, then its end once the interrupt came.
