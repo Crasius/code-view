@@ -132,7 +132,7 @@ impl ReviewerEditor {
     /// The card's last row: the field that adds a reviewer by name and, while it is offered,
     /// "Add me as reviewer" at its right end, both one control tall. A column too narrow for both
     /// puts the button under the field. Without a token only the button shows, off, with the way
-    /// to a token beside it. Alt+R presses the button while the card shows.
+    /// to a token beside it or, in a narrow column, under it. Alt+R presses the button while the card shows.
     fn add_row(
         &mut self,
         ui: &mut Ui,
@@ -153,7 +153,7 @@ impl ReviewerEditor {
         let field = ui.available_width() - buttons::icon_button_width(ui, self_review::LABEL) - gap;
         let mut clicked = false;
         if !session.has_token {
-            clicked = ui.horizontal(|ui| add_me_button(ui, session, add_me)).inner;
+            clicked = add_me_without_token(ui, session, add_me);
         } else if field >= FIELD_MIN_WIDTH {
             let row = egui::vec2(ui.available_width(), theme::style::CONTROL_HEIGHT);
             let layout = egui::Layout::right_to_left(egui::Align::Center);
@@ -274,8 +274,37 @@ fn add_me_offer(
     is_offered.then_some(AddMe { name, can_click, is_running, failure })
 }
 
-/// The button, and without a token the way to one right beside it (the header's votes offer it
-/// too). Returns whether it was clicked.
+/// Without a token: the button, off, and the way to a token right beside it (the header's votes
+/// offer it too), or under it where the column is too narrow for both. In one row regardless, a
+/// wide font made the row wider than the card and the card wider than the side column. Returns
+/// whether the button was clicked.
+fn add_me_without_token(ui: &mut Ui, session: &PullRequestSession, add_me: &AddMe) -> bool {
+    let both = buttons::icon_button_width(ui, self_review::LABEL)
+        + ui.spacing().item_spacing.x
+        + buttons::subtle_width(ui, ADD_TOKEN);
+    if both <= ui.available_width() {
+        return ui
+            .horizontal(|ui| {
+                let clicked = add_me_button(ui, session, add_me);
+                token_button(ui, session);
+                clicked
+            })
+            .inner;
+    }
+    let clicked = add_me_button(ui, session, add_me);
+    ui.add_space(theme::style::SPACE_XS);
+    token_button(ui, session);
+    clicked
+}
+
+/// The way to a token for the connection, where it has none.
+fn token_button(ui: &mut Ui, session: &PullRequestSession) {
+    if buttons::subtle(ui, icons::KEY, ADD_TOKEN).clicked() {
+        cv_runtime::intents::request_fix(ui.ctx(), &session.key.connection_id);
+    }
+}
+
+/// "Add me as reviewer", off with its reason without a token. Returns whether it was clicked.
 fn add_me_button(ui: &mut Ui, session: &PullRequestSession, add_me: &AddMe) -> bool {
     let is_failed = add_me.failure.is_some();
     let icon = if is_failed { icons::ARROW_CLOCKWISE } else { icons::USER_PLUS };
@@ -290,9 +319,6 @@ fn add_me_button(ui: &mut Ui, session: &PullRequestSession, add_me: &AddMe) -> b
             buttons::secondary_busy(ui, icon, self_review::LABEL, add_me.is_running)
         })
         .inner;
-    if !session.has_token && buttons::subtle(ui, icons::KEY, ADD_TOKEN).clicked() {
-        cv_runtime::intents::request_fix(ui.ctx(), &session.key.connection_id);
-    }
     response.on_hover_text(tooltip).on_disabled_hover_text(reason).clicked()
 }
 
