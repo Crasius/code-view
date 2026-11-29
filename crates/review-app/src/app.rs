@@ -815,7 +815,7 @@ impl eframe::App for ReviewApp {
             &mut self.services,
         );
         #[cfg(test)]
-        cv_testkit::frame_ended(self.services.background.running());
+        cv_testkit::frame_ended(&self.services.background.in_flight());
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
