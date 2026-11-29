@@ -1,7 +1,8 @@
 //! Finds an agent CLI (or another program, [`find_program`]) on `PATH` the way a shell opened now
 //! would and reads its version line: the process's own `PATH` first, then the one the system saved
 //! for new processes, which already holds the folder of a CLI installed after the app started
-//! (`platform::saved_paths`).
+//! (`platform::saved_paths`). A CLI older than the assistant needs (`version::minimum`) is
+//! [`AgentError::Outdated`].
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::time::Duration;
 use crate::process;
 use crate::{AgentCli, AgentError, AgentKind};
 
-/// `--version` answers at once; a CLI that hangs there is broken.
+/// `--version` answers at once; a CLI that hangs there is broken. Our own limit.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(crate) fn program_name(kind: AgentKind) -> &'static str {
@@ -39,6 +40,9 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
 pub(crate) async fn detect(kind: AgentKind) -> Result<AgentCli, AgentError> {
     let program = find_program(program_name(kind)).ok_or(AgentError::NotInstalled(kind))?;
     let version = version(&program).await?;
+    if let Some((found, needed)) = crate::version::too_old(kind, &version) {
+        return Err(AgentError::Outdated { kind, found, needed });
+    }
     Ok(AgentCli { kind, program, version })
 }
 

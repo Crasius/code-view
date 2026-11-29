@@ -6,7 +6,9 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use review_agent::{AgentCli, AgentError, AgentKind, FakeAgent, ModelInfo, Session, SessionConfig};
+use review_agent::{
+    AgentCli, AgentError, AgentKind, FakeAgent, ModelInfo, Session, SessionConfig, SignIn,
+};
 
 use super::agents::Started;
 
@@ -79,6 +81,15 @@ impl FakeAgents {
                 Err(AgentError::Outdated { kind, found, needed })
             }
             FakeCli::Installed { models, .. } => Ok(models),
+        }
+    }
+
+    /// Signed in or out as the test set the installed CLI up; anything else does not say.
+    pub(crate) fn sign_in(&self, cli: &AgentCli) -> SignIn {
+        match self.cli(cli.kind) {
+            FakeCli::Installed { is_signed_in: true, .. } => SignIn::SignedIn,
+            FakeCli::Installed { is_signed_in: false, .. } => SignIn::SignedOut,
+            FakeCli::Missing | FakeCli::Outdated { .. } => SignIn::Unknown,
         }
     }
 
