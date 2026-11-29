@@ -2,7 +2,7 @@
 //! menu's last section switches the setting, the chip says Auto, the next question's session
 //! starts in the mode, a switch while the agent answers ends nothing, and the next question
 //! resumes the conversation in the new mode with the note that tells the agent. And the terminal
-//! command that opens Claude Code with the user's settings only. Asserts state only; no real CLI,
+//! command that opens Claude Code with the user's settings only, with the hover that says so. Asserts state only; no real CLI,
 //! no network. `cargo test -p review-app model_chip_walkthrough::access`
 
 use egui::Role;
@@ -23,6 +23,9 @@ const HEADING: &str = "Access, from the next question";
 const READ_ONLY_NOTE: &str =
     "Code View note, not from the pull request: this conversation now runs in Read only.";
 const TERMINAL: &str = "Continue in terminal";
+/// The terminal button's second hover line for Claude.
+const CLAUDE_LOADS: &str = "Opens Claude Code in this checkout with your own settings. The pull \
+                            request's own CLAUDE.md and .claude folder stay off.";
 
 /// Picks the access `mode` in the open chip menu.
 fn pick_access(harness: &mut Harness<'_, ReviewApp>, mode: &str) {
@@ -32,11 +35,10 @@ fn pick_access(harness: &mut Harness<'_, ReviewApp>, mode: &str) {
     harness.run_steps(4);
 }
 
-/// The chip's label, without the hint its icon form adds when the label does not fit.
+/// The chip's label, without the hint its icon form adds after ". " when the label does not fit.
 fn label(harness: &Harness<'_, ReviewApp>) -> String {
     let shown = chip_label(harness);
-    let hint = ". Agent and model of this conversation";
-    shown.strip_suffix(hint).map_or_else(|| shown.clone(), str::to_owned)
+    shown.split_once(". ").map_or_else(|| shown.clone(), |(label, _)| label.to_owned())
 }
 
 fn access(harness: &Harness<'_, ReviewApp>) -> AccessMode {
@@ -92,7 +94,13 @@ fn the_chip_switches_the_access_from_the_next_question() {
 fn the_terminal_opens_claude_with_the_user_settings_only() {
     let (mut harness, _agent, _scratch) = running_turn("model-chip-terminal");
     let fake = harness.state().services.agents.fake.clone();
-    harness.click_at(harness.get_by_role_and_label(Role::Button, TERMINAL).rect());
+    let button = harness.get_by_role_and_label(Role::Button, TERMINAL).rect();
+    harness.hover_at(button.center());
+    wait_until(&mut harness, "the terminal's hover", |harness| {
+        harness.query_by_label(CLAUDE_LOADS).is_some()
+    });
+    assert!(harness.query_by_label_contains("Opens Codex").is_none(), "Claude's line only");
+    harness.click_at(button);
     harness.step();
     let terminals = fake.take_terminals();
     let [terminal] = terminals.as_slice() else {

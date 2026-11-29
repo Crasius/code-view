@@ -351,11 +351,10 @@ fn cut(text: &str, max: usize) -> &str {
     }
 }
 
+/// `text` up to its `max`th character, and "…" when cut.
 fn clip(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…", text.get(..end).unwrap_or_default()),
-        None => text.to_owned(),
-    }
+    let kept = cut(text, max);
+    if kept.len() < text.len() { format!("{kept}…") } else { text.to_owned() }
 }
 
 #[cfg(test)]

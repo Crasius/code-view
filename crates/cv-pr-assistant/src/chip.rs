@@ -20,7 +20,7 @@ pub(crate) const MINI_CHAT_TOGGLE: &str = "Keep the answer beside the code";
 const HINT: &str = "Agent and model of this conversation";
 
 /// The chip's label: agent and model, with the model "Fastest" or the CLI default stands for once
-/// it is known.
+/// it is known, and " · Auto" at the end while the access setting is Auto.
 pub(crate) fn label(assistant: &Assistant, services: &mut Services) -> String {
     let resolved = fastest_model(assistant, services);
     let model = match &assistant.chat.model {

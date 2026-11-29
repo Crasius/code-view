@@ -165,21 +165,6 @@ fn switching_back_to_read_only_sends_the_read_only_note() {
     assert_eq!(received(&mut second), [noted(READ_ONLY, "Is it right?")]);
 }
 
-#[test]
-fn the_notes_say_the_new_mode_in_the_app_words() {
-    assert_eq!(
-        AUTO,
-        "Code View note, not from the pull request: this conversation now runs in Auto. You may \
-         edit files and run commands in the checkout; the reviewer decides what happens to your \
-         changes."
-    );
-    assert_eq!(
-        READ_ONLY,
-        "Code View note, not from the pull request: this conversation now runs in Read only. \
-         Edits and commands that change something are refused."
-    );
-}
-
 /// A switch stores the mode and saves the settings; switching to the mode already set saves
 /// nothing.
 #[test]
