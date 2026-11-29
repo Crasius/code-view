@@ -16,10 +16,12 @@
 //! The rest is how questions get out: the review [`presets`], one follow-up [`queue`]d while an
 //! answer runs, and the [`state_note`] that tells a resumed conversation what changed on the pull
 //! request since it last looked. While an answer runs, the agent's requests to the reviewer wait
-//! in [`asks`]; the access mode a session starts in is switched by [`access`].
+//! in [`asks`]; the access mode a session starts in is switched by [`access`]. A checkout that
+//! holds the agent's changes never moves unasked: [`changes`] carries out the user's choice.
 
 pub(crate) mod access;
 pub(crate) mod asks;
+pub(crate) mod changes;
 pub(crate) mod drive;
 pub(crate) mod failures;
 pub(crate) mod grace;

@@ -1,6 +1,7 @@
 //! The blocking states above the conversation, each naming its fix as a button (the first, the
 //! primary one, is the fix; "Try again" or "Check again" asks once more as it is), and the line
-//! about a conversation the CLI could not continue. All are the shared inline bars of
+//! about a conversation the CLI could not continue. The blocks about a checkout that holds the
+//! agent's changes never make a discard the primary button. All are the shared inline bars of
 //! [`cv_widgets::states`]: a warning for what blocks until the user acts, an error for what
 //! failed. What a state needs beyond the block (the other agent, the time) comes in as plain
 //! values, so the states draw without asking anything.
@@ -11,7 +12,7 @@ use cv_widgets::states::{self, Action as StateAction};
 use egui::Ui;
 use review_agent::{AccessMode, AgentKind};
 
-use crate::flow::failures::{resets_in, resets_in_changes};
+use crate::flow::failures::{changed_text, resets_in, resets_in_changes};
 use crate::{Action, Block};
 
 /// What a blocking state shows besides its block.
@@ -101,6 +102,13 @@ fn copy_details(message: &str) -> Option<Choice> {
     (!message.trim().is_empty()).then_some(copy)
 }
 
+/// What the block about a checkout without its repository copy says.
+const ORPHANED: &str = "This checkout lost its repository copy and may hold the agent's changes.";
+
+fn open_checkout() -> Choice {
+    Choice::secondary(icons::FOLDER_OPEN, "Open folder", Pick::Act(Action::OpenCheckout))
+}
+
 fn check_again() -> Choice {
     Choice::secondary(icons::ARROW_CLOCKWISE, "Check again", Pick::Act(Action::CheckAgain))
 }
@@ -172,7 +180,31 @@ fn state(block: &Block, seen: &Seen) -> State {
         }
         Block::CheckoutConfig { kind, file } => checkout_config(*kind, file, seen),
         Block::ConfigNotReported { kind } => config_not_reported(*kind, seen),
+        Block::CheckoutChanged { files, more, commits } => checkout_changed(files, *more, *commits),
+        Block::CheckoutOrphaned => checkout_orphaned(),
     }
+}
+
+/// The checkout holds the agent's changes: the patch to copy (the primary button), the folder,
+/// the discard, and "Not now".
+fn checkout_changed(files: &[String], more: usize, commits: u32) -> State {
+    let copy =
+        Choice::primary(icons::COPY, "Copy changes as a patch", Pick::Act(Action::CopyChanges));
+    let discard =
+        Choice::secondary(icons::TRASH, "Discard and move", Pick::Act(Action::DiscardAndMove));
+    let keep = Choice::secondary(icons::X, "Not now", Pick::Act(Action::KeepCheckout));
+    let choices = vec![copy, open_checkout(), discard, keep];
+    State { tone: Tone::Warning, text: changed_text(files, more, commits), choices }
+}
+
+/// The checkout lost its repository copy and may hold the agent's work: the folder (the primary
+/// button), and the discard.
+fn checkout_orphaned() -> State {
+    let mut open = open_checkout();
+    open.is_primary = true;
+    let label = "Discard and start over";
+    let discard = Choice::secondary(icons::TRASH, label, Pick::Act(Action::DiscardOrphan));
+    State { tone: Tone::Warning, text: ORPHANED.to_owned(), choices: vec![open, discard] }
 }
 
 /// "Ask {other} instead" when the other agent is installed.

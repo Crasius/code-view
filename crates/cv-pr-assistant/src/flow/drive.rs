@@ -5,25 +5,29 @@
 //! are due. A session started in another mode than the setting ends before the next prompt and
 //! starts again, resumed ([`access::restart_if_switched`]). What the runner finished since the
 //! last frame goes into the conversation in order ([`take_in_all`]); the end of a done answer
-//! counts its notes as seen and sends the queued follow-up ([`queue`]).
+//! counts its notes as seen and sends the queued follow-up ([`queue`]). A checkout that holds
+//! the agent's changes blocks like a failure, and the question waits for the user's choice
+//! ([`super::changes`]).
 //!
 //! A conversation keeps the prompt it started with ([`review_store::StartedPrompt`]): a resume is
 //! told the instructions it started with, with the session section of the mode it runs in now.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cv_pr_session::session::PullRequestSession;
 use cv_runtime::background::Background;
+use cv_runtime::toasts::ToastAction;
 use cv_services::Services;
 use cv_services::agents::Detection;
-use review_agent::{AgentCli, AgentEvent, ModelInfo, ModelPick, SessionConfig};
+use review_agent::{AccessMode, AgentCli, AgentEvent, ModelInfo, ModelPick, SessionConfig};
 use review_store::{AppSettings, StartedPrompt, TurnEnd};
 
 use crate::brief::{self, Facts};
-use crate::flow::{access, asks, failures, queue, state_note};
+use crate::checkout::OnChanges;
+use crate::flow::{access, asks, changes, failures, queue, state_note};
 use crate::runner::RunnerEvent;
 use crate::transcript::{self, Applied};
-use crate::{Assistant, Block, checkout};
+use crate::{Assistant, Block};
 
 /// Takes in what finished since the last frame, in order. Once an event ended the session (a
 /// missing sign-in, the process gone), the agent events after it belong to the ended session:
@@ -49,11 +53,28 @@ pub(crate) fn take_in(assistant: &mut Assistant, event: RunnerEvent, services: &
             if assistant.chat.head.is_none() || assistant.move_to.take().is_some() {
                 assistant.chat.head = Some(checkout.head.clone());
             }
+            // A clean tree's move cleared the marker; a session in Auto may still write.
+            if assistant.session_access == Some(AccessMode::Auto) {
+                crate::runner::mark_work(&services.background, &checkout.dir);
+            }
             assistant.checkout = Some(checkout);
             assistant.links.to_check = (0..assistant.chat.turns.len()).collect();
         }
+        RunnerEvent::CheckoutChanged(changes) => {
+            let (files, more, commits) = (changes.files, changes.more, changes.commits);
+            assistant.block = Some(Block::CheckoutChanged { files, more, commits });
+        }
+        RunnerEvent::CheckoutOrphaned => assistant.block = Some(Block::CheckoutOrphaned),
         RunnerEvent::CheckoutFailed(message) => {
             assistant.block = Some(Block::Checkout(message));
+        }
+        RunnerEvent::PatchReady(Ok(patch)) => {
+            services.background.ctx().copy_text(patch);
+            services.toasts.success("Copied the changes as a patch.");
+        }
+        RunnerEvent::PatchReady(Err(message)) => {
+            let dir = changes::checkout_dir(assistant, &services.paths);
+            services.toasts.error(message, ToastAction::open_folder(dir));
         }
         RunnerEvent::SessionFailed(error) => failures::fail(assistant, &error),
         RunnerEvent::Agent(event) => {
@@ -116,6 +137,10 @@ pub(crate) fn advance(
     services: &mut Services,
 ) {
     assistant.waiting = None;
+    if assistant.pending.is_none() {
+        // The choice about a changed checkout belongs to the question that waited for it.
+        assistant.on_changes = OnChanges::Ask;
+    }
     if assistant.block.is_some() || assistant.pending.is_none() {
         return;
     }
@@ -164,8 +189,9 @@ fn start_checkout(
         return;
     };
     assistant.waiting = Some("Preparing the checkout…");
-    let dir = checkout::dir(paths, &assistant.key.repository_key, assistant.key.number);
-    assistant.runner.prepare_checkout(background, mirror.git.clone(), head, dir);
+    let dir = changes::checkout_dir(assistant, paths);
+    let on_changes = std::mem::take(&mut assistant.on_changes);
+    assistant.runner.prepare_checkout(background, mirror.git.clone(), head, dir, on_changes);
 }
 
 fn start_session(assistant: &mut Assistant, session: &PullRequestSession, services: &mut Services) {
@@ -194,8 +220,24 @@ fn start_session(assistant: &mut Assistant, session: &PullRequestSession, servic
         return;
     }
     let workdir = checkout.dir.clone();
+    let access = services.settings.assistant.access;
+    if !is_marked_for(assistant, &services.background, access, &workdir) {
+        return;
+    }
     let config = session_config(assistant, &services.settings, cli, models, &facts, workdir);
     assistant.runner.start(&services.agents, &services.background, config);
+}
+
+/// Whether a session in `access` may start in `workdir`: one in Auto only once the checkout is
+/// marked as holding an agent's work ([`crate::runner::Runner::mark_before_start`]), which the
+/// first calls start on the background.
+pub(crate) fn is_marked_for(
+    assistant: &mut Assistant,
+    background: &Background,
+    access: AccessMode,
+    workdir: &Path,
+) -> bool {
+    access != AccessMode::Auto || assistant.runner.mark_before_start(background, workdir)
 }
 
 /// How the session starts: `cli` on the conversation's model and effort (of its `models`), in

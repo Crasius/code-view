@@ -209,4 +209,5 @@ fn signing_in_opens_the_terminal_outside_the_checkouts() {
     assert!(!terminals[0].dir.starts_with(&checkouts), "not inside a checkout");
 }
 
+mod checkout_changes;
 mod checkout_config;

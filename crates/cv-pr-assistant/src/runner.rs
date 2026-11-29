@@ -7,17 +7,24 @@
 //! after its `Failed`) or the session's `Closed`. Between turns the receiver rests here, so an
 //! idle conversation runs no task at all; whatever the CLI reports meanwhile (it closed) arrives
 //! with the next question.
+//!
+//! A session in Auto may write to the checkout: before the drive starts one, it has the checkout
+//! marked here ([`Runner::mark_before_start`], [`review_store::mark_agent_work`]) and starts the
+//! CLI only once the marker write finished. A write that failed lets the session start all the
+//! same ([`mark`]): while the repository copy is there, git still sees every change.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cv_runtime::background::{Background, Task, TaskPoll};
 use cv_services::agents::{AgentDirectory, Started};
 use review_agent::{AgentError, AgentEvent, AskAnswer, Session, SessionConfig};
 use review_git::GitMirror;
+use review_git::agent_tree::{self, TreeChanges};
+use review_store::mark_agent_work;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::checkout::{self, Checkout};
+use super::checkout::{self, Checkout, OnChanges, Prepared};
 
 /// Events that arrived together, and the receiver for the next ones.
 type Batch = (Vec<AgentEvent>, UnboundedReceiver<AgentEvent>);
@@ -25,15 +32,26 @@ type Batch = (Vec<AgentEvent>, UnboundedReceiver<AgentEvent>);
 /// What finished in the background since the last frame.
 pub(crate) enum RunnerEvent {
     CheckoutReady(Checkout),
+    /// The checkout holds changes and would have to move: it was left as it is.
+    CheckoutChanged(TreeChanges),
+    /// The checkout lost its repository copy and is marked: it was left as it is.
+    CheckoutOrphaned,
     CheckoutFailed(String),
+    /// The checkout's changes as one patch, or why there is none.
+    PatchReady(Result<String, String>),
     SessionFailed(AgentError),
     Agent(AgentEvent),
 }
 
 #[derive(Default)]
 pub(crate) struct Runner {
-    checkout: Option<Task<Result<Checkout, String>>>,
+    checkout: Option<Task<Result<Prepared, String>>>,
+    /// The marker an Auto start writes before the CLI starts, and its checkout.
+    marking: Option<(Task<()>, PathBuf)>,
+    /// The checkout whose marker is written, until the next session starts.
+    marked: Option<PathBuf>,
     starting: Option<Task<Started>>,
+    patch: Option<Task<Result<String, String>>>,
     session: Option<Session>,
     events: Option<Task<Batch>>,
     /// The receiver while no answer is expected.
@@ -43,19 +61,48 @@ pub(crate) struct Runner {
 }
 
 impl Runner {
-    /// Puts the checkout at `dest` on `head`.
+    /// Puts the checkout at `dest` on `head`, as `on_changes` says for a changed one.
     pub(crate) fn prepare_checkout(
         &mut self,
         background: &Background,
         git: Arc<GitMirror>,
         head: String,
         dest: PathBuf,
+        on_changes: OnChanges,
     ) {
-        self.checkout = Some(background.spawn(checkout::prepare(git, head, dest)));
+        let prepare = checkout::prepare(git, head, dest, on_changes);
+        self.checkout = Some(background.spawn(prepare));
+    }
+
+    /// Builds the patch of the changes in the checkout at `dir`; it arrives as
+    /// [`RunnerEvent::PatchReady`]. A copy already on its way is left to finish.
+    pub(crate) fn copy_changes(&mut self, background: &Background, dir: PathBuf) {
+        if self.patch.is_some() {
+            return;
+        }
+        self.patch = Some(background.spawn(async move {
+            let base = checkout::moved_to(&dir).unwrap_or_else(|| "HEAD".to_owned());
+            agent_tree::patch(&dir, &base).await.map_err(|error| error.to_string())
+        }));
     }
 
     pub(crate) fn is_preparing(&self) -> bool {
         self.checkout.is_some()
+    }
+
+    /// True once `checkout` is marked as holding an agent's work for the session about to start;
+    /// until then the marker is written on the background, and the call returns false. A session
+    /// in Auto starts only after this returned true.
+    pub(crate) fn mark_before_start(&mut self, background: &Background, checkout: &Path) -> bool {
+        if self.marked.as_deref() == Some(checkout) {
+            return true;
+        }
+        if self.marking.as_ref().is_none_or(|(_, marking)| marking != checkout) {
+            let dir = checkout.to_path_buf();
+            let task = background.spawn(async move { mark(&dir) });
+            self.marking = Some((task, checkout.to_path_buf()));
+        }
+        false
     }
 
     pub(crate) fn start(
@@ -102,6 +149,8 @@ impl Runner {
     /// Ends the session: dropping it ends the CLI process.
     pub(crate) fn end(&mut self) {
         self.generation += 1;
+        self.marking = None;
+        self.marked = None;
         self.starting = None;
         self.session = None;
         self.events = None;
@@ -116,7 +165,10 @@ impl Runner {
 
     /// Nothing runs: no checkout, no session starting or running.
     pub(crate) fn is_idle(&self) -> bool {
-        self.checkout.is_none() && self.starting.is_none() && self.session.is_none()
+        self.checkout.is_none()
+            && self.marking.is_none()
+            && self.starting.is_none()
+            && self.session.is_none()
     }
 
     /// Ends the session and drops a checkout on its way; the assistant was turned off.
@@ -146,14 +198,39 @@ impl Runner {
         }));
     }
 
+    /// An Auto start's marker is written. A lost marker write lets the session start all the
+    /// same, as a failed one does ([`mark`]).
+    fn poll_marking(&mut self) {
+        if let Some((task, _)) = &mut self.marking
+            && !matches!(task.poll(), TaskPoll::Pending)
+        {
+            self.marked = self.marking.take().map(|(_, checkout)| checkout);
+        }
+    }
+
+    /// The patch [`Self::copy_changes`] built, once it is there.
+    fn poll_patch(&mut self) -> Option<RunnerEvent> {
+        let patch = match self.patch.as_mut()?.poll() {
+            TaskPoll::Pending => return None,
+            TaskPoll::Done(patch) => patch,
+            TaskPoll::Lost => Err("The copy of the changes stopped unexpectedly.".to_owned()),
+        };
+        self.patch = None;
+        Some(RunnerEvent::PatchReady(patch))
+    }
+
     /// What finished since the last frame; re-arms the receiver while the turn goes on.
     pub(crate) fn poll(&mut self, background: &Background) -> Vec<RunnerEvent> {
         let mut finished = Vec::new();
         if let Some(task) = &mut self.checkout {
             match task.poll() {
                 TaskPoll::Pending => {}
-                TaskPoll::Done(Ok(checkout)) => {
-                    finished.push(RunnerEvent::CheckoutReady(checkout));
+                TaskPoll::Done(Ok(prepared)) => {
+                    finished.push(match prepared {
+                        Prepared::Ready(checkout) => RunnerEvent::CheckoutReady(checkout),
+                        Prepared::Changed(changes) => RunnerEvent::CheckoutChanged(changes),
+                        Prepared::Orphaned => RunnerEvent::CheckoutOrphaned,
+                    });
                     self.checkout = None;
                 }
                 TaskPoll::Done(Err(message)) => {
@@ -168,6 +245,8 @@ impl Runner {
                 }
             }
         }
+        self.poll_marking();
+        finished.extend(self.poll_patch());
         if let Some(task) = &mut self.starting {
             match task.poll() {
                 TaskPoll::Pending => {}
@@ -216,6 +295,21 @@ impl Runner {
         }
         finished
     }
+}
+
+/// Marks `checkout` as holding an agent's work on the background, for a terminal opened there
+/// and for a running Auto session whose checkout just moved (a clean move cleared the marker);
+/// neither waits for it.
+pub(crate) fn mark_work(background: &Background, checkout: &Path) {
+    let checkout = checkout.to_path_buf();
+    background.spawner().spawn(async move { mark(&checkout) });
+}
+
+/// Writes the agent-work marker of `checkout`. A marker that cannot be written leaves the work
+/// unprotected only once the repository copy is gone; while it exists, git still sees every
+/// change, so the session or the terminal goes on.
+fn mark(checkout: &Path) {
+    let _unmarked = mark_agent_work(checkout);
 }
 
 #[cfg(test)]
