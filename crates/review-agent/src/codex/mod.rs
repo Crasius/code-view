@@ -27,7 +27,7 @@ mod items;
 mod protocol;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -105,6 +105,8 @@ struct CodexProtocol {
     turn: Turn,
     /// The requests that wait for the user (Auto only).
     asks: Asks,
+    /// The checkout's spellings, which no loaded file may lie under.
+    checkout: Vec<PathBuf>,
 }
 
 impl CodexProtocol {
@@ -124,11 +126,8 @@ impl CodexProtocol {
             thread: None,
             turn: Turn::Idle,
             asks: Asks::default(),
+            checkout: checkout_check::roots(&config.workdir),
         }
-    }
-
-    fn workdir(&self) -> &Path {
-        Path::new(&self.setup.workdir)
     }
 
     fn request(&mut self, kind: Request, method: &str, params: Value) -> Value {
@@ -176,7 +175,7 @@ impl CodexProtocol {
             // user's MCP servers stay on), Auto stops.
             (Request::Config, _) => {
                 let access = self.setup.access;
-                if let Err(error) = checkout_check::config_layers(result, self.workdir(), access) {
+                if let Err(error) = checkout_check::config_layers(result, &self.checkout, access) {
                     reaction.events.push(AgentEvent::Failed(error));
                     reaction.close = true;
                     return reaction;
@@ -205,7 +204,7 @@ impl CodexProtocol {
             }
             (Request::Thread, None) => {
                 let access = self.setup.access;
-                let checked = checkout_check::instruction_sources(result, self.workdir(), access);
+                let checked = checkout_check::instruction_sources(result, &self.checkout, access);
                 if let Err(error) = checked {
                     reaction.events.push(AgentEvent::Failed(error));
                     reaction.close = true;
@@ -227,8 +226,8 @@ impl CodexProtocol {
     }
 
     /// A request of the server `message` with `method` and `id`. Read only declines it at once;
-    /// Auto shows it to the user, or, for a method this version cannot answer, gives the decline
-    /// and tells the user.
+    /// Auto shows it to the user, or, for a method this version cannot show, gives the decline (a
+    /// legacy approval) or the error reply and tells the user which of the two went out.
     fn server_request(&mut self, message: &Value, method: &str, id: &Value) -> Reaction {
         if self.setup.access == AccessMode::Auto {
             let changes = self.thread.as_ref().map(TurnReader::changes);
@@ -236,15 +235,18 @@ impl CodexProtocol {
                 return Reaction { events: vec![AgentEvent::Asks(ask)], ..Reaction::default() };
             }
         }
-        let reply = match protocol::decline(method) {
-            Some(result) => json!({"id": id, "result": result}),
-            None => {
-                json!({"id": id, "error": {"code": METHOD_NOT_FOUND, "message": format!("CodeView does not support {method}")}})
-            }
+        let (reply, notice): (Value, fn(&Value, &str) -> AgentEvent) = match protocol::decline(
+            method,
+        ) {
+            Some(result) => (json!({"id": id, "result": result}), asks::declined),
+            None => (
+                json!({"id": id, "error": {"code": METHOD_NOT_FOUND, "message": format!("CodeView does not support {method}")}}),
+                asks::unanswerable,
+            ),
         };
         let events = match self.setup.access {
             AccessMode::ReadOnly => Vec::new(),
-            AccessMode::Auto => vec![asks::unanswerable(message, method)],
+            AccessMode::Auto => vec![notice(message, method)],
         };
         Reaction { events, send: vec![reply], close: false }
     }

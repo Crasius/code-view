@@ -258,15 +258,21 @@ fn question(entry: &Value) -> Option<AskQuestion> {
 
 /// The notice for a server request this version cannot answer, which gets an error reply.
 pub(super) fn unanswerable(message: &Value, method: &str) -> AgentEvent {
-    AgentEvent::Notice {
-        id: id_text(message.get("id").unwrap_or(&Value::Null)),
-        text: format!("Codex asked {method}; Code View cannot answer it."),
-        detail: pretty(message),
-    }
+    notice(message, format!("Codex asked {method}; Code View cannot answer it."))
+}
+
+/// The notice for a server request this version cannot show but declines, a legacy approval.
+pub(super) fn declined(message: &Value, method: &str) -> AgentEvent {
+    notice(message, format!("Codex asked {method}, which Code View cannot show; it was declined."))
+}
+
+fn notice(message: &Value, text: String) -> AgentEvent {
+    let id = id_text(message.get("id").unwrap_or(&Value::Null));
+    AgentEvent::Notice { id, text, detail: pretty(message) }
 }
 
 /// The notice for an Auto thread whose response reports another sandbox or approval policy than
-/// Auto's; `None` when it runs as asked.
+/// Auto's, in plain words (the wire values are in its detail); `None` when it runs as asked.
 pub(super) fn access_notice(response: &Value) -> Option<AgentEvent> {
     let sandbox = response.get("sandbox").unwrap_or(&Value::Null);
     let approval = response.get("approvalPolicy").unwrap_or(&Value::Null);
@@ -276,17 +282,41 @@ pub(super) fn access_notice(response: &Value) -> Option<AgentEvent> {
     if is_auto {
         return None;
     }
-    let approval_name = match approval {
-        Value::Null => "no approval policy".to_owned(),
-        Value::String(name) => name.clone(),
-        other => other.to_string(),
-    };
-    let actual = format!("{} and {approval_name}", sandbox_name.unwrap_or("no sandbox"));
+    let actual = format!("{} and {}", sandbox_words(sandbox_name), approval_words(approval));
     Some(AgentEvent::Notice {
         id: MODE_NOTICE.to_owned(),
         text: format!("Codex runs with {actual} instead of Auto."),
         detail: pretty(&json!({"sandbox": sandbox, "approvalPolicy": approval})),
     })
+}
+
+/// A sandbox by the type of its `SandboxPolicy` (protocol source, `v2/permissions.rs`), or by its
+/// mode name; an unknown one by its name.
+fn sandbox_words(name: Option<&str>) -> String {
+    let words = match name {
+        None => "no reported sandbox",
+        Some("readOnly" | "read-only") => "a read-only sandbox",
+        Some(AUTO_SANDBOX_TYPE | AUTO_SANDBOX) => "the workspace sandbox",
+        Some("dangerFullAccess" | "danger-full-access") => "no sandbox",
+        Some("externalSandbox" | "external-sandbox") => "an outside sandbox",
+        Some(other) => return format!("the sandbox {other}"),
+    };
+    words.to_owned()
+}
+
+/// An approval policy by its `AskForApproval` value (protocol source, `v2/shared.rs`); an unknown
+/// one by its JSON form.
+fn approval_words(policy: &Value) -> String {
+    let words = match policy {
+        Value::Null => "no reported approval policy",
+        Value::String(name) if name == "never" => "no approvals",
+        Value::String(name) if name == AUTO_APPROVAL => "approvals on request",
+        Value::String(name) if name == "untrusted" => "approvals for untrusted commands",
+        Value::Object(map) if map.contains_key("granular") => "approvals by category",
+        Value::String(name) => return format!("the approval policy {name}"),
+        other => return format!("the approval policy {other}"),
+    };
+    words.to_owned()
 }
 
 /// A JSON-RPC id as text: a string as it is, a number in its JSON form.

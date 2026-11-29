@@ -3,16 +3,12 @@
 //! the result its response type takes with the request's own id, and what this version cannot
 //! answer is shown, not declined unseen. Read only answers as before and shows nothing.
 
-use std::path::PathBuf;
-
 use serde_json::{Value, json};
 
 use crate::codex::CodexProtocol;
+use crate::codex::tests::{after_config, fixture_lines as lines};
 use crate::driver::Protocol;
-use crate::{
-    AccessMode, AgentCli, AgentEvent, AgentKind, Ask, AskAnswer, AskKind, AskOption, AskQuestion,
-    Hunk, ModelPick, SessionConfig,
-};
+use crate::{AccessMode, AgentEvent, Ask, AskAnswer, AskKind, AskOption, AskQuestion, Hunk};
 
 const COMMANDS: &str =
     include_str!("../../tests/fixtures/codex/from-source/approval-command.jsonl");
@@ -25,29 +21,11 @@ const UNKNOWN: &str = include_str!("../../tests/fixtures/codex/from-source/unkno
 const STARTS: &str =
     include_str!("../../tests/fixtures/codex/from-source/thread-start-instruction-sources.jsonl");
 
-fn config(access: AccessMode) -> SessionConfig {
-    SessionConfig {
-        cli: AgentCli {
-            kind: AgentKind::Codex,
-            program: PathBuf::from("codex"),
-            version: String::new(),
-        },
-        pick: ModelPick::default(),
-        workdir: PathBuf::from("C:\\work\\pr-1"),
-        brief: "The brief.".to_owned(),
-        resume: None,
-        access,
-    }
-}
-
 /// A session of `access` set up up to the thread's answer `thread`, and the events it gave.
 fn session_with(access: AccessMode, thread: &Value) -> (CodexProtocol, Vec<AgentEvent>) {
-    let mut codex = CodexProtocol::new(&config(access));
-    codex.opening();
-    codex.read(&json!({"id": 1, "result": {}}).to_string());
-    codex.read(&json!({"id": 2, "result": {"account": {"type": "chatgpt"}}}).to_string());
     let user = json!({"name": {"type": "user", "file": "C:\\home\\.codex\\config.toml"}});
-    let thread_start = codex.read(&json!({"id": 3, "result": {"layers": [user]}}).to_string());
+    let layers = json!({"id": 3, "result": {"layers": [user]}});
+    let (mut codex, thread_start) = after_config(access, &layers);
     assert_eq!(thread_start.send.first().map(|line| &line["method"]), Some(&json!("thread/start")));
     let mut thread = thread.clone();
     thread["id"] = json!(4);
@@ -61,10 +39,6 @@ fn session(access: AccessMode) -> CodexProtocol {
     let (codex, events) = session_with(access, &started);
     assert!(matches!(events.as_slice(), [AgentEvent::Started { .. }]), "{events:?}");
     codex
-}
-
-fn lines(text: &str) -> Vec<Value> {
-    text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
 /// Feeds every line of `fixture` and returns the cards it gave.
@@ -332,8 +306,49 @@ fn an_auto_thread_that_runs_with_other_settings_says_so_once() {
     };
     assert_eq!(
         (id.as_str(), text.as_str()),
-        ("access-mode", "Codex runs with readOnly and never instead of Auto.")
+        ("access-mode", "Codex runs with a read-only sandbox and no approvals instead of Auto.")
     );
     let (_, read_only) = session_with(AccessMode::ReadOnly, &thread);
     assert!(matches!(read_only.as_slice(), [AgentEvent::Started { .. }]), "{read_only:?}");
+
+    let worded = |sandbox: Value, approval: Value| {
+        let mut thread = lines(STARTS)[1].clone();
+        thread["result"]["sandbox"] = sandbox;
+        thread["result"]["approvalPolicy"] = approval;
+        match session_with(AccessMode::Auto, &thread).1.as_slice() {
+            [_, AgentEvent::Notice { text, .. }] => text.clone(),
+            events => unreachable!("{events:?}"),
+        }
+    };
+    let granular =
+        json!({"granular": {"sandbox_approval": true, "rules": true, "mcp_elicitations": false}});
+    assert_eq!(
+        worded(json!({"type": "workspaceWrite"}), granular),
+        "Codex runs with the workspace sandbox and approvals by category instead of Auto."
+    );
+    assert_eq!(
+        worded(json!({"type": "dangerFullAccess"}), json!("untrusted")),
+        "Codex runs with no sandbox and approvals for untrusted commands instead of Auto."
+    );
+    assert_eq!(
+        worded(Value::Null, Value::Null),
+        "Codex runs with no reported sandbox and no reported approval policy instead of Auto."
+    );
+}
+
+#[test]
+fn a_legacy_approval_in_auto_is_declined_and_the_notice_says_so() {
+    let mut codex = session(AccessMode::Auto);
+    for method in ["execCommandApproval", "applyPatchApproval"] {
+        let request = json!({"id": 80, "method": method, "params": {}});
+        let reaction = codex.read(&request.to_string());
+        assert_eq!(reaction.send, result(json!(80), json!({"decision": "denied"})), "{method}");
+        let notice = AgentEvent::Notice {
+            id: "80".to_owned(),
+            text: format!("Codex asked {method}, which Code View cannot show; it was declined."),
+            detail: serde_json::to_string_pretty(&request).unwrap(),
+        };
+        assert_eq!(reaction.events, [notice]);
+    }
+    assert_eq!(codex.open_asks(), 0);
 }

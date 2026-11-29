@@ -446,8 +446,9 @@ fn the_session_runs_with_the_user_environment_only_in_auto() {
     assert_eq!(command.as_std().get_envs().count(), 0, "the environment as it is");
 }
 
-/// A session of `access` up to its `config/read`, which `layers` answers.
-fn after_config(
+/// A session of `access` up to its `config/read`, which `config_read` answers (shared with the
+/// other Codex test modules).
+pub(super) fn after_config(
     access: AccessMode,
     config_read: &Value,
 ) -> (CodexProtocol, crate::driver::Reaction) {
@@ -468,7 +469,8 @@ const STARTS: &str =
 const TURN_FILE_CHANGE: &str =
     include_str!("../../tests/fixtures/codex/from-source/turn-file-change.jsonl");
 
-fn fixture_lines(text: &str) -> Vec<Value> {
+/// The JSON lines of a fixture, in order.
+pub(super) fn fixture_lines(text: &str) -> Vec<Value> {
     text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 

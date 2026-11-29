@@ -12,20 +12,37 @@
 //! A Codex that does not report either list may still be run in Read only, whose sandbox and
 //! switched-off hooks and MCP servers hold anyway; Auto then cannot run. All of it is read from the
 //! protocol source and NOT-VERIFIED live.
+//!
+//! A path is compared as text with every spelling of the checkout ([`roots`]): the configured
+//! folder, its canonical form (Codex may resolve links, junctions, substituted drives and short
+//! names, as macOS's `/var` to `/private/var`), and the thread's own `cwd` as Codex reports it.
+//! One spelling the path lies under is enough, so a link cannot let a checkout file through.
 
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use crate::{AccessMode, AgentError, AgentKind};
 
-/// The `config/read` result's layers: an error for a live project layer in `workdir`, or for no
-/// layers at all in Auto.
+/// The spellings of the checkout `workdir`: the folder as configured and, when it exists and reads
+/// otherwise, its canonical form.
+pub(super) fn roots(workdir: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![workdir.to_path_buf()];
+    if let Ok(canonical) = std::fs::canonicalize(workdir)
+        && canonical != workdir
+    {
+        roots.push(canonical);
+    }
+    roots
+}
+
+/// The `config/read` result's layers: an error for a live project layer in the checkout, spelled
+/// as one of `roots`, or for no layers at all in Auto.
 pub(super) fn config_layers(
     answer: &Value,
-    workdir: &Path,
+    roots: &[PathBuf],
     access: AccessMode,
 ) -> Result<(), AgentError> {
     let Some(layers) = answer.get("layers").and_then(Value::as_array) else {
@@ -39,7 +56,7 @@ pub(super) fn config_layers(
             continue;
         }
         let folder = name.get("dotCodexFolder").and_then(Value::as_str).unwrap_or(".codex");
-        if is_under(folder, workdir) {
+        if is_under_any(folder, roots) {
             return Err(AgentError::CheckoutConfig {
                 kind: AgentKind::Codex,
                 file: folder.to_owned(),
@@ -49,20 +66,22 @@ pub(super) fn config_layers(
     Ok(())
 }
 
-/// A thread response's `instructionSources`: an error for a file in `workdir`, or for no list at
-/// all in Auto.
+/// A thread response's `instructionSources`: an error for a file in the checkout, spelled as one
+/// of `roots` or as the response's own `cwd`, or for no list at all in Auto.
 pub(super) fn instruction_sources(
     response: &Value,
-    workdir: &Path,
+    roots: &[PathBuf],
     access: AccessMode,
 ) -> Result<(), AgentError> {
     let Some(sources) = response.get("instructionSources").and_then(Value::as_array) else {
         return not_reported(access);
     };
+    let mut roots = roots.to_vec();
+    roots.extend(response.get("cwd").and_then(Value::as_str).map(PathBuf::from));
     for source in sources {
         // A source that is no text cannot be placed, so it counts as one in the checkout.
         let path = source.as_str().map_or_else(|| source.to_string(), str::to_owned);
-        if is_under(&path, workdir) {
+        if is_under_any(&path, &roots) {
             return Err(AgentError::CheckoutConfig { kind: AgentKind::Codex, file: path });
         }
     }
@@ -74,6 +93,10 @@ fn not_reported(access: AccessMode) -> Result<(), AgentError> {
         AccessMode::ReadOnly => Ok(()),
         AccessMode::Auto => Err(AgentError::ConfigNotReported { kind: AgentKind::Codex }),
     }
+}
+
+fn is_under_any(path: &str, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| is_under(path, root))
 }
 
 /// Whether `path` is `workdir` or lies in it, compared by path components: both separators, `.`
@@ -110,11 +133,12 @@ fn components(path: &str) -> (bool, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use serde_json::{Value, json};
 
-    use super::{config_layers, instruction_sources, is_under};
+    use super::{config_layers, instruction_sources, is_under, roots};
+    use crate::codex::tests::fixture_lines;
     use crate::{AccessMode, AgentError, AgentKind};
 
     const LAYERS: &str =
@@ -127,14 +151,13 @@ mod tests {
     );
 
     /// The fixtures' checkout; the comparison is the same on every platform but for the case.
-    fn workdir() -> &'static Path {
-        Path::new("C:\\work\\pr-1")
+    fn workdir() -> Vec<PathBuf> {
+        vec![PathBuf::from("C:\\work\\pr-1")]
     }
 
     /// The results of the answers in `lines`, in order.
     fn results(lines: &str) -> Vec<Value> {
-        let answers = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
-        answers.map(|answer| answer["result"].clone()).collect()
+        fixture_lines(lines).into_iter().map(|answer| answer["result"].clone()).collect()
     }
 
     fn checkout(file: &str) -> Result<(), AgentError> {
@@ -160,16 +183,16 @@ mod tests {
         let answers = results(LAYERS);
         let [live, disabled, user, absent] = answers.as_slice() else { unreachable!() };
         for access in AccessMode::ALL {
-            let live = config_layers(live, workdir(), access);
+            let live = config_layers(live, &workdir(), access);
             assert_eq!(live, checkout("C:\\work\\pr-1\\.codex"), "{access:?}");
-            assert_eq!(config_layers(disabled, workdir(), access), Ok(()), "disabled");
-            assert_eq!(config_layers(user, workdir(), access), Ok(()), "outside the checkout");
+            assert_eq!(config_layers(disabled, &workdir(), access), Ok(()), "disabled");
+            assert_eq!(config_layers(user, &workdir(), access), Ok(()), "outside the checkout");
         }
         let elsewhere = json!({"layers": [{"name": {"type": "project", "dotCodexFolder": "C:\\work\\.codex"}}]});
-        assert_eq!(config_layers(&elsewhere, workdir(), AccessMode::Auto), Ok(()), "above it");
-        assert_eq!(config_layers(absent, workdir(), AccessMode::ReadOnly), Ok(()));
+        assert_eq!(config_layers(&elsewhere, &workdir(), AccessMode::Auto), Ok(()), "above it");
+        assert_eq!(config_layers(absent, &workdir(), AccessMode::ReadOnly), Ok(()));
         let not_reported = Err(AgentError::ConfigNotReported { kind: AgentKind::Codex });
-        assert_eq!(config_layers(absent, workdir(), AccessMode::Auto), not_reported);
+        assert_eq!(config_layers(absent, &workdir(), AccessMode::Auto), not_reported);
     }
 
     #[test]
@@ -181,13 +204,40 @@ mod tests {
             let answers = results(lines);
             let [inside, outside, absent] = answers.as_slice() else { unreachable!() };
             for access in AccessMode::ALL {
-                let inside = instruction_sources(inside, workdir(), access);
+                let inside = instruction_sources(inside, &workdir(), access);
                 assert_eq!(inside, checkout(file), "{access:?}");
-                assert_eq!(instruction_sources(outside, workdir(), access), Ok(()));
+                assert_eq!(instruction_sources(outside, &workdir(), access), Ok(()));
             }
-            assert_eq!(instruction_sources(absent, workdir(), AccessMode::ReadOnly), Ok(()));
+            assert_eq!(instruction_sources(absent, &workdir(), AccessMode::ReadOnly), Ok(()));
             let not_reported = Err(AgentError::ConfigNotReported { kind: AgentKind::Codex });
-            assert_eq!(instruction_sources(absent, workdir(), AccessMode::Auto), not_reported);
+            assert_eq!(instruction_sources(absent, &workdir(), AccessMode::Auto), not_reported);
         }
+    }
+
+    #[test]
+    fn a_checkout_file_behind_a_link_spelling_still_stops_the_session() {
+        // The checkout as configured, and as Codex resolves the link to it.
+        let configured = vec![PathBuf::from("/var/folders/x/pr-1")];
+        let file = "/private/var/folders/x/pr-1/AGENTS.md";
+        let response = json!({"cwd": "/private/var/folders/x/pr-1", "instructionSources": [file]});
+        for access in AccessMode::ALL {
+            let checked = instruction_sources(&response, &configured, access);
+            assert_eq!(checked, checkout(file), "the response's own cwd: {access:?}");
+        }
+        let folder = "/private/var/folders/x/pr-1/.codex";
+        let layers = json!({"layers": [{"name": {"type": "project", "dotCodexFolder": folder}}]});
+        assert_eq!(config_layers(&layers, &configured, AccessMode::Auto), Ok(()));
+        let canonical = [configured, vec![PathBuf::from("/private/var/folders/x/pr-1")]].concat();
+        let checked = config_layers(&layers, &canonical, AccessMode::Auto);
+        assert_eq!(checked, checkout(folder), "the canonical spelling");
+    }
+
+    #[test]
+    fn the_checkout_is_spelled_as_configured_and_canonically() {
+        let here = Path::new(".");
+        let canonical = std::fs::canonicalize(here).unwrap();
+        assert_eq!(roots(here), [here.to_path_buf(), canonical]);
+        let missing = Path::new("C:\\no-such-folder\\pr-1");
+        assert_eq!(roots(missing), [missing.to_path_buf()], "a folder that is not there");
     }
 }
