@@ -11,7 +11,9 @@
 //! may still read what the agent said about the pull request.
 //!
 //! The agents' checkouts are never touched here: the running session's checkout holds no lease,
-//! and the assistant keeps their number down itself.
+//! and the assistant keeps their number down itself. Nor is a mirror retired while one of its
+//! worktrees is a checkout with the agent-work marker ([`crate::assistant::has_agent_work`]):
+//! without the mirror, git could no longer say what the agent changed there.
 
 use std::collections::HashSet;
 use std::path::Path;

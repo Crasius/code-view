@@ -28,6 +28,7 @@ pub use assistant::chats::{
 pub(crate) use assistant::settings::AssistantSettings;
 pub use assistant::settings::{DEFAULT_INSTRUCTIONS, InstructionsKind, MAX_INSTRUCTIONS_CHARS};
 pub use assistant::steps::{AskOutcome, ChatStep, ChatStepKind, MAX_DETAILED_STEPS};
+pub use assistant::{clear_agent_work, has_agent_work, mark_agent_work};
 pub use atomic_file::write_bytes;
 pub use cold_cache::{BUDGET_BYTES as COLD_CACHE_BUDGET_BYTES, ColdCache};
 pub use connections::ConnectionStore;

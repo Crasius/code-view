@@ -6,13 +6,17 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::leases::Leases;
+use super::mirrors::tests::{marked_checkout, register_checkout};
 use super::mirrors::{MirrorGuard, NothingInUse};
 use super::sweep::{CacheLimits, Sweeper};
 use super::{DAY, Limits, MirrorUse, mirror_stamp};
 use crate::assistant::chats::{chat_file, chats_dir};
 use crate::flat_layout::{FlatLayout, pull_request_file};
 use crate::test_support::{TestDir, wait_until, write_connections, write_file};
-use crate::{AppPaths, AssistantChats, Draft, ThreadStore, ViewedFiles, stable_hash};
+use crate::{
+    AppPaths, AssistantChats, Draft, ThreadStore, ViewedFiles, agent_checkouts_dir,
+    clear_agent_work, stable_hash,
+};
 
 pub(super) fn now() -> SystemTime {
     SystemTime::UNIX_EPOCH + DAY * 20_000
@@ -347,6 +351,26 @@ fn clear_cache_keeps_viewed_marks_and_mirrors_in_use() {
     assert!(open.exists());
     assert!(viewed.exists());
     assert_eq!(outcome.kept_in_use, 1);
+}
+
+/// Regression: "Clear cache" deleted the mirror of an agent's checkout that held the agent's
+/// work, after which git could no longer say what had changed there.
+#[test]
+fn clear_cache_keeps_a_mirror_while_an_agents_checkout_holds_work() {
+    let cache = Cache::new("sweep-clear-agent-work");
+    cache.connections(&["gh-1"]);
+    let mirror = cache.mirror("worked.git", 10, 0, &["gh-1"]);
+    let checkout = marked_checkout(&agent_checkouts_dir(&cache.paths), "gh-1-repo-1");
+    register_checkout(&mirror, &checkout);
+    let sweeper = cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP);
+
+    let outcome = sweeper.clear();
+    assert!(mirror.exists());
+    assert_eq!(outcome.kept_in_use, 1);
+    clear_agent_work(&checkout).unwrap();
+    let outcome = sweeper.clear();
+    assert!(!mirror.exists(), "the mark is gone, so the mirror goes");
+    assert_eq!(outcome.kept_in_use, 0);
 }
 
 #[test]
