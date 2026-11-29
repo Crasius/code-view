@@ -44,4 +44,16 @@ pub enum AgentError {
     /// The CLI is older than the assistant needs: the chat offers to update it in a terminal.
     #[error("{} {found} is too old; the assistant needs {needed} or newer", .kind.label())]
     Outdated { kind: AgentKind, found: String, needed: String },
+    /// The CLI reported `file` of the pull request's checkout among the instructions or the
+    /// configuration it loaded: the session stops before the first question, and the chat offers
+    /// the other agent.
+    #[error("{} read {file} from the pull request's checkout", .kind.label())]
+    CheckoutConfig { kind: AgentKind, file: String },
+    /// The CLI did not report which instructions and configuration it loaded, so Auto cannot run:
+    /// the chat offers Read only and the other agent.
+    #[error(
+        "{} did not report which instruction and configuration files it loaded",
+        .kind.label()
+    )]
+    ConfigNotReported { kind: AgentKind },
 }

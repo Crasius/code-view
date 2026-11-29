@@ -27,8 +27,7 @@ const THINKING: &str = "The parser branches on the first byte.";
 /// The agent's work on the running question: thinking, a read that finished, a command that runs.
 fn work(agent: &FakeAgent) {
     let step = |id: &str, tool: &str, kind: StepKind, detail: &str| {
-        let (id, tool, detail) = (id.to_owned(), tool.to_owned(), detail.to_owned());
-        AgentEvent::Tool(ToolStep { id, tool, kind, detail })
+        AgentEvent::Tool(ToolStep::new(id.to_owned(), tool.to_owned(), kind, detail))
     };
     agent.emit(AgentEvent::Started { session_id: "s-1".into(), model: "claude-haiku".into() });
     agent.emit(AgentEvent::Thinking(String::new()));
@@ -110,12 +109,7 @@ fn of_an_older_chat_shows_its_summary() {
         ask(&mut harness, QUESTION);
         let (_, mut agent) = wait_for_session(&mut harness);
         wait_for_prompts(&mut harness, &mut agent);
-        let read = ToolStep {
-            id: "t1".into(),
-            tool: "Read".into(),
-            kind: StepKind::Read,
-            detail: FILE.into(),
-        };
+        let read = ToolStep::new("t1".into(), "Read".into(), StepKind::Read, FILE);
         agent.emit(AgentEvent::Tool(read));
         agent.emit(AgentEvent::ToolDone { id: "t1".into(), outcome: StepOutcome::Failed });
         agent.emit(AgentEvent::TurnDone(Usage::default()));

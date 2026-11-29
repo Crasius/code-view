@@ -1,5 +1,6 @@
 //! Reads Claude Code's stream-json output (`claude -p --output-format stream-json --verbose
-//! --include-partial-messages`) into [`AgentEvent`]s. Pure: one line in, events and replies out.
+//! --include-partial-messages`) into [`AgentEvent`]s. Pure: one parsed line in, events out. The
+//! CLI's requests to the host (`control_request`) never reach it: `super::asks` answers them.
 //!
 //! Text arrives twice: as `stream_event` deltas while the model writes, then once more inside the
 //! complete `assistant` message. The deltas are what the chat shows; a message's own text counts
@@ -29,7 +30,7 @@
 
 use std::collections::HashSet;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::driver::AnswerText;
 use crate::{AgentError, AgentEvent, AgentKind, StepKind, StepOutcome, ToolStep, Usage};
@@ -63,30 +64,25 @@ impl ClaudeStream {
         self.interrupting = true;
     }
 
-    /// Events and replies for one stdout line. Lines that are not JSON or not for this reader
-    /// (hook and status notices) give nothing; a rate-limit update gives nothing either, but a
-    /// rejected one keeps its reset time for the turn's failure.
-    pub(crate) fn read(&mut self, line: &str) -> (Vec<AgentEvent>, Vec<Value>) {
-        let Ok(message) = serde_json::from_str::<Value>(line) else {
-            return (Vec::new(), Vec::new());
-        };
+    /// Events for one stdout line, parsed. Lines not for this reader (hook and status notices)
+    /// give nothing; a rate-limit update gives nothing either, but a rejected one keeps its reset
+    /// time for the turn's failure.
+    pub(crate) fn read(&mut self, message: &Value) -> Vec<AgentEvent> {
         // Messages of a subagent carry their parent's tool id; only the main thread answers.
         if message.get("parent_tool_use_id").and_then(Value::as_str).is_some() {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         }
         let mut events = Vec::new();
-        let mut replies = Vec::new();
         match message.get("type").and_then(Value::as_str) {
-            Some("system") => self.system(&message, &mut events),
-            Some("stream_event") => self.stream_event(&message, &mut events),
-            Some("assistant") => self.assistant(&message, &mut events),
-            Some("user") => tool_results(&message, &mut events),
-            Some("result") => self.result(&message, &mut events),
-            Some("rate_limit_event") => self.rate_limit(&message),
-            Some("control_request") => replies.push(refuse(&message)),
+            Some("system") => self.system(message, &mut events),
+            Some("stream_event") => self.stream_event(message, &mut events),
+            Some("assistant") => self.assistant(message, &mut events),
+            Some("user") => tool_results(message, &mut events),
+            Some("result") => self.result(message, &mut events),
+            Some("rate_limit_event") => self.rate_limit(message),
             _ => {}
         }
-        (events, replies)
+        events
     }
 
     fn system(&mut self, message: &Value, events: &mut Vec<AgentEvent>) {
@@ -273,27 +269,6 @@ fn tool_results(message: &Value, events: &mut Vec<AgentEvent>) {
         let outcome = if failed { StepOutcome::Failed } else { StepOutcome::Ok };
         events.push(AgentEvent::ToolDone { id: text_field(result, "tool_use_id"), outcome });
     }
-}
-
-/// Claude Code asks the host only when it would prompt (`can_use_tool`); the session is
-/// read-only, so the answer is no. Any other request is not supported here.
-fn refuse(request: &Value) -> Value {
-    let request_id = request.get("request_id").cloned().unwrap_or(Value::Null);
-    let subtype = request.pointer("/request/subtype").and_then(Value::as_str).unwrap_or("");
-    let response = if subtype == "can_use_tool" {
-        json!({
-            "subtype": "success",
-            "request_id": request_id,
-            "response": {"behavior": "deny", "message": "The pull request assistant is read-only."},
-        })
-    } else {
-        json!({
-            "subtype": "error",
-            "request_id": request_id,
-            "error": format!("CodeView does not support {subtype}"),
-        })
-    };
-    json!({"type": "control_response", "response": response})
 }
 
 /// A failed `result`'s own words: its text (`result`, trimmed), else its joined `errors`, else its

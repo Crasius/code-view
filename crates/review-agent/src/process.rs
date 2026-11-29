@@ -1,6 +1,8 @@
 //! One agent CLI process that speaks JSON lines on stdin and stdout. It starts without a console
-//! window, in the agent's checkout, with the user's environment minus the hosts' access tokens
-//! (the CLI keeps its own sign-in variables), and dies with its owner (`kill_on_drop`).
+//! window, in the agent's checkout, and dies with its owner (`kill_on_drop`). Its environment is
+//! the user's, chosen per start ([`Env`]): without the hosts' access tokens (the CLI keeps its own
+//! sign-in variables) for every Read only session and every short run (sign-in check, version,
+//! model list), or as it is for a session in Auto, which runs with the user's own setup.
 //!
 //! A reader task turns stdout into lines on a channel, so a driver can `select!` on lines and
 //! commands; another keeps the last lines of stderr for [`AgentError::Exited`].
@@ -35,8 +37,31 @@ const STDERR_TAIL_LINES: usize = 12;
 /// How long a CLI may take to exit after its input closed before it is killed.
 pub(crate) const EXIT_GRACE: Duration = Duration::from_secs(5);
 
-/// A command for an agent CLI: no window, no inherited host tokens, killed when dropped.
-pub(crate) fn command<I, S>(program: &Path, args: I, workdir: &Path) -> Command
+/// The environment an agent CLI starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Env {
+    /// The user's environment without the hosts' access tokens.
+    WithoutHostTokens,
+    /// The user's environment as it is.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only a session in Auto starts with it, and none does yet")
+    )]
+    AsIs,
+}
+
+impl Env {
+    /// Applies the environment to `command`, which inherits the variables named `inherited`.
+    fn apply(self, command: &mut Command, inherited: impl IntoIterator<Item = OsString>) {
+        match self {
+            Self::WithoutHostTokens => remove_host_tokens(command, inherited),
+            Self::AsIs => {}
+        }
+    }
+}
+
+/// A command for an agent CLI: no window, the environment `env`, killed when dropped.
+pub(crate) fn command<I, S>(program: &Path, args: I, workdir: &Path, env: Env) -> Command
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -49,7 +74,7 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    remove_host_tokens(&mut command, std::env::vars_os().map(|(name, _)| name));
+    env.apply(&mut command, std::env::vars_os().map(|(name, _)| name));
     platform::hide_console(&mut command);
     command
 }
@@ -213,7 +238,7 @@ mod tests {
 
     use tokio::process::Command;
 
-    use super::{AgentProcess, command, remove_host_tokens, strip_ansi};
+    use super::{AgentProcess, Env, command, remove_host_tokens, strip_ansi};
     use crate::AgentError;
 
     /// A CLI that writes "fatal: boom" to stderr and exits with code 3 without reading its input.
@@ -223,7 +248,8 @@ mod tests {
         } else {
             ("sh", ["-c", "echo 'fatal: boom' >&2; exit 3"])
         };
-        let command = command(program.as_ref(), args, &std::env::temp_dir());
+        let command =
+            command(program.as_ref(), args, &std::env::temp_dir(), Env::WithoutHostTokens);
         AgentProcess::spawn(command).expect("the shell starts")
     }
 
@@ -288,6 +314,29 @@ mod tests {
         }
         for variable in kept {
             assert!(!removed.contains(&OsStr::new(variable)), "{variable} stays");
+        }
+    }
+
+    /// What `command` does with the variable `name`: "removed", "inherited" when it leaves the
+    /// inherited one alone, or the value it sets.
+    fn set_value(command: &Command, name: &str) -> String {
+        let set = command.as_std().get_envs().find(|(key, _)| *key == OsStr::new(name));
+        match set {
+            None => "inherited".to_owned(),
+            Some((_, None)) => "removed".to_owned(),
+            Some((_, Some(value))) => value.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// A made-up value in a host token variable: Read only's environment drops it, Auto's keeps it.
+    #[test]
+    fn only_the_environment_as_is_keeps_a_host_token() {
+        for (env, expected) in [(Env::WithoutHostTokens, "removed"), (Env::AsIs, "made-up-value")] {
+            let mut command = Command::new("agent");
+            command.env("GH_TOKEN", "made-up-value");
+            env.apply(&mut command, ["GH_TOKEN".into(), "PATH".into()]);
+            assert_eq!(set_value(&command, "GH_TOKEN"), expected, "{env:?}");
+            assert_eq!(set_value(&command, "PATH"), "inherited", "{env:?} leaves the rest alone");
         }
     }
 

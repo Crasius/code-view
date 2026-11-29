@@ -11,9 +11,11 @@
 //! Layout: `locate` finds the CLI and `version` says whether it is new enough, `auth` asks whether
 //! it is signed in, `process` runs it, `driver` runs one session over a `driver::Protocol`, which
 //! `claude` and `codex` implement on top of their pure stream readers; `models` picks the model,
-//! `steps` says what kind of work a tool call is. `platform` holds the only FFI (the Windows
+//! `steps` says what kind of work a tool call is, `tool_call` holds a call's whole input and
+//! output, and `ask` a request the CLI puts to the user. `platform` holds the only FFI (the Windows
 //! registry's `PATH`).
 
+mod ask;
 mod auth;
 mod claude;
 mod codex;
@@ -25,16 +27,22 @@ mod platform;
 mod process;
 mod session;
 mod steps;
+mod tool_call;
 mod version;
 
+pub use ask::{Ask, AskAnswer, AskKind, AskOption, AskQuestion};
 pub use auth::{SignIn, sign_in};
 pub use error::AgentError;
 pub use locate::find_program;
-pub use review_core::{AgentKind, ModelChoice};
+pub use review_core::{AccessMode, AgentKind, ModelChoice};
 #[cfg(feature = "test-support")]
 pub use session::FakeAgent;
 pub use session::{AgentEvent, Session, SessionConfig, ToolStep, Usage};
 pub use steps::{StepKind, StepOutcome};
+pub use tool_call::{
+    Bounded, FileLines, Hunk, HunkLine, INPUT_MAX, OUTPUT_HEAD, OUTPUT_TAIL, PATCH_MAX, StepOutput,
+    ToolInput,
+};
 
 use std::path::PathBuf;
 

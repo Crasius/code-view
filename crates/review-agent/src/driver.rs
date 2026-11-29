@@ -5,6 +5,12 @@
 //! A CLI that writes nothing while a turn or the handshake is open is not ended: the loop says so
 //! with [`AgentEvent::Silent`] after [`SILENCE`]'s first notice time and again at its interval,
 //! and with [`AgentEvent::Heard`] at the next line. Any stdout line counts as output.
+//!
+//! A request the CLI puts to the user waits for the user, not for the CLI: while one is open
+//! ([`Protocol::open_asks`]) no silence is told, and the user's answer starts the quiet time over
+//! as a sent prompt does, so a card answered after a long wait does not report a silence at once.
+//! When the process ends, every request still open ends with it ([`AgentEvent::AskEnded`]), before
+//! [`AgentEvent::Closed`].
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -16,7 +22,7 @@ use tokio::sync::mpsc;
 
 use crate::process::{AgentProcess, EXIT_GRACE};
 use crate::session::Command;
-use crate::{AgentError, AgentEvent, AgentKind, SessionConfig, claude, codex};
+use crate::{AgentError, AgentEvent, AgentKind, AskAnswer, SessionConfig, claude, codex};
 
 /// What one stdout line of the CLI leads to.
 #[derive(Debug, Default)]
@@ -39,6 +45,20 @@ pub(crate) trait Protocol: Send {
     /// The lines that stop the running turn; none when no turn runs.
     fn interrupt(&mut self) -> Vec<Value>;
     fn read(&mut self, line: &str) -> Reaction;
+    /// The lines that give the user's `answer` to the open request `id`; none for a request this
+    /// protocol does not hold open. (Not `answer`: Codex's protocol has an inherent method of that
+    /// name for the server's answers.)
+    fn answer_ask(&mut self, _id: &str, _answer: &AskAnswer) -> Vec<Value> {
+        Vec::new()
+    }
+    /// How many requests wait for the user's answer.
+    fn open_asks(&self) -> usize {
+        0
+    }
+    /// The ids of the requests still open, which the end of the process ends; none are open after.
+    fn take_open_asks(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Joins a turn's separate text blocks (Claude's text between tool calls, Codex's agent messages)
@@ -189,14 +209,20 @@ async fn converse(
             continue;
         }
         let notice_due = tokio::time::Instant::from_std(quiet.due(notice));
+        // A request open for the user is no silence of the CLI.
+        let may_be_silent = !ready && protocol.open_asks() == 0;
         tokio::select! {
-            () = tokio::time::sleep_until(notice_due), if !ready => {
+            () = tokio::time::sleep_until(notice_due), if may_be_silent => {
                 emit(AgentEvent::Silent { seconds: quiet.tell(Instant::now()) });
             },
             command = commands.recv() => match command {
                 None => end = Some(End::Owner),
                 Some(Command::Prompt(prompt)) => queued.push_back(prompt),
                 Some(Command::Interrupt) => end = send_all(&mut process, protocol.interrupt()).await,
+                Some(Command::Answer { id, answer }) => {
+                    quiet = Quiet::new(Instant::now());
+                    end = send_all(&mut process, protocol.answer_ask(&id, &answer)).await;
+                }
             },
             line = process.next_line() => {
                 let Some(line) = line else {
@@ -216,6 +242,9 @@ async fn converse(
         }
     }
     let (code, stderr_tail) = process.finish(EXIT_GRACE).await;
+    for id in protocol.take_open_asks() {
+        emit(AgentEvent::AskEnded { id });
+    }
     if end == Some(End::Process) {
         emit(AgentEvent::Failed(AgentError::Exited { code, stderr_tail }));
     }
@@ -239,9 +268,9 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{Notice, Protocol, Quiet, Reaction, converse};
-    use crate::AgentEvent;
-    use crate::process::{AgentProcess, command};
+    use crate::process::{AgentProcess, Env, command};
     use crate::session::Command;
+    use crate::{AgentEvent, AskAnswer};
 
     /// Far above what the silent session needs; a hang fails instead of blocking the run.
     const WAIT: Duration = Duration::from_secs(30);
@@ -277,10 +306,19 @@ mod tests {
         assert!(!quiet.heard(start + secs(71)), "Heard once per silence");
     }
 
-    /// A protocol that takes one question and is never ready again; its interrupt is one line.
+    /// A protocol that takes one question and is never ready again; its interrupt is one line. It
+    /// holds the requests in `open` open for the user, answers each with one line, and tells every
+    /// line it reads back as text.
     #[derive(Default)]
     struct Script {
         asked: bool,
+        open: Vec<String>,
+    }
+
+    impl Script {
+        fn asking(id: &str) -> Self {
+            Self { asked: false, open: vec![id.to_owned()] }
+        }
     }
 
     impl Protocol for Script {
@@ -301,8 +339,21 @@ mod tests {
             vec![json!({"stop": true})]
         }
 
-        fn read(&mut self, _line: &str) -> Reaction {
-            Reaction::default()
+        fn read(&mut self, line: &str) -> Reaction {
+            Reaction { events: vec![AgentEvent::Text(line.to_owned())], ..Reaction::default() }
+        }
+
+        fn answer_ask(&mut self, id: &str, answer: &AskAnswer) -> Vec<Value> {
+            self.open.retain(|open| open != id);
+            vec![json!({"answer": id, "allow": *answer == AskAnswer::Allow})]
+        }
+
+        fn open_asks(&self) -> usize {
+            self.open.len()
+        }
+
+        fn take_open_asks(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.open)
         }
     }
 
@@ -316,7 +367,8 @@ mod tests {
         } else {
             ("sh", ["-c", "read first; read second; echo \"$second\"; cat > /dev/null"].to_vec())
         };
-        let command = command(program.as_ref(), args, &std::env::temp_dir());
+        let command =
+            command(program.as_ref(), args, &std::env::temp_dir(), Env::WithoutHostTokens);
         AgentProcess::spawn(command).expect("the shell starts")
     }
 
@@ -367,5 +419,95 @@ mod tests {
             drop(commands);
         };
         tokio::join!(session, check);
+    }
+
+    fn allow(id: &str) -> Command {
+        Command::Answer { id: id.to_owned(), answer: AskAnswer::Allow }
+    }
+
+    /// A turn that waits for the user's answer is not silent, however long the user takes.
+    #[tokio::test]
+    async fn an_open_request_is_never_told_about_as_silence() {
+        let notice = Notice { first: Duration::from_millis(20), every: Duration::from_millis(20) };
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        let (events, mut event_rx) = mpsc::unbounded_channel();
+        let emit = |event: AgentEvent| {
+            let _receiver_outlives_the_loop = events.send(event);
+        };
+        let mut protocol = Script::asking("r1");
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, notice, &emit);
+        let check = async move {
+            commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
+            let ten_notices = Duration::from_millis(200);
+            let event = tokio::time::timeout(ten_notices, event_rx.recv()).await;
+            assert!(event.is_err(), "the request waits for the user: {event:?}");
+            drop(commands);
+        };
+        tokio::join!(session, check);
+    }
+
+    /// The answer starts the quiet time over: a request answered after longer than the silence
+    /// time tells no silence at once, only once the CLI is quiet for that time after the answer.
+    #[tokio::test]
+    async fn a_late_answer_starts_the_quiet_time_over() {
+        let notice = Notice { first: Duration::from_millis(400), every: Duration::from_secs(30) };
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        let (events, mut event_rx) = mpsc::unbounded_channel();
+        let emit = |event: AgentEvent| {
+            let _receiver_outlives_the_loop = events.send(event);
+        };
+        let mut protocol = Script::asking("r1");
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, notice, &emit);
+        let check = async move {
+            commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
+            let past_the_silence = Duration::from_millis(600);
+            let event = tokio::time::timeout(past_the_silence, event_rx.recv()).await;
+            assert!(event.is_err(), "nothing while the request is open: {event:?}");
+            commands.send(allow("r1")).expect("the session is still open");
+            assert!(matches!(next(&mut event_rx).await, AgentEvent::Text(_)), "the echo");
+            let at_once = Duration::from_millis(200);
+            let event = tokio::time::timeout(at_once, event_rx.recv()).await;
+            assert!(event.is_err(), "no silence right after the answer: {event:?}");
+            assert!(matches!(next(&mut event_rx).await, AgentEvent::Silent { .. }), "later");
+            drop(commands);
+        };
+        tokio::join!(session, check);
+    }
+
+    /// The user's answer goes to the CLI as the protocol's lines.
+    #[tokio::test]
+    async fn an_answer_writes_the_protocols_lines() {
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        let (events, mut event_rx) = mpsc::unbounded_channel();
+        let emit = |event: AgentEvent| {
+            let _receiver_outlives_the_loop = events.send(event);
+        };
+        let mut protocol = Script::asking("r1");
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, NOTICE, &emit);
+        let check = async move {
+            commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
+            commands.send(allow("r1")).expect("the loop runs");
+            let echoed = AgentEvent::Text(json!({"answer": "r1", "allow": true}).to_string());
+            assert_eq!(next(&mut event_rx).await, echoed, "the answer's line reached the CLI");
+            drop(commands);
+        };
+        tokio::join!(session, check);
+        assert_eq!(protocol.open_asks(), 0, "answered");
+    }
+
+    /// The end of the session ends the requests still open, so no card waits for a gone process.
+    #[tokio::test]
+    async fn the_end_of_the_session_ends_its_open_requests() {
+        let (commands, command_rx) = mpsc::unbounded_channel::<Command>();
+        let (events, mut event_rx) = mpsc::unbounded_channel();
+        let emit = |event: AgentEvent| {
+            let _receiver_outlives_the_loop = events.send(event);
+        };
+        let mut protocol = Script::asking("r1");
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, NOTICE, &emit);
+        drop(commands);
+        session.await;
+        assert_eq!(next(&mut event_rx).await, AgentEvent::AskEnded { id: "r1".to_owned() });
+        assert_eq!(protocol.open_asks(), 0);
     }
 }

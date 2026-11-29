@@ -2,7 +2,8 @@
 //! a follow-up while an answer runs, stop, retry, switch agent, model or effort, start over (and
 //! undo that), continue in a terminal, sign in or update the CLI, move the agent to new commits,
 //! and the fixes of a blocked question (ask the other agent, the CLI's default model, a new
-//! conversation). [`act`] carries out the [`Action`] a view returned.
+//! conversation), the access mode and the answers to the agent's requests. [`act`] carries out
+//! the [`Action`] a view returned.
 //!
 //! Terminals for the CLI's own account commands (sign in, update) open in the app's cache folder
 //! ([`agents::account_dir`]), never in the pull request's checkout, whose settings files the
@@ -18,7 +19,7 @@ use review_core::short_sha;
 use review_store::{Chat, ChatQuote, TurnEnd, TurnKind};
 
 use super::flow::presets::PRESETS;
-use super::flow::queue;
+use super::flow::{access, asks, queue};
 use super::{Action, Assistant, Block, brief, checkout, links, transcript};
 
 /// Asks `question`, with the attached lines when `with_quote` (the mini chat's follow-up leaves
@@ -62,6 +63,7 @@ pub(crate) fn ask_prompt(assistant: &mut Assistant, question: Question) {
     assistant.pending = Some(prompt);
     assistant.block = None;
     assistant.previous = None;
+    assistant.shows_prompt = false;
     queue::keep(assistant);
 }
 
@@ -133,6 +135,10 @@ pub(crate) fn act(
         }
         Action::Collapse => assistant.is_expanded = false,
         Action::DropQuote => assistant.quote = None,
+        Action::Access(mode) => access::switch(assistant, services, mode),
+        Action::AnswerAsk(id, answer) => asks::answer(assistant, &id, answer),
+        Action::AskAgainInAuto(turn) => access::ask_again_in_auto(assistant, services, turn),
+        Action::ShowPrompt(shows) => assistant.shows_prompt = shows,
     }
     queue::settle(assistant);
     assistant.save(services);
@@ -140,8 +146,9 @@ pub(crate) fn act(
 
 /// Stops the answer, asked at `now` (egui's clock): the grace for its end starts; Stop asked again
 /// (Esc while it hangs) keeps the grace's first time. A question still waiting for its checkout or
-/// session is dropped.
+/// session is dropped. The agent's open requests go at once, whatever the CLI sends afterwards.
 pub(super) fn stop(assistant: &mut Assistant, now: f64) {
+    asks::end_all(assistant);
     if assistant.runner.has_session() && assistant.pending.is_none() {
         assistant.runner.interrupt();
         assistant.is_stopping = true;

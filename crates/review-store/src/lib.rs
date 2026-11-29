@@ -22,10 +22,12 @@ mod token_vault;
 mod viewed;
 
 pub use assistant::chats::{
-    AssistantChats, Chat, ChatQuote, ChatStep, ChatStepKind, ChatTurn, ChatUsage, ChatsSnapshot,
-    Stall, TurnEnd, TurnKind, agent_checkouts_dir, chats_dir,
+    AssistantChats, Chat, ChatQuote, ChatTurn, ChatUsage, ChatsSnapshot, MAX_STARTED_PROMPT_BYTES,
+    Stall, StartedPrompt, TurnEnd, TurnKind, agent_checkouts_dir, chats_dir,
 };
 pub(crate) use assistant::settings::AssistantSettings;
+pub use assistant::settings::{DEFAULT_INSTRUCTIONS, InstructionsKind, MAX_INSTRUCTIONS_CHARS};
+pub use assistant::steps::{AskOutcome, ChatStep, ChatStepKind, MAX_DETAILED_STEPS};
 pub use atomic_file::write_bytes;
 pub use cold_cache::{BUDGET_BYTES as COLD_CACHE_BUDGET_BYTES, ColdCache};
 pub use connections::ConnectionStore;

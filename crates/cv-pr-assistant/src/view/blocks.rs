@@ -9,14 +9,14 @@ use cv_base::theme::icons;
 use cv_services::agent_names::{cli_name, install_url};
 use cv_widgets::states::{self, Action as StateAction};
 use egui::Ui;
-use review_agent::AgentKind;
+use review_agent::{AccessMode, AgentKind};
 
 use crate::flow::failures::{resets_in, resets_in_changes};
 use crate::{Action, Block};
 
 /// What a blocking state shows besides its block.
 pub(super) struct Seen {
-    /// The other agent, when a usage limit can offer it: installed.
+    /// The other agent, when a usage limit or a checkout's configuration can offer it: installed.
     pub(super) other: Option<AgentKind>,
     /// The wall clock in Unix seconds, for the time until a limit resets.
     pub(super) now: u64,
@@ -170,7 +170,55 @@ fn state(block: &Block, seen: &Seen) -> State {
             );
             warning(text, outdated_choices(*kind))
         }
+        Block::CheckoutConfig { kind, file } => checkout_config(*kind, file, seen),
+        Block::ConfigNotReported { kind } => config_not_reported(*kind, seen),
     }
+}
+
+/// "Ask {other} instead" when the other agent is installed.
+fn ask_other(seen: &Seen, is_primary: bool) -> Option<Choice> {
+    let other = seen.other?;
+    let label = format!("Ask {} instead", cli_name(other));
+    let mut ask = Choice::secondary(icons::ROBOT, label, Pick::Act(Action::AskOtherAgent(other)));
+    ask.is_primary = is_primary;
+    Some(ask)
+}
+
+/// The CLI loaded a file of the pull request's checkout: the other agent when installed, and the
+/// sentence with the file to copy, the primary button when no other agent is there.
+fn checkout_config(kind: AgentKind, file: &str, seen: &Seen) -> State {
+    let text = format!(
+        "{} read {file} from the pull request's checkout, so Code View stopped this session          before the first question.",
+        cli_name(kind)
+    );
+    let mut copy = Choice::secondary(
+        icons::COPY,
+        "Copy details",
+        Pick::Copy(format!(
+            "{text}
+{file}"
+        )),
+    );
+    copy.is_primary = seen.other.is_none();
+    let choices = ask_other(seen, true).into_iter().chain([copy]).collect();
+    State { tone: Tone::Warning, text, choices }
+}
+
+/// The CLI did not report the files it loaded, which Auto needs: Read only, the other agent when
+/// installed, and the sentence to copy.
+fn config_not_reported(kind: AgentKind, seen: &Seen) -> State {
+    let text = format!(
+        "{} did not report which instruction and configuration files it loaded, so Code View          cannot run it in Auto.",
+        cli_name(kind)
+    );
+    let read_only = Choice::primary(
+        icons::SHIELD_CHECK,
+        "Switch to Read only",
+        Pick::Act(Action::Access(AccessMode::ReadOnly)),
+    );
+    let copy = Choice::secondary(icons::COPY, "Copy details", Pick::Copy(text.clone()));
+    let choices = [Some(read_only), ask_other(seen, false), Some(copy)];
+    State { tone: Tone::Warning, text, choices: choices.into_iter().flatten().collect() }
 }
 
 fn sign_in() -> Choice {
@@ -188,11 +236,7 @@ fn limit(kind: AgentKind, resets_at: Option<u64>, message: &str, seen: &Seen) ->
     if !message.is_empty() {
         text = format!("{text}\n{message}");
     }
-    let mut choices = Vec::with_capacity(3);
-    if let Some(other) = seen.other {
-        let label = format!("Ask {} instead", cli_name(other));
-        choices.push(Choice::primary(icons::ROBOT, label, Pick::Act(Action::AskOtherAgent(other))));
-    }
+    let mut choices: Vec<Choice> = ask_other(seen, true).into_iter().collect();
     let mut again = try_again();
     again.is_primary = seen.other.is_none();
     choices.push(again);

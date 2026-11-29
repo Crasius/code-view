@@ -1,7 +1,8 @@
 //! The scripted assistant the assistant walkthroughs share: a Claude Code CLI that is installed
 //! with two models ([`cv_services::agents::FakeAgents`] in place of the real CLI), the composer's
 //! question, the waits for the started session and its prompts, and a plain answer; and
-//! [`answered`], the pull request whose answer the mini chat and the model chip walkthroughs open.
+//! [`answered`], the pull request whose answer the mini chat and the model chip walkthroughs open;
+//! [`running_turn`], a question its agent is still answering; and the chip's menu.
 
 use std::fmt::Write as _;
 
@@ -11,7 +12,7 @@ use review_agent::{AgentEvent, AgentKind, FakeAgent, ModelInfo, SessionConfig, U
 
 use super::ReviewApp;
 use super::github_mock::{ExtraFile, GitHubHost, open_pull_request};
-use super::walkthrough::{app, type_into, wait_for, wait_for_link};
+use super::walkthrough::{app, click_now, type_into, wait_for, wait_for_link, wait_until};
 use cv_services::agents::FakeCli;
 use cv_testkit::ScratchDir;
 
@@ -160,6 +161,42 @@ pub(super) fn follow_up(harness: &mut Harness<'_, ReviewApp>, question: &str) {
     type_into(harness, FOLLOW_UP_HINT, question);
     harness.key_press(Key::Enter);
     harness.step();
+}
+
+/// The question [`running_turn`] asks.
+pub(super) const RUNNING_QUESTION: &str = "What does this PR change?";
+
+/// The pull request open with Claude Code installed and signed in, [`RUNNING_QUESTION`] asked and
+/// its prompt arrived at the started session; the turn runs until the agent ends it.
+pub(super) fn running_turn(name: &str) -> (Harness<'static, ReviewApp>, FakeAgent, ScratchDir) {
+    let scratch = ScratchDir::new(name);
+    let host = GitHubHost::with_pull_request(scratch.path());
+    let mut harness = app(&scratch, &[host.connection("gh", "Acme")]);
+    install_claude(&harness, true);
+    open_pull_request(&mut harness);
+    ask(&mut harness, RUNNING_QUESTION);
+    let (_, mut agent) = wait_for_session(&mut harness);
+    assert_eq!(wait_for_prompts(&mut harness, &mut agent), [Some(RUNNING_QUESTION.to_owned())]);
+    (harness, agent, scratch)
+}
+
+/// Opens the menu of the agent and model chip in the title line.
+#[expect(dead_code, reason = "the walkthroughs of the access switch use it")]
+pub(super) fn open_chip_menu(harness: &mut Harness<'_, ReviewApp>) {
+    use egui::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let chip = harness
+        .query_all_by_role(Role::Button)
+        .find(|node| {
+            let label = node.accesskit_node().label().unwrap_or_default();
+            AgentKind::ALL.iter().any(|kind| label.starts_with(&format!("{} · ", kind.label())))
+        })
+        .expect("the agent and model chip")
+        .rect();
+    click_now(harness, chip.center());
+    wait_until(harness, "the chip's menu", |harness| {
+        harness.query_by_label("Model, from the next question").is_some()
+    });
 }
 
 /// The text in the question composer of the card or the panel.

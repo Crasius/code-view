@@ -194,7 +194,7 @@ fn step_row(ui: &mut Ui, step: &ChatStep, status: Status) {
     let room = (rect.right() - detail_x).max(0.0);
     let detail = match kind {
         StepKind::Read | StepKind::Edit => middle(ui, &step.detail, &code, room),
-        StepKind::Search | StepKind::Run | StepKind::Other => {
+        StepKind::Search | StepKind::Run | StepKind::Other | StepKind::Agent => {
             elide::reference(ui, &step.detail, &code, room)
         }
     };
@@ -245,6 +245,7 @@ fn kind_of(step: &ChatStep) -> StepKind {
         Some(ChatStepKind::Run) => StepKind::Run,
         Some(ChatStepKind::Edit) => StepKind::Edit,
         Some(ChatStepKind::Other) => StepKind::Other,
+        Some(ChatStepKind::Agent) => StepKind::Agent,
         Some(ChatStepKind::Thinking) | None => StepKind::of_tool(&step.tool),
     }
 }
@@ -260,6 +261,7 @@ fn verb(kind: StepKind, tool: &str, is_running: bool) -> &str {
         (StepKind::Run, true) => "Running",
         (StepKind::Edit, false) => "Edited",
         (StepKind::Edit, true) => "Editing",
+        (StepKind::Agent, _) => "Agent",
         (StepKind::Other, _) => tool,
     }
 }

@@ -17,7 +17,9 @@
 //! failure, a Stop that hangs and a lost resume, and how questions get out: the review presets,
 //! one follow-up queued while an answer runs, and the note about the pull request's state before
 //! a resumed conversation's next prompt. The conversation's model and reasoning effort start from
-//! Settings and change from the chip, from the next question on.
+//! Settings and change from the chip, from the next question on. The agent's requests to the
+//! reviewer wait in [`Assistant`] until answered (`flow::asks`); the access mode lives in
+//! Settings (`flow::access`).
 //!
 //! Answers cite code as `path:line`; [`citations`] checks each against the checkout and links the
 //! ones that exist into the Files tab, where the [`mini`] chat can keep the answer beside the code.
@@ -59,7 +61,7 @@ use cv_pr_session::session::PullRequestSession;
 use cv_runtime::route::PullRequestKey;
 use cv_runtime::toasts::ToastAction;
 use cv_services::Services;
-use review_agent::{AgentKind, ModelChoice};
+use review_agent::{AccessMode, AgentKind, Ask, AskAnswer, ModelChoice};
 use review_store::{AssistantChats, Chat, ChatQuote, TurnEnd, chats_dir};
 
 use self::checkout::Checkout;
@@ -69,6 +71,7 @@ use self::flow::grace::StopGrace;
 use self::flow::queue::{self, Queued};
 use self::flow::resume::ResumeState;
 use self::runner::Runner;
+use self::transcript::details::StepDetails;
 use self::transcript::saver::Saver;
 
 pub(crate) use self::flow::failures::Block;
@@ -123,8 +126,20 @@ enum Action {
     Expand,
     Collapse,
     DropQuote,
+    /// The access mode new sessions start in, from the next question on.
+    Access(AccessMode),
+    /// The reviewer's answer to the agent's request with this id.
+    #[expect(dead_code, reason = "the request cards are not drawn yet")]
+    AnswerAsk(String, AskAnswer),
+    /// Switches to Auto and asks the question of the turn at this index again.
+    #[expect(dead_code, reason = "no refused turn offers it yet")]
+    AskAgainInAuto(usize),
+    /// Shows or hides the prompt the conversation started with.
+    #[expect(dead_code, reason = "the prompt view is not drawn yet")]
+    ShowPrompt(bool),
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "four independent switches of the view")]
 pub struct Assistant {
     key: PullRequestKey,
     chats: AssistantChats,
@@ -169,6 +184,15 @@ pub struct Assistant {
     resolver: links::Links,
     /// The answer kept beside the code over the Files tab.
     mini: mini::MiniChat,
+    /// The agent's requests that wait for the reviewer's answer ([`flow::asks`]); never stored.
+    asks: Vec<Ask>,
+    /// The whole input and output of the conversation's calls, in memory only.
+    details: StepDetails,
+    /// The access mode the running session started in.
+    #[expect(dead_code, reason = "no session records its mode yet")]
+    session_access: Option<AccessMode>,
+    /// The prompt the conversation started with shows.
+    shows_prompt: bool,
 }
 
 impl Assistant {
@@ -208,6 +232,10 @@ impl Assistant {
             links: links::LinkedAnswers::default(),
             resolver: links::Links::default(),
             mini: mini::MiniChat::default(),
+            asks: Vec::new(),
+            details: StepDetails::default(),
+            session_access: None,
+            shows_prompt: false,
         };
         assistant.show_conversation(agent, services);
         assistant
@@ -234,6 +262,9 @@ impl Assistant {
         self.links = links::LinkedAnswers::default();
         self.links.to_check = (0..self.chat.turns.len()).collect();
         self.mini.close();
+        self.asks.clear();
+        self.details.clear();
+        self.shows_prompt = false;
     }
 
     pub fn is_expanded(&self) -> bool {
@@ -370,3 +401,5 @@ impl Drop for Assistant {
 
 #[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+pub(crate) mod test_scene;

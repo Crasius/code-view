@@ -15,7 +15,7 @@ pub mod setup;
 /// The product name the app shows in its window, breadcrumbs and on platform tokens.
 pub const APP_NAME: &str = "Code View";
 
-pub use assistant::{AgentKind, ModelChoice};
+pub use assistant::{AccessMode, AgentKind, ModelChoice};
 pub use connection::{Connection, ProviderKind};
 pub use error::{ProviderError, Result};
 // The model is the crate's surface: re-exported whole, like a prelude (RS-READ-08 exempts it).

@@ -514,8 +514,8 @@ fn assert_centered(harness: &Harness<'_, ReviewApp>, group: &str, text: &str) {
 /// The agent's whole answer to the running question: a tool step, `text`, and the turn's end.
 fn answer(agent: &FakeAgent, text: &str) {
     agent.emit(AgentEvent::Started { session_id: "s-1".into(), model: "claude-haiku".into() });
-    let (id, tool, detail) = ("t1".into(), "Read".into(), FILE.into());
-    agent.emit(AgentEvent::Tool(ToolStep { id, tool, kind: StepKind::Read, detail }));
+    let read = ToolStep::new("t1".into(), "Read".into(), StepKind::Read, FILE);
+    agent.emit(AgentEvent::Tool(read));
     agent.emit(AgentEvent::Text(text.to_owned()));
     let usage = Usage { input: 1_200, output: 340, cache_read: 12_000, cache_write: 0 };
     agent.emit(AgentEvent::TurnDone(usage));
@@ -848,8 +848,8 @@ fn draft_survives_switching_over_kept_conversations() {
         let (_, mut codex) = wait_for_session(&mut harness);
         wait_for_prompts(&mut harness, &mut codex);
         codex.emit(AgentEvent::Started { session_id: "c-1".into(), model: CODEX_MODEL.into() });
-        let (id, tool, detail) = ("x".into(), "shell".into(), "cargo test".into());
-        codex.emit(AgentEvent::Tool(ToolStep { id, tool, kind: StepKind::Run, detail }));
+        let run = ToolStep::new("x".into(), "shell".into(), StepKind::Run, "cargo test");
+        codex.emit(AgentEvent::Tool(run));
         codex.emit(AgentEvent::ToolDone { id: "x".into(), outcome: StepOutcome::Failed });
         codex.emit(AgentEvent::Failed(AgentError::Turn("The sandbox denied it.".into())));
         wait_until(&mut harness, "the failed turn", |harness| {

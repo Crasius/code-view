@@ -1,5 +1,6 @@
 //! The assistant on screen: the card in the Overview's side column and the full-height panel. Both
-//! show the same parts top to bottom: the menu of the title line's agent and model chip
+//! show the same parts top to bottom ([`mod@head`] draws those above the conversation): the menu of
+//! the title line's agent and model chip
 //! ([`super::chip`]), a blocking state with its fix and the line about a conversation the CLI
 //! could not continue ([`blocks`]), the note about new commits, the conversation
 //! ([`super::turns`]), what a waiting question waits for, and the bottom part
@@ -14,21 +15,20 @@
 use cv_base::theme::{self, icons, style};
 use cv_pr_session::session::PullRequestSession;
 use cv_services::Services;
-use cv_services::agents::Detection;
 use cv_widgets::splitter::Splitter;
-use cv_widgets::states::{self, Action as StateAction};
+use cv_widgets::states;
 use cv_widgets::{buttons, row};
 use egui::{Key, Modifiers, Response, RichText, Ui};
 
-use review_agent::AgentKind;
-
 use super::title::{self, NEW_KEY, TitleOutput};
-use super::{Action, Assistant, Block, chip, transcript, turns};
+use super::{Action, Assistant, turns};
 
 mod blocks;
 mod composer;
+mod head;
 
 use self::composer::composer;
+use self::head::head;
 
 /// The card's conversation is never shorter than this, however little room the side column has:
 /// an answer of about ten lines, or a question and the start of its answer, shows without
@@ -250,39 +250,6 @@ fn finish(
     }
 }
 
-/// The menu of the chip in the title line, a blocking state, the line about a conversation that
-/// started anew and the note about new commits.
-fn head(
-    ui: &mut Ui,
-    assistant: &mut Assistant,
-    session: &PullRequestSession,
-    services: &mut Services,
-    chip: &Response,
-) -> Option<Action> {
-    let mut action = chip::menu(chip, assistant, services);
-    if let Some(block) = assistant.block.clone() {
-        let seen = blocks::Seen {
-            other: other_agent(&block, assistant.chat.agent, services),
-            now: transcript::now_ms() / 1000,
-        };
-        action = action.or(blocks::block_state(ui, &block, &seen));
-        ui.add_space(style::SPACE_S);
-    }
-    if assistant.resume.earlier().is_some() {
-        action = action.or(blocks::restarted(ui, assistant.chat.agent));
-        ui.add_space(style::SPACE_S);
-    }
-    if assistant.has_new_commits(session) {
-        let actions = [StateAction::primary(icons::ARROW_CLOCKWISE, "Update the agent")];
-        let note = "New commits since this conversation started";
-        if states::warning_with_actions(ui, note, &actions).is_some() {
-            action = Some(Action::UpdateAgent);
-        }
-        ui.add_space(style::SPACE_S);
-    }
-    action
-}
-
 /// The conversation, then what a waiting question waits for: `height` tall in the card (its
 /// splitter sizes it), at most `height` in the panel. It scrolls and follows a streaming answer to
 /// the bottom; scrolled up, "Jump to latest" leads back.
@@ -397,14 +364,4 @@ fn jump_to_latest(ui: &mut Ui, rect: egui::Rect) -> bool {
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
     buttons::secondary_icon(&mut child, icons::ARROW_DOWN, label).clicked()
-}
-
-/// The installed agent other than `current`, which a usage limit offers; only a limit asks.
-fn other_agent(block: &Block, current: AgentKind, services: &mut Services) -> Option<AgentKind> {
-    if !matches!(block, Block::Limit { .. }) {
-        return None;
-    }
-    let other = AgentKind::ALL.into_iter().find(|kind| *kind != current)?;
-    let detection = services.agents.detection(other, &services.background);
-    matches!(detection, Detection::Installed(_)).then_some(other)
 }
