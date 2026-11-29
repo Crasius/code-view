@@ -97,6 +97,23 @@ async fn state_tells_clean_changed_orphaned_and_missing_apart() {
     assert_eq!(agent_tree::state(&tree, &head).await.unwrap(), TreeState::Orphaned);
 }
 
+/// Regression: a tree whose HEAD was moved back off `head` without new commits read as clean,
+/// though its files were no longer those of `head`.
+#[tokio::test]
+async fn a_head_moved_back_is_a_change() {
+    let Fixture { scratch: _scratch, mirror: _mirror, head: base, tree } =
+        fixture("tree-state-moved").await;
+    write(&tree, "committed.txt", "made by the agent\n");
+    git(&tree, &["add", "committed.txt"]);
+    git(&tree, &["commit", "-q", "-m", "agent work"]);
+    let head = git(&tree, &["rev-parse", "HEAD"]);
+    git(&tree, &["checkout", "-q", "--detach", &base]);
+
+    let changes = TreeChanges { files: vec!["committed.txt".to_owned()], more: 0, commits: 0 };
+    assert_eq!(agent_tree::state(&tree, &head).await.unwrap(), TreeState::Changed(changes));
+    assert!(agent_tree::patch(&tree, &head).await.unwrap().contains("committed.txt"));
+}
+
 #[tokio::test]
 async fn a_long_list_of_changes_is_cut_and_counted() {
     // `..` would drop the scratch folder at once.
@@ -161,8 +178,13 @@ async fn a_patch_over_the_bound_is_an_error_that_says_so() {
 async fn discard_and_remove_leave_nothing_behind() {
     let Fixture { scratch, mirror, head, tree } = fixture("tree-discard").await;
     change_like_an_agent(&tree);
+    // Regression: `clean -fd` left a repository the agent made inside the tree.
+    let nested = tree.join("nested");
+    write(&nested, "inside.txt", "x\n");
+    git(&nested, &["init", "-q"]);
 
     agent_tree::discard(&tree, &head).await.unwrap();
+    assert!(!nested.exists(), "a nested repository goes too");
     assert_eq!(agent_tree::state(&tree, &head).await.unwrap(), TreeState::Clean);
     assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
     assert!(tree.join("target/out.o").exists(), "ignored files stay");
@@ -178,6 +200,20 @@ async fn discard_and_remove_leave_nothing_behind() {
     agent_tree::remove(mirror.git_dir(), &other).await.unwrap();
     assert!(!other.exists());
     assert!(agent_tree::discard(&other, &head).await.is_err(), "no tree, no git above it");
+}
+
+/// Regression: removing an orphaned tree whose mirror is gone deleted the folder, then failed on
+/// the mirror's `worktree prune`.
+#[tokio::test]
+async fn removing_a_tree_whose_mirror_is_gone_succeeds() {
+    let Fixture { scratch, mirror, head, tree } = fixture("tree-remove-orphan").await;
+    write(&tree, "notes/new.txt", "new\n");
+    // Renamed, not deleted: the same for the tree, and no read-only pack file to fight.
+    std::fs::rename(mirror.git_dir(), scratch.0.join("mirror-gone")).unwrap();
+    assert_eq!(agent_tree::state(&tree, &head).await.unwrap(), TreeState::Orphaned);
+
+    agent_tree::remove(mirror.git_dir(), &tree).await.unwrap();
+    assert!(!tree.exists());
 }
 
 /// Writes a hook script at `path` that leaves `marker` when git runs it.

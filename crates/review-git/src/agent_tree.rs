@@ -30,7 +30,9 @@ pub const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeChanges {
     /// Changed paths relative to the tree, edited, new and deleted (both paths of a rename),
-    /// sorted; at most [`MAX_LISTED_FILES`].
+    /// sorted; at most [`MAX_LISTED_FILES`]. When HEAD was moved off `head` (a reset or a
+    /// checkout of an older or another commit), also the paths that differ between `head` and
+    /// HEAD.
     pub files: Vec<String>,
     /// How many changed paths [`Self::files`] leaves out.
     pub more: usize,
@@ -48,7 +50,9 @@ impl TreeChanges {
 /// What [`state`] finds at a tree's folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeState {
-    /// The files are those of `head`, and nothing was committed on top.
+    /// The files are those of `head`, and nothing was committed on top. A commit the agent made
+    /// and then left (HEAD moved back to `head`) is not seen: only the tree's HEAD reflog, which
+    /// also holds the tree's earlier heads, still names it, and [`remove`] drops that reflog.
     Clean,
     Changed(TreeChanges),
     /// The folder holds files, but its git dir is gone (the mirror was deleted or made anew):
@@ -71,13 +75,19 @@ pub async fn state(tree: &Path, head: &str) -> Result<TreeState> {
     let git = GitCommand::in_agent_tree(tree);
     let status =
         git.run_offline(["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
-    let range = format!("{head}..HEAD");
-    let count = git.run_offline(["rev-list", "--count", range.as_str()]).await?;
-    let commits = String::from_utf8_lossy(&count)
-        .trim()
-        .parse::<u32>()
-        .map_err(|error| ProviderError::Local(format!("git rev-list gave no count: {error}")))?;
     let mut files = status_paths(&status);
+    // `behind`: commits of `head` that HEAD lacks, when HEAD was moved off `head` (a reset or a
+    // checkout of another commit); `commits`: those on top.
+    let range = format!("{head}...HEAD");
+    let counts = git.run_offline(["rev-list", "--left-right", "--count", range.as_str()]).await?;
+    let (behind, commits) = left_right_counts(&counts)?;
+    if behind > 0 {
+        let moved =
+            git.run_offline(["diff", "--name-only", "-z", "--no-renames", head, "HEAD"]).await?;
+        files.extend(name_list(&moved));
+        files.sort();
+        files.dedup();
+    }
     if files.is_empty() && commits == 0 {
         return Ok(TreeState::Clean);
     }
@@ -98,22 +108,20 @@ pub async fn patch(tree: &Path, head: &str) -> Result<String> {
     git.run_offline(["add", "-A"]).await?;
     // The prefixes and the colour stay git's defaults whatever the user's config says, so
     // `git apply` takes the patch as it is.
-    let patch = git
-        .run_offline([
-            "diff",
-            "--cached",
-            "--binary",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            head,
-        ])
-        .await?;
-    if patch.len() > MAX_PATCH_BYTES {
-        return Err(ProviderError::Local(too_large(patch.len())));
-    }
+    let diff = [
+        "diff",
+        "--cached",
+        "--binary",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        head,
+    ];
+    let Some(patch) = git.run_offline_bounded(diff, MAX_PATCH_BYTES).await? else {
+        return Err(ProviderError::Local(too_large(MAX_PATCH_BYTES)));
+    };
     String::from_utf8(patch).map_err(|_| {
         ProviderError::Local(
             "The changes hold text that is not UTF-8 and cannot be copied as a patch.".into(),
@@ -121,18 +129,19 @@ pub async fn patch(tree: &Path, head: &str) -> Result<String> {
     })
 }
 
-/// Leaves the tree clean at `head`: commits on top, edits and new files go; ignored files stay.
+/// Leaves the tree clean at `head`: commits on top, edits and new files go, repositories an agent
+/// made inside the tree too (`-ff`); ignored files stay (no `-x`).
 pub async fn discard(tree: &Path, head: &str) -> Result<()> {
     ensure_registered(tree).await?;
     let git = GitCommand::in_agent_tree(tree);
     git.run_offline(["reset", "--quiet", "--hard", head]).await?;
-    git.run_offline(["clean", "--quiet", "-fd"]).await?;
+    git.run_offline(["clean", "--quiet", "-ffd"]).await?;
     Ok(())
 }
 
 /// Removes the tree at `tree` and its registration in the mirror at `mirror_git_dir`; a tree
-/// whose registration is already gone loses its folder. It never checks for changes: the caller
-/// asks [`state`] first.
+/// whose registration is already gone loses its folder, and a mirror that is gone has nothing to
+/// prune. It never checks for changes: the caller asks [`state`] first.
 pub async fn remove(mirror_git_dir: &Path, tree: &Path) -> Result<()> {
     let mirror = GitCommand::new(mirror_git_dir, None);
     if is_registered(tree).await {
@@ -147,7 +156,9 @@ pub async fn remove(mirror_git_dir: &Path, tree: &Path) -> Result<()> {
     } else if tree.exists() {
         tokio::fs::remove_dir_all(tree).await?;
     }
-    mirror.run_offline(["worktree", "prune"]).await?;
+    if mirror_git_dir.join("HEAD").is_file() {
+        mirror.run_offline(["worktree", "prune"]).await?;
+    }
     Ok(())
 }
 
@@ -206,11 +217,34 @@ fn status_paths(status: &[u8]) -> Vec<String> {
     paths
 }
 
-/// "The changes are too large to copy as a patch (5.2 MB)."
-fn too_large(bytes: usize) -> String {
+/// The `<left>\t<right>` of `rev-list --left-right --count`.
+fn left_right_counts(output: &[u8]) -> Result<(u32, u32)> {
+    let text = String::from_utf8_lossy(output);
+    let mut counts = text.split_whitespace().map(str::parse::<u32>);
+    match (counts.next(), counts.next(), counts.next()) {
+        (Some(Ok(left)), Some(Ok(right)), None) => Ok((left, right)),
+        _ => Err(ProviderError::Local(format!("git rev-list gave no counts: {}", text.trim()))),
+    }
+}
+
+/// The paths of `diff --name-only -z`.
+fn name_list(output: &[u8]) -> impl Iterator<Item = String> + '_ {
+    output
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+}
+
+/// "The changes are too large to copy as a patch (over 4.0 MB)." for a patch over `bound`
+/// bytes: the read stops at the bound, so the full size is never known.
+fn too_large(bound: usize) -> String {
     const MIB: usize = 1024 * 1024;
-    let tenths = bytes.saturating_mul(10) / MIB;
-    format!("The changes are too large to copy as a patch ({}.{} MB).", tenths / 10, tenths % 10)
+    let tenths = bound.saturating_mul(10) / MIB;
+    format!(
+        "The changes are too large to copy as a patch (over {}.{} MB).",
+        tenths / 10,
+        tenths % 10
+    )
 }
 
 /// A temporary index file in the temp folder, removed when dropped. `read-tree` creates it.
@@ -234,7 +268,13 @@ impl Drop for TempIndex {
 
 #[cfg(test)]
 mod tests {
-    use super::{status_paths, too_large};
+    use super::{left_right_counts, status_paths, too_large};
+
+    #[test]
+    fn left_right_counts_read_behind_and_ahead() {
+        assert_eq!(left_right_counts(b"2\t5\n").unwrap(), (2, 5));
+        assert!(left_right_counts(b"7\n").is_err());
+    }
 
     #[test]
     fn status_records_give_every_path_once() {
@@ -249,8 +289,8 @@ mod tests {
     #[test]
     fn the_size_error_names_the_size() {
         assert_eq!(
-            too_large(5 * 1024 * 1024 + 300 * 1024),
-            "The changes are too large to copy as a patch (5.2 MB)."
+            too_large(super::MAX_PATCH_BYTES),
+            "The changes are too large to copy as a patch (over 4.0 MB)."
         );
     }
 }

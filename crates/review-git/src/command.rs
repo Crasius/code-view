@@ -51,7 +51,11 @@ const MIRROR_CONFIG: &[(&str, &str)] = &[
 /// closes the same for a file-system monitor command. Environment config wins over the
 /// repository's config (<https://git-scm.com/docs/git-config#ENVIRONMENT>). What it does not
 /// close: a changed config's URL and proxy rewrites (`url.*.insteadOf`, `http.proxy`), which the
-/// app's commands still follow. A user's own clone keeps its hooks: they are the user's.
+/// app's commands still follow, and filter drivers (`filter.<driver>.clean`, `.smudge`,
+/// `.process`) that a changed config defines and a pull request's `.gitattributes` names: git
+/// runs them when it writes or reads a tree's files, in the mirror's checkout of a tree (whose
+/// environment carries the authorization header) and in an agent's tree. A user's own clone
+/// keeps its hooks: they are the user's.
 const NO_HOOKS_FOLDER: &str = "codeview-no-hooks";
 
 /// Where a command runs.
@@ -157,6 +161,49 @@ impl<'a> GitCommand<'a> {
         S: AsRef<OsStr>,
     {
         stdout_of(self.command(args, Objects::LocalOnly)).await
+    }
+
+    /// [`Self::run_offline`] that holds at most `limit` bytes of stdout: `None` once git writes
+    /// more. The read stops there and closing the pipe ends git, so a huge output never sits in
+    /// memory only to be refused.
+    pub(crate) async fn run_offline_bounded<I, S>(
+        &self,
+        args: I,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut child =
+            self.command(args, Objects::LocalOnly).spawn().map_err(|error| spawn_error(&error))?;
+        let stdout =
+            child.stdout.take().ok_or_else(|| ProviderError::Local("git stdout missing".into()))?;
+        let mut stderr =
+            child.stderr.take().ok_or_else(|| ProviderError::Local("git stderr missing".into()))?;
+        // The pipe moves into the read, which drops it at its end: git's next write then fails
+        // and git exits, which ends stderr too.
+        let read_stdout = async move {
+            let mut output = Vec::new();
+            let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+            stdout.take(cap).read_to_end(&mut output).await.map(|_| output)
+        };
+        let read_stderr = async {
+            let mut messages = Vec::new();
+            stderr.read_to_end(&mut messages).await.map(|_| messages)
+        };
+        let (stdout_result, stderr_result) = tokio::join!(read_stdout, read_stderr);
+        let output = stdout_result?;
+        if output.len() > limit {
+            // `kill_on_drop` ends git should it still run.
+            return Ok(None);
+        }
+        let status = child.wait().await.map_err(|error| spawn_error(&error))?;
+        let messages = stderr_result?;
+        if status.success() {
+            return Ok(Some(output));
+        }
+        Err(failure(&String::from_utf8_lossy(&messages)))
     }
 
     /// [`Self::run_offline`] with `input` on stdin, written while git already answers.
