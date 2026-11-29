@@ -32,14 +32,12 @@ pub(crate) struct StepDetails {
 impl StepDetails {
     /// Keeps the `input` of the call `id` of the turn `turn`.
     pub(crate) fn put(&mut self, turn: usize, id: &str, input: ToolInput) {
-        let size = input_bytes(&input);
-        self.change(turn, id, size, |detail| detail.input = input);
+        self.change(turn, id, |detail| detail.input = input);
     }
 
     /// Keeps the `output` of the call `id` of the turn `turn`.
     pub(crate) fn put_output(&mut self, turn: usize, id: &str, output: StepOutput) {
-        let size = output_bytes(&output);
-        self.change(turn, id, size, |detail| detail.output = Some(output));
+        self.change(turn, id, |detail| detail.output = Some(output));
     }
 
     /// The detail of the call `id` of the turn `turn`, while it is kept.
@@ -55,17 +53,18 @@ impl StepDetails {
         self.bytes = 0;
     }
 
-    /// Applies `change` to the call's detail, which grows by `size`, then lets the oldest go until
-    /// the bound holds.
-    fn change(&mut self, turn: usize, id: &str, size: usize, change: impl FnOnce(&mut StepDetail)) {
+    /// Applies `change` to the call's detail, whose size is counted anew, so a replaced input or
+    /// output no longer counts; then lets the oldest go until the bound holds.
+    fn change(&mut self, turn: usize, id: &str, change: impl FnOnce(&mut StepDetail)) {
         let key = (turn, id.to_owned());
         let (detail, bytes) = self.details.entry(key.clone()).or_insert_with(|| {
             self.order.push_back(key);
             (StepDetail::default(), 0)
         });
         change(detail);
-        *bytes += size;
-        self.bytes += size;
+        let size = detail_bytes(detail);
+        self.bytes = self.bytes - *bytes + size;
+        *bytes = size;
         while self.bytes > MAX_DETAIL_BYTES {
             let Some(oldest) = self.order.pop_front() else {
                 break;
@@ -75,6 +74,11 @@ impl StepDetails {
             }
         }
     }
+}
+
+/// About how much memory `detail` holds.
+fn detail_bytes(detail: &StepDetail) -> usize {
+    input_bytes(&detail.input) + detail.output.as_ref().map_or(0, output_bytes)
 }
 
 /// About how much memory `input` holds.
@@ -143,6 +147,26 @@ mod tests {
             assert!(details.get(turn, id).is_some(), "{id} stays");
         }
         assert!(details.bytes <= MAX_DETAIL_BYTES);
+    }
+
+    /// An input or output given again for the same call replaces the earlier one in the count.
+    #[test]
+    fn a_replaced_input_or_output_counts_once() {
+        let mut details = StepDetails::default();
+        let output = |bytes: usize| StepOutput {
+            text: Bounded::of(&"y".repeat(bytes), bytes, 0),
+            ..StepOutput::default()
+        };
+        details.put(0, "t1", input(300));
+        details.put(0, "t1", input(100));
+        details.put_output(0, "t1", output(50));
+        details.put_output(0, "t1", output(20));
+        assert_eq!(details.bytes, 120);
+        let third = MAX_DETAIL_BYTES / 3;
+        for _ in 0..6 {
+            details.put(0, "t2", input(third));
+        }
+        assert!(details.get(0, "t1").is_some(), "t2 counts once, so t1 stays");
     }
 
     /// A call's output counts against the bound too; the call it belongs to is as old as its input.

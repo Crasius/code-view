@@ -24,8 +24,8 @@ use review_agent::{
     ToolStep,
 };
 use review_store::{
-    Chat, ChatQuote, ChatStep, ChatStepKind, ChatTurn, ChatUsage, MAX_DETAILED_STEPS, Stall,
-    TurnEnd, TurnKind,
+    AskOutcome, Chat, ChatQuote, ChatStep, ChatStepKind, ChatTurn, ChatUsage, MAX_DETAILED_STEPS,
+    Stall, TurnEnd, TurnKind,
 };
 
 use self::details::StepDetails;
@@ -276,16 +276,27 @@ fn chat_kind(kind: StepKind) -> ChatStepKind {
     }
 }
 
-/// Ends the turn as `end`; thinking still open ends with it, and so does a stall. The steps past
-/// [`MAX_DETAILED_STEPS`] keep no input.
+/// Ends the turn as `end`; thinking still open ends with it, and so do a stall and every request
+/// still waiting on a step. The steps past [`MAX_DETAILED_STEPS`] keep no input.
 fn end_turn(turn: &mut ChatTurn, end: TurnEnd, now: u64) {
     end_thinking(turn, now);
+    end_waiting(turn);
     for step in turn.steps.iter_mut().skip(MAX_DETAILED_STEPS) {
         step.input.clear();
         step.purpose.clear();
     }
     turn.stall = None;
     turn.end = end;
+}
+
+/// The steps that still wait on a request stop waiting, unanswered: nothing holds the request
+/// once its turn is over.
+fn end_waiting(turn: &mut ChatTurn) {
+    for step in turn.steps.iter_mut().filter(|step| step.is_waiting) {
+        step.is_waiting = false;
+        step.waiting_title = None;
+        step.asked = Some(AskOutcome::Unanswered);
+    }
 }
 
 /// Ends the running turn as stopped by the user.
@@ -303,9 +314,10 @@ pub(crate) fn now_ms() -> u64 {
 
 /// A conversation read from disk or shown again: a turn the app closed during counts as stopped.
 /// Its open thinking keeps no length, since the clock ran on while nothing was thinking, and its
-/// stall ends with it.
+/// stall and its waiting requests end with it.
 pub(crate) fn settle_loaded(chat: &mut Chat) {
     if let Some(turn) = running(chat) {
+        end_waiting(turn);
         turn.stall = None;
         turn.end = TurnEnd::Stopped;
     }
@@ -362,6 +374,28 @@ mod tests {
 
         apply(&mut chat, &mut details, AgentEvent::Text("late".into()));
         assert_eq!(chat.turns[0].answer, "It renames `greet`.", "no running turn, no text");
+    }
+
+    /// A turn that ends, stopped here or found running when shown again, leaves no step waiting
+    /// on a request: nothing holds the request any more.
+    #[test]
+    fn the_end_of_a_turn_ends_the_waits_on_its_steps() {
+        for end in [stop as fn(&mut Chat), settle_loaded] {
+            let mut chat = Chat::default();
+            let mut details = StepDetails::default();
+            begin(&mut chat, TurnKind::Question, "Push it?", None, String::new());
+            apply_at(&mut chat, &mut details, read("t1", "src/a.rs"), 1_000);
+            if let Some(step) = chat.turns[0].steps.first_mut() {
+                step.is_waiting = true;
+                step.waiting_title = Some("Claude Code asks to run a command".into());
+            }
+            end(&mut chat);
+            let step = &chat.turns[0].steps[0];
+            assert_eq!(
+                (step.is_waiting, step.waiting_title.as_deref(), step.asked.as_ref()),
+                (false, None, Some(&AskOutcome::Unanswered))
+            );
+        }
     }
 
     /// Thinking is timed from its first event to its end, its text kept with it; a tool's end

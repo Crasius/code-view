@@ -246,7 +246,8 @@ pub(super) fn ask_in_new_conversation(assistant: &mut Assistant) {
 
 /// Puts this agent's conversation away for Undo and starts an empty one; a running answer stops,
 /// the checkout stays.
-fn new_conversation(assistant: &mut Assistant) {
+pub(super) fn new_conversation(assistant: &mut Assistant) {
+    restart(assistant);
     let fresh = Chat {
         agent: assistant.chat.agent,
         model: assistant.chat.model.clone(),
@@ -260,23 +261,26 @@ fn new_conversation(assistant: &mut Assistant) {
         assistant.previous = Some(old);
     }
     assistant.chats.remove(assistant.chat.agent);
-    restart(assistant);
     assistant.resume.forget();
 }
 
 /// Brings back the conversation [`new_conversation`] put away; its session resumes with the next
 /// question.
-fn undo_new_conversation(assistant: &mut Assistant) {
+pub(super) fn undo_new_conversation(assistant: &mut Assistant) {
     let Some(old) = assistant.previous.take() else {
         return;
     };
-    assistant.chat = old;
     restart(assistant);
+    assistant.chat = old;
     assistant.links.to_check = (0..assistant.chat.turns.len()).collect();
 }
 
-/// Ends the CLI and what waited for it, before another conversation shows.
+/// Ends the CLI and what waited for it, before another conversation shows: the agent's open
+/// requests end unanswered on the conversation that made them, and the calls' details go.
 fn restart(assistant: &mut Assistant) {
+    asks::end_all(assistant);
+    assistant.details.clear();
+    assistant.shows_prompt = false;
     assistant.runner.end();
     assistant.pending = None;
     assistant.move_to = None;

@@ -243,6 +243,7 @@ impl Assistant {
 
     /// Shows the kept conversation with `agent`, or a new one.
     fn show_conversation(&mut self, agent: AgentKind, services: &Services) {
+        flow::asks::end_all(self);
         let defaults = &services.settings.assistant;
         self.chat = self.chats.chat(agent).cloned().unwrap_or_else(|| Chat {
             agent,
@@ -262,7 +263,6 @@ impl Assistant {
         self.links = links::LinkedAnswers::default();
         self.links.to_check = (0..self.chat.turns.len()).collect();
         self.mini.close();
-        self.asks.clear();
         self.details.clear();
         self.shows_prompt = false;
     }
@@ -308,6 +308,7 @@ impl Assistant {
         if !is_running {
             return;
         }
+        flow::asks::end_all(self);
         self.runner.abandon();
         self.pending = None;
         self.move_to = None;

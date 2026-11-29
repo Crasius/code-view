@@ -307,17 +307,18 @@ mod tests {
     }
 
     /// A protocol that takes one question and is never ready again; its interrupt is one line. It
-    /// holds the requests in `open` open for the user, answers each with one line, and tells every
-    /// line it reads back as text.
+    /// holds the requests in `open` open for the user, answers each with one line unless
+    /// `answers_unsent`, and tells every line it reads back as text.
     #[derive(Default)]
     struct Script {
         asked: bool,
         open: Vec<String>,
+        answers_unsent: bool,
     }
 
     impl Script {
         fn asking(id: &str) -> Self {
-            Self { asked: false, open: vec![id.to_owned()] }
+            Self { open: vec![id.to_owned()], ..Self::default() }
         }
     }
 
@@ -345,6 +346,9 @@ mod tests {
 
         fn answer_ask(&mut self, id: &str, answer: &AskAnswer) -> Vec<Value> {
             self.open.retain(|open| open != id);
+            if self.answers_unsent {
+                return Vec::new();
+            }
             vec![json!({"answer": id, "allow": *answer == AskAnswer::Allow})]
         }
 
@@ -448,27 +452,27 @@ mod tests {
 
     /// The answer starts the quiet time over: a request answered after longer than the silence
     /// time tells no silence at once, only once the CLI is quiet for that time after the answer.
+    /// The CLI hears nothing of the answer, so only the answer itself can start the time over. The
+    /// assertion is a lower bound, which a slow machine only widens.
     #[tokio::test]
     async fn a_late_answer_starts_the_quiet_time_over() {
-        let notice = Notice { first: Duration::from_millis(400), every: Duration::from_secs(30) };
+        let notice = Notice { first: Duration::from_millis(100), every: Duration::from_secs(30) };
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = mpsc::unbounded_channel();
         let emit = |event: AgentEvent| {
             let _receiver_outlives_the_loop = events.send(event);
         };
-        let mut protocol = Script::asking("r1");
+        let mut protocol = Script { answers_unsent: true, ..Script::asking("r1") };
         let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, notice, &emit);
         let check = async move {
             commands.send(Command::Prompt("Why?".to_owned())).expect("the loop runs");
-            let past_the_silence = Duration::from_millis(600);
+            let past_the_silence = Duration::from_millis(150);
             let event = tokio::time::timeout(past_the_silence, event_rx.recv()).await;
             assert!(event.is_err(), "nothing while the request is open: {event:?}");
+            let answered = Instant::now();
             commands.send(allow("r1")).expect("the session is still open");
-            assert!(matches!(next(&mut event_rx).await, AgentEvent::Text(_)), "the echo");
-            let at_once = Duration::from_millis(200);
-            let event = tokio::time::timeout(at_once, event_rx.recv()).await;
-            assert!(event.is_err(), "no silence right after the answer: {event:?}");
             assert!(matches!(next(&mut event_rx).await, AgentEvent::Silent { .. }), "later");
+            assert!(answered.elapsed() >= notice.first, "no silence right after the answer");
             drop(commands);
         };
         tokio::join!(session, check);

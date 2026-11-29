@@ -188,17 +188,12 @@ fn ask_other(seen: &Seen, is_primary: bool) -> Option<Choice> {
 /// sentence with the file to copy, the primary button when no other agent is there.
 fn checkout_config(kind: AgentKind, file: &str, seen: &Seen) -> State {
     let text = format!(
-        "{} read {file} from the pull request's checkout, so Code View stopped this session          before the first question.",
+        "{} read {file} from the pull request's checkout, so Code View stopped this session \
+         before the first question.",
         cli_name(kind)
     );
-    let mut copy = Choice::secondary(
-        icons::COPY,
-        "Copy details",
-        Pick::Copy(format!(
-            "{text}
-{file}"
-        )),
-    );
+    let mut copy =
+        Choice::secondary(icons::COPY, "Copy details", Pick::Copy(format!("{text}\n{file}")));
     copy.is_primary = seen.other.is_none();
     let choices = ask_other(seen, true).into_iter().chain([copy]).collect();
     State { tone: Tone::Warning, text, choices }
@@ -208,7 +203,8 @@ fn checkout_config(kind: AgentKind, file: &str, seen: &Seen) -> State {
 /// installed, and the sentence to copy.
 fn config_not_reported(kind: AgentKind, seen: &Seen) -> State {
     let text = format!(
-        "{} did not report which instruction and configuration files it loaded, so Code View          cannot run it in Auto.",
+        "{} did not report which instruction and configuration files it loaded, so Code View \
+         cannot run it in Auto.",
         cli_name(kind)
     );
     let read_only = Choice::primary(

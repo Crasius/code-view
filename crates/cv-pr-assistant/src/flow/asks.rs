@@ -81,6 +81,7 @@ fn step_id(ask: &Ask) -> &str {
 }
 
 /// The step of `ask` stops waiting and keeps `outcome`; a step that no longer waits keeps its own.
+/// A row of the request's own ends with it, since no call's end ever comes for it.
 fn settle(assistant: &mut Assistant, ask: &Ask, outcome: AskOutcome) {
     let Some(turn) = assistant.chat.turns.last_mut() else {
         return;
@@ -90,6 +91,10 @@ fn settle(assistant: &mut Assistant, ask: &Ask, outcome: AskOutcome) {
         step.is_waiting = false;
         step.waiting_title = None;
         step.asked = Some(outcome);
+        if ask.step.is_none() {
+            let now = transcript::now_ms();
+            step.duration_ms = step.started_ms.map(|started| now.saturating_sub(started));
+        }
     }
 }
 

@@ -52,7 +52,8 @@ fn a_request_is_kept_and_its_step_waits_with_its_title() {
     assert_eq!(step_state(&assistant), (true, Some(title), None));
 }
 
-/// A request about no known call gets a row of its own.
+/// A request about no known call gets a row of its own, which ends once it is answered: no call's
+/// end ever comes for it.
 #[test]
 fn a_request_without_its_call_gets_a_row_of_its_own() {
     let (_scratch, mut services, mut assistant) = scene("assistant-asks-row");
@@ -60,7 +61,10 @@ fn a_request_without_its_call_gets_a_row_of_its_own() {
     let request = Ask { step: None, ..push_request() };
     drive::take_in_all(&mut assistant, agent(vec![AgentEvent::Asks(request)]), &mut services);
     let step = &assistant.chat.turns[0].steps[0];
-    assert_eq!((step.id.as_str(), step.is_waiting), ("r1", true));
+    assert_eq!((step.id.as_str(), step.is_waiting, step.duration_ms), ("r1", true, None));
+    answer(&mut assistant, "r1", AskAnswer::Allow);
+    let step = &assistant.chat.turns[0].steps[0];
+    assert_eq!((step.is_waiting, step.duration_ms.is_some()), (false, true), "the row ended");
 }
 
 #[test]
@@ -108,6 +112,31 @@ fn stop_takes_the_open_requests_away_at_once() {
     assert_eq!(assistant.asks, Vec::<Ask>::new());
     assert_eq!(step_state(&assistant), (false, None, Some(&AskOutcome::Unanswered)));
     assert_eq!(fake.take_answers(), [], "Stop answers nothing itself");
+}
+
+/// New conversation ends the CLI: the open requests end on the conversation that made them, and
+/// Undo brings that conversation back with no step that waits.
+#[test]
+fn a_new_conversation_ends_the_open_requests() {
+    let (_scratch, _services, mut assistant, mut fake) = waiting("assistant-asks-new-chat");
+    actions::new_conversation(&mut assistant);
+    assert_eq!(assistant.asks, Vec::<Ask>::new());
+    let previous = assistant.previous.as_ref().expect("put away for Undo");
+    let step = &previous.turns[0].steps[0];
+    assert_eq!((step.is_waiting, step.asked.as_ref()), (false, Some(&AskOutcome::Unanswered)));
+
+    actions::undo_new_conversation(&mut assistant);
+    assert_eq!(step_state(&assistant), (false, None, Some(&AskOutcome::Unanswered)));
+    assert_eq!(fake.take_answers(), [], "ending a request answers nothing");
+}
+
+/// Turning the assistant off ends the CLI and the requests it made.
+#[test]
+fn turning_the_assistant_off_ends_the_open_requests() {
+    let (_scratch, mut services, mut assistant, _fake) = waiting("assistant-asks-turned-off");
+    assistant.turn_off(&mut services);
+    assert_eq!(assistant.asks, Vec::<Ask>::new());
+    assert_eq!(step_state(&assistant), (false, None, Some(&AskOutcome::Unanswered)));
 }
 
 #[test]
