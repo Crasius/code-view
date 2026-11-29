@@ -276,3 +276,5 @@ fn harness(scratch: &ScratchDir, width: f32) -> Harness<'static, ReviewApp> {
     let builder = Harness::builder().with_size([width, 900.0]).with_step_dt(1.0 / 60.0);
     app_with(builder, saved_paths(scratch, &connections), platforms(None))
 }
+
+mod assistant;
