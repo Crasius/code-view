@@ -1,19 +1,39 @@
+use std::sync::Arc;
+
 use egui::ecolor::HexColor;
-use egui::{Color32, Response, RichText, Ui};
+use egui::{Color32, FontId, Galley, Response, RichText, Ui, Vec2};
 
 use cv_base::theme::{self, Palette, icons, style};
 use review_core::{Label, PullRequestState, ReviewVote, RunStatus};
 
+use super::elide;
+
+/// Between a chip's edge and its text.
+const PILL_PADDING: Vec2 = Vec2::new(8.0, 2.0);
+
 /// A rounded chip with text, used for states, labels and counts.
 pub fn pill(ui: &mut Ui, text: &str, fill: Color32, text_color: Color32) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), pill_font(), text_color);
+    paint_pill(ui, text, galley, fill, text_color)
+}
+
+fn pill_font() -> FontId {
+    FontId::proportional(style::SMALL_SIZE)
+}
+
+/// The chip around `galley`, named `text` for screen readers.
+fn paint_pill(
+    ui: &mut Ui,
+    text: &str,
+    galley: Arc<Galley>,
+    fill: Color32,
+    text_color: Color32,
+) -> Response {
     // Measured before allocating, so wrapping layouts move the whole chip to the next row.
-    let font = egui::FontId::proportional(theme::style::SMALL_SIZE);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, text_color);
-    let padding = egui::vec2(8.0, 2.0);
     let (rect, response) =
-        ui.allocate_exact_size(galley.size() + padding * 2.0, egui::Sense::hover());
+        ui.allocate_exact_size(galley.size() + PILL_PADDING * 2.0, egui::Sense::hover());
     ui.painter().rect_filled(rect, style::RADIUS_CHIP, fill);
-    ui.painter().galley(rect.min + padding, galley, text_color);
+    ui.painter().galley(rect.min + PILL_PADDING, galley, text_color);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     response
 }
@@ -29,9 +49,22 @@ pub fn state_pill(ui: &mut Ui, state: PullRequestState, is_draft: bool) -> Respo
     pill(ui, text, fill, palette.on_accent)
 }
 
-pub fn label_chip(ui: &mut Ui, label: &Label) -> Response {
+/// A label's chip in a row `room` wide. A name too long for the row is cut with "…" and the chip
+/// ends at the row's edge: at its full width the chip widened its card, and the card the whole
+/// column around it. The whole name stays the chip's name for screen readers and joins its
+/// tooltip while cut. A chip that fits is drawn as before.
+pub fn label_chip(ui: &mut Ui, label: &Label, room: f32) -> Response {
     let palette = theme::palette(ui.ctx());
-    let response = pill(ui, &label.name, label_fill(label, &palette), palette.text);
+    let whole = ui.painter().layout_no_wrap(label.name.clone(), pill_font(), palette.text);
+    let text_room = room - 2.0 * PILL_PADDING.x;
+    let is_cut = whole.size().x > text_room;
+    let galley = if is_cut {
+        elide::line(ui.painter(), &label.name, pill_font(), palette.text, text_room)
+    } else {
+        whole
+    };
+    let response = paint_pill(ui, &label.name, galley, label_fill(label, &palette), palette.text);
+    let response = if is_cut { response.on_hover_text(&label.name) } else { response };
     match label.description.as_deref() {
         Some(description) if !description.is_empty() => response.on_hover_text(description),
         _ => response,
@@ -102,11 +135,59 @@ pub fn icon_text(icon: &str, color: Color32, size: f32) -> RichText {
 
 #[cfg(test)]
 mod tests {
-    use cv_base::theme::Palette;
+    use cv_base::theme::{self, Palette};
     use egui::Color32;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
     use review_core::Label;
 
-    use super::label_fill;
+    use super::{label_chip, label_fill, pill};
+
+    /// The width of the row the chips stand in.
+    const ROW: f32 = 200.0;
+    /// Longer than [`ROW`] in any font.
+    const LONG: &str = "needs-a-second-review-from-the-platform-security-and-compliance-team";
+    /// Frames the pointer rests before a tooltip is looked for: two simulated seconds at
+    /// kittest's quarter second a frame, four times egui's tooltip delay.
+    const HOVER_FRAMES: usize = 8;
+
+    /// Regression: a label's chip took its name's whole width, so with a wide font one long name
+    /// widened the Labels card and with it the side column, which pushed the cards below past the
+    /// window. The chip ends at its row's edge, says its whole name to screen readers and on
+    /// hover, and a chip that fits is the pill it was.
+    #[test]
+    fn a_label_longer_than_its_row_is_cut_to_the_row_and_tells_its_name_on_hover() {
+        let mut harness = Harness::builder()
+            .with_size([400.0, 300.0])
+            .with_context_setup(theme::fonts::install)
+            .build_ui(|ui| {
+                ui.set_width(ROW);
+                let palette = theme::palette(ui.ctx());
+                let chip =
+                    |name: &str| Label { name: name.to_owned(), color: None, description: None };
+                pill(ui, "bug", label_fill(&chip("bug"), &palette), palette.text);
+                ui.horizontal_wrapped(|ui| {
+                    label_chip(ui, &chip("bug"), ROW);
+                    label_chip(ui, &chip(LONG), ROW);
+                });
+            });
+        harness.run();
+        let long = harness.get_by_label(LONG).rect();
+        assert!(long.width() <= ROW && long.width() > ROW / 2.0, "cut to the row: {long:?}");
+        let short: Vec<_> =
+            harness.query_all_by_label("bug").map(|chip| chip.rect().size()).collect();
+        assert_eq!(short.len(), 2, "the pill and the chip");
+        assert_eq!(short.first(), short.last(), "a chip that fits is the pill");
+
+        harness.hover_at(harness.get_by_label(LONG).rect().center());
+        harness.run_steps(HOVER_FRAMES);
+        assert_eq!(harness.query_all_by_label(LONG).count(), 2, "the chip and its tooltip");
+        let fitting = harness.query_all_by_label("bug").last().expect("the chip").rect().center();
+        harness.hover_at(fitting);
+        harness.run_steps(HOVER_FRAMES);
+        assert_eq!(harness.query_all_by_label("bug").count(), 2, "a whole name needs no tooltip");
+        assert_eq!(harness.query_all_by_label(LONG).count(), 1, "the tooltip closed");
+    }
 
     fn fill(color: Option<&str>) -> Color32 {
         let label =

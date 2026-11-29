@@ -284,8 +284,22 @@ fn the_instructions_field_shows_twelve_lines_wherever_it_sits_in_the_page() {
     }
 }
 
+/// How far the field's bottom and its scroll bar's may differ once the field shows its end (our
+/// own number): egui puts the scrolled text on whole pixels while the shown part's height is
+/// fractional (lines of the code font and a margin), so the two ends meet within half a point.
+/// Where egui's own scroll to the caret ends, the field stood 2.4 points short of its end with
+/// DejaVu Sans Mono: the padding below the text, less the caret's overhang.
+const AT_THE_END: f32 = 0.5;
+
+/// Whether the field's text is scrolled to its very end: `field`, the whole text's node, ends
+/// where the shown part (`bar`) does.
+fn is_at_the_end(field: Rect, bar: Rect) -> bool {
+    (field.bottom() - bar.bottom()).abs() <= AT_THE_END
+}
+
 /// Text longer than the field's cap scrolls inside the field; typing at its end keeps the caret's
-/// line, the field's last, in the window; and the page still reaches the lines under the field.
+/// line, the field's last, in the window and the field scrolled to its end, padding included;
+/// and the page still reaches the lines under the field.
 #[test]
 fn a_long_text_scrolls_inside_the_field_with_the_caret_in_view() {
     let scratch = ScratchDir::new("settings-instructions-long");
@@ -302,7 +316,7 @@ fn a_long_text_scrolls_inside_the_field_with_the_caret_in_view() {
     let (field, bar) = field_and_bar(&harness);
     let bar = bar.expect("the field scrolls its long text");
     assert!(bar.height() >= 12.0 * line && bar.height() < field.height(), "{bar:?} {field:?}");
-    assert!((field.bottom() - bar.bottom()).abs() <= 2.0, "at the end: {field:?} {bar:?}");
+    assert!(is_at_the_end(field, bar), "at the end: {field:?} {bar:?}");
     let window = harness.ctx.content_rect();
     assert!(window.contains_rect(bar), "the caret's end of the field {bar:?} in {window:?}");
 
@@ -334,7 +348,7 @@ fn typing_at_the_end_keeps_the_caret_in_a_view_shorter_than_the_field() {
     let bar = bar.expect("the field scrolls its long text");
     let window = harness.ctx.content_rect();
     assert!(bar.height() > window.height() * 0.8, "the field nearly fills the view: {bar:?}");
-    assert!((field.bottom() - bar.bottom()).abs() <= 2.0, "at the end: {field:?} {bar:?}");
+    assert!(is_at_the_end(field, bar), "at the end: {field:?} {bar:?}");
     let caret_line = Rect::from_min_max(bar.left_bottom() - vec2(0.0, line), bar.right_bottom());
     assert!(window.contains_rect(caret_line), "the caret's line {caret_line:?} in {window:?}");
 }

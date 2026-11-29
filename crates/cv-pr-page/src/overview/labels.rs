@@ -104,23 +104,23 @@ impl LabelEditor {
             CardAction::None => {}
         }
         let Some(mut draft) = self.draft.take() else {
-            chip_rows(ui, |ui| {
+            chip_rows(ui, |ui, room| {
                 if detail.summary.labels.is_empty() {
                     ui.label(RichText::new("No labels.").color(palette.text_secondary));
                 }
                 for label in &detail.summary.labels {
-                    badges::label_chip(ui, label);
+                    badges::label_chip(ui, label, room);
                 }
             });
             return;
         };
         let mut removed = None;
-        chip_rows(ui, |ui| {
+        chip_rows(ui, |ui, room| {
             if draft.is_empty() {
                 ui.label(RichText::new("No labels.").color(palette.text_secondary));
             }
             for (index, label) in draft.iter().enumerate() {
-                if badges::label_chip(ui, label)
+                if badges::label_chip(ui, label, room)
                     .interact(egui::Sense::click())
                     .on_hover_text("Click to remove")
                     .clicked()
@@ -193,13 +193,13 @@ impl LabelEditor {
         let mut added = None;
         ui.add_space(style::SPACE_S);
         egui::ScrollArea::vertical().id_salt("label_catalog").max_height(220.0).show(ui, |ui| {
-            chip_rows(ui, |ui| {
+            chip_rows(ui, |ui, room| {
                 let candidates = catalog.iter().filter(|label| {
                     let name = label.name.to_lowercase();
                     !taken.contains(&name) && (needle.is_empty() || name.contains(&needle))
                 });
                 for label in candidates {
-                    let chip = badges::label_chip(ui, label)
+                    let chip = badges::label_chip(ui, label, room)
                         .interact(egui::Sense::click())
                         .on_hover_text("Click to add");
                     if chip.clicked() {
@@ -216,12 +216,14 @@ impl LabelEditor {
 const CHIP_GAP: f32 = 6.0;
 
 /// Chips left to right, wrapping, each row only as tall as a chip: a wrapping layout in a taller
-/// space would centre the rows in it and leave gaps above and below.
-fn chip_rows(ui: &mut Ui, add_chips: impl FnOnce(&mut Ui)) {
+/// space would centre the rows in it and leave gaps above and below. `add_chips` gets the rows'
+/// width, the most a chip may take ([`badges::label_chip`]).
+fn chip_rows(ui: &mut Ui, add_chips: impl FnOnce(&mut Ui, f32)) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(CHIP_GAP, CHIP_GAP);
         ui.spacing_mut().interact_size.y = chip_height(ui);
-        ui.horizontal_wrapped(add_chips);
+        let room = ui.available_width();
+        ui.horizontal_wrapped(|ui| add_chips(ui, room));
     });
 }
 

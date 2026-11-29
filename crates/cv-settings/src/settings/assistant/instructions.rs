@@ -65,7 +65,12 @@ fn state_text(kind: InstructionsKind) -> &'static str {
 /// and that area's offset for it when it has to move. The text edit asks for the caret only while
 /// some of the field is in the page's view, and its request ends at that inner area; this one
 /// moves the inner area itself and gives the page the caret's line, so the page brings that line
-/// into its view even when the field's shown part is taller than the view.
+/// into its view even when the field's shown part is taller than the view. On the text's first or
+/// last line the inner area also shows the field's padding beyond the caret: egui's caret stands
+/// 1.5 points past its line and the text sits 4 points inside the field, so an area that follows
+/// the caret alone stops 2.5 points short of the field's end. The page still gets the caret
+/// alone, the smallest thing it has to show. The offset counts from where the field stands in
+/// this frame, not from the area's state, which the text edit's own request has moved by now.
 fn follow_caret(
     output: &ScrollAreaOutput<TextEditOutput>,
     line: f32,
@@ -74,12 +79,17 @@ fn follow_caret(
     let cursor = text.cursor_range?.primary;
     let caret = cursor_rect(&text.galley, &cursor, line)
         .translate(text.galley_pos.to_vec2() - vec2(text.galley.rect.left(), 0.0));
+    let field = text.response.response.rect;
+    let row = text.galley.layout_from_cursor(cursor).row;
+    let top = if row == 0 { caret.top().min(field.top()) } else { caret.top() };
+    let is_last = row + 1 >= text.galley.rows.len();
+    let bottom = if is_last { caret.bottom().max(field.bottom()) } else { caret.bottom() };
     let shown = output.inner_rect;
-    let offset = output.state.clamped_offset().y;
-    let wanted = if caret.bottom() > shown.bottom() {
-        offset + caret.bottom() - shown.bottom()
-    } else if caret.top() < shown.top() {
-        offset - (shown.top() - caret.top())
+    let offset = shown.top() - field.top();
+    let wanted = if bottom > shown.bottom() {
+        offset + bottom - shown.bottom()
+    } else if top < shown.top() {
+        offset - (shown.top() - top)
     } else {
         return Some((caret, None));
     };
@@ -96,10 +106,16 @@ fn show_field(ui: &mut Ui, id: Id, draft: &mut Draft) -> egui::Response {
     // tall as its text up to the cap wherever it sits; only longer text scrolls inside it.
     let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
     let cap = line * FIELD_MAX_LINES + style::SPACE_S;
+    // The text edit asks this area for its caret on every change as well, and egui glides to
+    // such a request over up to 0.3 seconds. Gliding, it ran on after the offset set here and
+    // ended where the text edit wanted: the caret's end on the end of the shown part (a Settings
+    // card has no item spacing to add), short of the field's end. Unanimated, that request is
+    // done within its frame and the offset set here stands.
     let mut area = egui::ScrollArea::vertical()
         .id_salt(id.with("scroll"))
         .max_height(cap)
-        .min_scrolled_height(cap);
+        .min_scrolled_height(cap)
+        .animated(false);
     if let Some(offset) = draft.caret_offset.take() {
         area = area.vertical_scroll_offset(offset);
     }
