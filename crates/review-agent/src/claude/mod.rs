@@ -6,11 +6,19 @@
 //! - Read only is isolated: `--restricted` ignores the user's, the project's and the local
 //!   settings files (so no hooks and no permission rules from a pull request run) and keeps the
 //!   sign-in; `--strict-mcp-config` loads no MCP server; `--tools` leaves Read, Grep, Glob and
-//!   Bash, and `--permission-mode dontAsk` refuses every call the allow list does not cover
-//!   without a prompt. The allow list names the git commands that read history; Claude Code also
-//!   lets its own read-only commands through (observed: `git status` ran, `echo hi > y.txt` was
-//!   refused). The CLI starts without the hosts' access tokens, and the few requests it still
-//!   sends are refused (`asks`).
+//!   Bash, and `--permission-mode dontAsk` refuses without a prompt every call Claude Code's own
+//!   read-only check does not pass. That check alone decides Bash: no `--allowedTools` rule
+//!   goes along. Observed on Claude Code 2.1.332: the check runs plain `git log`, `diff`, `show`,
+//!   `blame`, `grep`, `status`, `cat`, `ls` and the like without any rule, and refuses writes,
+//!   the network, `$(...)` and `git -C`. A rule on a git subcommand (`Bash(git log:*)`) let every
+//!   option of that command through, its write and program options too: with the five rules this
+//!   module once passed, `git log --output=<file>` and `git diff --output=<file>` wrote files into
+//!   the checkout and `git grep --open-files-in-pager=<program>` started a program, all in Read
+//!   only; without them all three were refused. So no rule comes back without a live probe of
+//!   what it lets through. The price, also observed: `git diff -w`, `-U<n>`, `--color=...`,
+//!   `git log -L` and `git ls-tree` are refused; the brief's access guide says so. The CLI
+//!   starts without the hosts' access tokens, and the few requests it still sends are refused
+//!   (`asks`).
 //! - Auto is the CLI's own auto mode (`--permission-mode auto`) with the user's own settings, MCP
 //!   servers, hooks and environment, host tokens included: no lock against the host. What the
 //!   mode still asks comes to the host (`--permission-prompt-tool stdio`) and the user answers it.
@@ -45,17 +53,9 @@ const MACHINE_MODE: [&str; 6] =
 /// Read only's isolation from the module doc: no settings files and no MCP servers. The model
 /// list runs with it too.
 const ISOLATED: [&str; 2] = ["--restricted", "--strict-mcp-config"];
-/// The tools a Read only session gets: reading files and running the allowed commands.
+/// The tools a Read only session gets: reading files and the commands Claude Code's own
+/// read-only check passes.
 const TOOLS: &str = "Read,Grep,Glob,Bash";
-/// The Bash commands a Read only session may run without asking: git's read-only history
-/// commands.
-const ALLOWED_COMMANDS: [&str; 5] = [
-    "Bash(git log:*)",
-    "Bash(git show:*)",
-    "Bash(git diff:*)",
-    "Bash(git blame:*)",
-    "Bash(git grep:*)",
-];
 /// Auto from the module doc: the CLI's auto mode with only the user's settings, asking the host.
 const AUTO: [&str; 6] =
     ["--setting-sources", "user", "--permission-mode", "auto", "--permission-prompt-tool", "stdio"];
@@ -106,9 +106,7 @@ pub(crate) fn args(config: &SessionConfig, brief_file: &Path) -> Vec<OsString> {
     match config.access {
         AccessMode::ReadOnly => {
             args.extend(ISOLATED.map(OsString::from));
-            args.extend(["--tools", TOOLS, "--allowedTools"].map(OsString::from));
-            args.extend(ALLOWED_COMMANDS.map(OsString::from));
-            args.extend(["--permission-mode", "dontAsk"].map(OsString::from));
+            args.extend(["--tools", TOOLS, "--permission-mode", "dontAsk"].map(OsString::from));
         }
         AccessMode::Auto => args.extend(AUTO.map(OsString::from)),
     }

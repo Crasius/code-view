@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
 
-use super::{ALLOWED_COMMANDS, ISOLATED, args, env_of, models_args, session_command};
+use super::{ISOLATED, args, env_of, models_args, session_command};
 use crate::process::{self, Env};
 use crate::{AccessMode, AgentCli, AgentKind, ModelPick, SessionConfig};
 
@@ -80,14 +80,20 @@ fn the_session_runs_restricted_with_read_tools_and_the_brief_in_a_file() {
     {
         assert!(args.iter().any(|arg| arg == flag), "{flag} in {args:?}");
     }
-    let allowed = args.iter().position(|arg| arg == "--allowedTools").expect("--allowedTools");
-    assert_eq!(
-        args.get(allowed + 1..allowed + 1 + ALLOWED_COMMANDS.len()),
-        Some(&ALLOWED_COMMANDS.map(str::to_owned)[..])
-    );
 }
 
-/// Read only's whole command line, in order, as it was before Auto existed.
+/// Regression: five `--allowedTools` rules on git subcommands let those commands' write and
+/// program options through (`git log --output=<file>` wrote a file, `git grep
+/// --open-files-in-pager=<program>` started one, Claude Code 2.1.332), so Read only passes no
+/// rule and Claude Code's own read-only check alone decides each Bash call.
+#[test]
+fn read_only_passes_no_allow_rule_that_would_let_git_write_files_or_start_programs() {
+    let args = texts(&args(&config(AccessMode::ReadOnly), Path::new("brief.md")));
+    assert!(!args.iter().any(|arg| arg == "--allowedTools"), "{args:?}");
+    assert!(!args.iter().any(|arg| arg.contains("Bash(")), "{args:?}");
+}
+
+/// Read only's whole command line, in order.
 #[test]
 fn read_only_keeps_its_command_line_and_drops_the_host_tokens() {
     let config = config(AccessMode::ReadOnly);
@@ -109,12 +115,6 @@ fn read_only_keeps_its_command_line_and_drops_the_host_tokens() {
         "--strict-mcp-config",
         "--tools",
         "Read,Grep,Glob,Bash",
-        "--allowedTools",
-        "Bash(git log:*)",
-        "Bash(git show:*)",
-        "Bash(git diff:*)",
-        "Bash(git blame:*)",
-        "Bash(git grep:*)",
         "--permission-mode",
         "dontAsk",
         "--append-system-prompt-file",
