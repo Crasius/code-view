@@ -69,9 +69,29 @@ pub(super) fn stamped(mirrors_dir: &Path) -> Vec<(PathBuf, MirrorStamp)> {
         .collect()
 }
 
-/// Moves the mirror into the trash unless the app or a git process uses it.
+/// Moves the mirror into the trash unless the app or a git process uses it, or one of its
+/// worktrees is an agent's checkout that may hold the agent's work.
 pub(crate) fn retire(guard: &dyn MirrorGuard, trash: &Trash, git_dir: &Path) -> bool {
-    guard.retire_if_idle(git_dir, &mut || !has_git_locks(git_dir) && trash.move_in(git_dir).is_ok())
+    guard.retire_if_idle(git_dir, &mut || {
+        !has_git_locks(git_dir) && !holds_agent_work(git_dir) && trash.move_in(git_dir).is_ok()
+    })
+}
+
+/// True when a worktree of the mirror is a checkout with the agent-work marker
+/// ([`crate::assistant::has_agent_work`]): without the mirror, git could no longer say what the
+/// agent changed there. `worktrees/<name>/gitdir` holds the path of the tree's `.git` file;
+/// git writes it absolute, or relative to that folder. An unreadable entry counts as no work.
+fn holds_agent_work(git_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(git_dir.join("worktrees")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Ok(gitfile) = std::fs::read_to_string(entry.path().join("gitdir")) else {
+            return false;
+        };
+        let gitfile = entry.path().join(gitfile.trim());
+        gitfile.parent().is_some_and(crate::assistant::has_agent_work)
+    })
 }
 
 /// Lock and temporary files a running git command leaves while it writes, possibly from
@@ -110,7 +130,7 @@ fn is_lock_file(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::test_support::TestDir;
 
@@ -129,5 +149,37 @@ mod tests {
             .unwrap();
         assert!(retire(&NothingInUse, &trash, &git_dir));
         assert!(!git_dir.exists());
+    }
+
+    #[test]
+    fn a_mirror_with_an_agents_work_in_a_checkout_stays_until_the_mark_is_cleared() {
+        let dir = TestDir::new("mirror-agent-work");
+        let trash = Trash::new(dir.path().join("trash"));
+        let checkout = marked_checkout(&dir.path().join("agent-checkouts"), "cli.cli-1");
+        let git_dir = dir.path().join("mirrors").join("busy.git");
+        register_checkout(&git_dir, &checkout);
+
+        assert!(!retire(&NothingInUse, &trash, &git_dir));
+        assert!(git_dir.exists());
+        crate::assistant::clear_agent_work(&checkout).unwrap();
+        assert!(retire(&NothingInUse, &trash, &git_dir));
+        assert!(!git_dir.exists());
+    }
+
+    /// The checkout `<checkouts_dir>/<name>`, marked as holding an agent's work.
+    pub(in crate::retention) fn marked_checkout(checkouts_dir: &Path, name: &str) -> PathBuf {
+        let checkout = checkouts_dir.join(name);
+        std::fs::create_dir_all(&checkout).unwrap();
+        crate::assistant::mark_agent_work(&checkout).unwrap();
+        checkout
+    }
+
+    /// Registers `checkout` as the mirror's worktree `a`: `worktrees/a/gitdir` names its `.git`
+    /// file, as `git worktree add` writes it.
+    pub(in crate::retention) fn register_checkout(git_dir: &Path, checkout: &Path) {
+        let registration = git_dir.join("worktrees").join("a");
+        std::fs::create_dir_all(&registration).unwrap();
+        let gitfile = checkout.join(".git").display().to_string().replace('\\', "/");
+        std::fs::write(registration.join("gitdir"), format!("{gitfile}\n")).unwrap();
     }
 }

@@ -5,6 +5,9 @@
 // RS-DONT-03: no FFI in this crate.
 #![forbid(unsafe_code)]
 
+pub mod agent_tree;
+#[cfg(test)]
+mod agent_tree_tests;
 mod changed_files;
 pub mod checkout;
 mod command;

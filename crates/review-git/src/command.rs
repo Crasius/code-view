@@ -1,8 +1,10 @@
 //! Runs `git` with credentials passed through the environment (never the command line),
-//! no prompts and no console window. Commands run either on one of the app's own repositories (a
-//! mirror's git dir, with settings that suit diffing) or in a working tree of the user's, where git
-//! keeps the user's own settings (line endings above all) and only prompts and maintenance are off.
+//! no prompts and no console window. Commands run on one of the app's own repositories (a
+//! mirror's git dir, with settings that suit diffing), in an agent's checkout of a mirror (the
+//! same settings), or in a working tree of the user's, where git keeps the user's own settings
+//! (line endings and hooks above all) and only prompts and maintenance are off.
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Stdio;
@@ -39,13 +41,51 @@ const MIRROR_CONFIG: &[(&str, &str)] = &[
     ("diff.renameLimit", "5000"),
 ];
 
+/// The folder `core.hooksPath` names on the app's own repositories and in an agent's tree. It
+/// never exists, so git finds no hook there, and it lies outside the files a pull request writes:
+/// beside an agent's tree (in the folder of all agents' checkouts) or inside a git dir.
+///
+/// What the guard closes: a hook that a pull request's hook manager or an agent's tool configured
+/// (`core.hooksPath` in the mirror's config, or the mirror's own `hooks/`) would run under the
+/// app's commands, some of which carry the host's authorization header; `core.fsmonitor = false`
+/// closes the same for a file-system monitor command. Environment config wins over the
+/// repository's config (<https://git-scm.com/docs/git-config#ENVIRONMENT>). What it does not
+/// close: a changed config's URL and proxy rewrites (`url.*.insteadOf`, `http.proxy`), which the
+/// app's commands still follow, and filter drivers (`filter.<driver>.clean`, `.smudge`,
+/// `.process`) that a changed config defines and a pull request's `.gitattributes` names: git
+/// runs them when it writes or reads a tree's files, in the mirror's checkout of a tree (whose
+/// environment carries the authorization header) and in an agent's tree. A user's own clone
+/// keeps its hooks: they are the user's.
+const NO_HOOKS_FOLDER: &str = "codeview-no-hooks";
+
 /// Where a command runs.
 #[derive(Clone, Copy)]
 enum Location<'a> {
     /// An app-owned repository, named by its git dir (`--git-dir`).
     GitDir(&'a Path),
+    /// An agent's checkout: a worktree of an app-owned mirror whose files a pull request wrote and
+    /// whose config an agent's tool may have changed (`-C`).
+    AgentTree(&'a Path),
     /// A user's working tree (`-C`): the user's clone or one of its worktrees.
     WorkTree(&'a Path),
+}
+
+impl Location<'_> {
+    /// The guard pairs of [`NO_HOOKS_FOLDER`]; none in a user's working tree.
+    fn guard_config(self) -> Option<[(&'static str, OsString); 2]> {
+        let hooks = match self {
+            Location::GitDir(git_dir) => git_dir.join(NO_HOOKS_FOLDER),
+            Location::AgentTree(tree) => tree.parent().unwrap_or(tree).join(NO_HOOKS_FOLDER),
+            Location::WorkTree(_) => return None,
+        };
+        // git takes a relative `core.hooksPath` from where the hook runs; ours is absolute. Only
+        // an empty path has no absolute form, and git rejects that location itself.
+        let hooks = std::path::absolute(&hooks).unwrap_or(hooks);
+        Some([
+            ("core.hooksPath", hooks.into_os_string()),
+            ("core.fsmonitor", OsString::from("false")),
+        ])
+    }
 }
 
 /// Where the objects of a command may come from.
@@ -59,17 +99,30 @@ pub(crate) enum Objects {
 pub(crate) struct GitCommand<'a> {
     location: Location<'a>,
     authorization_header: Option<&'a str>,
+    /// `GIT_INDEX_FILE`: an index of the caller's instead of the repository's own.
+    index_file: Option<&'a Path>,
 }
 
 impl<'a> GitCommand<'a> {
     pub(crate) fn new(git_dir: &'a Path, authorization_header: Option<&'a str>) -> Self {
-        Self { location: Location::GitDir(git_dir), authorization_header }
+        Self { location: Location::GitDir(git_dir), authorization_header, index_file: None }
     }
 
     /// Commands in the user's working tree `dir`, without credentials: what such a command
     /// fetches comes from a local mirror.
     pub(crate) fn in_tree(dir: &'a Path) -> Self {
-        Self { location: Location::WorkTree(dir), authorization_header: None }
+        Self { location: Location::WorkTree(dir), authorization_header: None, index_file: None }
+    }
+
+    /// Commands in an agent's checkout `dir` ([`crate::agent_tree`]), without credentials.
+    pub(crate) fn in_agent_tree(dir: &'a Path) -> Self {
+        Self { location: Location::AgentTree(dir), authorization_header: None, index_file: None }
+    }
+
+    /// The same commands on the index file `index` instead of the repository's own, which they
+    /// then leave untouched.
+    pub(crate) fn with_index_file(self, index: &'a Path) -> Self {
+        Self { index_file: Some(index), ..self }
     }
 
     /// Runs git and returns stdout. A non-zero exit becomes [`ProviderError::Local`] with stderr.
@@ -108,6 +161,39 @@ impl<'a> GitCommand<'a> {
         S: AsRef<OsStr>,
     {
         stdout_of(self.command(args, Objects::LocalOnly)).await
+    }
+
+    /// [`Self::run_offline`] that holds at most `limit` bytes of stdout: `None` once git writes
+    /// more. The read stops there and closing the pipe ends git, so a huge output never sits in
+    /// memory only to be refused.
+    pub(crate) async fn run_offline_bounded<I, S>(
+        &self,
+        args: I,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut child =
+            self.command(args, Objects::LocalOnly).spawn().map_err(|error| spawn_error(&error))?;
+        let stdout =
+            child.stdout.take().ok_or_else(|| ProviderError::Local("git stdout missing".into()))?;
+        let mut stderr =
+            child.stderr.take().ok_or_else(|| ProviderError::Local("git stderr missing".into()))?;
+        let (mut output, mut messages) = (Vec::new(), Vec::new());
+        let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+        // The pipe moves into the read and closes at its end: git's next write then fails and git
+        // exits, which ends stderr too; `kill_on_drop` ends a git that still runs.
+        let read_stdout = async { stdout.take(cap).read_to_end(&mut output).await };
+        let (read, errors) = tokio::join!(read_stdout, stderr.read_to_end(&mut messages));
+        read?;
+        if output.len() > limit {
+            return Ok(None);
+        }
+        errors?;
+        let status = child.wait().await.map_err(|error| spawn_error(&error))?;
+        checked(std::process::Output { status, stdout: output, stderr: messages }).map(Some)
     }
 
     /// [`Self::run_offline`] with `input` on stdin, written while git already answers.
@@ -221,11 +307,18 @@ impl<'a> GitCommand<'a> {
                 command.arg("--git-dir").arg(git_dir);
                 MIRROR_CONFIG
             }
+            Location::AgentTree(dir) => {
+                command.arg("-C").arg(dir);
+                MIRROR_CONFIG
+            }
             Location::WorkTree(dir) => {
                 command.arg("-C").arg(dir);
                 &[]
             }
         };
+        if let Some(index) = self.index_file {
+            command.env("GIT_INDEX_FILE", index);
+        }
         command
             .args(args)
             .stdin(Stdio::null())
@@ -236,10 +329,15 @@ impl<'a> GitCommand<'a> {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .kill_on_drop(true);
 
-        let mut config: Vec<(&str, &str)> =
-            NON_INTERACTIVE_CONFIG.iter().chain(location_config).copied().collect();
+        let mut config: Vec<(&str, Cow<'_, OsStr>)> = NON_INTERACTIVE_CONFIG
+            .iter()
+            .chain(location_config)
+            .map(|(key, value)| (*key, Cow::Borrowed(OsStr::new(*value))))
+            .collect();
+        let guard = self.location.guard_config().into_iter().flatten();
+        config.extend(guard.map(|(key, value)| (key, Cow::Owned(value))));
         if let Some(header) = self.authorization_header {
-            config.push(("http.extraHeader", header));
+            config.push(("http.extraHeader", Cow::Borrowed(OsStr::new(header))));
         }
         command.env("GIT_CONFIG_COUNT", config.len().to_string());
         for (index, (key, value)) in config.iter().enumerate() {
