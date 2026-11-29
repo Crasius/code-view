@@ -3,6 +3,8 @@
 //! resumed start that lost its conversation starts once more fresh ([`super::resume`]); anything
 //! else ends the question with the CLI's message.
 
+use std::time::Duration;
+
 use review_agent::{AgentError, AgentKind};
 use review_store::TurnEnd;
 
@@ -90,6 +92,14 @@ pub(crate) fn resets_in(resets_at: u64, now: u64) -> Option<String> {
     })
 }
 
+/// How long until the text of [`resets_in`] changes (its count of minutes, or the reset itself):
+/// the view draws it again then, since nothing else may wake an idle screen. `None` once the time
+/// has passed.
+pub(crate) fn resets_in_changes(resets_at: u64, now: u64) -> Option<Duration> {
+    let left = resets_at.checked_sub(now).filter(|seconds| *seconds > 0)?;
+    Some(Duration::from_secs((left - 1) % 60 + 1))
+}
+
 /// A failure of the start, the session or the turn. A lost resume starts the question once more
 /// without it; a failure with a block keeps the question to ask again once fixed; anything else
 /// ends the question with its message.
@@ -149,7 +159,7 @@ fn start_fresh(assistant: &mut Assistant) -> bool {
 mod tests {
     use review_agent::{AgentError, AgentKind};
 
-    use super::{Block, block_for, resets_in};
+    use super::{Block, block_for, resets_in, resets_in_changes};
 
     #[test]
     fn each_failure_with_a_fix_blocks_and_the_others_end_the_question() {
@@ -194,5 +204,19 @@ mod tests {
         assert_eq!(resets_in(1_000 + 230, 1_000).as_deref(), Some("Resets in 4 min"));
         assert_eq!(resets_in(1_000, 1_000), None);
         assert_eq!(resets_in(900, 1_000), None, "the time has passed");
+    }
+
+    #[test]
+    fn the_reset_text_is_drawn_again_when_its_minute_changes() {
+        let after = |left: u64| resets_in_changes(1_000 + left, 1_000).map(|after| after.as_secs());
+        assert_eq!(after(61), Some(1), "2 min turns into 1 min");
+        assert_eq!(after(120), Some(60));
+        assert_eq!(after(30), Some(30), "the reset itself");
+        assert_eq!(after(0), None, "nothing left to count down");
+        for left in [61, 120, 7_801] {
+            let (now, then) = (1_000, 1_000 + after(left).unwrap());
+            assert_ne!(resets_in(1_000 + left, now), resets_in(1_000 + left, then));
+            assert_eq!(resets_in(1_000 + left, now), resets_in(1_000 + left, then - 1));
+        }
     }
 }

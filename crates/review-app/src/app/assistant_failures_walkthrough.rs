@@ -68,10 +68,36 @@ fn a_usage_limit_moves_the_question_to_the_other_agent() {
         has(harness, "usage limit") && has(harness, "Resets in 2 h")
     });
 
+    assert!(has_button(&harness, "Copy details"), "the CLI's words can be copied");
+
     press_button(&mut harness, "Ask Codex instead");
     let (config, mut codex) = wait_for_session(&mut harness);
     assert_eq!(config.cli.kind, AgentKind::Codex);
     assert_eq!(wait_for_prompts(&mut harness, &mut codex), [Some(QUESTION.to_owned())]);
+}
+
+/// Without the other agent, and with no reset time and no words from the CLI, the usage limit
+/// offers only what can help: "Try again", which asks the same question again.
+#[test]
+fn a_usage_limit_without_the_other_agent_tries_again() {
+    let (mut harness, _host, _scratch) = opened("assistant-failures-limit-alone", false, None);
+    let (_, agent) = asked(&mut harness);
+    let limit =
+        AgentError::UsageLimit { kind: AgentKind::Claude, resets_at: None, message: String::new() };
+    agent.emit(AgentEvent::Failed(limit));
+    agent.emit(AgentEvent::TurnDone(Usage::default()));
+    wait_until(&mut harness, "the usage limit's state", |harness| has(harness, "usage limit"));
+    assert!(!has(&harness, "Resets in"), "the CLI gave no time");
+    assert!(!has_button(&harness, "Ask Codex instead"), "Codex is not installed");
+    assert!(!has_button(&harness, "Copy details"), "nothing to copy");
+
+    press_button(&mut harness, "Try again");
+    let (_, mut agent) = wait_for_session(&mut harness);
+    assert_eq!(wait_for_prompts(&mut harness, &mut agent), [Some(QUESTION.to_owned())]);
+}
+
+fn has_button(harness: &Harness<'_, ReviewApp>, label: &str) -> bool {
+    harness.query_by_role_and_label(Role::Button, label).is_some()
 }
 
 /// A CLI that is too old names its version; "Update in a terminal" runs its update in the cache

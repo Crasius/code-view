@@ -106,8 +106,9 @@ pub(crate) fn act(
     assistant.save(services);
 }
 
-/// Stops the answer, asked at `now` (egui's clock): the grace for its end starts. A question
-/// still waiting for its checkout or session is dropped.
+/// Stops the answer, asked at `now` (egui's clock): the grace for its end starts; Stop asked again
+/// (Esc while it hangs) keeps the grace's first time. A question still waiting for its checkout or
+/// session is dropped.
 pub(super) fn stop(assistant: &mut Assistant, now: f64) {
     if assistant.runner.has_session() && assistant.pending.is_none() {
         assistant.runner.interrupt();

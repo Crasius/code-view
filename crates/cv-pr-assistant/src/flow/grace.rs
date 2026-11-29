@@ -13,9 +13,10 @@ pub(crate) struct StopGrace {
 }
 
 impl StopGrace {
-    /// Stop was asked at `now`.
+    /// Stop was asked at `now`. A Stop asked again while one is awaited keeps the first time:
+    /// pressing it again never puts the end of the process off.
     pub(crate) fn ask(&mut self, now: f64) {
-        self.asked_at = Some(now);
+        self.asked_at.get_or_insert(now);
     }
 
     /// The turn ended, or the process did: nothing is awaited.
@@ -45,9 +46,10 @@ mod tests {
         assert_eq!(grace.remaining(100.0), None);
 
         grace.ask(100.0);
+        grace.ask(108.0);
         assert!(!grace.is_over(109.9));
         assert_eq!(grace.remaining(104.0), Some(STOP_GRACE_SECONDS - 4.0));
-        assert!(grace.is_over(110.0));
+        assert!(grace.is_over(110.0), "a second Stop keeps the first time");
         assert_eq!(grace.remaining(120.0), Some(0.0));
 
         grace.clear();

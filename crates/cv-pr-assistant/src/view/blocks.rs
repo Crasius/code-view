@@ -11,7 +11,7 @@ use cv_widgets::states::{self, Action as StateAction};
 use egui::Ui;
 use review_agent::AgentKind;
 
-use crate::flow::failures::resets_in;
+use crate::flow::failures::{resets_in, resets_in_changes};
 use crate::{Action, Block};
 
 /// What a blocking state shows besides its block.
@@ -65,6 +65,11 @@ struct State {
 
 /// A blocking state and its fix.
 pub(super) fn block_state(ui: &mut Ui, block: &Block, seen: &Seen) -> Option<Action> {
+    if let Block::Limit { resets_at: Some(at), .. } = block
+        && let Some(after) = resets_in_changes(*at, seen.now)
+    {
+        ui.ctx().request_repaint_after(after);
+    }
     draw(ui, state(block, seen))
 }
 
@@ -90,8 +95,10 @@ fn try_again() -> Choice {
     Choice::secondary(icons::ARROW_CLOCKWISE, "Try again", Pick::Act(Action::Resume))
 }
 
-fn copy_details(message: &str) -> Choice {
-    Choice::secondary(icons::COPY, "Copy details", Pick::Copy(message.to_owned()))
+/// "Copy details" for the CLI's words; none when it gave none, so no button copies nothing.
+fn copy_details(message: &str) -> Option<Choice> {
+    let copy = Choice::secondary(icons::COPY, "Copy details", Pick::Copy(message.to_owned()));
+    (!message.trim().is_empty()).then_some(copy)
 }
 
 fn check_again() -> Choice {
@@ -143,7 +150,8 @@ fn state(block: &Block, seen: &Seen) -> State {
         Block::Account { kind, message } => {
             let text =
                 format!("{} reported a problem with the account: {message}", cli_name(*kind));
-            warning(text, vec![sign_in(), try_again(), copy_details(message)])
+            let choices = [Some(sign_in()), Some(try_again()), copy_details(message)];
+            warning(text, choices.into_iter().flatten().collect())
         }
         Block::Full { kind } => {
             let fresh = Choice::primary(
@@ -187,7 +195,8 @@ fn limit(kind: AgentKind, resets_at: Option<u64>, message: &str, seen: &Seen) ->
     }
     let mut again = try_again();
     again.is_primary = seen.other.is_none();
-    choices.extend([again, copy_details(message)]);
+    choices.push(again);
+    choices.extend(copy_details(message));
     State { tone: Tone::Warning, text, choices }
 }
 
@@ -234,55 +243,5 @@ fn draw(ui: &mut Ui, state: State) -> Option<Action> {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             None
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use review_agent::AgentKind;
-
-    use super::{Pick, Seen, state};
-    use crate::{Action, Block};
-
-    fn limit(resets_at: Option<u64>) -> Block {
-        let message = "You've hit your limit".to_owned();
-        Block::Limit { kind: AgentKind::Claude, resets_at, message }
-    }
-
-    fn actions(seen: &Seen, block: &Block) -> Vec<Option<Action>> {
-        let picks = state(block, seen).choices.into_iter().map(|choice| choice.pick);
-        picks.map(|pick| if let Pick::Act(action) = pick { Some(action) } else { None }).collect()
-    }
-
-    #[test]
-    fn a_usage_limit_offers_the_other_agent_only_when_it_is_installed() {
-        let with_codex = Seen { other: Some(AgentKind::Codex), now: 1_000 };
-        let shown = state(&limit(Some(1_000 + 7_800)), &with_codex);
-        assert_eq!(
-            shown.text,
-            "Claude Code reached its usage limit. Resets in 2 h 10 min.\nYou've hit your limit"
-        );
-        let offered = actions(&with_codex, &limit(None));
-        assert_eq!(
-            offered,
-            [Some(Action::AskOtherAgent(AgentKind::Codex)), Some(Action::Resume), None]
-        );
-
-        let alone = Seen { other: None, now: 1_000 };
-        let shown = state(&limit(Some(900)), &alone);
-        assert_eq!(shown.text, "Claude Code reached its usage limit.\nYou've hit your limit");
-        assert!(shown.choices[0].is_primary, "Try again is the fix left");
-        assert_eq!(actions(&alone, &limit(None)), [Some(Action::Resume), None]);
-    }
-
-    #[test]
-    fn a_cli_without_its_own_update_links_its_install_guide() {
-        let seen = Seen { other: None, now: 0 };
-        let outdated = |kind| Block::Outdated { kind, found: "1".into(), needed: "2".into() };
-        assert_eq!(
-            actions(&seen, &outdated(AgentKind::Claude)),
-            [Some(Action::UpdateCli), Some(Action::CheckAgain)]
-        );
-        assert_eq!(actions(&seen, &outdated(AgentKind::Codex)), [None, Some(Action::CheckAgain)]);
     }
 }

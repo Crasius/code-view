@@ -318,6 +318,9 @@ impl Assistant {
                 Applied::TurnDone => self.turn_done(),
                 Applied::Failed(error) => failures::fail(self, &error),
                 Applied::Closed => {
+                    // A fresh retry that closes before its `Started` failed: the stored id stays
+                    // for the next try, which resumes it again.
+                    self.resume.end_start();
                     self.runner.end();
                     self.stop_settled();
                     if self.pending.is_none() && !self.is_busy() {

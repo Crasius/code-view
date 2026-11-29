@@ -305,6 +305,22 @@ fn a_stop_that_hangs_ends_the_process_after_the_grace() {
     assert_eq!(assistant.chat.session_id.as_deref(), Some("s-1"), "the next question resumes");
 }
 
+/// Stop pressed again (Esc while it hangs) keeps the first Stop's grace: pressing it every few
+/// seconds never puts the end of the process off.
+#[test]
+fn a_second_stop_keeps_the_grace_of_the_first() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-stop-again");
+    let prompt = ask_agent(&mut assistant, "Why?");
+    let (_, _agent) = start_session(&mut assistant, &mut services);
+    assistant.runner.ask(&services.background, &prompt);
+    actions::stop(&mut assistant, 100.0);
+    actions::stop(&mut assistant, 108.0);
+
+    assistant.settle_stop(100.0 + STOP_GRACE_SECONDS + 0.5, &mut services);
+    assert!(assistant.runner.is_idle(), "ended 10 s after the first Stop");
+    assert_eq!(assistant.chat.turns[0].end, TurnEnd::Stopped);
+}
+
 /// A turn end that arrives in time ends the Stop; the grace does not end the session later.
 #[test]
 fn a_stop_answered_in_time_clears_the_grace() {
@@ -373,6 +389,27 @@ fn a_failed_fresh_retry_and_a_spawn_or_timeout_fail_the_question() {
         assert_eq!(turn.end, TurnEnd::Failed(error.to_string()), "{error:?} is not retried");
         assert_eq!(assistant.pending, None);
     }
+}
+
+/// A fresh retry whose session only closes (no failure event) fails the question like any other
+/// failure of it: the next question resumes the stored id again.
+#[test]
+fn a_fresh_retry_that_only_closes_keeps_the_stored_id_for_the_next_try() {
+    let (_scratch, mut services, mut assistant) = scene("assistant-lost-resume-closes");
+    assistant.chat.session_id = Some("s-1".into());
+    ask_agent(&mut assistant, "Why?");
+    start_session(&mut assistant, &mut services);
+    let events = agent(vec![AgentEvent::Failed(exited()), AgentEvent::Closed]);
+    assistant.take_in_all(events, &mut services);
+    assistant.pending = None;
+    let (config, _fresh) = start_session(&mut assistant, &mut services);
+    assert_eq!(config.resume, None, "the fresh start");
+    assistant.take_in_all(agent(vec![AgentEvent::Closed]), &mut services);
+    assert!(matches!(assistant.chat.turns[0].end, TurnEnd::Failed(_)));
+
+    ask_agent(&mut assistant, "Again?");
+    let (config, _agent) = start_session(&mut assistant, &mut services);
+    assert_eq!(config.resume.as_deref(), Some("s-1"), "the next try resumes it again");
 }
 
 /// A failed or blocked turn keeps no stall: no event of the ended session comes to end it.
