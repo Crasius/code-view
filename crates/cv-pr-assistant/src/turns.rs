@@ -76,7 +76,8 @@ fn turn_view(
     let cli = cli_name(assistant.chat.agent);
     // The cards hold the agent's open requests, which only the running last turn makes; drawn
     // there with none, they drop what was typed on cards that left.
-    let answered = place.is_last.then(|| ask::show(ui, &assistant.asks, cli)).flatten();
+    let drafts = egui::Id::unique(("assistant_asks", &assistant.key));
+    let answered = place.is_last.then(|| ask::show(ui, drafts, &assistant.asks, cli)).flatten();
     if !turn.answer.is_empty() {
         let text = linked.unwrap_or(&turn.answer);
         let id = ("assistant_answer", agent, place.index);

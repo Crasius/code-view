@@ -32,8 +32,9 @@ pub(crate) const SKIP_NEXT: &str = "Skip to the next reference";
 pub(crate) const SKIP_PREVIOUS: &str = "Skip to the previous reference";
 pub(crate) const FOLLOW_UP: &str = "Ask a follow-up";
 pub(crate) const ANSWERING: &str = "Answering…";
-/// In Stop's place while a request of the agent waits for the reviewer.
+/// In Stop's place while a request of the agent waits for the reviewer, and the composer's hint.
 pub(crate) const ANSWER: &str = "Answer";
+pub(crate) const WAITING: &str = "Waiting for your answer…";
 
 /// The side of a square icon button slot.
 const SLOT: f32 = 32.0;
@@ -273,7 +274,11 @@ fn working_line(ui: &mut Ui, text: &str) {
 fn follow_up(ui: &mut Ui, view: &Card<'_>, composer: &mut String) -> Option<Event> {
     let palette = theme::palette(ui.ctx());
     let id = Id::unique("assistant_mini_composer");
-    let hint = if view.is_busy() { ANSWERING } else { FOLLOW_UP };
+    let hint = match view.busy {
+        Busy::Idle => FOLLOW_UP,
+        Busy::Answering => ANSWERING,
+        Busy::Waiting => WAITING,
+    };
     let has_text = !composer.trim().is_empty();
     let mut entered = false;
     let frame = egui::Frame::new()
@@ -337,21 +342,13 @@ pub(crate) fn pill(
     }
     if count > 0 {
         let mut next = None;
-        if icon_slot(
-            &mut strip,
-            icons::ARROW_RIGHT,
-            NEXT,
-            super::step(current, count, true) != current,
-        ) {
-            next = Some(Event::Step(true));
-        }
-        if icon_slot(
-            &mut strip,
-            icons::ARROW_LEFT,
-            PREVIOUS,
-            super::step(current, count, false) != current,
-        ) {
-            next = Some(Event::Step(false));
+        for (icon, label, forward) in
+            [(icons::ARROW_RIGHT, NEXT, true), (icons::ARROW_LEFT, PREVIOUS, false)]
+        {
+            let can = super::step(current, count, forward) != current;
+            if icon_slot(&mut strip, icon, label, can) {
+                next = Some(Event::Step(forward));
+            }
         }
         event = event.or(next);
     }

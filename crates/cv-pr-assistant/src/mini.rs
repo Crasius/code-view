@@ -44,6 +44,8 @@ pub const CARD_LABEL: &str = card::CARD_LABEL;
 #[cfg(any(test, feature = "test-support"))]
 pub const FOLLOW_UP: &str = card::FOLLOW_UP;
 #[cfg(any(test, feature = "test-support"))]
+pub const FULL: &str = card::FULL;
+#[cfg(any(test, feature = "test-support"))]
 pub const NEXT: &str = card::NEXT;
 #[cfg(any(test, feature = "test-support"))]
 pub const OPEN: &str = card::OPEN;
@@ -55,6 +57,8 @@ pub const PREVIOUS: &str = card::PREVIOUS;
 pub const SHRINK: &str = card::SHRINK;
 #[cfg(any(test, feature = "test-support"))]
 pub const SKIP_NEXT: &str = card::SKIP_NEXT;
+#[cfg(any(test, feature = "test-support"))]
+pub const WAITING: &str = card::WAITING;
 
 /// The references of an answer whose citations were linked (citations the checkout has), in
 /// order, each target once.

@@ -21,7 +21,8 @@ use super::super::walkthrough::{
     click_now, has, press, press_button, type_into, wait_for, wait_until,
 };
 use super::{QUESTION, asked, buttons};
-use cv_pr_assistant::mini::{ANSWER, FOLLOW_UP};
+use cv_pr_assistant::mini::{ANSWER, FOLLOW_UP, FULL, WAITING as WAITING_HINT};
+use cv_testkit::ScratchDir;
 
 const RUN_TITLE: &str = "Claude Code asks to run a command";
 const REASON_HINT: &str = "Tell the agent why (optional)";
@@ -190,11 +191,9 @@ fn a_refused_turn_offers_to_ask_again_in_auto() {
     );
 }
 
-/// The mini chat while a request waits: the working line waits for the reviewer, "Answer" sits in
-/// Stop's place and opens the conversation with the card.
-#[test]
-fn the_mini_chat_leads_to_the_waiting_card() {
-    let (mut harness, mut agent, _scratch) = answered("assistant-asks-mini", true);
+/// The mini chat's follow-up, asked; returns once the agent's request waits there.
+fn waiting_in_the_mini_chat(name: &str) -> (Harness<'static, ReviewApp>, FakeAgent, ScratchDir) {
+    let (mut harness, mut agent, scratch) = answered(name, true);
     let center = harness.get_by_label(FIRST).rect().center();
     click_now(&mut harness, center);
     type_into(&mut harness, FOLLOW_UP, "Can you push it?");
@@ -206,9 +205,31 @@ fn the_mini_chat_leads_to_the_waiting_card() {
             && buttons(harness, "Stop") == 0
             && has(harness, &format!("· {RUN_TITLE}"))
             && has(harness, "Waiting for you")
+            && harness.query_by(|node| node.placeholder() == Some(WAITING_HINT)).is_some()
     });
+    (harness, agent, scratch)
+}
+
+/// The mini chat while a request waits: the working line and the composer's hint wait for the
+/// reviewer, "Answer" sits in Stop's place and opens the conversation with the card.
+#[test]
+fn the_mini_chat_leads_to_the_waiting_card() {
+    let (mut harness, _agent, _scratch) = waiting_in_the_mini_chat("assistant-asks-mini");
     press_button(&mut harness, ANSWER);
     wait_until(&mut harness, "the card in the conversation", |harness| {
         has_card(harness, RUN_TITLE) && buttons(harness, "Allow") == 1
     });
+}
+
+/// Esc still stops the answer while "Answer" holds Stop's place: the request leaves unanswered.
+#[test]
+fn esc_in_the_mini_chat_stops_while_a_request_waits() {
+    let (mut harness, mut agent, _scratch) = waiting_in_the_mini_chat("assistant-asks-mini-esc");
+    harness.key_press(Key::Escape);
+    wait_until(&mut harness, "Answer gone at Esc", |harness| buttons(harness, ANSWER) == 0);
+    press_button(&mut harness, FULL);
+    wait_until(&mut harness, "the request ended by Stop", |harness| {
+        !has_card(harness, RUN_TITLE) && has(harness, "Not answered")
+    });
+    assert!(agent.take_answers().is_empty(), "Stop answers nothing itself");
 }

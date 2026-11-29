@@ -7,14 +7,15 @@
 //!
 //! A card answers only by a click on its buttons, or by Enter or Space while a button has the
 //! focus: no shortcut of its own, so typing in the composer never reaches it and Esc keeps its
-//! meaning (Stop). What the reviewer typed or chose lives in egui's memory by the request's id
-//! and leaves with the card.
+//! meaning (Stop). What the reviewer typed or chose lives in egui's memory under the
+//! conversation, by the request's id, and leaves with the card; a typed answer goes with the
+//! options chosen on its question.
 
 use std::collections::HashMap;
 
 use cv_base::theme::{self, icons, style};
 use cv_widgets::{buttons, glyph};
-use egui::{Align, Id, Label, Layout, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Align, Context, Id, Label, Layout, RichText, ScrollArea, TextEdit, Ui};
 use review_agent::{Ask, AskAnswer, AskKind, AskQuestion, Hunk};
 
 use super::activity::detail;
@@ -106,26 +107,22 @@ impl Draft {
     }
 }
 
-/// The answers of `draft` to `questions`, per question id: the typed text as its one label, else
-/// the chosen labels; a question without either is left out.
+/// The answers of `draft` to `questions`, per question id: the chosen labels, then the typed text
+/// when there is one; a question without either is left out.
 fn answers(questions: &[AskQuestion], draft: &Draft) -> Vec<(String, Vec<String>)> {
     let no_picks = Vec::new();
     questions
         .iter()
         .enumerate()
         .filter_map(|(index, question)| {
+            let picked = draft.picked.get(index).unwrap_or(&no_picks);
             let typed =
                 draft.typed.get(index).map(|text| text.trim()).filter(|text| !text.is_empty());
-            let labels: Vec<String> = typed.map_or_else(
-                || {
-                    let picked = draft.picked.get(index).unwrap_or(&no_picks);
-                    (question.options.iter().zip(picked))
-                        .filter(|(_, is_picked)| **is_picked)
-                        .map(|(option, _)| option.label.clone())
-                        .collect()
-                },
-                |text| vec![text.to_owned()],
-            );
+            let labels: Vec<String> = (question.options.iter().zip(picked))
+                .filter(|(_, is_picked)| **is_picked)
+                .map(|(option, _)| option.label.clone())
+                .chain(typed.map(str::to_owned))
+                .collect();
             (!labels.is_empty()).then(|| (question.id.clone(), labels))
         })
         .collect()
@@ -151,16 +148,16 @@ fn answer_of(choice: Choice, ask: &Ask, draft: &Draft) -> Option<AskAnswer> {
 type Drafts = HashMap<String, Draft>;
 
 /// Draws one card per open request of `asks`, oldest first, with `agent` the CLI's name; returns
-/// the reviewer's answer to one. Drafts of requests that are gone are dropped.
-pub(super) fn show(ui: &mut Ui, asks: &[Ask], agent: &str) -> Option<Action> {
-    let key = Id::unique("assistant_ask_drafts");
-    let mut drafts: Drafts = ui.data(|data| data.get_temp(key)).unwrap_or_default();
-    drafts.retain(|id, _| asks.iter().any(|ask| ask.id == *id));
+/// the reviewer's answer to one. The drafts live under `conversation`, the id of the
+/// conversation the requests belong to, so drawing another tab's conversation keeps them; drafts
+/// of requests that are gone are dropped.
+pub(super) fn show(ui: &mut Ui, conversation: Id, asks: &[Ask], agent: &str) -> Option<Action> {
+    let mut drafts = open_drafts(ui.ctx(), conversation, asks);
     let mut action = None;
     for ask in asks {
         let draft = drafts.entry(ask.id.clone()).or_default();
         ui.add_space(style::SPACE_S);
-        if let Some(answer) = card(ui, ask, agent, draft) {
+        if let Some(answer) = card(ui, conversation.with(ask.id.as_str()), ask, agent, draft) {
             drafts.remove(&ask.id);
             action = Some(Action::AnswerAsk(ask.id.clone(), answer));
         }
@@ -168,16 +165,29 @@ pub(super) fn show(ui: &mut Ui, asks: &[Ask], agent: &str) -> Option<Action> {
     if !asks.is_empty() {
         ui.add_space(style::SPACE_S);
     }
-    if drafts.is_empty() {
-        ui.data_mut(|data| data.remove::<Drafts>(key));
-    } else {
-        ui.data_mut(|data| data.insert_temp(key, drafts));
-    }
+    keep_drafts(ui.ctx(), conversation, drafts);
     action
 }
 
-/// The card of `ask`: its title, what it asks for, the reason field, the buttons.
-fn card(ui: &mut Ui, ask: &Ask, agent: &str, draft: &mut Draft) -> Option<AskAnswer> {
+/// The drafts kept under `conversation` of the requests still open in `asks`.
+fn open_drafts(ctx: &Context, conversation: Id, asks: &[Ask]) -> Drafts {
+    let mut drafts: Drafts = ctx.data(|data| data.get_temp(conversation)).unwrap_or_default();
+    drafts.retain(|id, _| asks.iter().any(|ask| ask.id == *id));
+    drafts
+}
+
+/// Keeps `drafts` under `conversation`, or nothing when there are none.
+fn keep_drafts(ctx: &Context, conversation: Id, drafts: Drafts) {
+    if drafts.is_empty() {
+        ctx.data_mut(|data| data.remove::<Drafts>(conversation));
+    } else {
+        ctx.data_mut(|data| data.insert_temp(conversation, drafts));
+    }
+}
+
+/// The card of `ask`, its widgets keyed by `key`: its title, what it asks for, the reason field,
+/// the buttons.
+fn card(ui: &mut Ui, key: Id, ask: &Ask, agent: &str, draft: &mut Draft) -> Option<AskAnswer> {
     let title = ask.title(agent);
     bubble(ui, &title, |ui| {
         let palette = theme::palette(ui.ctx());
@@ -189,7 +199,6 @@ fn card(ui: &mut Ui, ask: &Ask, agent: &str, draft: &mut Draft) -> Option<AskAns
         let label = ui.add(Label::new(text).wrap());
         glyph::speak_as(&label, &title);
         ui.add_space(style::SPACE_S);
-        let key = Id::unique(("assistant_ask", ask.id.as_str()));
         body(ui, key, &ask.kind, draft);
         if has_reason(ask) {
             ui.add_space(style::SPACE_S);
@@ -211,13 +220,13 @@ fn body(ui: &mut Ui, key: Id, kind: &AskKind, draft: &mut Draft) {
             code(ui, key.with("command"), line);
             for text in [purpose, reason] {
                 if !text.trim().is_empty() {
-                    quiet(ui, text);
+                    detail::quiet(ui, text);
                 }
             }
         }
         AskKind::File { path, hunks, .. } => {
             let (added, removed) = Hunk::counts(hunks);
-            quiet(ui, &format!("{path} · +{added} −{removed}"));
+            detail::quiet(ui, &detail::counts_heading(path, added, removed));
             detail::hunk_lines(ui, key.with("hunks"), hunks);
         }
         AskKind::Question { questions } => {
@@ -312,42 +321,28 @@ fn choice_buttons(ui: &mut Ui, ask: &Ask, draft: &Draft) -> Option<AskAnswer> {
     .inner
 }
 
-/// `text` in the code font on the conversation's surface, selectable, scrolling past
-/// [`BLOCK_HEIGHT`].
+/// `text` in the code font on the conversation's surface (the card's own tint is the bubble's),
+/// selectable, scrolling past [`BLOCK_HEIGHT`].
 fn code(ui: &mut Ui, id: Id, text: &str) {
-    let palette = theme::palette(ui.ctx());
-    let font = theme::fonts::code_font(style::SMALL_SIZE);
-    egui::Frame::new()
-        .fill(palette.surface)
-        .corner_radius(style::RADIUS_CONTROL)
-        .inner_margin(egui::Margin::same(style::SPACE_S as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ScrollArea::vertical()
-                .id_salt(id)
-                .max_height(BLOCK_HEIGHT)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    let text = RichText::new(text).font(font).color(palette.text);
-                    ui.add(Label::new(text).selectable(true).wrap());
-                });
-        });
-    ui.add_space(style::SPACE_XS);
-}
-
-/// `text` small, in the secondary colour, wrapped.
-fn quiet(ui: &mut Ui, text: &str) {
-    let palette = theme::palette(ui.ctx());
-    let text = RichText::new(text).size(style::SMALL_SIZE).color(palette.text_secondary);
-    ui.add(Label::new(text).wrap());
-    ui.add_space(style::SPACE_XS);
+    let fill = theme::palette(ui.ctx()).surface;
+    detail::code_frame(ui, fill, |ui| {
+        ScrollArea::vertical()
+            .id_salt(id)
+            .max_height(BLOCK_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| detail::code_text(ui, text));
+    });
 }
 
 #[cfg(test)]
 mod tests {
+    use egui::{Context, Id};
     use review_agent::{Ask, AskAnswer, AskKind, AskOption, AskQuestion};
 
-    use super::{Choice, Draft, SKIPPED, answer_of, answers, choices, has_reason, pick};
+    use super::{
+        Choice, Draft, Drafts, SKIPPED, answer_of, answers, choices, has_reason, keep_drafts,
+        open_drafts, pick,
+    };
 
     fn command() -> Ask {
         Ask {
@@ -408,8 +403,8 @@ mod tests {
         assert_eq!(answer_of(Choice::Allow, &command(), &draft), Some(AskAnswer::Allow));
     }
 
-    /// Chosen labels go per question id; a typed text is its question's one label; a question
-    /// without either is left out, and with none answered there is nothing to send.
+    /// Chosen labels go per question id, the typed text after them; a question without either is
+    /// left out, and with none answered there is nothing to send.
     #[test]
     fn chosen_labels_and_typed_text_become_the_answers() {
         let questions = vec![
@@ -438,5 +433,33 @@ mod tests {
             answer_of(Choice::SendAnswer, &asked, &draft),
             Some(AskAnswer::Answers(expected))
         );
+    }
+
+    /// Regression: a typed text replaced the options chosen on the same question, so the agent
+    /// never got the pick.
+    #[test]
+    fn a_typed_text_goes_with_the_chosen_options() {
+        let questions = vec![question("Mode?", &["Fast", "Strict"], false)];
+        let mut draft = Draft::default();
+        draft.fit(&questions);
+        pick(&mut draft.picked[0], 1, true, false);
+        draft.typed[0] = "but keep the old API".into();
+        let both = vec!["Strict".to_owned(), "but keep the old API".to_owned()];
+        assert_eq!(answers(&questions, &draft), [("Mode?".to_owned(), both)]);
+    }
+
+    /// Regression: the drafts sat under one id for every tab, so drawing another tab's
+    /// conversation dropped what was typed on a card still open in this one.
+    #[test]
+    fn drafts_stay_with_their_conversation() {
+        let ctx = Context::default();
+        let (here, there) = (Id::unique("tab a"), Id::unique("tab b"));
+        let draft = Draft { reason: "Not now.".into(), ..Draft::default() };
+        keep_drafts(&ctx, here, Drafts::from([("r1".to_owned(), draft.clone())]));
+        let other = open_drafts(&ctx, there, &[]);
+        keep_drafts(&ctx, there, other);
+        let open = open_drafts(&ctx, here, &[command()]);
+        assert_eq!(open.get("r1"), Some(&draft), "another tab's drawing keeps this tab's draft");
+        assert!(open_drafts(&ctx, here, &[]).is_empty(), "a card that left drops its draft");
     }
 }
