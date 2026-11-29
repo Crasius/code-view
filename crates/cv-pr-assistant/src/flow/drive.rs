@@ -24,10 +24,10 @@ use review_store::{AppSettings, StartedPrompt, TurnEnd};
 
 use crate::brief::{self, Facts};
 use crate::checkout::OnChanges;
-use crate::flow::{access, asks, failures, queue, state_note};
+use crate::flow::{access, asks, changes, failures, queue, state_note};
 use crate::runner::RunnerEvent;
 use crate::transcript::{self, Applied};
-use crate::{Assistant, Block, checkout};
+use crate::{Assistant, Block};
 
 /// Takes in what finished since the last frame, in order. Once an event ended the session (a
 /// missing sign-in, the process gone), the agent events after it belong to the ended session:
@@ -73,8 +73,7 @@ pub(crate) fn take_in(assistant: &mut Assistant, event: RunnerEvent, services: &
             services.toasts.success("Copied the changes as a patch.");
         }
         RunnerEvent::PatchReady(Err(message)) => {
-            let key = &assistant.key;
-            let dir = checkout::dir(&services.paths, &key.repository_key, key.number);
+            let dir = changes::checkout_dir(assistant, &services.paths);
             services.toasts.error(message, ToastAction::open_folder(dir));
         }
         RunnerEvent::SessionFailed(error) => failures::fail(assistant, &error),
@@ -190,7 +189,7 @@ fn start_checkout(
         return;
     };
     assistant.waiting = Some("Preparing the checkout…");
-    let dir = checkout::dir(paths, &assistant.key.repository_key, assistant.key.number);
+    let dir = changes::checkout_dir(assistant, paths);
     let on_changes = std::mem::take(&mut assistant.on_changes);
     assistant.runner.prepare_checkout(background, mirror.git.clone(), head, dir, on_changes);
 }

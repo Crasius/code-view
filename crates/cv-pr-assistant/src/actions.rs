@@ -20,7 +20,7 @@ use review_store::{Chat, ChatQuote, TurnEnd, TurnKind};
 
 use super::flow::presets::PRESETS;
 use super::flow::{access, asks, changes, queue};
-use super::{Action, Assistant, Block, brief, checkout, links, runner, transcript};
+use super::{Action, Assistant, Block, brief, links, runner, transcript};
 
 /// Asks `question`, with the attached lines when `with_quote` (the mini chat's follow-up leaves
 /// them for the card); the prompt goes once checkout and session are there. Returns whether the
@@ -141,9 +141,8 @@ pub(crate) fn act(
         Action::ShowPrompt(shows) => assistant.shows_prompt = shows,
         Action::CopyChanges => changes::copy(assistant, services),
         Action::OpenCheckout => changes::open(assistant, services),
-        Action::DiscardAndMove => changes::discard_and_move(assistant),
+        Action::DiscardAndMove | Action::DiscardOrphan => changes::discard(assistant),
         Action::KeepCheckout => changes::keep(assistant),
-        Action::DiscardOrphan => changes::discard_orphan(assistant),
     }
     queue::settle(assistant);
     assistant.save(services);
@@ -323,7 +322,7 @@ fn go_on_in_terminal(
     program: &str,
     args: &[String],
 ) {
-    let dir = checkout::dir(&services.paths, &assistant.key.repository_key, assistant.key.number);
+    let dir = changes::checkout_dir(assistant, &services.paths);
     let dir = if dir.is_dir() {
         runner::mark_work(&services.background, &dir);
         dir

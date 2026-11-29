@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use egui_kittest::Harness;
-use review_agent::FakeAgent;
+use review_agent::{AccessMode, FakeAgent};
 
 use super::super::assistant_script::{
     answer_text, ask, install_claude, wait_for_prompts, wait_for_session,
@@ -35,27 +35,42 @@ struct Answered {
     _scratch: ScratchDir,
 }
 
-fn answered(name: &str) -> Answered {
+/// The question asked and answered in `access`. A session in Auto starts only once its checkout
+/// is marked as holding the agent's work; one in Read only marks nothing.
+fn answered_in(name: &str, access: AccessMode) -> Answered {
     let scratch = ScratchDir::new(name);
     let host = GitHubHost::with_pull_request(scratch.path());
     let mut harness = app(&scratch, &[host.connection("gh", "Acme")]);
+    harness.state_mut().services.settings.assistant.access = access;
     install_claude(&harness, true);
     open_pull_request(&mut harness);
     ask(&mut harness, QUESTION);
     let (config, mut agent) = wait_for_session(&mut harness);
+    assert_eq!(config.access, access);
+    let is_marked = review_store::has_agent_work(&config.workdir);
+    assert_eq!(is_marked, access == AccessMode::Auto, "marked when the session started");
     assert_eq!(wait_for_prompts(&mut harness, &mut agent), [Some(QUESTION.to_owned())]);
     answer_text(&agent, "It renames greet.");
     wait_until(&mut harness, "the answer", |harness| has(harness, "It renames greet."));
     Answered { harness, host, agent, checkout: config.workdir, _scratch: scratch }
 }
 
+fn answered(name: &str) -> Answered {
+    answered_in(name, AccessMode::ReadOnly)
+}
+
 impl Answered {
     /// The agent edits the head file and writes a new one.
     fn change_like_an_agent(&self) {
+        self.change_with(b"kept\n");
+    }
+
+    /// The agent edits the head file and writes a new one that holds `new`.
+    fn change_with(&self, new: &[u8]) {
         std::fs::write(self.checkout.join(FILE), EDITED).expect("edited file");
-        let new = self.checkout.join(NEW_FILE);
-        std::fs::create_dir_all(new.parent().expect("a folder")).expect("new folder");
-        std::fs::write(new, "kept\n").expect("new file");
+        let path = self.checkout.join(NEW_FILE);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("new folder");
+        std::fs::write(path, new).expect("new file");
     }
 
     /// New commits arrive and "Update the agent" asks to move the checkout to them.
@@ -113,6 +128,28 @@ fn a_changed_checkout_is_copied_and_kept() {
     wait_until(&mut scene.harness, "the update offered again", |harness| {
         has_button(harness, UPDATE)
     });
+}
+
+/// A patch that cannot be copied (here: text that is not UTF-8, in a session in Auto) shows git's
+/// reason in an error toast whose "Open folder" opens the checkout.
+#[test]
+fn a_patch_that_cannot_be_copied_offers_the_folder() {
+    let mut scene = answered_in("assistant-checkout-changes-patch-error", AccessMode::Auto);
+    scene.change_with(b"caf\xe9\n");
+    scene.update_the_agent();
+    scene.wait_for_the_changed_block();
+
+    press_button(&mut scene.harness, "Copy changes as a patch");
+    let reason = "The changes hold text that is not UTF-8 and cannot be copied as a patch.";
+    wait_until(&mut scene.harness, "the error toast", |harness| {
+        harness.state().services.toasts.error_texts().contains(&reason)
+    });
+    // The block's own "Open folder" goes with it, so the one left is the toast's.
+    press_button(&mut scene.harness, "Not now");
+    wait_until(&mut scene.harness, "the block gone", |harness| !has(harness, CHANGED));
+    press_button(&mut scene.harness, "Open folder");
+    let opened = cv_runtime::toasts::opened_folder(&scene.harness.ctx);
+    assert_eq!(opened, Some(scene.checkout.clone()));
 }
 
 /// "Discard and move" throws the changes away, moves the checkout and tells the agent.

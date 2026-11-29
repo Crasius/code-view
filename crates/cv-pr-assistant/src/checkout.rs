@@ -11,9 +11,9 @@
 //! [`OnChanges::Discard`], stays where it is on [`OnChanges::Keep`] and otherwise comes back as
 //! [`Prepared::Changed`] for the user to decide; a tree already at the head is used as it is,
 //! changes and all. A tree that lost its repository copy is emptied only when no agent-work
-//! marker says something wrote there, or on [`OnChanges::Discard`]. Eviction skips a changed
-//! tree and a marked one without its repository copy. Everything here waits on git and the disk
-//! and runs inside the background job that prepares the checkout.
+//! marker says something wrote there, or removed whole on [`OnChanges::Discard`]. Eviction skips
+//! a changed tree and a marked one without its repository copy. Everything here waits on git and
+//! the disk and runs inside the background job that prepares the checkout.
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};
@@ -77,8 +77,13 @@ pub(crate) async fn prepare(
     let is_at_head = at.as_deref() == Some(head.as_str());
     match state {
         TreeState::Missing => {}
+        // The user chose to start over: the folder goes whole, with or without its `.git` file.
+        TreeState::Orphaned if on_changes == OnChanges::Discard => {
+            let removed = agent_tree::remove(git.git_dir(), &dest).await;
+            removed.map_err(|error| error.to_string())?;
+        }
         TreeState::Orphaned => {
-            if on_changes != OnChanges::Discard && has_agent_work(&dest) {
+            if has_agent_work(&dest) {
                 return Ok(Prepared::Orphaned);
             }
         }
@@ -333,6 +338,23 @@ mod tests {
         assert!(!has_agent_work(&dest), "a clean tree clears its marker");
     }
 
+    /// The agent's commit on top of the recorded one is a change: without the record, the tree
+    /// would count as clean at its own HEAD and the move would drop the commit.
+    #[tokio::test]
+    async fn a_commit_the_agent_made_is_asked_about_and_kept() {
+        let fixture = fixture("checkout-agent-commit").await;
+        let dest = fixture.root.join("pr");
+        fixture.prepare("pr", &fixture.first, OnChanges::Ask).await;
+        std::fs::write(dest.join("lib.rs"), "agent\n").unwrap();
+        git(&dest, &["commit", "-q", "-am", "agent"]);
+        let agent_commit = head_of(&dest);
+
+        let asked = fixture.prepare("pr", &fixture.second, OnChanges::Ask).await;
+        let Prepared::Changed(changes) = asked else { panic!("the commit is reported") };
+        assert_eq!((changes.commits, changes.files.len()), (1, 0), "committed, nothing loose");
+        assert_eq!((read(&dest).as_str(), head_of(&dest)), ("agent\n", agent_commit));
+    }
+
     #[tokio::test]
     async fn a_changed_checkout_is_asked_about_and_keeps_its_files() {
         let fixture = fixture("checkout-changed-asks").await;
@@ -397,6 +419,25 @@ mod tests {
         assert!(!has_agent_work(&dest));
     }
 
+    /// "Discard and start over" also recovers a marked tree whose `.git` file is gone, which git
+    /// would refuse to check out into.
+    #[tokio::test]
+    async fn discard_starts_over_an_orphaned_checkout_without_its_git_file() {
+        let fixture = fixture("checkout-orphaned-no-git-file").await;
+        let dest = fixture.root.join("pr");
+        fixture.prepare("pr", &fixture.first, OnChanges::Ask).await;
+        orphan(&dest);
+        std::fs::remove_file(dest.join(".git")).unwrap();
+        mark_agent_work(&dest).unwrap();
+        let asked = fixture.prepare("pr", &fixture.second, OnChanges::Ask).await;
+        assert!(matches!(asked, Prepared::Orphaned));
+
+        let started_over = fixture.prepare("pr", &fixture.second, OnChanges::Discard).await;
+        assert!(matches!(started_over, Prepared::Ready(_)));
+        assert_eq!((read(&dest).as_str(), head_of(&dest)), ("second\n", fixture.second.clone()));
+        assert!(!has_agent_work(&dest));
+    }
+
     #[tokio::test]
     async fn an_orphaned_checkout_without_a_marker_is_emptied_and_checked_out_again() {
         let fixture = fixture("checkout-orphaned-unmarked").await;
@@ -409,7 +450,7 @@ mod tests {
     }
 
     /// Six checkouts, the least recently used of them changed: the second least recently used
-    /// leaves in its place, and only that one.
+    /// leaves in its place, and only that one, with its marker.
     #[tokio::test]
     async fn eviction_passes_over_a_changed_checkout() {
         let fixture = fixture("checkout-eviction").await;
@@ -424,11 +465,13 @@ mod tests {
             fixture.prepare(name, &fixture.first, OnChanges::Ask).await;
             stamp(&fixture.root.join(name), minutes);
         }
+        mark_agent_work(&fixture.root.join("b")).unwrap();
         fixture.prepare("f", &fixture.first, OnChanges::Ask).await;
 
         let left: Vec<bool> =
             ["a", "b", "c", "d", "e", "f"].map(|name| fixture.root.join(name).is_dir()).to_vec();
         assert_eq!(left, [true, false, true, true, true, true]);
+        assert!(!has_agent_work(&fixture.root.join("b")), "the removal clears the marker");
         assert_eq!(read(&changed), "edited\n", "the changed checkout keeps its files");
     }
 }

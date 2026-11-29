@@ -7,39 +7,42 @@
 //! - "Discard and move" throws the changes away and moves the checkout; the question goes on.
 //! - "Not now" keeps the checkout and its changes where they are: the question goes on there, and
 //!   a move to new commits is forgotten, so "Update the agent" offers it again.
-//! - "Discard and start over" empties a checkout without its repository copy and checks it out
+//! - "Discard and start over" removes a checkout without its repository copy and checks it out
 //!   again.
 //!
 //! Each choice clears the block and sets what the next checkout does with the changes
 //! ([`OnChanges`]); a choice that no question takes up before it ends is forgotten
 //! ([`super::drive::advance`]).
 
+use std::path::PathBuf;
+
 use cv_services::Services;
-use review_store::TurnKind;
+use review_store::{AppPaths, TurnKind};
 
 use crate::checkout::{self, OnChanges};
 use crate::{Assistant, transcript};
 
 /// The checkout folder of this conversation's pull request.
-fn checkout_dir(assistant: &Assistant, services: &Services) -> std::path::PathBuf {
-    checkout::dir(&services.paths, &assistant.key.repository_key, assistant.key.number)
+pub(crate) fn checkout_dir(assistant: &Assistant, paths: &AppPaths) -> PathBuf {
+    checkout::dir(paths, &assistant.key.repository_key, assistant.key.number)
 }
 
 /// "Copy changes as a patch": the patch arrives as `RunnerEvent::PatchReady`.
 pub(crate) fn copy(assistant: &mut Assistant, services: &Services) {
-    let dir = checkout_dir(assistant, services);
+    let dir = checkout_dir(assistant, &services.paths);
     assistant.runner.copy_changes(&services.background, dir);
 }
 
 /// "Open folder": the checkout in the file manager.
 pub(crate) fn open(assistant: &Assistant, services: &mut Services) {
-    let dir = checkout_dir(assistant, services);
+    let dir = checkout_dir(assistant, &services.paths);
     services.toasts.open_folder(&services.background.ctx(), &dir);
 }
 
-/// "Discard and move": the next checkout throws the changes away and moves; the waiting question
-/// goes on after it.
-pub(crate) fn discard_and_move(assistant: &mut Assistant) {
+/// "Discard and move" and "Discard and start over": the next checkout throws the changes away
+/// (a tree without its repository copy goes whole) and moves; the waiting question goes on after
+/// it.
+pub(crate) fn discard(assistant: &mut Assistant) {
     assistant.on_changes = OnChanges::Discard;
     assistant.block = None;
 }
@@ -57,11 +60,4 @@ pub(crate) fn keep(assistant: &mut Assistant) {
         assistant.pending = None;
         transcript::stop(&mut assistant.chat);
     }
-}
-
-/// "Discard and start over": the checkout without its repository copy is emptied and checked out
-/// again; the waiting question goes on after it.
-pub(crate) fn discard_orphan(assistant: &mut Assistant) {
-    assistant.on_changes = OnChanges::Discard;
-    assistant.block = None;
 }

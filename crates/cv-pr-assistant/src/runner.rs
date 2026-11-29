@@ -10,7 +10,8 @@
 //!
 //! A session in Auto may write to the checkout: before the drive starts one, it has the checkout
 //! marked here ([`Runner::mark_before_start`], [`review_store::mark_agent_work`]) and starts the
-//! CLI only once the marker is written, so the marker is there whatever the session does.
+//! CLI only once the marker write finished. A write that failed lets the session start all the
+//! same ([`mark`]): while the repository copy is there, git still sees every change.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -296,8 +297,9 @@ impl Runner {
     }
 }
 
-/// Marks `checkout` as holding an agent's work on the background, for a terminal opened there;
-/// the terminal does not wait for it.
+/// Marks `checkout` as holding an agent's work on the background, for a terminal opened there
+/// and for a running Auto session whose checkout just moved (a clean move cleared the marker);
+/// neither waits for it.
 pub(crate) fn mark_work(background: &Background, checkout: &Path) {
     let checkout = checkout.to_path_buf();
     background.spawner().spawn(async move { mark(&checkout) });

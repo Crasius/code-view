@@ -726,7 +726,7 @@ fn discard_and_move_and_not_now_let_the_question_go_on() {
     use super::flow::changes;
 
     for (choose, chosen) in [
-        (changes::discard_and_move as fn(&mut super::Assistant), OnChanges::Discard),
+        (changes::discard as fn(&mut super::Assistant), OnChanges::Discard),
         (changes::keep, OnChanges::Keep),
     ] {
         let (_scratch, mut services, mut assistant) = scene("assistant-checkout-choice");
