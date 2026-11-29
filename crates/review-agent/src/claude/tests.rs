@@ -203,6 +203,35 @@ fn a_limit_that_still_allows_keeps_no_reset_time() {
 }
 
 #[test]
+fn a_rejected_limit_in_camel_case_still_says_when_it_resets() {
+    let rejected = |info: Value| {
+        let event = json!({"type": "rate_limit_event", "rate_limit_info": info});
+        let assistant = json!({"type": "assistant", "error": "rate_limit", "message": {"id": "m1", "content": []}});
+        let result =
+            json!({"type": "result", "subtype": "success", "is_error": true, "result": "limit"});
+        failure(&format!("{event}\n{assistant}\n{result}"))
+    };
+    let limit = |resets_at: Option<u64>| AgentError::UsageLimit {
+        kind: AgentKind::Claude,
+        resets_at,
+        message: "limit".to_owned(),
+    };
+    let camel = json!({"status": "rejected", "resetsAt": 1_795_010_400_u64});
+    assert_eq!(rejected(camel), Some(limit(Some(1_795_010_400))));
+    assert_eq!(rejected(json!({"status": "rejected"})), Some(limit(None)), "no reset time");
+}
+
+#[test]
+fn only_the_last_assistant_message_names_the_failure() {
+    let overloaded =
+        json!({"type": "assistant", "error": "overloaded", "message": {"id": "m1", "content": []}});
+    let answer = json!({"type": "assistant", "message": {"id": "m2", "content": [{"type": "text", "text": "Partly done."}]}});
+    let result = json!({"type": "result", "subtype": "error_max_turns", "is_error": true});
+    let turn = AgentError::Turn("error_max_turns".to_owned());
+    assert_eq!(failure(&format!("{overloaded}\n{answer}\n{result}")), Some(turn));
+}
+
+#[test]
 fn a_model_the_account_cannot_use_is_unavailable() {
     let unavailable = AgentError::ModelUnavailable {
         kind: AgentKind::Claude,

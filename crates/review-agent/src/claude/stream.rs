@@ -166,8 +166,8 @@ impl ClaudeStream {
     }
 
     fn assistant(&mut self, message: &Value, events: &mut Vec<AgentEvent>) {
-        if let Some(error) = message.get("error").and_then(Value::as_str) {
-            self.last_error = Some(error.to_owned());
+        self.last_error = message.get("error").and_then(Value::as_str).map(str::to_owned);
+        if self.last_error.is_some() {
             return;
         }
         let id = message.pointer("/message/id").and_then(Value::as_str).unwrap_or("");

@@ -134,15 +134,24 @@ fn an_interrupted_turn_ends_without_an_error() {
     assert!(matches!(events.last(), Some(AgentEvent::TurnDone(_))));
 }
 
+/// The retry Codex reports for its recorded reconnect `attempt` of 5.
+fn reconnecting(attempt: u32) -> AgentEvent {
+    AgentEvent::Retrying {
+        attempt: None,
+        of: None,
+        delay_ms: None,
+        reason: format!("Reconnecting... {attempt}/5"),
+    }
+}
+
 #[test]
 fn a_turn_rejected_with_401_is_not_signed_in() {
     let mut reader = TurnReader::new("01a1593a-dd97-7892-aa9b-dee62855a7bc");
     let events = notifications(&mut reader, NOT_SIGNED_IN);
-    let failed = AgentEvent::Failed(AgentError::NotSignedIn(AgentKind::Codex));
-    assert_eq!(
-        events.get(events.len() - 2..),
-        Some(&[failed, AgentEvent::TurnDone(Usage::default())][..])
-    );
+    let mut expected: Vec<AgentEvent> = [2, 3, 4, 5, 1, 2, 3, 4, 5].map(reconnecting).into();
+    expected.push(AgentEvent::Failed(AgentError::NotSignedIn(AgentKind::Codex)));
+    expected.push(AgentEvent::TurnDone(Usage::default()));
+    assert_eq!(events, expected, "nine retries, then the failure");
 }
 
 #[test]
@@ -150,13 +159,7 @@ fn each_error_codex_retries_is_a_retry_and_the_last_one_is_not() {
     let lines: Vec<&str> = NOT_SIGNED_IN.lines().collect();
     let mut reader = TurnReader::new("01a1593a-dd97-7892-aa9b-dee62855a7bc");
     let events = notifications(&mut reader, &lines[4..8].join("\n"));
-    let retry = |attempt: u32| AgentEvent::Retrying {
-        attempt: None,
-        of: None,
-        delay_ms: None,
-        reason: format!("Reconnecting... {attempt}/5"),
-    };
-    assert_eq!(events, [retry(2), retry(3), retry(4), retry(5)], "recorded lines 5 to 8");
+    assert_eq!(events, [2, 3, 4, 5].map(reconnecting), "recorded lines 5 to 8");
     assert_eq!(notifications(&mut reader, lines[13]), [], "willRetry false waits for the end");
     let absent = json!({"error": {"message": "lost"}});
     assert_eq!(reader.notification("error", &absent), [], "without willRetry");

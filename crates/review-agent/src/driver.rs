@@ -8,12 +8,11 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::process::Command as ProcessCommand;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
 
 use crate::process::{AgentProcess, EXIT_GRACE};
 use crate::session::Command;
@@ -189,8 +188,9 @@ async fn converse(
             end = send_all(&mut process, protocol.prompt(&prompt)).await;
             continue;
         }
+        let notice_due = tokio::time::Instant::from_std(quiet.due(notice));
         tokio::select! {
-            () = tokio::time::sleep_until(quiet.due(notice)), if !ready => {
+            () = tokio::time::sleep_until(notice_due), if !ready => {
                 emit(AgentEvent::Silent { seconds: quiet.tell(Instant::now()) });
             },
             command = commands.recv() => match command {
@@ -233,13 +233,12 @@ async fn send_all(process: &mut AgentProcess, messages: Vec<Value>) -> Option<En
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
     use tokio::sync::mpsc;
-    use tokio::time::Instant;
 
-    use super::{Notice, Protocol, Quiet, Reaction, SILENCE, converse};
+    use super::{Notice, Protocol, Quiet, Reaction, converse};
     use crate::AgentEvent;
     use crate::process::{AgentProcess, command};
     use crate::session::Command;
@@ -251,15 +250,19 @@ mod tests {
         Duration::from_secs(seconds)
     }
 
+    /// A notice of the tests' own: 40 s, then every 10 s.
+    const NOTICE: Notice =
+        Notice { first: Duration::from_secs(40), every: Duration::from_secs(10) };
+
     #[test]
     fn the_first_notice_comes_after_its_own_time_and_the_next_ones_at_the_interval() {
         let start = Instant::now();
         let mut quiet = Quiet::new(start);
-        assert_eq!(quiet.due(SILENCE), start + secs(45));
-        assert_eq!(quiet.tell(start + secs(45)), 45);
-        assert_eq!(quiet.due(SILENCE), start + secs(60));
-        assert_eq!(quiet.tell(start + Duration::from_millis(60_700)), 60, "whole seconds");
-        assert_eq!(quiet.due(SILENCE), start + secs(75));
+        assert_eq!(quiet.due(NOTICE), start + secs(40));
+        assert_eq!(quiet.tell(start + secs(40)), 40);
+        assert_eq!(quiet.due(NOTICE), start + secs(50));
+        assert_eq!(quiet.tell(start + Duration::from_millis(50_700)), 50, "whole seconds");
+        assert_eq!(quiet.due(NOTICE), start + secs(60));
     }
 
     #[test]
@@ -267,8 +270,8 @@ mod tests {
         let start = Instant::now();
         let mut quiet = Quiet::new(start);
         assert!(!quiet.heard(start + secs(10)), "no notice was out");
-        assert_eq!(quiet.due(SILENCE), start + secs(55));
-        quiet.tell(start + secs(55));
+        assert_eq!(quiet.due(NOTICE), start + secs(50));
+        quiet.tell(start + secs(50));
         assert!(quiet.heard(start + secs(70)));
         assert_eq!(quiet, Quiet::new(start + secs(70)));
         assert!(!quiet.heard(start + secs(71)), "Heard once per silence");
@@ -342,6 +345,25 @@ mod tests {
                 event = next(&mut event_rx).await;
             }
             assert_eq!(event, AgentEvent::Heard, "the CLI's line");
+            drop(commands);
+        };
+        tokio::join!(session, check);
+    }
+
+    #[tokio::test]
+    async fn an_idle_session_is_never_told_about() {
+        let notice = Notice { first: Duration::from_millis(20), every: Duration::from_millis(20) };
+        let (commands, command_rx) = mpsc::unbounded_channel::<Command>();
+        let (events, mut event_rx) = mpsc::unbounded_channel();
+        let emit = |event: AgentEvent| {
+            let _receiver_outlives_the_loop = events.send(event);
+        };
+        let mut protocol = Script::default();
+        let session = converse(echo_of_the_second_line(), &mut protocol, command_rx, notice, &emit);
+        let check = async move {
+            let ten_notices = Duration::from_millis(200);
+            let event = tokio::time::timeout(ten_notices, event_rx.recv()).await;
+            assert!(event.is_err(), "no turn is open, so no notice: {event:?}");
             drop(commands);
         };
         tokio::join!(session, check);
