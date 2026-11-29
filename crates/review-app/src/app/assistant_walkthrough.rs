@@ -11,7 +11,7 @@ use review_agent::{
 
 use super::ReviewApp;
 use super::assistant_script::{
-    PLACEHOLDER, ask, install_claude, models, wait_for_prompts, wait_for_session,
+    PLACEHOLDER, ask, composer_text, install_claude, models, wait_for_prompts, wait_for_session,
 };
 use super::github_mock::{FILE, GitHubHost, TITLE, open_diff, open_pull_request};
 use super::walkthrough::{
@@ -966,11 +966,6 @@ fn question_input<'a>(harness: &'a Harness<'_, ReviewApp>) -> egui_kittest::Node
         .query_all_by_role(Role::MultilineTextInput)
         .find(|node| composer.contains_rect(node.rect()))
         .expect("the question's input")
-}
-
-/// The text in the question composer.
-fn composer_text(harness: &Harness<'_, ReviewApp>) -> String {
-    question_input(harness).accesskit_node().value().unwrap_or_default()
 }
 
 /// Opens the chip whose label starts with `chip` and picks `item` in its menu, with the pointer.
