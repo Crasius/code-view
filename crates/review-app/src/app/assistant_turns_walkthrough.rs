@@ -6,7 +6,7 @@
 //! terminal" and "Copy details", and each asks the same prompt again. Needs `git` on PATH, no
 //! network, no real CLI.
 
-use egui::Role;
+use egui::{OutputCommand, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_agent::{AgentError, AgentEvent, FakeAgent, Usage};
@@ -14,7 +14,7 @@ use review_agent::{AgentError, AgentEvent, FakeAgent, Usage};
 use super::ReviewApp;
 use super::assistant_script::{ask, install_claude, wait_for_prompts, wait_for_session};
 use super::github_mock::{GitHubHost, open_pull_request};
-use super::walkthrough::{app, has, wait_until};
+use super::walkthrough::{app, has, press_button, press_role, wait_until};
 use cv_testkit::{Clicks, ScratchDir};
 
 const QUESTION: &str = "Does the parser keep the last newline?";
@@ -44,10 +44,21 @@ fn buttons(harness: &Harness<'_, ReviewApp>, label: &str) -> usize {
     harness.query_all_by_role_and_label(Role::Button, label).count()
 }
 
-/// Clicks the one button labelled `label`.
-fn click(harness: &mut Harness<'_, ReviewApp>, label: &str) {
-    harness.click_at(harness.get_by_role_and_label(Role::Button, label).rect());
+/// Clicks "Copy details" with the pointer resting on it first and returns the text the app put
+/// on the clipboard in the next few frames, if any. [`press_button`] settles past the frame that
+/// carries the copy command, so this reads each frame's output itself.
+fn copy_details(harness: &mut Harness<'_, ReviewApp>) -> Option<String> {
+    let rect = harness.get_by_role_and_label(Role::Button, "Copy details").rect();
+    harness.hover_at(rect.center());
     harness.step();
+    harness.click_at(rect);
+    (0..4).find_map(|_| {
+        harness.step();
+        harness.output().platform_output.commands.iter().find_map(|command| match command {
+            OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+    })
 }
 
 /// A retry shows its line until the next text; a silence shows its line, follows the engine's
@@ -94,8 +105,7 @@ fn stop_the_answer_interrupts_and_ask_again_repeats_the_question() {
     let (mut harness, mut agent, _scratch) = asked("assistant-turns-stop");
     agent.emit(AgentEvent::Silent { seconds: 45 });
     wait_until(&mut harness, "the silence line", |harness| has(harness, SILENT));
-    harness.click_at(harness.get_by_role_and_label(Role::Link, STOP_LINK).rect());
-    harness.step();
+    press_role(&mut harness, Role::Link, STOP_LINK);
     assert_eq!(wait_for_prompts(&mut harness, &mut agent), [None], "the session was interrupted");
     wait_until(&mut harness, "the stopping answer", |harness| {
         let stop = harness.query_by_role_and_label(Role::Button, "Stop");
@@ -106,7 +116,7 @@ fn stop_the_answer_interrupts_and_ask_again_repeats_the_question() {
     wait_until(&mut harness, "the stopped turn", |harness| {
         has(harness, "Stopped.") && buttons(harness, "Ask again") == 1
     });
-    click(&mut harness, "Ask again");
+    press_button(&mut harness, "Ask again");
     assert_eq!(wait_for_prompts(&mut harness, &mut agent), [Some(QUESTION.to_owned())]);
 }
 
@@ -126,7 +136,13 @@ fn a_failed_or_empty_turn_offers_its_next_step() {
             && buttons(harness, TERMINAL) == terminals + 1
     });
     assert_eq!(buttons(&harness, "Copy"), 0, "never a bare Copy");
-    click(&mut harness, "Retry");
+    assert_eq!(
+        copy_details(&mut harness).as_deref(),
+        Some("The sandbox denied it."),
+        "Copy details copies the message"
+    );
+    assert!(agent.take_prompts().is_empty(), "copying asks nothing");
+    press_button(&mut harness, "Retry");
     assert_eq!(wait_for_prompts(&mut harness, &mut agent), [Some(QUESTION.to_owned())]);
     wait_until(&mut harness, "the retried turn", |harness| {
         !has(harness, "The sandbox denied it.") && buttons(harness, "Copy details") == 0
@@ -136,14 +152,15 @@ fn a_failed_or_empty_turn_offers_its_next_step() {
     wait_until(&mut harness, "the turn without an answer", |harness| {
         has(harness, EMPTY) && buttons(harness, "Ask again") == 1
     });
-    click(&mut harness, "Ask again");
+    assert!(has(&harness, "10 in · 0 out"), "the usage footer stays under an empty answer");
+    press_button(&mut harness, "Ask again");
     assert_eq!(wait_for_prompts(&mut harness, &mut agent), [Some(QUESTION.to_owned())]);
     agent.emit(AgentEvent::Text("It keeps it.".into()));
     agent.emit(AgentEvent::TurnDone(Usage::default()));
     wait_until(&mut harness, "the answer", |harness| {
         has(harness, "It keeps it.") && !has(harness, EMPTY)
     });
-    assert_eq!(buttons(&harness, "Ask again"), 0, "a finished answer offers Ask again");
-    assert_eq!(buttons(&harness, "Retry"), retries, "a finished answer offers Retry");
-    assert_eq!(buttons(&harness, "Copy"), 0, "a finished answer offers Copy");
+    assert_eq!(buttons(&harness, "Ask again"), 0, "a finished answer offers no Ask again");
+    assert_eq!(buttons(&harness, "Retry"), retries, "a finished answer offers no Retry");
+    assert_eq!(buttons(&harness, "Copy"), 0, "a finished answer offers no Copy");
 }

@@ -251,10 +251,11 @@ fn threads_section(text: &mut String, threads: &[ReviewThread]) {
     let mut listed = 0;
     for thread in open.iter().take(MAX_THREADS) {
         let entry = thread_entry(thread);
-        if used + entry.len() > MAX_THREADS_CHARS {
+        let chars = entry.chars().count();
+        if used + chars > MAX_THREADS_CHARS {
             break;
         }
-        used += entry.len();
+        used += chars;
         listed += 1;
         text.push_str(&entry);
     }
@@ -609,13 +610,13 @@ mod tests {
         assert!(!text.contains("Late."), "{text}");
     }
 
-    #[test]
-    fn threads_past_the_section_budget_are_counted() {
-        let long = "word ".repeat(40);
+    /// The open threads' section of a brief with 60 threads, each of four comments `body`, and the
+    /// count of threads it lists.
+    fn long_threads_section(body: &str) -> (String, usize) {
         let threads: Vec<ReviewThread> = (0..60)
             .map(|_| {
-                let mut talk = thread(Some("a.rs"), ThreadStatus::Active, &long);
-                talk.comments.extend((0..3).map(|_| comment("Ada", &long)));
+                let mut talk = thread(Some("a.rs"), ThreadStatus::Active, body);
+                talk.comments.extend((0..3).map(|_| comment("Ada", body)));
                 talk
             })
             .collect();
@@ -626,11 +627,27 @@ mod tests {
         let start = text.find("## Open threads (60)\n").expect("the section");
         let section = &text[start..];
         let end = section.find("\n\n").expect("the section's end");
-        let section = &section[..end];
+        let section = section[..end].to_owned();
         let listed = section.lines().filter(|line| line.starts_with("- a.rs:77")).count();
+        (section, listed)
+    }
+
+    #[test]
+    fn threads_past_the_section_budget_are_counted() {
+        let (section, listed) = long_threads_section(&"word ".repeat(40));
         assert!(listed > 0 && listed < MAX_THREADS, "listed {listed}");
         let counted = format!("- and {} more threads", 60 - listed);
         assert!(section.ends_with(&counted), "{section}");
-        assert!(section.len() <= MAX_THREADS_CHARS + 100, "the budget holds: {}", section.len());
+        let chars = section.chars().count();
+        assert!(chars <= MAX_THREADS_CHARS + 100, "the budget holds: {chars}");
+    }
+
+    /// Regression: the budget counted bytes, so threads written with umlauts got fewer places
+    /// than threads of as many plain characters.
+    #[test]
+    fn the_section_budget_counts_characters_not_bytes() {
+        let (_, plain) = long_threads_section(&"uber ".repeat(40));
+        let (_, umlauts) = long_threads_section(&"über ".repeat(40));
+        assert_eq!(umlauts, plain, "as many threads of as many characters");
     }
 }

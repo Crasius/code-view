@@ -101,10 +101,11 @@ fn turn_view(
     }
 }
 
-/// `text` as a note with "Ask again" beside it, which asks the turn's question once more.
+/// `text` as a note with "Ask again" beside it, which asks the turn's question once more; in a
+/// narrow column the button wraps below the note.
 fn ask_again(ui: &mut Ui, text: &str) -> Option<Action> {
     ui.add_space(style::SPACE_XS);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = style::SPACE_M;
         note(ui, text);
         buttons::secondary_icon(ui, icons::ARROW_CLOCKWISE, "Ask again").clicked()
