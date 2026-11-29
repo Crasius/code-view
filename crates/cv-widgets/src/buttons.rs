@@ -5,8 +5,9 @@
 //! Icons are painted as their own glyph at [`icons::SIZE`] in the theme's weight (see
 //! [`cv_base::theme::icons`]), centred on the button, never as part of the label string. A button
 //! that can be busy keeps its icon slot and swaps the icon for a spinner, so its width never
-//! changes while the work runs. An icon slot also takes a platform mark ([`super::provider_icon::glyph`]),
-//! in its brand color on outlined and borderless buttons, in the label color on filled ones.
+//! changes while the work runs. An icon slot also takes a platform mark
+//! ([`super::provider_icon::glyph`]), in its brand color on outlined and borderless buttons, in
+//! the label color on filled ones.
 //!
 //! The sizing and the drawing live in the crate's private module `button_paint`; this module says
 //! what each button shows.
@@ -14,13 +15,11 @@
 use cv_base::theme::{self, icons, motion, style};
 use egui::{Color32, Response, Sense, Stroke, TextStyle, TextWrapMode, Ui, WidgetText, pos2, vec2};
 
+pub use super::button_paint::SUBTLE_HEIGHT;
 use super::button_paint::{
     Content, ICON_GAP, Kind, label_color, label_font, label_galley, paint, width,
 };
 use super::{elide, row};
-
-/// Height of subtle and icon-only buttons.
-pub const SUBTLE_HEIGHT: f32 = 28.0;
 
 /// The one filled accent button per screen.
 pub fn primary(ui: &mut Ui, text: &str) -> Response {
@@ -71,8 +70,8 @@ pub fn secondary_busy(ui: &mut Ui, icon: &str, text: &str, is_busy: bool) -> Res
 
 /// [`primary_icon`] in a column `room` wide. A label too long for the column is cut with "…" and
 /// the button takes the column's width, its content centred: at its full width it widened the
-/// column, and with it everything below. The whole label stays the button's name for screen readers and shows on
-/// hover while cut. A button that fits is [`primary_icon`], unchanged.
+/// column, and with it everything below. The whole label stays the button's name for screen
+/// readers and shows on hover while cut. A button that fits is [`primary_icon`], unchanged.
 pub fn primary_icon_within(ui: &mut Ui, icon: &str, text: &str, room: f32) -> Response {
     icon_within(ui, Kind::Primary, icon, text, room)
 }

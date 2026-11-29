@@ -414,8 +414,10 @@ impl Audit {
             resize(harness, vec2(width, height), pixels_per_point);
             assert!(
                 bring_into_window(harness, ADD_ME),
-                "the reviewers card's {ADD_ME} {:?} in reach at {width}x{height}@{pixels_per_point}",
-                harness.get_by_role_and_label(Role::Button, ADD_ME).rect()
+                "the reviewers card's {ADD_ME} {:?} in reach of the window {:?} at \
+                 {width}x{height}@{pixels_per_point}",
+                harness.get_by_role_and_label(Role::Button, ADD_ME).rect(),
+                harness.ctx.content_rect()
             );
             let size = format!("{width:.0}x{height:.0}@{pixels_per_point:.0}x");
             self.findings.extend(
@@ -612,10 +614,13 @@ fn reviewer_controls_problems(harness: &Harness<'_, ReviewApp>) -> Vec<String> {
         .collect()
 }
 
-/// Brings the button labelled `label` wholly into the window, at rest: where it stands already
-/// (with a narrower font the card may sit in the window's upper part, which [`wheel_into_sight`]
-/// does not accept), else through scroll-to-me, else the wheel. False when none of them gets it
-/// there.
+/// Brings the button labelled `label` wholly into the window, at rest: where it stands already,
+/// else through scroll-to-me, else the wheel. False when none of them gets it there. The page
+/// keeps the scroll offset of the overview shown before, which the new overview's content clamps
+/// or not by how much of it has arrived, so the button starts above the window, in it or below it
+/// from run to run (observed at 960 x 800: y -466 in one run, 615 in the next). Demanding the
+/// lower band of [`wheel_into_sight`] wherever it starts fails where the page's scroll range
+/// cannot put it there; the band is only the wheel's target.
 fn bring_into_window(harness: &mut Harness<'_, ReviewApp>, label: &str) -> bool {
     let rect_of = |harness: &Harness<'_, ReviewApp>| {
         harness.get_by_role_and_label(Role::Button, label).rect()

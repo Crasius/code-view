@@ -8,9 +8,10 @@ use std::sync::Arc;
 use cv_base::theme::{self, icons, motion, style};
 use egui::{Color32, FontId, Galley, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use super::buttons::SUBTLE_HEIGHT;
 use super::row;
 
+/// Height of subtle and icon-only buttons.
+pub const SUBTLE_HEIGHT: f32 = 28.0;
 /// The gap between a button's icon and its label.
 pub(crate) const ICON_GAP: f32 = 6.0;
 /// Horizontal padding of icon-only buttons; with a 16 px glyph this makes them square.

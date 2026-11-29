@@ -322,8 +322,7 @@ pub(super) fn hover_until(
 /// [`when_ready`]) and runs the four frames of [`wait_until`]: the press, the release, and the
 /// accessibility tree, which trails the click by a frame, showing what it did.
 pub(super) fn press(harness: &mut Harness<'_, ReviewApp>, label: &str) {
-    let rect = when_ready(harness, label, None);
-    harness.click_at(rect);
+    queue_click(harness, label, None);
     settle(harness);
 }
 
@@ -334,20 +333,25 @@ pub(super) fn press_button(harness: &mut Harness<'_, ReviewApp>, label: &str) {
     press_role(harness, Role::Button, label);
 }
 
-/// [`press_button`] that returns on the click's frames, without the four of [`wait_until`]: for
-/// an output that only one frame carries ([`copied_text`], an opened URL), which the test then
-/// waits for from the click on with [`wait_for`]. The settle would step past that frame.
+/// [`press_button`] without the four frames of [`wait_until`]: it queues the press and the release
+/// and returns, so the test's next frame delivers the click. For an output that only one frame
+/// carries ([`copied_text`], an opened URL), which the test then waits for from the click on with
+/// [`wait_for`]; the settle would step past that frame.
 pub(super) fn press_button_unsettled(harness: &mut Harness<'_, ReviewApp>, label: &str) {
-    let rect = when_ready(harness, label, Some(Role::Button));
-    harness.click_at(rect);
+    queue_click(harness, label, Some(Role::Button));
 }
 
 /// [`press`] for the widget of `role` labelled `label` (a radio button among labels of the same
 /// text).
 pub(super) fn press_role(harness: &mut Harness<'_, ReviewApp>, role: Role, label: &str) {
-    let rect = when_ready(harness, label, Some(role));
-    harness.click_at(rect);
+    queue_click(harness, label, Some(role));
     settle(harness);
+}
+
+/// Makes the labelled widget ready ([`when_ready`]) and queues a click on it for the next frame.
+fn queue_click(harness: &mut Harness<'_, ReviewApp>, label: &str, role: Option<Role>) {
+    let rect = when_ready(harness, label, role);
+    harness.click_at(rect);
 }
 
 /// [`press`] with the secondary button: the labelled widget's context menu.
