@@ -372,6 +372,7 @@ mod tests {
     /// test whose background work hung hung in its drop until the watchdog stopped the binary.
     #[test]
     fn dropping_the_runtime_leaves_a_blocked_thread_behind() {
+        let limit = SHUTDOWN_WAIT + EXIT_WAIT;
         let background = Background::new(egui::Context::default());
         let (release, blocked) = std::sync::mpsc::channel::<()>();
         let started = Arc::new(AtomicBool::new(false));
@@ -384,13 +385,20 @@ mod tests {
             .await;
         });
         cv_testkit::poll_until("the blocking thread to start", || started.load(Ordering::SeqCst));
+        // Frees the blocked thread once the drop returned, or at the limit when it would wait for
+        // the thread: an unbounded drop then fails the assert below instead of hanging the test.
+        let (dropped, drop_returned) = std::sync::mpsc::channel::<()>();
+        let freeing = std::thread::spawn(move || {
+            let _returned_or_limit = drop_returned.recv_timeout(limit);
+            let _thread_gone = release.send(());
+        });
 
         let dropping = Instant::now();
         drop(background);
         let took = dropping.elapsed();
 
-        // Frees the thread left behind.
-        let _gone = release.send(());
-        assert!(took < SHUTDOWN_WAIT + EXIT_WAIT, "the drop waited {took:?} for a blocked thread");
+        let _freeing_gone = dropped.send(());
+        freeing.join().expect("the freeing thread ends");
+        assert!(took < limit, "the drop waited {took:?} for a blocked thread");
     }
 }
