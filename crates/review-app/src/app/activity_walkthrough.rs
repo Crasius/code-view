@@ -177,3 +177,5 @@ fn step(harness: &Harness<'_, ReviewApp>, label: &str) -> Option<String> {
         .query_by(|node| node.role() == Role::ListItem && node.label().as_deref() == Some(label))
         .and_then(|node| node.accesskit_node().description())
 }
+
+mod detail;

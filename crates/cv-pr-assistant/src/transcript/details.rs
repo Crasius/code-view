@@ -2,19 +2,115 @@
 //! the start of a call's input: the saver clones the whole store on the UI thread for each save,
 //! so the store stays small and the details stay here, until the conversation is replaced or the
 //! app closes. Past [`MAX_DETAIL_BYTES`] the oldest call's detail leaves first.
+//!
+//! Each text a row shows as lines (an output, an error output, a written file, a sub-agent's
+//! prompt) is split into its lines once, when it is stored ([`Shown`]), so an opened row draws
+//! only the lines in view and never splits a text per frame. The split lines count against the
+//! bound like the texts they come from.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
-use review_agent::{Hunk, HunkLine, StepOutput, ToolInput};
+use review_agent::{Bounded, Hunk, HunkLine, StepOutput, ToolInput};
 
 /// The most detail one conversation keeps, in bytes: our own bound.
 pub(crate) const MAX_DETAIL_BYTES: usize = 4 * 1024 * 1024;
 
-/// A call's input and, once it came, its output.
+/// A call's input and, once it came, its output, with their texts split into lines.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StepDetail {
     pub(crate) input: ToolInput,
     pub(crate) output: Option<StepOutput>,
+    pub(crate) shown: Shown,
+}
+
+impl StepDetail {
+    /// The call as its opened row shows it: the whole command, the path, the sub-agent's task or
+    /// the raw input. Empty for [`ToolInput::None`].
+    pub(crate) fn call(&self) -> Cow<'_, str> {
+        match &self.input {
+            ToolInput::Command { line, .. } => joined(line),
+            ToolInput::Edit { path, .. } | ToolInput::Write { path, .. } => Cow::Borrowed(path),
+            ToolInput::Agent { agent, description, .. } if agent.is_empty() => {
+                Cow::Borrowed(description)
+            }
+            ToolInput::Agent { agent, description, .. } => {
+                Cow::Owned(format!("{description} ({agent})"))
+            }
+            ToolInput::Other { json } => joined(json),
+            ToolInput::None | ToolInput::Read { .. } | ToolInput::Search { .. } => {
+                Cow::Owned(self.input.stored_text())
+            }
+        }
+    }
+}
+
+/// The kept text of `text`, "…" where the cut is.
+fn joined(text: &Bounded) -> Cow<'_, str> {
+    if text.is_cut() {
+        Cow::Owned(format!("{}…{}", text.head, text.tail))
+    } else {
+        Cow::Borrowed(&text.head)
+    }
+}
+
+/// The texts of a call that a row draws line by line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Shown {
+    /// A written file's content or a sub-agent's prompt.
+    pub(crate) input: Lines,
+    /// The output, or a sub-agent's report.
+    pub(crate) output: Lines,
+    pub(crate) stderr: Lines,
+}
+
+impl Shown {
+    fn of(input: &ToolInput, output: Option<&StepOutput>) -> Self {
+        let input = match input {
+            ToolInput::Write { content: text, .. } | ToolInput::Agent { prompt: text, .. } => {
+                Lines::of(text)
+            }
+            ToolInput::None
+            | ToolInput::Command { .. }
+            | ToolInput::Read { .. }
+            | ToolInput::Search { .. }
+            | ToolInput::Edit { .. }
+            | ToolInput::Other { .. } => Lines::default(),
+        };
+        let output_lines = output.map(|output| Lines::of(&output.text)).unwrap_or_default();
+        let stderr = output.and_then(|output| output.stderr.as_ref()).map(Lines::of);
+        Self { input, output: output_lines, stderr: stderr.unwrap_or_default() }
+    }
+
+    fn bytes(&self) -> usize {
+        self.input.bytes() + self.output.bytes() + self.stderr.bytes()
+    }
+}
+
+/// A bounded text as its lines: the lines of its start, then those of its end.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Lines {
+    pub(crate) lines: Vec<String>,
+    /// Part of the text between its start and its end was left out.
+    pub(crate) is_cut: bool,
+}
+
+impl Lines {
+    pub(crate) fn of(text: &Bounded) -> Self {
+        let head = text.head.lines();
+        let lines = head.chain(text.tail.lines()).map(str::to_owned).collect();
+        Self { lines, is_cut: text.is_cut() }
+    }
+
+    /// The kept lines as one text.
+    pub(crate) fn kept(&self) -> String {
+        self.lines.join("\n")
+    }
+
+    /// About how much memory the lines hold.
+    fn bytes(&self) -> usize {
+        self.lines.iter().map(|line| line.len() + size_of::<String>()).sum()
+    }
 }
 
 /// A call is named by its turn's index and the CLI's id of it.
@@ -41,7 +137,6 @@ impl StepDetails {
     }
 
     /// The detail of the call `id` of the turn `turn`, while it is kept.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the step rows do not open yet"))]
     pub(crate) fn get(&self, turn: usize, id: &str) -> Option<&StepDetail> {
         self.details.get(&(turn, id.to_owned())).map(|(detail, _)| detail)
     }
@@ -53,8 +148,9 @@ impl StepDetails {
         self.bytes = 0;
     }
 
-    /// Applies `change` to the call's detail, whose size is counted anew, so a replaced input or
-    /// output no longer counts; then lets the oldest go until the bound holds.
+    /// Applies `change` to the call's detail, splits its texts into lines anew and counts its size
+    /// anew, so a replaced input or output no longer counts; then lets the oldest go until the
+    /// bound holds.
     fn change(&mut self, turn: usize, id: &str, change: impl FnOnce(&mut StepDetail)) {
         let key = (turn, id.to_owned());
         let (detail, bytes) = self.details.entry(key.clone()).or_insert_with(|| {
@@ -62,6 +158,7 @@ impl StepDetails {
             (StepDetail::default(), 0)
         });
         change(detail);
+        detail.shown = Shown::of(&detail.input, detail.output.as_ref());
         let size = detail_bytes(detail);
         self.bytes = self.bytes - *bytes + size;
         *bytes = size;
@@ -78,7 +175,9 @@ impl StepDetails {
 
 /// About how much memory `detail` holds.
 fn detail_bytes(detail: &StepDetail) -> usize {
-    input_bytes(&detail.input) + detail.output.as_ref().map_or(0, output_bytes)
+    input_bytes(&detail.input)
+        + detail.output.as_ref().map_or(0, output_bytes)
+        + detail.shown.bytes()
 }
 
 /// About how much memory `input` holds.
@@ -161,7 +260,8 @@ mod tests {
         details.put(0, "t1", input(100));
         details.put_output(0, "t1", output(50));
         details.put_output(0, "t1", output(20));
-        assert_eq!(details.bytes, 120);
+        // The input, the output and the output's one split line.
+        assert_eq!(details.bytes, 100 + 20 + 20 + size_of::<String>());
         let third = MAX_DETAIL_BYTES / 3;
         for _ in 0..6 {
             details.put(0, "t2", input(third));
@@ -183,5 +283,41 @@ mod tests {
         assert!(details.get(0, "t2").is_some_and(|detail| detail.output.is_some()));
         details.clear();
         assert_eq!((details.get(0, "t2"), details.bytes), (None, 0));
+    }
+
+    /// An output is split into its lines once, when it is stored; the lines count against the
+    /// bound, so a call of many short lines counts more than its text.
+    #[test]
+    fn the_split_lines_count_inside_the_bound() {
+        let mut details = StepDetails::default();
+        let text = "ab\n".repeat(1_000);
+        let output =
+            StepOutput { text: Bounded::of(&text, text.len(), 0), ..StepOutput::default() };
+        details.put_output(0, "t1", output);
+        let kept = details.get(0, "t1").expect("kept");
+        assert_eq!(kept.shown.output.lines.len(), 1_000);
+        assert_eq!(
+            (kept.shown.output.is_cut, kept.shown.output.lines[999].as_str()),
+            (false, "ab")
+        );
+        assert_eq!(details.bytes, 3_000 + 1_000 * (2 + size_of::<String>()));
+
+        let lines = MAX_DETAIL_BYTES / (2 + size_of::<String>()) / 2;
+        let many = "ab\n".repeat(lines);
+        let output =
+            StepOutput { text: Bounded::of(&many, many.len(), 0), ..StepOutput::default() };
+        details.put_output(0, "t2", output.clone());
+        details.put_output(0, "t3", output);
+        assert_eq!(details.get(0, "t1"), None, "the split lines pushed the oldest out");
+        assert!(details.bytes <= MAX_DETAIL_BYTES);
+    }
+
+    /// A cut text keeps the lines of its start and its end, and says it was cut.
+    #[test]
+    fn a_cut_text_keeps_the_lines_of_its_start_and_its_end() {
+        let lines = super::Lines::of(&Bounded::of("one\ntwo\nthree\nfour\n", 8, 5));
+        assert_eq!(lines.kept(), "one\ntwo\nfour");
+        assert!(lines.is_cut);
+        assert_eq!(lines.lines, ["one", "two", "four"]);
     }
 }

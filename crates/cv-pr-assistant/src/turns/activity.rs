@@ -1,28 +1,36 @@
 //! The agent's work on a turn as one quiet line between the question and the answer: "Working ·
-//! 9 s · 3 steps" while it runs, "Thought 6 s · read 3 files · 1 search · ran 1 command" once it
-//! is done. Clicked (or Enter or Space on focus), it shows the steps below it: the latest thinking
-//! while the turn runs, then one row per tool call with its status, verb and detail.
+//! 9 s · 3 steps" while it runs ("Waiting for you · 9 s · {request}" while it waits for the
+//! reviewer), "Thought 6 s · read 3 files · 1 search · ran 1 command" once it is done. Clicked
+//! (or Enter or Space on focus), it shows the steps below it: the latest thinking while the turn
+//! runs, then one row per tool call ([`rows`]), each call a sub-agent made under the sub-agent's
+//! row and only the last rows of a long turn at first ([`group`]). A row with more to show opens
+//! in place ([`detail`]).
 //!
 //! A running turn shows its steps, a finished one only its line; when the turn ends the steps
 //! fold away (at once under reduced motion: egui's collapse animation takes the theme's animation
-//! time). The open state is view state per turn in egui's memory, never stored with the chat. The
-//! running clock starts when the view first sees the turn working, or at its first step if that
-//! came before.
+//! time). A refused call and a notice never fold away: they stay under the line. The open states
+//! (the line's, each row's, the earlier rows') are view state per turn in egui's memory, never
+//! stored with the chat. The running clock starts when the view first sees the turn working, or
+//! at its first step if that came before.
+
+mod detail;
+mod group;
+mod rows;
 
 use std::fmt::Write as _;
 use std::time::Duration;
 
 use cv_base::theme::{self, icons, style};
 use cv_widgets::numbers::counted;
-use cv_widgets::{buttons, elide, focus, row, states};
+use cv_widgets::{buttons, elide, focus, row};
 use egui::collapsing_header::CollapsingState;
-use egui::{
-    Align2, Color32, FontId, Id, Rect, Response, RichText, Sense, Ui, WidgetInfo, pos2, vec2,
-};
+use egui::{Align2, Color32, FontId, Id, Response, RichText, Sense, Ui, WidgetInfo, pos2, vec2};
 use review_agent::StepKind;
 use review_store::{ChatStep, ChatStepKind};
 
-use super::super::transcript;
+use self::group::Group;
+use self::rows::{Status, kind_of, status, verb};
+use crate::transcript::{self, details::StepDetails};
 
 /// Whether the agent still works on the turn.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,28 +39,39 @@ pub(crate) enum Phase {
     Finished,
 }
 
-/// A step's state as its row shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Status {
-    Done,
-    Running,
-    Failed,
-}
-
-/// Height of a step row: a small icon with even room above and below.
-const STEP_ROW: f32 = icons::SIZE + style::SPACE_S;
 /// Characters of thinking that make about two lines of the excerpt, at most.
 const EXCERPT_CHARS: usize = 240;
 
-/// Draws the activity of a turn with `steps`; `id` names the turn across frames. False when it
-/// drew nothing: a finished turn without steps.
-pub(crate) fn show(ui: &mut Ui, id: Id, steps: &[ChatStep], phase: Phase) -> bool {
+/// What the rows of one turn draw from.
+#[derive(Clone, Copy)]
+struct View<'a> {
+    /// Names the turn across frames.
+    id: Id,
+    steps: &'a [ChatStep],
+    phase: Phase,
+    details: &'a StepDetails,
+    /// The turn's index in the conversation, which names its calls in `details`.
+    turn: usize,
+}
+
+/// Draws the activity of the turn `turn` with `steps`; `id` names the turn across frames and
+/// `details` holds the conversation's calls. False when it drew nothing: a finished turn without
+/// steps.
+pub(crate) fn show(
+    ui: &mut Ui,
+    id: Id,
+    steps: &[ChatStep],
+    phase: Phase,
+    details: &StepDetails,
+    turn: usize,
+) -> bool {
+    let view = View { id, steps, phase, details, turn };
     let now = transcript::now_ms();
     let text = match phase {
         Phase::Working => working_line(elapsed_ms(ui.ctx(), id, steps, now), steps),
         Phase::Finished => match finished_line(steps) {
             Some(text) => text,
-            None => return false,
+            None => return pinned(ui, &view),
         },
     };
     let has_rows = steps.iter().any(|step| step.kind != Some(ChatStepKind::Thinking));
@@ -69,21 +88,45 @@ pub(crate) fn show(ui: &mut Ui, id: Id, steps: &[ChatStep], phase: Phase) -> boo
     if line(ui, &text, open).clicked() && can_open {
         state.toggle(ui);
     }
-    state.show_body_unindented(ui, |ui| body(ui, steps, phase));
+    let is_open = state.is_open();
+    state.show_body_unindented(ui, |ui| body(ui, &view, is_open));
+    if !is_open {
+        pinned(ui, &view);
+    }
     true
 }
 
 /// The running line of a working turn with its latest step, "Working · 3 s · Reading src/a.rs",
-/// for the mini chat; `id` is the turn's, so its clock is the one the conversation shows.
+/// or "Waiting for you · 3 s · {request}" while a step waits for the reviewer, for the mini chat;
+/// `id` is the turn's, so its clock is the one the conversation shows.
 pub(crate) fn working_summary(ctx: &egui::Context, id: Id, steps: &[ChatStep]) -> String {
-    let elapsed = elapsed_ms(ctx, id, steps, transcript::now_ms());
-    let mut text = format!("Working · {}", seconds(elapsed));
+    summary_text(elapsed_ms(ctx, id, steps, transcript::now_ms()), steps)
+}
+
+/// [`working_summary`] after `elapsed_ms`.
+fn summary_text(elapsed_ms: u64, steps: &[ChatStep]) -> String {
+    if let Some(waiting) = waiting_line(elapsed_ms, steps) {
+        return waiting;
+    }
+    let mut text = format!("Working · {}", seconds(elapsed_ms));
     if let Some(step) = steps.iter().rev().find(|step| step.kind != Some(ChatStepKind::Thinking)) {
         let verb = verb(kind_of(step), &step.tool, status(step, Phase::Working) == Status::Running);
         // Writing to a String cannot fail.
         let _infallible = write!(text, " · {verb} {}", step.detail);
     }
     text
+}
+
+/// "Waiting for you · 9 s · Claude Code asks to run a command" while a step waits for the
+/// reviewer's answer.
+fn waiting_line(elapsed_ms: u64, steps: &[ChatStep]) -> Option<String> {
+    let step = steps.iter().find(|step| step.is_waiting)?;
+    let mut text = format!("Waiting for you · {}", seconds(elapsed_ms));
+    if let Some(title) = step.waiting_title.as_deref().filter(|title| !title.is_empty()) {
+        // Writing to a String cannot fail.
+        let _infallible = write!(text, " · {title}");
+    }
+    Some(text)
 }
 
 /// Milliseconds since the turn started working, for the running clock; asks for the next repaint
@@ -133,22 +176,108 @@ fn line(ui: &mut Ui, text: &str, open: Option<bool>) -> Response {
     response.on_hover_text(text)
 }
 
-/// The steps under the line, indented to its text: the latest thinking while the turn works,
-/// then one row per tool call.
-fn body(ui: &mut Ui, steps: &[ChatStep], phase: Phase) {
+/// `add` indented to the line's text, its items without spacing.
+fn indented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let indent = style::SPACE_S + icons::SIZE_SMALL + style::SPACE_S;
     ui.horizontal(|ui| {
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_space(style::SPACE_XS);
-            if phase == Phase::Working {
-                excerpt(ui, steps);
+            add(ui);
+        });
+    });
+}
+
+/// The steps under the line: the latest thinking while the turn works, then the rows of the
+/// window. While the line closes (`is_open` false), the rows that never fold are left to
+/// [`pinned`].
+fn body(ui: &mut Ui, view: &View<'_>, is_open: bool) {
+    let groups = group::groups(view.steps);
+    indented(ui, |ui| {
+        ui.add_space(style::SPACE_XS);
+        if view.phase == Phase::Working {
+            excerpt(ui, view.steps);
+        }
+        for Group { index, children } in group::window(ui, view.id, &groups) {
+            if is_open || !is_pinned(view.steps, *index) {
+                step(ui, view, *index);
             }
-            for step in steps.iter().filter(|step| step.kind != Some(ChatStepKind::Thinking)) {
-                step_row(ui, step, status(step, phase));
+            if children.is_empty() {
+                continue;
             }
-            ui.add_space(style::SPACE_XS);
+            ui.horizontal(|ui| {
+                ui.add_space(style::SPACE_M);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for child in
+                        children.iter().filter(|child| is_open || !is_pinned(view.steps, **child))
+                    {
+                        step(ui, view, *child);
+                    }
+                });
+            });
+        }
+        ui.add_space(style::SPACE_XS);
+    });
+}
+
+/// The rows that stay while the steps are folded: refused calls and notices. False when there
+/// are none.
+fn pinned(ui: &mut Ui, view: &View<'_>) -> bool {
+    let indices: Vec<usize> =
+        (0..view.steps.len()).filter(|index| is_pinned(view.steps, *index)).collect();
+    if indices.is_empty() {
+        return false;
+    }
+    indented(ui, |ui| {
+        for index in indices {
+            step(ui, view, index);
+        }
+        ui.add_space(style::SPACE_XS);
+    });
+    true
+}
+
+fn is_pinned(steps: &[ChatStep], index: usize) -> bool {
+    steps.get(index).is_some_and(|step| step.refused.is_some() || step.is_notice)
+}
+
+/// The row of the step at `index`, its opened body and what stays under it.
+fn step(ui: &mut Ui, view: &View<'_>, index: usize) {
+    let Some(step) = view.steps.get(index) else {
+        return;
+    };
+    let detail = (!step.id.is_empty()).then(|| view.details.get(view.turn, &step.id)).flatten();
+    if step.is_notice {
+        rows::notice(ui, &step.detail);
+    } else {
+        let key = view.id.with(("step", index));
+        let status = status(step, view.phase);
+        let kind = kind_of(step);
+        let text = rows::row_text(step, detail, status == Status::Running);
+        let opens = detail::opens(step, detail);
+        let is_open = opens && ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+        let response = rows::draw(ui, key, &text, kind, status, opens.then_some(is_open));
+        if opens && response.clicked() {
+            ui.data_mut(|data| data.insert_temp(key, !is_open));
+            ui.ctx().request_repaint();
+        }
+        if is_open {
+            indented_body(ui, |ui| detail::body(ui, key, step, kind, detail));
+        }
+    }
+    if detail::has_under(step) {
+        indented_body(ui, |ui| detail::under(ui, step, detail));
+    }
+}
+
+/// `add` under a row, indented to its verb.
+fn indented_body(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(icons::SIZE_SMALL);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add(ui);
         });
     });
 }
@@ -168,106 +297,12 @@ fn excerpt(ui: &mut Ui, steps: &[ChatStep]) {
     ui.add_space(style::SPACE_XS);
 }
 
-/// One tool call: status icon, verb and detail in the code font, centered in a row of their own.
-fn step_row(ui: &mut Ui, step: &ChatStep, status: Status) {
-    let palette = theme::palette(ui.ctx());
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), STEP_ROW), Sense::hover());
-    let icon = Rect::from_center_size(
-        pos2(rect.left() + icons::SIZE_SMALL / 2.0, rect.center().y),
-        vec2(icons::SIZE_SMALL, icons::SIZE_SMALL),
-    );
-    status_icon(ui, icon, status);
-    let kind = kind_of(step);
-    let verb = verb(kind, &step.tool, status == Status::Running);
-    let font = FontId::proportional(style::SMALL_SIZE);
-    let verb_x = icon.right() + style::SPACE_S;
-    let verb_rect = ui.painter().text(
-        pos2(verb_x, rect.center().y),
-        Align2::LEFT_CENTER,
-        verb,
-        font,
-        palette.text_secondary,
-    );
-    let code = theme::fonts::code_font(style::SMALL_SIZE);
-    let detail_x = verb_rect.right() + style::SPACE_S;
-    let room = (rect.right() - detail_x).max(0.0);
-    let detail = match kind {
-        StepKind::Read | StepKind::Edit => middle(ui, &step.detail, &code, room),
-        StepKind::Search | StepKind::Run | StepKind::Other | StepKind::Agent => {
-            elide::reference(ui, &step.detail, &code, room)
-        }
-    };
-    let anchor = pos2(detail_x, rect.center().y);
-    ui.painter().text(anchor, Align2::LEFT_CENTER, detail, code, palette.text);
-    let label = format!("{verb} {}", step.detail);
-    let state = match status {
-        Status::Done => "done",
-        Status::Running => "running",
-        Status::Failed => "failed",
-    };
-    response.widget_info(|| WidgetInfo::labeled(egui::Role::ListItem, true, &label));
-    ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(state));
-    response.on_hover_text(label);
-}
-
-/// Check in the success colour, an error mark, or the busy mark in the accent colour.
-fn status_icon(ui: &Ui, rect: Rect, status: Status) {
-    let palette = theme::palette(ui.ctx());
-    let (glyph, color) = match status {
-        Status::Done => (icons::CHECK, palette.success),
-        Status::Failed => (icons::X, palette.error),
-        Status::Running => {
-            states::spinner(ui, rect, palette.accent);
-            return;
-        }
-    };
-    let font = icons::rest_font(&palette, icons::SIZE_SMALL);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, font, color);
-}
-
-fn status(step: &ChatStep, phase: Phase) -> Status {
-    let is_open = step.started_ms.is_some() && step.duration_ms.is_none();
-    if step.is_failed {
-        Status::Failed
-    } else if phase == Phase::Working && is_open {
-        Status::Running
-    } else {
-        Status::Done
-    }
-}
-
-/// The kind of a tool step; chats saved before kinds take it from the tool's name.
-fn kind_of(step: &ChatStep) -> StepKind {
-    match step.kind {
-        Some(ChatStepKind::Read) => StepKind::Read,
-        Some(ChatStepKind::Search) => StepKind::Search,
-        Some(ChatStepKind::Run) => StepKind::Run,
-        Some(ChatStepKind::Edit) => StepKind::Edit,
-        Some(ChatStepKind::Other) => StepKind::Other,
-        Some(ChatStepKind::Agent) => StepKind::Agent,
-        Some(ChatStepKind::Thinking) | None => StepKind::of_tool(&step.tool),
-    }
-}
-
-/// "Read" or "Reading", ...; other tools by their own name.
-fn verb(kind: StepKind, tool: &str, is_running: bool) -> &str {
-    match (kind, is_running) {
-        (StepKind::Read, false) => "Read",
-        (StepKind::Read, true) => "Reading",
-        (StepKind::Search, false) => "Searched",
-        (StepKind::Search, true) => "Searching",
-        (StepKind::Run, false) => "Ran",
-        (StepKind::Run, true) => "Running",
-        (StepKind::Edit, false) => "Edited",
-        (StepKind::Edit, true) => "Editing",
-        (StepKind::Agent, _) => "Agent",
-        (StepKind::Other, _) => tool,
-    }
-}
-
-/// "Working · 9 s · 3 steps"; the steps are tool calls.
+/// "Working · 9 s · 3 steps"; the steps are tool calls. "Waiting for you · …" while a step
+/// waits for the reviewer.
 fn working_line(elapsed_ms: u64, steps: &[ChatStep]) -> String {
+    if let Some(waiting) = waiting_line(elapsed_ms, steps) {
+        return waiting;
+    }
     let mut text = format!("Working · {}", seconds(elapsed_ms));
     let count = steps.iter().filter(|step| step.kind != Some(ChatStepKind::Thinking)).count();
     if count > 0 {
@@ -277,8 +312,9 @@ fn working_line(elapsed_ms: u64, steps: &[ChatStep]) -> String {
     text
 }
 
-/// "Thought 6 s · read 3 files · 1 search · ran 1 command": the thinking time, then each kind of
-/// tool call that happened; `None` without either.
+/// "Thought 6 s · read 3 files · 1 search · ran 1 command · 1 agent with 4 steps": the thinking
+/// time, then each kind of top-level tool call that happened, the calls of sub-agents counted
+/// with their agents; notices are no calls. `None` without any of them.
 fn finished_line(steps: &[ChatStep]) -> Option<String> {
     let mut parts = Vec::new();
     let thinking: Vec<&ChatStep> =
@@ -290,12 +326,14 @@ fn finished_line(steps: &[ChatStep]) -> Option<String> {
             total.map_or_else(|| "Thought".to_owned(), |ms| format!("Thought {}", seconds(ms))),
         );
     }
-    let kinds: Vec<StepKind> = steps
+    let groups = group::groups(steps);
+    let top: Vec<(StepKind, usize)> = groups
         .iter()
-        .filter(|step| step.kind != Some(ChatStepKind::Thinking))
-        .map(kind_of)
+        .filter_map(|group| Some((steps.get(group.index)?, group.children.len())))
+        .filter(|(step, _)| !step.is_notice)
+        .map(|(step, children)| (kind_of(step), children))
         .collect();
-    let count = |kind: StepKind| kinds.iter().filter(|seen| **seen == kind).count();
+    let count = |kind: StepKind| top.iter().filter(|(seen, _)| *seen == kind).count();
     let kinds_shown = [
         (StepKind::Read, "read", "file", "files"),
         (StepKind::Search, "", "search", "searches"),
@@ -310,6 +348,16 @@ fn finished_line(steps: &[ChatStep]) -> Option<String> {
         }
         let calls = counted(count, one, many);
         parts.push(if verb.is_empty() { calls } else { format!("{verb} {calls}") });
+    }
+    let agents = count(StepKind::Agent);
+    if agents > 0 {
+        let agent_calls: usize =
+            top.iter().filter(|(kind, _)| *kind == StepKind::Agent).map(|(_, calls)| calls).sum();
+        let agents = counted(agents, "agent", "agents");
+        parts.push(match agent_calls {
+            0 => agents,
+            calls => format!("{agents} with {}", counted(calls, "step", "steps")),
+        });
     }
     let text = parts.join(" · ");
     let mut chars = text.chars();
@@ -338,41 +386,12 @@ fn tail(text: &str, max: usize) -> String {
     format!("…{}", kept.trim_start())
 }
 
-/// `text` cut in the middle to fit `width` in `font`: a path keeps its start and its file name.
-fn middle(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
-    fit_middle(text, width, |candidate| elide::text_width(ui, candidate, font))
-}
-
-/// The longest form of `text`, cut in the middle, that `measure` says fits `width`.
-fn fit_middle(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
-    if measure(text) <= width {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let cut = |kept: usize| {
-        let head: String = chars.iter().take(kept / 2).collect();
-        let tail: String = chars.iter().skip(chars.len() - kept.div_ceil(2)).collect();
-        format!("{head}…{tail}")
-    };
-    // Binary search over the kept characters: fewer never get wider.
-    let (mut low, mut high) = (0, chars.len().saturating_sub(1));
-    while low < high {
-        let middle = (low + high).div_ceil(2);
-        if measure(&cut(middle)) <= width {
-            low = middle;
-        } else {
-            high = middle - 1;
-        }
-    }
-    cut(low)
-}
-
 #[cfg(test)]
 mod tests {
     use review_store::ChatStep;
-    use review_store::ChatStepKind::{self, Edit, Other, Read, Run, Search, Thinking};
+    use review_store::ChatStepKind::{self, Agent, Edit, Other, Read, Run, Search, Thinking};
 
-    use super::{finished_line, fit_middle, seconds, tail, working_line};
+    use super::{finished_line, seconds, summary_text, tail, working_line};
 
     fn tool(tool: &str, kind: Option<ChatStepKind>) -> ChatStep {
         ChatStep { tool: tool.into(), kind, ..ChatStep::default() }
@@ -403,6 +422,27 @@ mod tests {
         assert_eq!(finished_line(&[]), None, "no activity, no line");
     }
 
+    /// A sub-agent's calls count with their agent, not among the turn's own calls; a notice is
+    /// no call.
+    #[test]
+    fn the_finished_line_counts_a_sub_agents_calls_with_it() {
+        let under = |kind, parent| ChatStep { parent: Some(parent), ..tool("Read", Some(kind)) };
+        let notice =
+            ChatStep { is_notice: true, detail: "Cannot answer.".into(), ..tool("", Some(Other)) };
+        let steps = [
+            tool("Bash", Some(Run)),
+            tool("Task", Some(Agent)),
+            under(Read, 1),
+            under(Search, 1),
+            under(Read, 1),
+            under(Run, 1),
+            notice.clone(),
+        ];
+        assert_eq!(finished_line(&steps).as_deref(), Some("Ran 1 command · 1 agent with 4 steps"));
+        assert_eq!(finished_line(&[tool("Task", Some(Agent))]).as_deref(), Some("1 agent"));
+        assert_eq!(finished_line(&[notice]), None, "a notice alone makes no line");
+    }
+
     #[test]
     fn older_steps_count_by_their_tool_name_and_thinking_without_time_is_just_thought() {
         let steps = [thought(None), tool("Read", None), tool("Grep", None)];
@@ -418,6 +458,28 @@ mod tests {
         assert_eq!(working_line(0, &steps[..2]), "Working · 1 s · 1 step");
     }
 
+    /// While a step waits for the reviewer, the lines say so with the request's title; otherwise
+    /// the summary names the latest step.
+    #[test]
+    fn a_waiting_step_makes_the_lines_wait_for_the_reviewer() {
+        let mut steps =
+            vec![thought(None), ChatStep { detail: "src/a.rs".into(), ..tool("Read", Some(Read)) }];
+        assert_eq!(summary_text(3_000, &steps), "Working · 3 s · Read src/a.rs");
+        steps.push(ChatStep {
+            detail: "git push".into(),
+            is_waiting: true,
+            waiting_title: Some("Claude Code asks to run a command".into()),
+            ..tool("Bash", Some(Run))
+        });
+        let waiting = "Waiting for you · 3 s · Claude Code asks to run a command";
+        assert_eq!(summary_text(3_000, &steps), waiting);
+        assert_eq!(working_line(3_000, &steps), waiting);
+        if let Some(step) = steps.last_mut() {
+            step.waiting_title = None;
+        }
+        assert_eq!(summary_text(3_000, &steps), "Waiting for you · 3 s");
+    }
+
     #[test]
     fn durations_round_to_seconds_and_minutes() {
         let shown: Vec<String> = [0, 1_499, 1_500, 59_400, 60_000, 65_000].map(seconds).into();
@@ -428,15 +490,5 @@ mod tests {
     fn the_thinking_excerpt_keeps_its_end() {
         assert_eq!(tail("  I should\nread it. ", 40), "I should read it.");
         assert_eq!(tail("The parser branches on the first byte.", 15), "…the first byte.");
-    }
-
-    #[test]
-    fn paths_are_cut_in_the_middle() {
-        let fit = |text: &str, width: usize| {
-            fit_middle(text, width as f32, |text| text.chars().count() as f32)
-        };
-        assert_eq!(fit("src/a.rs", 8), "src/a.rs");
-        assert_eq!(fit("crates/review-diff/src/parse.rs", 17), "crates/r…parse.rs");
-        assert_eq!(fit("crates/review-diff/src/parse.rs", 1), "…");
     }
 }
