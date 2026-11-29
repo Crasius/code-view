@@ -138,7 +138,6 @@ enum Action {
     #[expect(dead_code, reason = "no refused turn offers it yet")]
     AskAgainInAuto(usize),
     /// Shows or hides the prompt the conversation started with.
-    #[expect(dead_code, reason = "the prompt view is not drawn yet")]
     ShowPrompt(bool),
 }
 

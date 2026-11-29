@@ -23,7 +23,7 @@ pub(super) fn head(
     services: &mut Services,
     chip: &Response,
 ) -> Option<Action> {
-    let mut action = chip::menu(chip, assistant, services);
+    let mut action = chip::conversation_menu(chip, assistant, services);
     if let Some(block) = assistant.block.clone() {
         let seen = blocks::Seen {
             other: other_agent(&block, assistant.chat.agent, services),

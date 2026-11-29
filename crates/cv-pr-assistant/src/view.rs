@@ -3,7 +3,8 @@
 //! the title line's agent and model chip
 //! ([`super::chip`]), a blocking state with its fix and the line about a conversation the CLI
 //! could not continue ([`blocks`]), the note about new commits, the conversation
-//! ([`super::turns`]), what a waiting question waits for, and the bottom part
+//! ([`super::turns`], or in its place the prompt it started with: [`mod@prompt`]), what a waiting
+//! question waits for, and the bottom part
 //! ([`mod@composer`]: the attached lines, a queued follow-up and the composer). In the card the conversation fills the
 //! side column's room down to its bottom edge until the user drags the flat splitter between
 //! conversation and composer; that height is kept in the settings. Every part returns what the
@@ -26,6 +27,7 @@ use super::{Action, Assistant, turns};
 mod blocks;
 mod composer;
 mod head;
+mod prompt;
 
 use self::composer::composer;
 use self::head::head;
@@ -224,8 +226,9 @@ fn panel_body(
 /// The card's title.
 pub const TITLE: &str = "Ask about this PR";
 
-/// Esc that nobody else took: stops the answer, else collapses the panel. While the assistant has
-/// the keys (panel open, card armed), Ctrl+N starts a new conversation. Then the action.
+/// Esc that nobody else took: leaves the prompt view, else stops the answer, else collapses the
+/// panel. While the assistant has the keys (panel open, card armed), Ctrl+N starts a new
+/// conversation. Then the action.
 fn finish(
     ui: &Ui,
     assistant: &mut Assistant,
@@ -235,10 +238,17 @@ fn finish(
 ) {
     let mut action = action;
     let is_free = !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx());
-    if action.is_none() && is_free && (assistant.is_busy() || assistant.is_expanded) {
+    let takes_escape = assistant.shows_prompt || assistant.is_busy() || assistant.is_expanded;
+    if action.is_none() && is_free && takes_escape {
         let escape = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         if escape {
-            action = Some(if assistant.is_busy() { Action::Stop } else { Action::Collapse });
+            action = Some(if assistant.shows_prompt {
+                Action::ShowPrompt(false)
+            } else if assistant.is_busy() {
+                Action::Stop
+            } else {
+                Action::Collapse
+            });
         }
     }
     let has_keys = assistant.is_expanded || assistant.wheel.is_armed();
@@ -262,10 +272,12 @@ fn conversation(
 ) -> Option<Action> {
     assistant.resolver.publish(ui.ctx(), session);
     let waiting = assistant.waiting.filter(|_| assistant.block.is_none());
-    let action = if assistant.chat.turns.is_empty() {
+    let waiting_room = if waiting.is_some() { WAITING_ROW_HEIGHT } else { 0.0 };
+    let action = if assistant.shows_prompt {
+        prompt::show(ui, assistant, room, (height - waiting_room).max(0.0))
+    } else if assistant.chat.turns.is_empty() {
         empty_conversation(ui, assistant, room, height)
     } else {
-        let waiting_room = if waiting.is_some() { WAITING_ROW_HEIGHT } else { 0.0 };
         transcript(ui, assistant, room, (height - waiting_room).max(0.0))
     };
     if let Some(waiting) = waiting {
