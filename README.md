@@ -1,6 +1,6 @@
 # Code View
 
-Code View is a native desktop app for reviewing pull requests on GitHub, GitLab and Azure DevOps, written in Rust with [egui](https://github.com/emilk/egui). The pull requests of all your accounts share one window, and each one shows its changed files with the comment threads right below the lines they are about. Downloads for Windows, macOS and Linux are on [GitHub Releases](https://github.com/Crasius/code-view/releases), and [codeview.northbyte.sh](https://codeview.northbyte.sh) shows the app in short recordings.
+Code View is a desktop app for reviewing pull requests on GitHub, GitLab and Azure DevOps. The pull requests of all your accounts share one window, and each one shows its changed files with the comment threads right below the lines they are about. Downloads for Windows, macOS and Linux are on [GitHub Releases](https://github.com/Crasius/code-view/releases), and [codeview.northbyte.sh](https://codeview.northbyte.sh) shows the app in short recordings.
 
 ## Features
 
@@ -22,7 +22,7 @@ Windows SmartScreen and macOS Gatekeeper show a warning the first time you open 
 
 ## Build from source
 
-You need git and Rust, installed through [rustup](https://rustup.rs). What else your system needs is on its own page: [Windows](docs/windows.md), [macOS](docs/macos.md) and [Linux](docs/linux.md). Then build and start the app from the repository root:
+You need git and [rustup](https://rustup.rs). What else your system needs is on its own page: [Windows](docs/windows.md), [macOS](docs/macos.md) and [Linux](docs/linux.md). Then build and start the app from the repository root:
 
 ```sh
 cargo run -p review-app --bin CodeView
