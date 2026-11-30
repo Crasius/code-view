@@ -289,6 +289,6 @@ fn html_marks_render_underlined_scripted_and_as_keys() {
     assert!(low.font_id.size < plain.font_id.size && high.font_id.size < plain.font_id.size);
     assert_eq!(high.valign, egui::Align::TOP, "superscript sits at the top of its row");
     let key = format("Key");
-    assert_ne!(key.background, egui::Color32::TRANSPARENT, "a key has a cap");
+    // Where its cap sits behind its letters: `baseline_tests::mixed_fonts_share_the_baseline`.
     assert_eq!(key.font_id.family, theme::fonts::code_font(1.0).family);
 }

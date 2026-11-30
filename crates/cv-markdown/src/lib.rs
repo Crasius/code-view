@@ -543,6 +543,8 @@ fn azure_headings(text: &str) -> Cow<'_, str> {
 }
 
 #[cfg(test)]
+mod baseline_tests;
+#[cfg(test)]
 mod images_tests;
 #[cfg(test)]
 mod mermaid_tests;

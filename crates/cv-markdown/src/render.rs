@@ -1,11 +1,10 @@
 //! Lays out the block tree with the app's type scale, spacing tokens and palette, close to how
-//! Azure DevOps and GitHub render a pull request description.
-//!
-//! Every paragraph is one galley. All its sections use `valign: BOTTOM`: Segoe UI and Cascadia
-//! Mono have almost the same descent (0.25 vs 0.24 em) but different ascent and line gap, so
-//! bottom-aligning the line boxes puts code spans on the prose baseline, where egui's default
-//! centered alignment raises them.
+//! Azure DevOps and GitHub render a pull request description. Every paragraph is one galley, its
+//! sections bottom-aligned; code spans and keys sit on the prose baseline because `typeset` gives
+//! them the line height measured from both fonts that puts them there, and `chips` paints their
+//! fills balanced around the letters.
 
+mod chips;
 pub(super) mod code;
 pub(super) mod links;
 mod table;
@@ -384,7 +383,7 @@ impl Renderer {
         let marks = self.take_marks(runs.iter().map(|run| run.text.len()).sum());
         let typesetter = self.typesetter();
         let links = typesetter.resolve_links(runs);
-        let Laid { job, run_ends } =
+        let Laid { job, run_ends, chips } =
             typesetter.layout_job(ui.ctx(), runs, look, hovered, &links, &marks);
         let (pos, galley, response) =
             egui::Label::new(job).sense(Sense::click()).wrap_mode(wrap).layout_in_ui(ui);
@@ -401,6 +400,7 @@ impl Renderer {
             ui.ctx().request_repaint();
         }
         if ui.is_rect_visible(response.rect) {
+            chips::paint(ui.painter(), &galley, pos, &chips, self.scale);
             LabelSelectionState::label_text_selection(
                 ui,
                 &response,
