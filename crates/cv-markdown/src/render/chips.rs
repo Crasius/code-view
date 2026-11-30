@@ -4,9 +4,13 @@
 //! touch. A chip here is balanced around its letters instead, as the web renderers pad inline
 //! code: as much room above the capitals as below the baseline (the code font's descent, so
 //! descenders stay inside, and a point of air), and never as tall as the row, so chips on
-//! neighbouring rows keep apart.
+//! neighbouring rows keep apart. Where a row is too short for both (small code at a zoom below
+//! 100 %), balance and the gap win: the room shrinks to what the row leaves and descenders may
+//! reach past the chip's bottom.
 
-use egui::{Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, pos2};
+use egui::{CornerRadius, FontId, Galley, Painter, Pos2, Rect, pos2};
+
+use cv_base::theme;
 
 use super::typeset::Fill;
 
@@ -22,8 +26,9 @@ pub(super) fn paint(painter: &Painter, galley: &Galley, pos: Pos2, chips: &[Fill
         return;
     }
     let ppp = painter.pixels_per_point();
-    let pixel = 1.0 / ppp;
-    let snap = |point: f32| (point * ppp).round() / ppp;
+    // A length in points as whole pixels, and a position rounded to the pixel.
+    let pixels = |points: f32| (points * ppp).round();
+    let snap = |point: f32| pixels(point) / ppp;
     // Where the tessellator draws the galley: its position rounded to the pixel.
     let pos = pos2(snap(pos.x), snap(pos.y));
     let radius = CornerRadius::same((RADIUS * scale).round().clamp(0.0, f32::from(u8::MAX)) as u8);
@@ -53,19 +58,20 @@ pub(super) fn paint(painter: &Painter, galley: &Galley, pos: Pos2, chips: &[Fill
         for (which, first, last) in runs {
             let (first, last) = (&row.glyphs[first], &row.glyphs[last]);
             let font = font_at(galley, chips[which].0.start);
-            let cap = cap_height(painter, &font);
+            let cap = theme::fonts::line_metrics(painter.ctx(), &font).cap_height;
             let descent = first.font_height - first.font_ascent;
+            let baseline = snap(pos.y + placed.pos.y + first.pos.y);
+            // Where the capitals are drawn from: their top rounded to the pixel, as epaint does.
+            let cap_top = snap(baseline - cap);
             // Whole pixels from the capitals' drawn top and from the baseline, so both sides get
             // the same room; at most half the row's height beside the capitals less a pixel.
-            let most = (((row.size.y - cap) / 2.0 - pixel) * ppp).floor() / ppp;
-            let room = snap(descent + AIR * scale).min(most).max(0.0);
-            let baseline = snap(pos.y + placed.pos.y + first.pos.y);
+            // Counted in pixels: the row and the capitals are whole pixels, and a zoom that is no
+            // binary fraction makes their lengths in points fall a hair short.
+            let free = (pixels(row.size.y) - pixels(baseline - cap_top)) / 2.0 - 1.0;
+            let room = pixels(descent + AIR * scale).min(free.floor()).max(0.0) / ppp;
             let left = snap(pos.x + placed.pos.x + first.pos.x - SIDE_PAD * scale);
             let right = snap(pos.x + placed.pos.x + last.max_x() + SIDE_PAD * scale);
-            let rect = Rect::from_min_max(
-                pos2(left, snap(baseline - cap) - room),
-                pos2(right, baseline + room),
-            );
+            let rect = Rect::from_min_max(pos2(left, cap_top - room), pos2(right, baseline + room));
             painter.rect_filled(rect, radius, chips[which].1);
         }
     }
@@ -79,14 +85,4 @@ fn font_at(galley: &Galley, byte: usize) -> FontId {
         .iter()
         .find(|section| (section.byte_range.start.0..section.byte_range.end.0).contains(&byte))
         .map_or_else(FontId::default, |section| section.format.font_id.clone())
-}
-
-/// How far the capitals of `font` reach above the baseline, as its "H" is drawn.
-fn cap_height(painter: &Painter, font: &FontId) -> f32 {
-    let probe = painter.layout_no_wrap("H".to_owned(), font.clone(), Color32::WHITE);
-    probe
-        .rows
-        .first()
-        .and_then(|placed| placed.row.glyphs.first())
-        .map_or(0.0, |glyph| -glyph.uv_rect.offset.y)
 }

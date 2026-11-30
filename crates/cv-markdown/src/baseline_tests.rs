@@ -1,6 +1,7 @@
 //! Where the parts of one rendered line sit against each other: prose, bold, code, a link,
-//! italics and a key share the line's baseline, and a code span's fill is balanced around its
-//! letters, in every block that sets text and at every zoom and text size the app can set.
+//! italics and a key share the line's baseline, and the fills of code spans and keys are balanced
+//! around their letters, in every block that sets text and at every zoom and text size the app can
+//! set. Code inside a sub- or superscript keeps the script's place.
 
 use std::cell::Cell;
 use std::fmt::Write as _;
@@ -8,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cv_base::theme;
-use egui::Galley;
+use egui::{Color32, Galley, Rect};
 use egui_kittest::Harness;
 
 use super::RenderOptions;
@@ -22,6 +23,9 @@ const LAID: &str = "Hg Hg Hg Hg Hg Hg Hg";
 /// The styles of [`LINE`] in order.
 const PARTS: [&str; 6] = ["prose", "bold", "code", "link", "italic", "kbd"];
 const CODE: usize = 2;
+const KBD: usize = 5;
+/// The parts of [`LINE`] that get a fill.
+const FILLED: [usize; 2] = [CODE, KBD];
 /// The blocks of [`document`] that set text, in painting order.
 const BLOCKS: [&str; 8] =
     ["paragraph", "list item", "quote", "h1 title", "h2", "h3 section", "table head", "table cell"];
@@ -55,15 +59,17 @@ struct Line {
     /// The height of a row of the block's prose alone.
     prose_height: f32,
     parts: Vec<Part>,
-    /// The top and bottom of the code span's fill.
-    fill: (f32, f32),
+    /// The top and bottom of the fills of the code span and the key, in the order of [`FILLED`];
+    /// `None` where no shape of the part's colour lies behind its first capital.
+    fills: Vec<Option<(f32, f32)>>,
 }
 
 /// `galley`'s first row, painted at `origin`, with the fills painted as `chips`.
 fn measure(
     galley: &Galley,
     origin: egui::Pos2,
-    chips: &[egui::Rect],
+    chips: &[(Rect, Color32)],
+    colors: [Color32; 2],
     pixels_per_point: f32,
 ) -> Line {
     let round = |point: f32| (point * pixels_per_point).round() / pixels_per_point;
@@ -82,19 +88,28 @@ fn measure(
             }
         })
         .collect();
-    let code = &row.glyphs[3 * CODE];
-    // The middle of the span's first capital.
-    let at = origin
-        + placed.pos.to_vec2()
-        + egui::vec2(0.0, code.uv_rect.offset.y / 2.0)
-        + egui::vec2(code.pos.x + code.advance_width / 2.0, code.pos.y);
-    let fill = chips
+    let fills = FILLED
         .iter()
-        .filter(|chip| chip.contains(at))
-        .min_by(|a, b| a.area().total_cmp(&b.area()))
-        .map(|chip| (chip.top() - origin.y - placed.pos.y, chip.bottom() - origin.y - placed.pos.y))
-        .expect("the code span has a fill");
-    Line { height: row.size.y, prose_height: 0.0, parts, fill }
+        .zip(colors)
+        .map(|(&part, color)| {
+            let capital = &row.glyphs[3 * part];
+            // The middle of the part's first capital.
+            let at = origin
+                + placed.pos.to_vec2()
+                + egui::vec2(capital.pos.x + capital.advance_width / 2.0, capital.pos.y)
+                + egui::vec2(0.0, capital.uv_rect.offset.y / 2.0);
+            chips
+                .iter()
+                .filter(|(chip, fill)| *fill == color && chip.contains(at))
+                .map(|(chip, _)| chip)
+                .min_by(|a, b| a.area().total_cmp(&b.area()))
+                .map(|chip| {
+                    let top = origin.y + placed.pos.y;
+                    (chip.top() - top, chip.bottom() - top)
+                })
+        })
+        .collect();
+    Line { height: row.size.y, prose_height: 0.0, parts, fills }
 }
 
 /// The first rows of the blocks of [`document`] as painted at `pixels_per_point` and `scale`.
@@ -107,7 +122,8 @@ fn lines(
     scale.set(text_scale);
     harness.set_pixels_per_point(pixels_per_point);
     harness.run();
-    let chip_color = theme::palette(&harness.ctx).hover;
+    let palette = theme::palette(&harness.ctx);
+    let colors = [palette.hover, palette.pressed];
     let mut galleys: Vec<(Arc<Galley>, egui::Pos2)> = Vec::new();
     let mut chips = Vec::new();
     for clipped in &harness.output().shapes {
@@ -117,7 +133,9 @@ fn lines(
                 let pos = (text.pos.to_vec2() * pixels_per_point).round() / pixels_per_point;
                 galleys.push((Arc::clone(&text.galley), pos.to_pos2()));
             }
-            egui::Shape::Rect(rect) if rect.fill == chip_color => chips.push(rect.rect),
+            egui::Shape::Rect(rect) if colors.contains(&rect.fill) => {
+                chips.push((rect.rect, rect.fill));
+            }
             _ => {}
         }
     }
@@ -131,14 +149,78 @@ fn lines(
         .iter()
         .map(|(galley, pos)| Line {
             prose_height: prose_height(galley),
-            ..measure(galley, *pos, &chips, pixels_per_point)
+            ..measure(galley, *pos, &chips, colors, pixels_per_point)
         })
         .collect()
 }
 
+/// What is wrong with the fill of `part` in `line`, in the words of a failure.
+fn fill_failures(line: &Line, part: usize, fill: Option<(f32, f32)>, pixel: f32) -> Vec<String> {
+    let name = PARTS[part];
+    let Some((top, bottom)) = fill else {
+        return vec![format!("{name} has no fill of its own")];
+    };
+    let letters = line.parts[part];
+    let (above, below) = ((letters.cap_top - top) / pixel, (bottom - letters.baseline) / pixel);
+    let mut failures = Vec::new();
+    if (above - below).abs() > 1.0 {
+        failures.push(format!("{name} fill {above:.2} px above, {below:.2} px below"));
+    }
+    if bottom - top >= line.height {
+        failures.push(format!("{name} fill {top:.2}..{bottom:.2} meets the next row's"));
+    }
+    // Where the row leaves a pixel beside a chip that reaches the descenders on both sides of the
+    // capitals, the chip covers them. The zoom steps are not binary fractions, so lengths of whole
+    // pixels compare with a hundredth of one to spare.
+    let slack = pixel / 100.0;
+    let (cap, depth) =
+        (letters.baseline - letters.cap_top, letters.descender_bottom - letters.baseline);
+    let room = line.height + slack >= cap + 2.0 * (depth + pixel);
+    if room && bottom + slack < letters.descender_bottom {
+        failures.push(format!(
+            "{name} fill ends at {bottom:.2}, its descender at {:.2}",
+            letters.descender_bottom
+        ));
+    }
+    failures
+}
+
+/// Adds `line`, measured in the block and at the zoom and text scale `case` names, to `table`;
+/// `shifts` are its parts' baselines against the prose's, in pixels.
+fn write_row(table: &mut String, case: &str, line: &Line, shifts: &[f32]) {
+    let (prose, code) = (line.parts[0], line.parts[CODE]);
+    let worst = shifts
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != CODE)
+        .map(|(_, shift)| *shift)
+        .fold(0.0_f32, |worst, shift| if shift.abs() > worst.abs() { shift } else { worst });
+    let fill = |index: usize| {
+        line.fills[index]
+            .map_or_else(|| "none".to_owned(), |(top, bottom)| format!("{top:.2}..{bottom:.2}"))
+    };
+    writeln!(
+        table,
+        "{case} | {:.2} | {:.2} | {:.2} | {:+.2} | {worst:+.2} | {:.2}, {:.2} | {:.2}, {:.2} \
+         | {} | {}",
+        line.height,
+        prose.baseline,
+        code.baseline,
+        shifts[CODE],
+        prose.cap_top,
+        prose.descender_bottom,
+        code.cap_top,
+        code.descender_bottom,
+        fill(0),
+        fill(1),
+    )
+    .expect("a String takes any text");
+}
+
 /// Every style's baseline is the prose baseline of its row to within half a pixel, the row is no
-/// taller than one of prose, and a code span's fill shows as much room above its capitals as
-/// below its baseline, to within a pixel, without reaching the fill of the row above or below.
+/// taller than one of prose, and the fills of a code span and a key show as much room above their
+/// capitals as below their baseline, to within a pixel, cover the descenders where the row has room
+/// and do not reach the fill of the row above or below.
 #[test]
 fn mixed_fonts_share_the_baseline() {
     let scale = Rc::new(Cell::new(1.0));
@@ -153,66 +235,38 @@ fn mixed_fonts_share_the_baseline() {
         });
     let mut table = String::from(
         "block | ppp | text scale | row | prose baseline | code baseline | code - prose px | \
-         worst other part px | prose H top, g bottom | code H top, g bottom | fill top..bottom \
-         | room above cap / below baseline px\n",
+         worst other part px | prose H top, g bottom | code H top, g bottom | code fill \
+         | kbd fill\n",
     );
     let mut failures = Vec::new();
     for pixels_per_point in PIXELS_PER_POINT {
+        let pixel = 1.0 / pixels_per_point;
         for code_size in CODE_SIZES {
             let text_scale = f32::from(code_size) / DEFAULT_CODE_SIZE;
             for (block, line) in
                 BLOCKS.iter().zip(lines(&mut harness, &scale, pixels_per_point, text_scale))
             {
-                let px = |points: f32| points * pixels_per_point;
-                let prose = line.parts[0];
-                let code = line.parts[CODE];
+                let prose = line.parts[0].baseline;
                 let shifts: Vec<f32> =
-                    line.parts.iter().map(|part| px(part.baseline - prose.baseline)).collect();
-                let worst = shifts
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| *index != CODE)
-                    .map(|(_, shift)| *shift)
-                    .fold(
-                        0.0_f32,
-                        |worst, shift| if shift.abs() > worst.abs() { shift } else { worst },
-                    );
-                let (above, below) =
-                    (px(code.cap_top - line.fill.0), px(line.fill.1 - code.baseline));
-                writeln!(
-                    table,
-                    "{block} | {pixels_per_point} | {text_scale:.3} | {:.2} | {:.2} | {:.2} | {:+.2} \
-                     | {worst:+.2} | {:.2}, {:.2} | {:.2}, {:.2} | {:.2}..{:.2} \
-                     | {above:.2} / {below:.2}",
-                    line.height,
-                    prose.baseline,
-                    code.baseline,
-                    shifts[CODE],
-                    prose.cap_top,
-                    prose.descender_bottom,
-                    code.cap_top,
-                    code.descender_bottom,
-                    line.fill.0,
-                    line.fill.1,
-                )
-                .expect("a String takes any text");
+                    line.parts.iter().map(|part| (part.baseline - prose) / pixel).collect();
+                let case = format!("{block} | {pixels_per_point} | {text_scale:.3}");
+                write_row(&mut table, &case, &line, &shifts);
                 let case = format!("{block} at {pixels_per_point} ppp, text scale {text_scale:.3}");
                 for (part, shift) in PARTS.iter().zip(&shifts) {
                     if shift.abs() > 0.5 {
                         failures.push(format!("{case}: {part} {shift:+.2} px off the baseline"));
                     }
                 }
-                if (above - below).abs() > 1.0 {
-                    failures.push(format!("{case}: fill {above:.2} px above, {below:.2} px below"));
-                }
-                if px(line.height - line.prose_height) > 0.5 {
+                if (line.height - line.prose_height) / pixel > 0.5 {
                     failures.push(format!(
                         "{case}: row {} tall, prose {}",
                         line.height, line.prose_height
                     ));
                 }
-                if line.fill.1 - line.fill.0 >= line.height {
-                    failures.push(format!("{case}: fill {:?} meets the next row's", line.fill));
+                for (&part, &fill) in FILLED.iter().zip(&line.fills) {
+                    for failure in fill_failures(&line, part, fill, pixel) {
+                        failures.push(format!("{case}: {failure}"));
+                    }
                 }
             }
         }
@@ -246,5 +300,55 @@ fn a_line_of_only_code_keeps_the_prose_line() {
             .collect();
         assert_eq!(rows.len(), 2, "both paragraphs are painted");
         assert_eq!(rows[0], rows[1], "code, then prose: height and baseline at {pixels_per_point}");
+    }
+}
+
+/// Code inside a subscript stands on the row's bottom in its own font, below the prose baseline,
+/// and code inside a superscript hangs from the row's top, as the scripts' text does: the line
+/// height that puts code on the prose baseline is not theirs.
+#[test]
+fn code_in_scripts_keeps_their_places() {
+    let mut harness = Harness::builder()
+        .with_size([800.0, 200.0])
+        .with_context_setup(test_document::light)
+        .build_ui(|ui| {
+            let text = "Hg <sub>`Hg`</sub> <sup>`Hg`</sup>";
+            super::render(ui, "scripts", text, RenderOptions::default());
+        });
+    for pixels_per_point in [1.0, 2.0] {
+        harness.set_pixels_per_point(pixels_per_point);
+        harness.run();
+        let galley = harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Hg Hg Hg" => {
+                    Some(Arc::clone(&text.galley))
+                }
+                _ => None,
+            })
+            .expect("the line is painted");
+        let row = &galley.rows[0].row;
+        let (prose, low, high) = (&row.glyphs[0], &row.glyphs[3], &row.glyphs[6]);
+        // Glyph positions are rounded to the pixel, so the boxes land within half of one.
+        let off = |points: f32| (points * pixels_per_point).abs();
+        let low_box_bottom = low.pos.y + low.font_height - low.font_ascent;
+        assert!(
+            off(row.size.y - low_box_bottom) <= 0.5,
+            "subscript code's box ends at {low_box_bottom}, the row at {} ({pixels_per_point} ppp)",
+            row.size.y
+        );
+        assert!(
+            (low.pos.y - prose.pos.y) * pixels_per_point > 0.5,
+            "subscript code's baseline {} drops below the prose's {} ({pixels_per_point} ppp)",
+            low.pos.y,
+            prose.pos.y
+        );
+        assert!(
+            off(high.pos.y - high.font_ascent) <= 0.5,
+            "superscript code's box starts at {}, the row at 0 ({pixels_per_point} ppp)",
+            high.pos.y - high.font_ascent
+        );
     }
 }

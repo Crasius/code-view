@@ -52,22 +52,54 @@ pub fn code_font(size: f32) -> FontId {
     FontId::monospace(size)
 }
 
+/// How egui sets a line of one font, measured on its "H" at the current pixels per point, in
+/// points. The one probe that centring, baseline alignment and chips around words all read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineMetrics {
+    /// From the top of the font's line box to its baseline, as galleys carry it.
+    pub ascent: f32,
+    /// The height of the font's line box.
+    pub height: f32,
+    /// Where the baseline falls in a line of the font laid out alone.
+    pub baseline: f32,
+    /// How far the capitals reach above the baseline as drawn; zero for a font without an "H".
+    pub cap_height: f32,
+}
+
+impl LineMetrics {
+    /// From the baseline to the bottom of the line box: the descent and any line gap.
+    pub fn below(self) -> f32 {
+        self.height - self.ascent
+    }
+}
+
+/// The [`LineMetrics`] of `font`.
+pub fn line_metrics(ctx: &egui::Context, font: &FontId) -> LineMetrics {
+    let probe = ctx.fonts_mut(|fonts| {
+        fonts.layout_no_wrap("H".to_owned(), font.clone(), egui::Color32::WHITE)
+    });
+    let height = probe.size().y;
+    let glyph =
+        probe.rows.first().and_then(|placed| Some((placed.pos.y, placed.row.glyphs.first()?)));
+    glyph.map_or(
+        LineMetrics { ascent: height, height, baseline: height, cap_height: 0.0 },
+        |(row_top, glyph)| LineMetrics {
+            ascent: glyph.font_ascent,
+            height: glyph.font_height,
+            baseline: row_top + glyph.pos.y,
+            cap_height: if glyph.uv_rect.size.y > 0.0 { -glyph.uv_rect.offset.y } else { 0.0 },
+        },
+    )
+}
+
 /// How far below the top of a line of `font` its words read as centred: midway between the cap
 /// height and the baseline, so descenders, dots and the font's line gap leave it out. Text
 /// centred on its line box sits low instead (Segoe UI at 12 px: a 16 px box, its baseline at 13
 /// and its capitals from 5, so 1 px), and a chip around it shows less room below the words than
 /// above them. Half the line's height for a font without an "H".
 pub fn optical_center(painter: &egui::Painter, font: &FontId) -> f32 {
-    let probe = painter.layout_no_wrap("H".to_owned(), font.clone(), egui::Color32::WHITE);
-    let glyph =
-        probe.rows.first().and_then(|placed| Some((placed.pos.y, placed.row.glyphs.first()?)));
-    match glyph {
-        Some((row_top, glyph)) if glyph.uv_rect.size.y > 0.0 => {
-            let baseline = row_top + glyph.pos.y;
-            (baseline + glyph.uv_rect.offset.y).midpoint(baseline)
-        }
-        _ => probe.size().y / 2.0,
-    }
+    let line = line_metrics(painter.ctx(), font);
+    if line.cap_height > 0.0 { line.baseline - line.cap_height / 2.0 } else { line.height / 2.0 }
 }
 
 pub fn install(ctx: &egui::Context) {

@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use cv_base::theme::fonts::LineMetrics;
 use cv_base::theme::{self, Palette};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, FontFamily, FontId, Stroke, vec2};
@@ -86,7 +87,7 @@ impl Typesetter<'_> {
         marks: &[Fill],
     ) -> Laid {
         let font = FontId::proportional(look.size);
-        let prose = metrics(ctx, &FontId::new(look.size, family(look.strong)));
+        let prose = theme::fonts::line_metrics(ctx, &FontId::new(look.size, family(look.strong)));
         let mut job = LayoutJob {
             // A line of only code is as tall as a line of prose, so it sits on the same baseline.
             first_row_min_height: ctx.fonts_mut(|fonts| fonts.row_height(&font)),
@@ -99,8 +100,10 @@ impl Typesetter<'_> {
             let link = links.get(index).and_then(Option::as_ref);
             let mut format = self.format(&run.style, look, hovered == Some(index), link.is_some());
             let chip = self.chip(&run.style);
-            if chip.is_some() {
-                format.line_height = Some(on_baseline(metrics(ctx, &format.font_id), prose));
+            // A script keeps its place at the row's top or bottom (`format`), code in it too.
+            if chip.is_some() && !is_script(&run.style) {
+                let code = theme::fonts::line_metrics(ctx, &format.font_id);
+                format.line_height = Some(on_baseline(code, prose));
             }
             if let Some(icon) = link.and_then(|link| link.icon) {
                 let mut icon_format = format.clone();
@@ -127,9 +130,7 @@ impl Typesetter<'_> {
     ) -> TextFormat {
         let family = family(look.strong || style.strong);
         let color = if is_link { self.palette.accent } else { look.color };
-        let is_script =
-            style.html.has(HtmlMark::Subscript) || style.html.has(HtmlMark::Superscript);
-        let size = if is_script { look.size * SCRIPT_SCALE } else { look.size };
+        let size = if is_script(style) { look.size * SCRIPT_SCALE } else { look.size };
         let mut format = TextFormat {
             font_id: FontId::new(size, family),
             color,
@@ -215,29 +216,9 @@ fn family(strong: bool) -> FontFamily {
     if strong { theme::fonts::semibold() } else { FontFamily::Proportional }
 }
 
-/// How egui sets one font vertically, in points: from the top of its line box to its baseline,
-/// and the box's height.
-#[derive(Clone, Copy)]
-struct Metrics {
-    ascent: f32,
-    height: f32,
-}
-
-impl Metrics {
-    /// From the baseline to the bottom of the line box: the descent and any line gap.
-    fn below(self) -> f32 {
-        self.height - self.ascent
-    }
-}
-
-/// The metrics of `font` as its galleys carry them.
-fn metrics(ctx: &egui::Context, font: &FontId) -> Metrics {
-    let probe =
-        ctx.fonts_mut(|fonts| fonts.layout_no_wrap("H".to_owned(), font.clone(), Color32::WHITE));
-    probe.rows.first().and_then(|placed| placed.row.glyphs.first()).map_or(
-        Metrics { ascent: 0.0, height: probe.size().y },
-        |glyph| Metrics { ascent: glyph.font_ascent, height: glyph.font_height },
-    )
+/// Whether `style` sets a sub- or superscript.
+fn is_script(style: &Style) -> bool {
+    style.html.has(HtmlMark::Subscript) || style.html.has(HtmlMark::Superscript)
 }
 
 /// The line height that puts a section in a font with `code`'s metrics on the baseline of
@@ -247,7 +228,7 @@ fn metrics(ctx: &egui::Context, font: &FontId) -> Metrics {
 /// row's bottom; the prose's sits `below()` above it. Solved for the line height, this holds for
 /// every row height and every pair of ascents, descents and line gaps, which bottom-aligning the
 /// fonts' own boxes did only for fonts with equal descents.
-fn on_baseline(code: Metrics, prose: Metrics) -> f32 {
+fn on_baseline(code: LineMetrics, prose: LineMetrics) -> f32 {
     (code.height + 2.0 * (prose.below() - code.below())).max(1.0)
 }
 
