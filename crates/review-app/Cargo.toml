@@ -1,6 +1,6 @@
 [package]
 name = "review-app"
-description = "Native pull request review desktop app."
+description = "Pull request review desktop app."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
