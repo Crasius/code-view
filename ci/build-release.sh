@@ -58,12 +58,14 @@ xwin_pin() {
 
 # A static C runtime: a fresh Windows need not have the Visual C++ redistributable. Its libraries name
 # debug files that only Microsoft has (LNK4099), and the release build strips debug info. /Brepro has
-# lld-link take the timestamp and the build id from a hash of the content instead of the clock. The
-# flags go through the target's variable: cargo-xwin sets that one, and RUSTFLAGS would replace it.
+# lld-link take the timestamp from a hash of the content instead of the clock. /DEBUG:NONE drops the
+# PDB nobody ships: its GUID hashes rustc's random temporary link folder, and the program embeds that
+# GUID, so with a PDB two links of the same input differ. The flags go through the target's variable:
+# cargo-xwin sets that one, and RUSTFLAGS would replace it.
 build_windows() {
     rustup target add "$1"
     xwin_pin
-    export "CARGO_TARGET_$(echo "$1" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/IGNORE:4099 -C link-arg=/Brepro"
+    export "CARGO_TARGET_$(echo "$1" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/IGNORE:4099 -C link-arg=/Brepro -C link-arg=/DEBUG:NONE"
     cargo xwin build --locked --release -p review-app --bin CodeView --target "$1"
     cp "$target_dir/$1/release/CodeView.exe" "$output/CodeView.exe"
     write_notices "$output/THIRD-PARTY-NOTICES.txt" --target "$1"
