@@ -1,0 +1,150 @@
+# The GitHub release of a tag vX.Y.Z that the GitLab mirror pushes (docs/release.md): five clean
+# builds in the images GitLab pins, one build provenance attestation of the archives and every file
+# inside them, and a release with the archives, the checksum lists and the attestation bundle.
+# Release mode is a run on a tag; a manual run on a branch is a dry run: it builds, packages and
+# uploads the archives and the lists as artifacts of the run, attests only with the input attest
+# and creates no release. The logic is in ci/ (github-build.sh, release-manifest.sh,
+# release-guard.sh, github-release-notes.sh); the build itself is ci/release-job.sh, the same entry
+# point as GitLab's.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      attest:
+        description: "Attest the dry run's files too (each attestation stays in the public transparency log)"
+        type: boolean
+        default: false
+
+# Every job only reads, unless it lists more. Every action is pinned to a full commit SHA, its
+# version in the comment; update both together.
+permissions:
+  contents: read
+
+# One run per ref at a time; a release is never cancelled halfway.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # origin/main for the ancestry check.
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh ci/release-guard.sh start
+
+  # No cache: a release builds clean.
+  build:
+    needs: guard
+    runs-on: ubuntu-24.04
+    # Ours, until a measured clean build sets it.
+    timeout-minutes: 120
+    strategy:
+      # Every platform runs to its end, so one run measures all five.
+      fail-fast: false
+      matrix:
+        platform: [linux-x64, linux-arm64, macos, windows-x64, windows-arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          PLATFORM: ${{ matrix.platform }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: sh ci/github-build.sh "$PLATFORM" "$TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-${{ matrix.platform }}
+          path: |
+            dist/release/*.zip
+            dist/release/${{ matrix.platform }}.sha256
+          if-no-files-found: error
+
+  # The three checksum lists in every run; the attestation in release mode or with the input attest.
+  attest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+      attestation-url: ${{ steps.attest.outputs.attestation-url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-build-*
+          path: dist/release
+          merge-multiple: true
+      - id: manifest
+        run: sh ci/release-manifest.sh dist/release
+      - id: attest
+        if: github.ref_type == 'tag' || inputs.attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/release/subjects.sha256
+          show-summary: true
+      - if: steps.attest.outcome == 'success'
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: cp "$BUNDLE" "dist/release/CodeView-$VERSION.sigstore.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-manifest
+          path: |
+            dist/release/SHA256SUMS
+            dist/release/CodeView-*.files.sha256
+            dist/release/subjects.sha256
+            dist/release/CodeView-*.sigstore.json
+          if-no-files-found: error
+
+  # Release mode only. Draft first, the publish is the one last call; a re-run reuses the draft
+  # and stops when a published release exists.
+  release:
+    needs: attest
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # ci/release-notes.sh reads the previous tag; release-guard.sh compares the tags.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist/release
+          merge-multiple: true
+      - name: Checksums, attestation and tag
+        run: sh ci/release-guard.sh publish-check dist/release
+      - name: Notes
+        env:
+          TAG: ${{ github.ref_name }}
+          ATTESTATION_URL: ${{ needs.attest.outputs.attestation-url }}
+        run: |
+          sh ci/release-notes.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
+          sh ci/github-release-notes.sh "$TAG" "$ATTESTATION_URL" >> "$RUNNER_TEMP/release-notes.md"
+      - name: Draft and upload
+        run: sh ci/release-guard.sh upload "$RUNNER_TEMP/release-notes.md" dist/release
+      - name: Asset checksums, tag, publish
+        run: sh ci/release-guard.sh publish dist/release
