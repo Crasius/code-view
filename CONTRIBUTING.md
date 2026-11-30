@@ -4,7 +4,7 @@ Thank you for helping. This page says how to set up, what to check before a pull
 
 ## Before you start
 
-- Code View is source-available under the [Functional Source License 1.1](LICENSE) (`FSL-1.1-ALv2`), not open source. Every contribution needs the contributor license agreement in [CLA.md](CLA.md): you keep your copyright and give Northbyte a license that lets it ship, relicense and sell your contribution. The pull request template holds the statement you leave in the pull request to agree.
+- Code View is licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (`FSL-1.1-ALv2`). Every contribution needs the contributor license agreement in [CLA.md](CLA.md): you keep your copyright and give Northbyte a license that lets it ship, relicense and sell your contribution. The pull request template holds the statement you leave in the pull request to agree.
 - Issues and pull requests go to the public repository, <https://github.com/Crasius/code-view>.
 - For anything larger than a fix, open an issue first and describe the change, so that nobody builds something that will not be merged.
 - Security problems go through [SECURITY.md](SECURITY.md), never into a public issue or pull request.
@@ -21,6 +21,21 @@ Thank you for helping. This page says how to set up, what to check before a pull
 4. Run the app: `cargo run -p review-app --bin CodeView`.
 
 The tests never reach the network or your token store (AGENTS.md, Invariants), so you can run them without an account. To try the app against a host, use your own account and a repository of your own.
+
+## Where the code lives
+
+The workspace is one binary and its libraries, in layers: a crate uses only domain crates and `cv-*` crates of a lower layer. The layer table with every crate is in [.agents/rules/rust.md](.agents/rules/rust.md) (Workspace); `tools/repo-lint` enforces it.
+
+| Crates | What they hold |
+|---|---|
+| `review-core` | The pull request model, the `Provider` trait, the HTTP client |
+| `provider-github`, `provider-gitlab`, `provider-azure` | One host each: its API calls and their mapping to the model |
+| `review-git`, `review-store`, `review-agent`, `review-grammars` | Git mirrors and diffs, the data folders and the token vault, the assistant's agent CLIs, the syntax grammars |
+| `cv-base` to `cv-pr-page` | The UI, from the platform layer and widgets up to the pull request page |
+| `review-app` | The `CodeView` binary: the window and the title bar |
+| `tools/repo-lint` | The repository rules clippy cannot check |
+
+The browser extension that opens pull request links in the app is in `browser-extension/` ([docs/browser-extension.md](docs/browser-extension.md)). What the app does on a user's machine, with the source file for each item, is in [docs/on-your-machine.md](docs/on-your-machine.md).
 
 ## Before you open a pull request
 
