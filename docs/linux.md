@@ -8,7 +8,7 @@ own, and a first run on an Ubuntu-like GNOME desktop found the problems this pag
 
 ## Building
 
-You need Rust (rustup) and a C compiler; nothing else from the system at build time:
+You need rustup and a C compiler; nothing else from the system at build time:
 
 ```sh
 sudo apt install build-essential        # Fedora: sudo dnf install gcc; Arch: sudo pacman -S base-devel
@@ -23,7 +23,7 @@ sh scripts/check.sh test                 # the tests the change affects, as CI r
   `update-ca-certificates` are trusted). `libssl-dev` and `pkg-config` are not needed. aws-lc-sys
   compiles its C sources with the C compiler above. Windows (SChannel) and macOS (Secure Transport)
   keep the system TLS through native-tls; see `crates/review-core/Cargo.toml`.
-- **Secret Service without libdbus.** Tokens go over D-Bus with zbus (pure Rust) and RustCrypto;
+- **Secret Service without libdbus.** Tokens go over D-Bus with zbus and RustCrypto;
   `libdbus-1-dev` is not needed.
 - **Windowing.** winit's X11 and Wayland backends load `libX11`, `libxkbcommon`, `libwayland-client`
   and `libEGL`/`libGL` at run time; no `-dev` packages are needed to build.
