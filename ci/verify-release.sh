@@ -9,14 +9,18 @@
 #   3. Each platform of REPRODUCED (ci/release-env.sh): `gh attestation verify` of GitLab's own
 #      archive against the bundle, pinned to the repository, the release workflow, the ref and the
 #      commit, on a GitHub-hosted runner. That call is the comparison: it passes exactly when
-#      GitLab's bytes are a subject of GitHub's attestation.
+#      GitLab's bytes are a subject of GitHub's attestation, and the subject's signed name must be
+#      the platform's archive name.
 #   4. Each platform of REPUBLISHED, and each one RELEASE_REPUBLISH names: GitHub's archive, verified
 #      the same way; the log says whether GitLab's own archive had the same SHA-256.
-#   5. A REPRODUCED platform whose bytes are no subject fails the run after every platform was
-#      checked, with the inner files that differ from GitHub's list. RELEASE_REPUBLISH=<platform>
-#      (protected CI variable, space-separated, normally unset) publishes GitHub's verified bytes for
-#      it instead, on one re-run. A failed verification of the bundle or of GitHub's own bytes (a
-#      wrong signature, repository, workflow, ref or commit) has no override.
+#   5. When a REPRODUCED platform's bytes are no subject, GitHub's own archive of the platform is
+#      verified too. Only when that one holds do the bytes differ: the run fails after every
+#      platform was checked, with the inner files that differ from GitHub's list, and
+#      RELEASE_REPUBLISH=<platform> (protected CI variable, space-separated, normally unset)
+#      publishes GitHub's verified bytes for it instead, on one re-run. A failed verification of
+#      GitHub's own bytes (a wrong signature, repository, workflow, ref, commit or subject name) has
+#      no override; the message says to retry once first, since an unreachable trust root or a
+#      cut-off download fails the same way.
 #   6. Writes dist/publish/<platform>/<archive>, one file per platform, and provenance.json (both
 #      only when every platform holds; --out names another folder for them):
 #      repository, commit, ref, workflow and run as the attestation's certificate states them, the
@@ -126,9 +130,15 @@ else
     attempt=0
     while :; do
         attempt=$((attempt + 1))
-        status="$(curl --silent --show-error --location --proto '=https' --output "$github/$bundle_name" \
-            --write-out '%{http_code}' "$base/$bundle_name" || true)"
-        [ "$status" = 200 ] && break
+        # A body cut off after the headers answers 200 with a non-zero exit; it counts as no bundle.
+        if status="$(curl --silent --show-error --location --proto '=https' --output "$github/$bundle_name" \
+            --write-out '%{http_code}' "$base/$bundle_name")"; then
+            if [ "$status" = 200 ]; then
+                break
+            fi
+        else
+            status="${status:-none}, the download broke off"
+        fi
         if [ "$wait" = no ] || [ "$attempt" -ge "$wait_minutes" ]; then
             rm -f "$github/$bundle_name"
             fail "GitHub's release $tag has no attestation bundle after $attempt request(s) (last answer: HTTP ${status:-none}) at $base/$bundle_name. Look at the release workflow on https://github.com/$RELEASE_REPOSITORY/actions/workflows/release.yml and at the mirror's last run (GitLab: Settings, Repository, Mirroring repositories); retry this job when the release is published."
@@ -144,13 +154,24 @@ else
 fi
 bundle="$github/$bundle_name"
 
-# Prints the certificate's repository, commit, ref, workflow and run, tab-separated, when <file> is
-# a subject of the bundle's attestation by the release workflow on the ref at the commit.
+# attested <file> <archive>: passes when <file> is a subject of the bundle's attestation by the
+# release workflow on the ref at the commit, under the subject name <archive>. gh finds a subject by
+# its digest alone, so the signed name is what ties the bytes to their platform: an attested archive
+# of another platform fails here. Appends the certificate's repository, commit, ref, workflow and
+# run, tab-separated, to $github/certs.
 attested() {
-    gh attestation verify "$1" --repo "$RELEASE_REPOSITORY" --bundle "$bundle" \
+    digest="$(sha256_of "$1")"
+    result="$(gh attestation verify "$1" --repo "$RELEASE_REPOSITORY" --bundle "$bundle" \
         --signer-workflow "$signer" --source-ref "$ref" --source-digest "$commit" \
         --deny-self-hosted-runners --format json \
-        --jq '.[].verificationResult.signature.certificate | [.sourceRepositoryURI, .sourceRepositoryDigest, .sourceRepositoryRef, .buildSignerURI, .runInvocationURI] | @tsv'
+        --jq '.[].verificationResult | [(.signature.certificate | .sourceRepositoryURI, .sourceRepositoryDigest, .sourceRepositoryRef, .buildSignerURI, .runInvocationURI), ([.statement.subject[] | select(.digest.sha256 == "'"$digest"'") | .name] | join(" "))] | @tsv')" ||
+        return 1
+    names="$(printf '%s\n' "$result" | cut -f 6 | tr '\n' ' ')"
+    if ! contains "$names" "$2"; then
+        echo "    $1 ($digest) is attested under the name(s) '${names% }', not as $2." >&2
+        return 1
+    fi
+    printf '%s\n' "$result" | cut -f 1-5 >> "$github/certs"
 }
 
 # GitHub's archive of a platform: downloaded, or from the bundle's folder.
@@ -165,8 +186,11 @@ github_archive() {
     printf '%s\n' "$github/$1"
 }
 
-# The inner files of a platform where GitLab's fragment and GitHub's list differ.
+# diagnose <platform> <archive> <GitHub's attested SHA-256>: the inner files of a platform where
+# GitLab's fragment and GitHub's list differ.
 diagnose() {
+    echo "    GitHub's attested $2: $3"
+    echo "    GitLab built:          $(sha256_of "$dir/$2")"
     fragment="$dir/$1.sha256"
     if [ ! -f "$fragment" ]; then
         echo "    no fragment $fragment to compare the inner files"
@@ -174,8 +198,6 @@ diagnose() {
     fi
     tail -n +2 "$fragment" | sort > "$github/gitlab.list"
     grep "  $1/" "$github/$files_name" | sort > "$github/github.list" || true
-    echo "    $2 is listed in SHA256SUMS as: $(awk -v n="$2" 'substr($0, 67) == n { print $1 }' "$github/SHA256SUMS")"
-    echo "    GitLab built:                  $(sha256_of "$dir/$2")"
     cut -c 67- "$github/gitlab.list" "$github/github.list" | sort -u | while IFS= read -r name; do
         ours="$(awk -v n="$name" 'substr($0, 67) == n { print $1 }' "$github/gitlab.list")"
         theirs="$(awk -v n="$name" 'substr($0, 67) == n { print $1 }' "$github/github.list")"
@@ -199,6 +221,7 @@ records="$github/records"
 : > "$github/certs"
 mismatched=
 broken=
+unread=
 for platform in $RELEASE_PLATFORMS; do
     archive="$(release_archive "$version" "$platform")"
     own="$dir/$archive"
@@ -216,30 +239,34 @@ for platform in $RELEASE_PLATFORMS; do
 
     if [ "$mode" = reproduced ]; then
         [ -n "$own_sum" ] || fail "$platform: GitLab built no $own"
-        if attested "$own" >> "$github/certs"; then
+        if attested "$own" "$archive"; then
             echo "$platform: GitLab's $archive ($own_sum) is a subject of GitHub's attestation."
             source_file="$own"
             sum="$own_sum"
         else
-            listed="$(awk -v n="$archive" 'substr($0, 67) == n { print $1 }' "$github/SHA256SUMS")"
-            if [ "$listed" = "$own_sum" ]; then
-                # The bytes are GitHub's, so the bundle, its signature or its identity failed.
-                echo "$platform: GitLab's $archive equals GitHub's, but the attestation does not hold for $signer on $ref at $commit." >&2
-                broken="$broken $platform"
-            else
-                echo "$platform: GitLab's $archive is no subject of GitHub's attestation: the bytes differ." >&2
-                diagnose "$platform" "$archive" >&2
+            # Only GitHub's own archive tells a byte difference from an attestation that holds for
+            # nothing (a bad bundle, signature or identity, or an unreachable trust root).
+            echo "$platform: GitLab's $archive ($own_sum) is no subject of GitHub's attestation; checking GitHub's own $archive." >&2
+            if ! theirs="$(github_archive "$archive")"; then
+                echo "$platform: GitHub's $archive could not be read." >&2
+                unread="$unread $platform"
+            elif attested "$theirs" "$archive"; then
+                echo "$platform: GitHub's $archive is a subject, so the bytes differ:" >&2
+                diagnose "$platform" "$archive" "$(sha256_of "$theirs")" >&2
                 mismatched="$mismatched $platform"
+            else
+                echo "$platform: GitHub's $archive is no subject of the attestation of $signer on $ref at $commit either." >&2
+                broken="$broken $platform"
             fi
             continue
         fi
     else
         if ! theirs="$(github_archive "$archive")"; then
             echo "$platform: GitHub's $archive could not be read." >&2
-            broken="$broken $platform"
+            unread="$unread $platform"
             continue
         fi
-        if ! attested "$theirs" >> "$github/certs"; then
+        if ! attested "$theirs" "$archive"; then
             echo "$platform: GitHub's $archive is no subject of the attestation of $signer on $ref at $commit." >&2
             broken="$broken $platform"
             continue
@@ -262,7 +289,11 @@ done
 
 if [ -n "$broken" ]; then
     rm -rf "$out/dist/publish"
-    fail "the attestation does not hold for:$broken. No override exists for this; investigate and fix forward with a new version."
+    fail "the attestation does not hold for:$broken. Retry this job once first: an unreachable Sigstore trust root or a cut-off download fails the same way. If it fails again the same way, no override exists; investigate and fix forward with a new version."
+fi
+if [ -n "$unread" ]; then
+    rm -rf "$out/dist/publish"
+    fail "GitHub's archive could not be read for:$unread (from $base, or the bundle's folder with --bundle). Retry this job."
 fi
 if [ -n "$mismatched" ]; then
     rm -rf "$out/dist/publish"

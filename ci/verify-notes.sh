@@ -14,7 +14,8 @@ provenance="${1:?Name the provenance.json that ci/verify-release.sh wrote.}"
     exit 1
 }
 
-# tag, commit and bundle, then one line per platform: <platform> <mode> <archive>.
+# tag, commit and bundle, then one line per platform: <platform> <same|github-only> <archive>, where
+# same means GitLab's own archive had the published SHA-256.
 values="$(python3 -I - "$provenance" "https://github.com/$RELEASE_REPOSITORY" << 'EOF'
 import json, re, sys
 
@@ -42,7 +43,10 @@ for entry in data.get("platforms", []):
     need(re.fullmatch(r"CodeView-[0-9.]+-[a-z0-9-]+\.zip", entry.get("archive", "")),
          f"archive {entry.get('archive')!r}")
     need(re.fullmatch(r"[a-z0-9-]+", entry.get("platform", "")), f"platform {entry.get('platform')!r}")
-    print(entry["platform"], entry["mode"], entry["archive"])
+    need(re.fullmatch(r"[0-9a-f]{64}", entry.get("sha256", "")), f"sha256 {entry.get('sha256')!r}")
+    # The sentence follows the bytes, not the mode: a republished archive may equal GitLab's.
+    same = "same" if entry.get("gitlabSha256") == entry["sha256"] else "github-only"
+    print(entry["platform"], same, entry["archive"])
 EOF
 )"
 
@@ -81,7 +85,7 @@ EOF
 
 for platform in $RELEASE_PLATFORMS; do
     line="$(printf '%s\n' "$platform_lines" | awk -v p="$platform" '$1 == p')"
-    mode="$(printf '%s\n' "$line" | cut -d' ' -f2)"
+    built="$(printf '%s\n' "$line" | cut -d' ' -f2)"
     archive="$(printf '%s\n' "$line" | cut -d' ' -f3)"
     case "$platform" in
         windows-x64) label="Windows x64" ;;
@@ -90,8 +94,8 @@ for platform in $RELEASE_PLATFORMS; do
         linux-arm64) label="Linux arm64" ;;
         macos) label="macOS" ;;
     esac
-    case "$mode" in
-        reproduced) sentence="GitLab built the same bytes." ;;
+    case "$built" in
+        same) sentence="GitLab built the same bytes." ;;
         *) sentence="This file was built only on GitHub." ;;
     esac
     printf -- '- %s (`%s` on GitHub): %s\n' "$label" "$archive" "$sentence"
