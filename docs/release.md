@@ -1,6 +1,6 @@
 # Release builds and CI
 
-The source of truth is the project on a self-managed GitLab instance, the remote `origin`; GitHub carries its public mirror, the remote `github` (rule `git-flow`). The GitLab pipeline (`.gitlab-ci.yml`, `ci/checks.yml`, scripts in `ci/`) checks every merge request and every push to `main` (Pipelines). A release tag builds the app for every platform and publishes those builds to Creative Downloads, in one release with a depot per platform. `.github/workflows/pull-request.yml` is separate and the only workflow on GitHub: it checks pull requests (GitHub), and a maintainer's manual run also writes its build caches and packages the app (`docs/macos.md`). No push and no schedule starts it, so a pull request often builds cold; that pipeline may take longer, the fast one is GitLab's.
+The source of truth is the project on a self-managed GitLab instance, the remote `origin`; GitHub carries its public mirror, the remote `github` (rule `git-flow`). The GitLab pipeline (`.gitlab-ci.yml`, `ci/checks.yml`, scripts in `ci/`) checks every merge request and every push to `main` (Pipelines). A release tag is built on both forges: GitLab's tag pipeline builds every platform, and the mirror carries the tag to GitHub, where `.github/workflows/release.yml` builds the same commit again, records a build provenance attestation of the files and publishes a GitHub release (GitHub release workflow). GitLab then checks its builds against that attestation and publishes one attested archive per platform to Creative Downloads, in one release with a depot per platform (Cut a release). GitHub's other workflow, `.github/workflows/pull-request.yml`, checks pull requests, and a maintainer's manual run also writes its build caches and packages the app (`docs/macos.md`). No push and no schedule starts it, so a pull request often builds cold; that pipeline may take longer, the fast one is GitLab's.
 
 This page is the maintainer's runbook. Building on your own machine is on the platform pages: `docs/windows.md`, `docs/macos.md`, `docs/linux.md`.
 
@@ -8,10 +8,31 @@ This page is the maintainer's runbook. Building on your own machine is on the pl
 
 1. In a worktree, set `version` in `[workspace.package]` of the root `Cargo.toml`, run `cargo update --workspace` so that `Cargo.lock` follows, merge into `main` and push `main`.
 2. When that commit's pipeline is green, run the pipeline by hand on it: `glab ci run -b main`. It builds the five platforms and publishes nothing. A push to `main` builds nothing, so the tag's pipeline would otherwise be the first to build what the merges since the last release changed [observed 2026-11-27, pipeline 4933: both Windows builds stopped on a variable name that a merge had brought in].
-3. When that pipeline is green, tag the commit and push the tag: `git tag vX.Y.Z <commit>`, `git push origin vX.Y.Z`.
-4. The tag's pipeline runs the checks and builds again, then job `creative-downloads` publishes. Its artifacts `publish.json` and `release-notes.md` show what went out.
+3. When that pipeline is green, tag the commit and push the tag: `git tag vX.Y.Z <commit>`, `git push origin vX.Y.Z`. A pushed tag is a public release on two services, GitHub Releases and Creative Downloads.
+4. The tag's pipeline runs the checks and the five builds. Each build job runs `ci/release-job.sh`, which builds the platform into `dist/<platform>/` and packs `dist/release/` with the platform's archive and its checksum fragment (`ci/package-release.sh`).
+5. Meanwhile the push mirror carries the tag to GitHub within minutes (Public mirror). The tag starts `.github/workflows/release.yml`, which builds the five platforms again, attests the archives and every file inside them and publishes the GitHub release with the archives, `SHA256SUMS`, `CodeView-<version>.files.sha256` and the attestation bundle `CodeView-<version>.sigstore.json` (GitHub release workflow).
+6. When the builds are done, job `creative-downloads` installs the pinned GitHub CLI (`sh ci/install-build-deps.sh gh`) and runs `ci/verify-release.sh`: it checks that the tagged commit is on `main`'s history, waits for the GitHub release's attestation bundle, and checks every platform against it (Verify against GitHub, below). It writes `dist/publish/<platform>/` with the one archive to publish and `provenance.json`.
+7. The same job writes the notes, `ci/release-notes.sh` followed by the section "Check this download" of `ci/verify-notes.sh`, and `ci/publish-creative-downloads.sh` publishes the five single-file depots after it checked each file against `provenance.json`. The artifacts `publish.json`, `release-notes.md` and `provenance.json` show what went out; they are kept when the job fails too.
 
 The tag must equal the version in `Cargo.toml`: every build job stops otherwise (`ci/build-release.sh`). Only a protected tag publishes; `v*` tags are protected, so only Maintainers can create one. The release notes are the commit subjects since the previous tag; the first tag of the public history has no list and says so (`ci/release-notes.sh`).
+
+### Verify against GitHub
+
+`ci/verify-release.sh` decides per platform which bytes Creative Downloads gets, by the two lists in `ci/release-env.sh`:
+
+- A platform of `REPRODUCED` publishes GitLab's own archive. `gh attestation verify` checks it against the bundle with the repository, the release workflow, the tag, the tagged commit and `--deny-self-hosted-runners`; it passes exactly when GitLab's bytes are a subject of GitHub's attestation, so the call is the comparison.
+- A platform of `REPUBLISHED` publishes GitHub's archive, downloaded from the release and checked the same way. The log says whether GitLab's own build had the same SHA-256, which tells when the platform can move to `REPRODUCED`.
+
+The release notes on Creative Downloads say for every platform either "GitLab built the same bytes." or "This file was built only on GitHub."
+
+### When a release stops
+
+- **The wait times out.** The job asks for the bundle once a minute for `wait_minutes` (ours, at the top of `ci/verify-release.sh`) and then fails with the address of the workflow's page. Look there and at the mirror's last run (Public mirror). When the tag started no run, start it on the tag, `gh workflow run release.yml --ref vX.Y.Z`; a run on a tag is a release run. Retry `creative-downloads` once the GitHub release is published.
+- **The GitHub run fails.** Re-run its failed jobs on GitHub. The release job reuses the draft of an earlier attempt and replaces its assets; it stops when a published release exists. Then retry `creative-downloads`.
+- **A platform mismatches.** GitLab's archive of a `REPRODUCED` platform is no subject of the attestation. The job checks every other platform first, then fails and lists which files inside the archive differ from GitHub's `CodeView-<version>.files.sha256`. The GitHub release is public by then and Creative Downloads has nothing. Investigate the difference (Cross-forge test). To publish GitHub's attested bytes for that platform instead, set the protected CI variable `RELEASE_REPUBLISH` to the platform (CI variables), retry the job and remove the variable afterwards; the notes then say "This file was built only on GitHub." for it.
+- **A check fails for any other reason**: GitHub's own archive is no subject, or the bundle names another repository, workflow, ref or commit. Nothing overrides that: `RELEASE_REPUBLISH` only chooses whose attested bytes are published. Find the cause and fix it forward with a new version.
+- **`cdl publish` fails.** Retry the job; the checks repeat, which costs little.
+- **A published GitHub release is never edited or replaced.** A fix ships as a new version; `ci/release-guard.sh` refuses a tag that already has a published release.
 
 ## Pipelines
 
@@ -22,12 +43,12 @@ The instance has one shared runner, so a pipeline runs only what verifies someth
 | Merge request that changes a cargo input | `lint`, `test` (the tests the change needs), `secret-scan` side by side, `supply-chain` when the dependency set changed; `build-linux-x64` after them when a release input changed; `measurements` and every other build wait for a manual start |
 | Merge request that changes no cargo input (docs, `.agents/rules`, `AGENTS.md`) | `secret-scan` |
 | Push to `main` | `lint`, `test` (every test), `measurements`, `supply-chain` and `secret-scan`, for every push, docs only included; they write the build caches |
-| Protected tag `vX.Y.Z` | `lint`, `test` (every test), `supply-chain`, `secret-scan`, the five builds, `creative-downloads`; every cache only restored |
+| Protected tag `vX.Y.Z` | `lint`, `test` (every test), `supply-chain`, `secret-scan`, the five builds, then `creative-downloads`, which checks the builds against GitHub's attestation and publishes them (Cut a release); every cache only restored |
 | Run by hand (web, API) | `lint`, `test` (every test), `supply-chain`, `secret-scan`, the five builds; on `main` also `measurements`, and it writes the build caches |
 | Schedule | `supply-chain` alone; writes no cache |
 
 - `lint` runs `ci/lint.sh`, the same script as GitHub's `lint`: the default steps of `scripts/check.sh` (format, `repo-check.sh`, repo-lint, the three clippy passes, the dependency bans and sources with cargo-deny, rustdoc with `-D warnings` for broken links in doc comments, unused dependencies with cargo-shear), the command a developer runs before a push; `test` runs the tests (Tests). Each has its own build cache (Build cache). The rustdoc step took 10 s for every crate after clippy on the development machine [observed 2026-11-27]; on the runners it is not measured yet, and the timings below are from before it.
-- `supply-chain` runs `sh scripts/check.sh advisories licenses` and compiles nothing: the RustSec advisories of the locked crates (`deny.toml`), and the licences of the crates that link on each of the six shipped targets (`ci/notices.sh`, the release build's cargo-about call), so a licence outside `ci/about.toml` fails before the release tag. In a merge request it runs when `Cargo.lock`, a manifest, `deny.toml`, `ci/about.*`, the scripts it runs or the pipeline files that define it (`ci/checks.yml`, `.gitlab-ci.yml`) changed. Advisories appear without a commit, so a pipeline schedule on `main` (CI/CD, Pipeline schedules; the owner sets it up) runs it alone. cargo-deny, cargo-shear, cargo-about and cargo-nextest are pinned by version and by the checksum of each host's archive in `ci/install-build-deps.sh`, which installs them on a runner and on a development machine alike, so the local gate runs the versions CI runs (`CONTRIBUTING.md`, Set up).
+- `supply-chain` runs `sh scripts/check.sh advisories licenses` and compiles nothing: the RustSec advisories of the locked crates (`deny.toml`), and the licences of the crates that link on each of the six shipped targets (`ci/notices.sh`, the release build's cargo-about call), so a licence outside `ci/about.toml` fails before the release tag. In a merge request it runs when `Cargo.lock`, a manifest, `deny.toml`, `ci/about.*`, the scripts it runs or the pipeline files that define it (`ci/checks.yml`, `.gitlab-ci.yml`) changed. Advisories appear without a commit, so a pipeline schedule on `main` (CI/CD, Pipeline schedules; the owner sets it up) runs it alone. cargo-deny, cargo-shear, cargo-about, cargo-nextest and the GitHub CLI `gh` are pinned by version and by the checksum of each host's archive in `ci/install-build-deps.sh`, which installs them on a runner and on a development machine alike, so the local gate runs the versions CI runs (`CONTRIBUTING.md`, Set up).
 - `measurements` runs `review-app`'s heap measurements, which compile only with the feature `measurements` (rule `testing`, Running), from `test`'s cache, which it reads and never writes: on a warm cache only `review-app` compiles again, so the job should end before `test` [untested until the first push to `main`]. GitHub does not run it.
 - Every cargo job has a timeout of 1 h (`.rust` in `ci/checks.yml`). The slowest, a cold `test`, took 13 minutes (below).
 - The cargo inputs are `.rust-inputs` in `ci/checks.yml`. `.gitlab-ci.yml` and `ci/` are on the list, so a CI change runs the jobs it defines.
@@ -36,6 +57,8 @@ The instance has one shared runner, so a pipeline runs only what verifies someth
 - repo-lint's base: only RL002 (the length allowlist only shrinks) reads one. A merge request compares with its diff base; every other pipeline compares the allowlist with each of its versions on the first-parent line of `main` (`ci/repo-lint-base.sh`), so a raise that a red push brought in still fails the next push. `lint` clones the full history for it.
 - A new push to a merge request or to `main` cancels its running pipeline (`auto_cancel`), all jobs but `creative-downloads` are interruptible.
 - `main` builds nothing: the tag's pipeline builds and publishes its own.
+- `creative-downloads` has a timeout of 45 minutes (ours) for the wait for GitHub and the upload. While it waits it holds the one runner, at most `wait_minutes` per attempt.
+- A run by hand keeps each build's `dist/release/` (the archive and its checksum fragment) as an artifact: GitLab's half of the cross-forge test.
 
 Measured on 2026-11-26 in merge request !7 [observed]. Before, one job `check` ran everything in 802 s (pipeline 4896). Now `lint` and `test` run side by side, so a pipeline takes as long as `test`:
 
@@ -53,7 +76,7 @@ The floor of `test` is the cache restore and `review-app`'s tests (about 110 s i
 
 ## Platforms
 
-The instance's only runner is Linux amd64, so everything but Linux x64 is a cross-build. `ci/build-release.sh` builds one platform into `dist/<platform>/`; `ci/publish-creative-downloads.sh` publishes those folders.
+The instance's only runner is Linux amd64, so everything but Linux x64 is a cross-build. `ci/build-release.sh` builds one platform into `dist/<platform>/`, and `ci/package-release.sh` packs that folder into the archive `dist/release/CodeView-<version>-<label>.zip` with the same bytes for the same files. Each depot holds that one archive: Creative Downloads serves a depot of one file as it was uploaded, but builds an archive of its own for a folder of several, and no attestation could cover that one.
 
 | Depot | Target | Tool (image) | Runs on |
 |---|---|---|---|
@@ -78,7 +101,7 @@ Every system needs `git` at run time; the app runs it for its mirrors and diffs.
 
 ### macOS
 - Creative Downloads takes one macOS depot without an architecture, so one universal binary serves both architectures.
-- The depot holds `Code View.app`; `scripts/bundle-macos.sh` writes it and is the one place of its `Info.plist` values and of `MACOSX_DEPLOYMENT_TARGET`. `ci/build-release.sh` and `scripts/package-macos.sh` both call it, so the bundle built on a Mac carries the released `Info.plist`; `scripts/package-macos.sh` stays the way to build on a Mac, with a disk image and a full ad-hoc signature of the bundle.
+- The archive holds `Code View.app`; `scripts/bundle-macos.sh` writes it and is the one place of its `Info.plist` values and of `MACOSX_DEPLOYMENT_TARGET`. `ci/build-release.sh` and `scripts/package-macos.sh` both call it, so the bundle built on a Mac carries the released `Info.plist`; `scripts/package-macos.sh` stays the way to build on a Mac, with a disk image and a full ad-hoc signature of the bundle.
 - The minimum system is `MACOSX_DEPLOYMENT_TARGET`, the SDK comes with the image.
 - The arm64 slice carries the linker's ad-hoc signature, without which Apple silicon refuses to run a binary. The x86_64 slice is unsigned [observed in the load commands, 2026-11-05]. The login Keychain ties saved tokens to a signature, so a new build may ask once per token (`docs/macos.md`).
 
@@ -123,14 +146,65 @@ Job `secret-scan` reads the full history with gitleaks. `.gitleaksignore` names 
 
 The public repository is <https://github.com/Crasius/code-view>. It is written only by the GitLab project's push mirror; nobody pushes or merges there (rule `git-flow`).
 
-- **GitLab side:** Settings, Repository, Mirroring repositories: one push mirror to `ssh://git@github.com/Crasius/code-view.git`, SSH public key authentication, "Mirror only protected branches". So `main` is mirrored and no other branch is, but tags are mirrored too: `v0.1.3` was on `github` at the commit of `origin` minutes after `git push origin v0.1.3`, and nobody had pushed it there [observed 2026-11-27]. The option names branches alone ("If `true`, only protected branches are mirrored.", remote mirrors API) and says nothing about tags, while the mirroring page says "Branches, tags, and commits are synced automatically." [docs, <https://docs.gitlab.com/api/remote_mirrors/> and <https://docs.gitlab.com/user/project/repository/mirror/>]. So treat every tag pushed to `origin` as public. The page shows the last run and its error.
+- **GitLab side:** Settings, Repository, Mirroring repositories: one push mirror to `ssh://git@github.com/Crasius/code-view.git`, SSH public key authentication, "Mirror only protected branches". So `main` is mirrored and no other branch is, but tags are mirrored too: `v0.1.3` was on `github` at the commit of `origin` minutes after `git push origin v0.1.3`, and nobody had pushed it there [observed 2026-11-27]. The option names branches alone ("If `true`, only protected branches are mirrored.", remote mirrors API) and says nothing about tags, while the mirroring page says "Branches, tags, and commits are synced automatically." [docs, <https://docs.gitlab.com/api/remote_mirrors/> and <https://docs.gitlab.com/user/project/repository/mirror/>]. So treat every tag pushed to `origin` as public. A tag that reaches GitHub starts the release workflow there (GitHub release workflow). The page shows the last run and its error.
 - **GitHub side:** the mirror's public key is a deploy key with write access (Settings, Deploy keys). The ruleset "main comes only from the GitLab mirror" restricts updates, deletions and force pushes of `main` and lets only deploy keys bypass it. Merging is limited to merge commits, GitHub Actions need approval for every outside contributor's pull request, and private vulnerability reporting and secret scanning are on.
 - **A mirror run that fails:** read the error on the GitLab page first. A rejected key means the deploy key was removed or lost its write access: read the key again (`GET /projects/:id/remote_mirrors/:mirror_id/public_key`) and add it as a deploy key.
 - **The history before the public root** (2026-11-26) is in the private GitLab project `northbyte/code-view/app-archive`, with the release tags up to `v0.1.2`. Pipelines are off there. Nothing from it may reach this project or GitHub (rule `git-flow`, A branch from before the public root).
 
+## GitHub release workflow
+
+`.github/workflows/release.yml` builds, attests and publishes a release on GitHub. A tag `vX.Y.Z` that the mirror pushes starts it, and that run is the release; a run on `main` by hand is a dry run. Its logic is in `ci/`, and its build is `ci/release-job.sh`, the same entry point as GitLab's build jobs.
+
+- `guard` (`ci/release-guard.sh start`): the tag has the form `vX.Y.Z`, the run is in `Crasius/code-view`, the tagged commit is on `main`'s history and no published release exists for the tag.
+- `build`, one job per platform (`ci/github-build.sh`): `docker run` of the image `ci/checks.yml` pins for the platform, with the checkout mounted at the path GitLab builds in (`RELEASE_ROOT` in `ci/release-env.sh`), so that the paths embedded in the binaries are the same on both forges. No cache: a release builds clean. Each job prints its wall time and its disk use.
+- `attest`: `ci/release-manifest.sh` joins the five checksum fragments into `SHA256SUMS` (the archives), `CodeView-<version>.files.sha256` (the files inside them) and `subjects.sha256` (both), and stops unless they name 5 archives and 12 files. `actions/attest` records one build provenance attestation of these 17 subjects; its bundle becomes `CodeView-<version>.sigstore.json`.
+- `release`, on a tag only: `ci/release-guard.sh publish-check` checks the archives against `SHA256SUMS` and against the attestation and checks that the tag has not moved; the notes are `ci/release-notes.sh` followed by `ci/github-release-notes.sh`, which says where the files were built and how to check them and nothing about GitLab's builds; `upload` creates a draft release, or reuses the one draft of an earlier attempt, and uploads the assets; `publish` compares the SHA-256 GitHub reports for each asset with the local file, checks the tag again and publishes the draft. That last call is the only one that cannot be undone.
+
+**Dry run.** `gh workflow run release.yml --ref main` builds and packages the five platforms and keeps the archives and the checksum lists as artifacts of the run (`release-build-<platform>` and `release-manifest`); it creates no release. It runs on `main` only, and `guard` stops a run on any other branch. `-f attest=true` attests the dry run's files too, with the ref `refs/heads/main` in the attestation, and its bundle joins the artifact `release-manifest`. Every attestation of this public repository is a permanent entry in the public transparency log, so attest a dry run only when a test needs the bundle. A dry run's attestation never passes a check that asks for a tag ref.
+
+## Verify a download
+
+Every archive of a release, on GitHub Releases and on Creative Downloads, is a file that GitHub's release workflow built and recorded in its build provenance attestation; the files inside the archives are subjects of the same attestation. The tags of the GitHub repository come from the GitLab project through the push mirror, so the attestation proves which commit GitHub built, not that it is the commit the maintainers meant to release.
+
+The checks need the GitHub CLI and the bundle from the GitHub release; with `--bundle` they need no GitHub sign-in:
+
+```sh
+curl -LO https://github.com/Crasius/code-view/releases/download/vX.Y.Z/CodeView-X.Y.Z.sigstore.json
+gh attestation verify <file> --repo Crasius/code-view --bundle CodeView-X.Y.Z.sigstore.json \
+    --signer-workflow Crasius/code-view/.github/workflows/release.yml \
+    --source-ref refs/tags/vX.Y.Z --source-digest <commit>
+```
+
+| Check | What it proves |
+|---|---|
+| `gh attestation verify <file> --repo Crasius/code-view --bundle <bundle>` | The file's SHA-256 is a subject of a build provenance attestation that Sigstore's certificate authority issued to a GitHub Actions run of `Crasius/code-view` [docs: GitHub, artifact attestations]. Without `--bundle`, gh asks for a sign-in. |
+| Add `--signer-workflow`, `--source-ref` and `--source-digest`, as above | The run was the release workflow, on that tag and that commit. The release notes on both services print this form with the commit filled in. |
+| Add `--format json` | Prints the repository, commit, ref, workflow and run from the attestation's certificate. Only `signature.certificate` and `verifiedTimestamps` are outside the workflow's control [docs: `gh attestation verify --help`]. |
+| Compare the file's SHA-256 by value with `SHA256SUMS` on the GitHub release | The file is the one the release page lists; nothing about where it was built. |
+
+- gh finds a file's attestation by its SHA-256, so the file's name plays no part [observed with a renamed copy of a `cli/cli` release asset, gh 2.87.3]. A download from Creative Downloads has the same bytes as the GitHub asset under another name, so the same command applies to it. `sha256sum -c SHA256SUMS` looks the file up by name and fails on that name; compare the value instead.
+- The SHA-256 that the Creative Downloads page shows comes from the same server as the file, so comparing with it shows only that the download arrived complete. The command and `SHA256SUMS` on GitHub are independent of that server.
+- An attestation does not prove that the source is benign or reviewed, or that the file is safe. `--signer-workflow` checks the workflow file's path, not its content, and a tag runs the workflow file of the tagged commit. The pinned images, the toolchain and the crates are pinned, not audited. The attestation reaches SLSA v1.0 Build Level 2; Level 3 would need a reusable workflow [docs: GitHub, artifact attestations].
+- "GitLab built the same bytes." in the Creative Downloads notes is the project's own statement from `ci/verify-release.sh`; no third party checks it.
+
+## Cross-forge test
+
+GitLab and GitHub build the same commit in the same images, at the same path, through the same `ci/release-job.sh`. Whether a platform gets the same bytes on both is measured, not assumed, and the result sets `REPRODUCED` and `REPUBLISHED` in `ci/release-env.sh`, the one home of the two lists:
+
+1. Push `main`, then run GitLab's pipeline by hand on that commit (`glab ci run -b main`) and download the five build jobs' `dist/release/` into one folder.
+2. Run the GitHub dry run on the same commit with `gh workflow run release.yml --ref main -f attest=true` and download its artifact `release-manifest`, and the artifacts `release-build-<platform>` of the platforms in `REPUBLISHED`, into one folder.
+3. Compare the lists: GitHub's `SHA256SUMS` and `CodeView-<version>.files.sha256` against the first and the other lines of GitLab's `<platform>.sha256`. `ci/verify-release.sh` does the same comparison through the attestation, from a clone of this project that has the commit and `origin/main`, with `gh` on `PATH` (`sh ci/install-build-deps.sh gh`; `sh ci/install-build-deps.sh --path gh` names it):
+
+```sh
+sh ci/verify-release.sh --version X.Y.Z --commit <commit> --ref refs/heads/main \
+    --bundle <GitHub folder>/CodeView-X.Y.Z.sigstore.json --dir <GitLab folder> --out <scratch folder> --no-wait
+```
+
+A platform whose archives agree goes to `REPRODUCED`; one that differs goes to `REPUBLISHED`, and the per-file list the script prints says which files inside the archive differ.
+
 ## Third-party notices
 
-Every depot holds `THIRD-PARTY-NOTICES.txt` next to the program (macOS: in the bundle's `Contents/Resources`), as the licenses of the shipped crates ask. `ci/build-release.sh` writes it with `cargo-about` (`ci/notices.sh`), pinned by version and checksum in `ci/install-build-deps.sh`; the config and the template are `ci/about.toml` and `ci/about.hbs`.
+Every archive holds `THIRD-PARTY-NOTICES.txt` next to the program (macOS: in the bundle's `Contents/Resources`), as the licenses of the shipped crates ask. `ci/build-release.sh` writes it with `cargo-about` (`ci/notices.sh`), pinned by version and checksum in `ci/install-build-deps.sh`; the config and the template are `ci/about.toml` and `ci/about.hbs`.
 
 - It lists only what links on that target, and a crate under a license outside `accepted` stops the build. MPL-2.0 asks to say where the source is: each entry names its repository.
 - The build appends the license of the Phosphor icon fonts and those of the syntax grammars. `crates/review-grammars/build.rs` bakes bat's grammars into the program through a build dependency, which the crate list leaves out, so `crates/review-grammars/examples/grammar_notices.rs` prints them.
@@ -140,13 +214,16 @@ Every depot holds `THIRD-PARTY-NOTICES.txt` next to the program (macOS: in the b
 
 ## CI variables
 
-All three are protected, so only `main` and protected tags can read them. Set them in the project's CI/CD settings or with `glab variable set`.
+All four are protected, so only `main` and protected tags can read them. Set them in the project's CI/CD settings or with `glab variable set`.
 
 | Variable | Holds |
 |---|---|
 | `CDL_TOKEN` | Creative Downloads token with the scopes `creations:read` and `packages:publish`. Also masked. |
 | `CDL_CREATION` | The creation "Code View" |
 | `CDL_VARIANT` | Its variant |
+| `RELEASE_REPUBLISH` | Normally unset. Platforms, space-separated (such as `windows-x64`), for which job `creative-downloads` publishes GitHub's attested archive instead of GitLab's own after a mismatch (Cut a release, When a release stops). Set it for one retry and remove it afterwards. |
+
+No secret reaches GitHub: every read from GitHub, the release assets and the Sigstore trust root that gh fetches, is anonymous.
 
 Creative Downloads' CI template (`northbyte/creative-downloads/cli`, `templates/cdl.gitlab-ci.yml`) installs `cdl` in the job. That project's job token allowlist must name this project, or the install fails.
 
@@ -178,9 +255,12 @@ The pages crop the images with `object-fit: cover`, centred, so each image is dr
 
 ## Limits
 
-- The builds are neither signed nor notarized. Windows SmartScreen and macOS Gatekeeper warn on a file that came through a browser.
+- Each release now has checksums and a build provenance attestation (Verify a download), but the builds are still not signed by Apple or Microsoft and not notarized. Windows SmartScreen and macOS Gatekeeper warn on a file that came through a browser.
+- An attestation shows where and from which commit a file was built, not that the file is safe. It rests on the GitLab project and the mirror's key, which decide what GitHub builds (Verify a download). Whoever controls them can tag a commit with its own `release.yml`, and the ancestry check and the publish checks live in the repository, where such a commit can remove them: they guard against mistakes and a moved tag, not against that actor.
+- A Creative Downloads release now depends on GitHub and on the Sigstore trust root: when either is unreachable, `creative-downloads` fails and is retried later.
+- GitLab's `--source-digest` check protects what Creative Downloads publishes, not GitHub Releases: a wrong GitHub release stays public.
+- Creative Downloads' page shows the SHA-256 of a single-file download once its server has read the file [observed in the server's code; no release has shown it yet], but nothing about its attestation; the check is the visitor's own command.
 - Nobody reviewed the legal side of the public release: the name, the terms of the Microsoft C runtime that `cargo xwin` links statically, the license (`LICENSE`) and the contributor license agreement (`CLA.md`).
-- No checksums are published next to the builds.
 - Windows code is compiled in the release builds, not tested; the macOS crates' tests run only in GitHub's pull request workflow.
 - Nothing starts the macOS or the Windows arm64 build before it ships; no runner has those systems.
 - The site shows the server's package number and the size of the largest build. The tag appears only in the release notes, and `cdl publish` has no option to set that number [observed 2026-11-05 on the YT Music release, `cdl` 0.3.0].

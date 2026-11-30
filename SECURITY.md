@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release gets security fixes. Releases are on Creative Downloads (see [README.md](README.md#download)); a fix ships as a new release, not as a patch to an older one.
+Only the latest release gets security fixes. Releases are on GitHub Releases and on Creative Downloads, each with checksums and a build provenance attestation (see [README.md](README.md#download)); a fix ships as a new release, not as a patch to an older one.
 
 ## Reporting a vulnerability
 
