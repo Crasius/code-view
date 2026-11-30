@@ -2,35 +2,32 @@
 //! glance where a refresh has not reached yet. A fresh row has none; otherwise, from the strongest:
 //! - failed (warning): the row's checks and votes, or the card's listing, could not be refreshed;
 //!   the edge's hit area retries;
-//! - updating (a short light travels down a faint track): the row's checks and votes are on their
-//!   way ([`super::super::statuses`]);
+//! - updating (a short light travels down a faint track, [`super::light`]): the row's checks and
+//!   votes are on their way ([`crate::pull_request_list::statuses`]);
 //! - held (dotted, as waiting): the row's checks and votes are asked for, but the host's rate-limit
-//!   pause holds the request back ([`super::super::pauses`]). The light is for work under way; a
+//!   pause holds the request back ([`crate::pull_request_list::pauses`]). The light is for work under way; a
 //!   pause lasts up to an hour, and the light would draw every frame of it;
-//! - waiting (dotted, quiet): the card's listing is refreshing, so the row shows the last known state;
+//! - waiting (dotted, quiet): the card's listing is refreshing, so the row shows the last known state
+//!   (the card's header says so too, [`super::refresh_bar`]);
 //! - changed (accent): the host changed the row since the user last saw it
-//!   ([`super::super::changes`]).
+//!   ([`crate::pull_request_list::changes`]).
 //!
 //! Color and pattern alone say nothing to a screen reader, so the edge's hit area carries the state
 //! in words, as its tooltip and accessible name.
 
-use cv_base::theme::{self, motion, style};
-use egui::{Color32, Id, Rect, Sense, Shape, Ui, pos2};
+use cv_base::theme::{self, style};
+use egui::{Id, Rect, Sense, Ui};
 use review_core::ProviderKind;
 
-use super::super::pauses::Pauses;
-use super::super::queries::ConnectionResult;
-use super::super::statuses::{RowStatuses, StatusRow};
+use super::light::{self, Axis};
+
+use crate::pull_request_list::pauses::Pauses;
+use crate::pull_request_list::queries::ConnectionResult;
+use crate::pull_request_list::statuses::{RowStatuses, StatusRow};
 
 /// The edge's width, and how far its hit area reaches into the row.
 const WIDTH: f32 = 2.0;
 const HIT_WIDTH: f32 = 10.0;
-/// The travelling light: its length and the seconds of one pass.
-const LIGHT: f32 = 24.0;
-const PASS: f64 = 1.4;
-/// The waiting edge's dots: their gap and their inset from the row's top and bottom.
-const DOT_GAP: f32 = 4.0;
-const DOT_INSET: f32 = 6.0;
 
 /// How current one row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,14 +98,14 @@ pub(crate) fn paint(ui: &Ui, place: &Place<'_>, edge: Edge<'_>) -> bool {
             )
         }
         Edge::Waiting => {
-            paint_dots(&painter, strip, palette.border_strong);
+            light::paint_waiting(&painter, (strip, Axis::Vertical), palette.border_strong);
             (
                 format!("{number} waits for the list's refresh and shows the last known state"),
                 Sense::hover(),
             )
         }
         Edge::Held(kind) => {
-            paint_dots(&painter, strip, palette.border_strong);
+            light::paint_waiting(&painter, (strip, Axis::Vertical), palette.border_strong);
             (
                 format!(
                     "{number} waits for {} to accept requests again; its checks and approvals \
@@ -119,8 +116,7 @@ pub(crate) fn paint(ui: &Ui, place: &Place<'_>, edge: Edge<'_>) -> bool {
             )
         }
         Edge::Updating => {
-            painter.rect_filled(strip, 0.0, palette.accent.gamma_multiply(0.18));
-            paint_light(ui, &painter, strip, palette.accent.gamma_multiply(0.75));
+            light::paint_updating(ui, &painter, (strip, Axis::Vertical), &palette);
             (format!("Updating the checks and approvals of {number}"), Sense::hover())
         }
         Edge::Failed(message) => {
@@ -138,29 +134,4 @@ pub(crate) fn paint(ui: &Ui, place: &Place<'_>, edge: Edge<'_>) -> bool {
         response
     };
     response.on_hover_text(words).clicked()
-}
-
-/// The waiting edge: round dots down the strip, clear of the row's top and bottom.
-fn paint_dots(painter: &egui::Painter, strip: Rect, color: Color32) {
-    let radius = WIDTH / 2.0;
-    let mut y = strip.top() + DOT_INSET + radius;
-    while y <= strip.bottom() - DOT_INSET - radius {
-        painter.circle_filled(pos2(strip.center().x, y), radius, color);
-        y += WIDTH + DOT_GAP;
-    }
-}
-
-/// The updating edge's light, one pass every [`PASS`] seconds from above the row to below it;
-/// under reduced motion it rests in the middle.
-fn paint_light(ui: &Ui, painter: &egui::Painter, strip: Rect, color: Color32) {
-    let travel = strip.height() + LIGHT;
-    let top = if motion::is_reduced(ui.ctx()) {
-        strip.center().y - LIGHT / 2.0
-    } else {
-        ui.ctx().request_repaint();
-        let phase = (ui.input(|input| input.time) % PASS / PASS) as f32;
-        strip.top() - LIGHT + travel * motion::ease_in_out_cubic(phase)
-    };
-    let light = Rect::from_x_y_ranges(strip.x_range(), top..=top + LIGHT);
-    painter.add(Shape::rect_filled(light.intersect(strip), 0.0, color));
 }

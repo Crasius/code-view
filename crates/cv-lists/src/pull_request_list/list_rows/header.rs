@@ -1,11 +1,14 @@
 //! A card's header: chevron (overview only), the card's mark and name, the row count and, when
-//! the last refresh failed, a retry. The Favorites card's context menu hides its lane.
+//! the last refresh failed, a retry. The Favorites card's context menu hides its lane. While the
+//! card's listing refreshes, a bar on the header's bottom line says so ([`super::refresh_bar`]),
+//! and the header's accessible name ends with the same state.
 
 use cv_base::theme::{self, Palette, icons, style};
 use cv_widgets::numbers::counted;
 use cv_widgets::{buttons, elide, provider_icon, row, star};
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Rect, Sense, Ui, pos2, vec2};
 
+use super::freshness::refresh_bar::CardRefresh;
 use super::{CHIP_HEIGHT, Group, Header, ListAction, ROW_PADDING, chip_width, paint_chip};
 
 /// The Favorites card's menu entry; the overview's star tool and Settings bring the lane back.
@@ -121,14 +124,20 @@ fn paint_title(
     }
 }
 
+/// The card's name: its connection's, or "Favorites".
+pub(super) fn name(group: &Group<'_>) -> String {
+    match group.header {
+        Header::Connection(result) => result.connection_name.clone(),
+        Header::Favorites { .. } => "Favorites".to_owned(),
+    }
+}
+
 /// The card's name, the detail after it, and why its last refresh failed.
 fn text<'a>(group: &Group<'a>) -> (String, String, Option<&'a str>) {
     match &group.header {
-        Header::Connection(result) => (
-            result.connection_name.clone(),
-            result.kind.label().to_owned(),
-            result.load.refresh_error(),
-        ),
+        Header::Connection(result) => {
+            (name(group), result.kind.label().to_owned(), result.load.refresh_error())
+        }
         Header::Favorites { repositories, hidden, refresh_error } => {
             let detail = match (repositories, hidden) {
                 (0, 0) => "Starred repositories from every connection".to_owned(),
@@ -137,7 +146,7 @@ fn text<'a>(group: &Group<'a>) -> (String, String, Option<&'a str>) {
                     format!("{}, {hidden} hidden", counted(*listed, "repository", "repositories"))
                 }
             };
-            ("Favorites".to_owned(), detail, *refresh_error)
+            (name(group), detail, *refresh_error)
         }
     }
 }
@@ -158,7 +167,8 @@ fn toggle(ui: &Ui, rect: Rect, group: &Group<'_>, name: &str, detail: &str) -> O
     } else {
         String::new()
     };
-    let accessible = format!("{name}{detail}{count}, {state}");
+    let refresh = group.refresh.map_or_else(String::new, CardRefresh::suffix);
+    let accessible = format!("{name}{detail}{count}, {state}{refresh}");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible));
     let fill = row::state_fill(ui, &response, Color32::TRANSPARENT);
     if fill != Color32::TRANSPARENT {
@@ -268,12 +278,14 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use review_core::ProviderKind;
 
+    use super::super::freshness::refresh_bar::CardRefresh;
     use super::super::{Group, Header};
     use crate::pull_request_list::list_rows::tests::row;
     use crate::pull_request_list::queries::ConnectionResult;
 
-    #[test]
-    fn a_card_with_one_pull_request_names_it_in_the_singular() {
+    /// Whether `gl`'s header with one pull request, while its listing is `refresh`, is the button
+    /// named `name`.
+    fn is_named(refresh: Option<CardRefresh>, name: &str) -> bool {
         let result = ConnectionResult::loaded_for_test("gl", ProviderKind::GitLab, vec![row(1)]);
         let mut harness = Harness::builder()
             .with_size([900.0, 120.0])
@@ -285,13 +297,26 @@ mod tests {
                     body: Vec::new(),
                     opening: 1.0,
                     opacity: 1.0,
+                    refresh,
                 };
                 let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 56.0));
                 super::paint(ui, rect, &group, true);
             });
         harness.run();
-        assert!(
-            harness.query_by_role_and_label(Role::Button, "gl, 1 pull request, expanded").is_some()
-        );
+        harness.query_by_role_and_label(Role::Button, name).is_some()
+    }
+
+    #[test]
+    fn a_card_with_one_pull_request_names_it_in_the_singular() {
+        assert!(is_named(None, "gl, 1 pull request, expanded"));
+    }
+
+    /// Color and motion of the refresh bar say nothing to a screen reader; the header's name does.
+    #[test]
+    fn a_refreshing_card_says_so_in_its_name() {
+        let updating = Some(CardRefresh::Updating);
+        assert!(is_named(updating, "gl, 1 pull request, expanded, updating"));
+        let held = Some(CardRefresh::Held(ProviderKind::GitLab));
+        assert!(is_named(held, "gl, 1 pull request, expanded, waiting for GitLab"));
     }
 }

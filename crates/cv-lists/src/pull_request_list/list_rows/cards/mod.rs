@@ -12,8 +12,8 @@ use review_store::SectionCard;
 use super::super::favorites::FavoriteQueries;
 use super::super::queries::{ConnectionQueries, ConnectionResult};
 use super::{
-    FAVORITES_KEY, FavoritesLane, Group, Header, Hosts, Row, RowFilter, SKELETON_ROWS, filter,
-    leaving,
+    CardRefresh, FAVORITES_KEY, FavoritesLane, Group, Header, Hosts, Row, RowFilter, SKELETON_ROWS,
+    filter, leaving,
 };
 
 /// A connection's card: skeleton rows until its first answer, a note when it failed or waits for
@@ -65,7 +65,8 @@ pub(crate) fn connection<'a>(
     } else {
         body.extend((0..SKELETON_ROWS).map(Row::Skeleton));
     }
-    Group { header: Header::Connection(result), count, body, opening, opacity }
+    let refresh = CardRefresh::of_connection(result, hosts.pauses);
+    Group { header: Header::Connection(result), count, body, opening, opacity, refresh }
 }
 
 /// The Favorites card: skeleton rows until every starred repository answered once (or failed, or
@@ -135,5 +136,6 @@ pub(crate) fn favorites<'a>(
         }
         body.extend(unanswered);
     }
-    Group { header, count, body, opening, opacity }
+    let refresh = CardRefresh::of_favorites(queries, hosts.pauses);
+    Group { header, count, body, opening, opacity, refresh }
 }
