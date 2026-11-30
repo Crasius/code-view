@@ -15,7 +15,7 @@ use cv_base::theme::{self, style as tokens};
 use super::typeset::Fill;
 
 /// Paints the `chips` (byte ranges of the galley text) of `galley`, painted at `pos`, behind it.
-pub(super) fn paint(painter: &Painter, galley: &Galley, pos: Pos2, chips: &[Fill], scale: f32) {
+pub fn paint(painter: &Painter, galley: &Galley, pos: Pos2, chips: &[Fill], scale: f32) {
     if chips.is_empty() {
         return;
     }

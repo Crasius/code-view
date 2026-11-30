@@ -122,8 +122,16 @@ pub(crate) fn paint(ui: &Ui, state: &mut State, origin: Pos2, has_focus: bool, h
         let placed = caret::place(&mut state.layout, ui.ctx(), &state.doc, origin, index);
         let offsets = state.layout.offsets(&state.doc);
         decorations(ui, &state.doc, offsets, &palette, origin, index, &placed);
+        let laid = &placed.laid;
+        cv_markdown::paint_chips(
+            ui.painter(),
+            &laid.galley,
+            placed.galley_origin,
+            &laid.fills,
+            1.0,
+        );
         selection(ui, state, &palette, index, &placed);
-        ui.painter().galley(placed.galley_origin, placed.laid.galley.clone(), palette.text);
+        ui.painter().galley(placed.galley_origin, laid.galley.clone(), palette.text);
         chips(ui, &palette, &placed);
     }
     let is_empty = state.doc.blocks.len() == 1

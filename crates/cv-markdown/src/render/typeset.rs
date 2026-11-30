@@ -102,8 +102,7 @@ impl Typesetter<'_> {
             let chip = self.chip(&run.style);
             // A script keeps its place at the row's top or bottom (`format`), code in it too.
             if chip.is_some() && !is_script(&run.style) {
-                let code = theme::fonts::line_metrics(ctx, &format.font_id);
-                format.line_height = Some(on_baseline(code, prose));
+                code_on_baseline(ctx, &mut format, prose);
             }
             if let Some(icon) = link.and_then(|link| link.icon) {
                 let mut icon_format = format.clone();
@@ -221,6 +220,14 @@ fn is_script(style: &Style) -> bool {
     style.html.has(HtmlMark::Subscript) || style.html.has(HtmlMark::Superscript)
 }
 
+/// Sets `format`, a code span's or a key's, on the baseline of the prose beside it in one row,
+/// whose font has the metrics `prose`: the line height [`on_baseline`] solves for. The rendered
+/// comment and the rich editor both set their code with it.
+pub fn code_on_baseline(ctx: &egui::Context, format: &mut TextFormat, prose: LineMetrics) {
+    let code = theme::fonts::line_metrics(ctx, &format.font_id);
+    format.line_height = Some(on_baseline(code, prose));
+}
+
 /// The line height that puts a section in a font with `code`'s metrics on the baseline of
 /// `prose` when both are bottom-aligned in one row. egui centres a section's font box in the
 /// section's line height and aligns the line height to the row's bottom (`galley_from_rows` in
@@ -233,7 +240,7 @@ fn on_baseline(code: LineMetrics, prose: LineMetrics) -> f32 {
 }
 
 /// A part of a block's text and its fill.
-pub(super) type Fill = (Range<usize>, Color32);
+pub type Fill = (Range<usize>, Color32);
 
 /// The fills of the layers `marks` over `span` of a block's text, relative to its start, in order
 /// and not overlapping: where layers overlap, a later one is blended over an earlier one.

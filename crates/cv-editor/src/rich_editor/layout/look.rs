@@ -1,10 +1,12 @@
 //! How the editor's text looks: the rendered comment's text formats (see
-//! `markdown::render::typeset`) and the labels of mention, image and HTML chips.
+//! `markdown::render::typeset`), code and keys on the prose baseline with the renderer's own
+//! rule (`cv_markdown::code_on_baseline`), and the labels of mention, image and HTML chips.
 
+use cv_base::theme::fonts::LineMetrics;
 use cv_base::theme::{Palette, fonts, icons, style};
 use cv_markdown::{CODE_SIZE_DELTA, SCRIPT_SCALE};
 use egui::text::TextFormat;
-use egui::{Align, Color32, FontFamily, FontId, Stroke};
+use egui::{Align, Color32, Context, FontFamily, FontId, Stroke};
 use review_core::ProviderKind;
 
 use super::{ChipKind, heading_size};
@@ -17,10 +19,12 @@ pub(crate) struct Look {
     is_heading: bool,
     color: Color32,
     palette: Palette,
+    /// The block's prose font, which code and keys share a baseline with.
+    prose: LineMetrics,
 }
 
 impl Look {
-    pub(crate) fn of(block: &Block, palette: &Palette) -> Self {
+    pub(crate) fn of(ctx: &Context, block: &Block, palette: &Palette) -> Self {
         let is_quoted =
             block.nesting.iter().any(|container| matches!(container, Container::Quote(None)));
         let (size, is_heading) = match block.kind {
@@ -32,7 +36,9 @@ impl Look {
             _ if is_quoted => palette.text_secondary,
             _ => palette.text,
         };
-        Self { size, is_heading, color, palette: *palette }
+        let family = if is_heading { fonts::semibold() } else { FontFamily::Proportional };
+        let prose = fonts::line_metrics(ctx, &FontId::new(size, family));
+        Self { size, is_heading, color, palette: *palette, prose }
     }
 
     pub(crate) fn code_format(&self) -> TextFormat {
@@ -45,8 +51,9 @@ impl Look {
     }
 
     /// The renderer's text format for `marks` (see `markdown::render::typeset`), plus the marks
-    /// the editor writes as HTML.
-    pub(crate) fn format(&self, marks: &Marks) -> TextFormat {
+    /// the editor writes as HTML. Code and keys outside a script sit on the prose baseline; their
+    /// fills are [`Self::chip`]s, painted behind the galley.
+    pub(crate) fn format(&self, ctx: &Context, marks: &Marks) -> TextFormat {
         let family = if self.is_heading || marks.has(Mark::Bold) {
             fonts::semibold()
         } else {
@@ -54,7 +61,8 @@ impl Look {
         };
         let mut size = self.size;
         let mut valign = Align::BOTTOM;
-        if marks.has(Mark::Subscript) || marks.has(Mark::Superscript) {
+        let is_script = marks.has(Mark::Subscript) || marks.has(Mark::Superscript);
+        if is_script {
             size *= SCRIPT_SCALE;
             valign = if marks.has(Mark::Superscript) { Align::TOP } else { Align::BOTTOM };
         }
@@ -72,13 +80,23 @@ impl Look {
         if marks.has(Mark::Underline) {
             format.underline = Stroke::new(1.0, color);
         }
-        if marks.has(Mark::Code) || marks.has(Mark::Kbd) {
+        if self.chip(marks).is_some() {
             format.font_id = fonts::code_font(size - CODE_SIZE_DELTA);
-            format.background =
-                if marks.has(Mark::Kbd) { self.palette.pressed } else { self.palette.hover };
-            format.expand_bg = 2.0;
+            // A script keeps its place at the row's top or bottom, code in it too.
+            if !is_script {
+                cv_markdown::code_on_baseline(ctx, &mut format, self.prose);
+            }
         }
         format
+    }
+
+    /// The fill of code or a key; `None` for other text.
+    pub(crate) fn chip(&self, marks: &Marks) -> Option<Color32> {
+        if marks.has(Mark::Kbd) {
+            Some(self.palette.pressed)
+        } else {
+            marks.has(Mark::Code).then_some(self.palette.hover)
+        }
     }
 }
 

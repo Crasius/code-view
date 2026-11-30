@@ -6,7 +6,7 @@
 //! prose baseline because `typeset` gives them the line height measured from both fonts that puts
 //! them there, and `chips` paints their fills balanced around the letters.
 
-mod chips;
+pub(super) mod chips;
 pub(super) mod code;
 pub(super) mod links;
 mod list;
