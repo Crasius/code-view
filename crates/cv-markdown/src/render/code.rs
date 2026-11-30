@@ -1,25 +1,73 @@
-//! Fenced code blocks: their text in syntax colors with changed words filled, and the buttons
-//! that float in a block's corner (the code block's copy button, the diagram's buttons).
+//! Fenced code blocks: their frame, their text in syntax colors with changed words filled, and
+//! the buttons that float in a block's corner (the code block's copy button, the diagram's
+//! buttons).
 
 use cv_base::theme::{self, Palette, icons, motion, style as tokens};
-use cv_syntax::code_colors::CodeColors;
+use cv_syntax::code_colors::{self, CodeColors};
 use cv_widgets::{copy_chip, focus};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align2, Color32, CursorIcon, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+    Align2, Color32, CursorIcon, FontId, Id, Margin, Rect, Response, Sense, Stroke, StrokeKind, Ui,
     WidgetInfo, vec2,
 };
 
+use super::CODE_SIZE_DELTA;
+use super::overflow::overflowing;
 use super::typeset::Fill;
 
-pub(super) struct CodeStyle<'a> {
-    pub font: FontId,
-    pub palette: &'a Palette,
+/// A code block's frame: `code` in the colors of `language`, its changed words `marks` (byte
+/// ranges of `code`) filled; `id` names its scroll box and its copy button.
+pub(super) struct CodeFrame<'a> {
+    pub id: Id,
+    pub language: &'a str,
+    pub code: &'a str,
+    pub marks: &'a [Fill],
+}
+
+impl CodeFrame<'_> {
+    /// The frame, text and copy button at `scale`; the frame's rect. Lines too long for the
+    /// column scroll sideways.
+    pub(super) fn show(&self, ui: &mut Ui, palette: &Palette, scale: f32) -> Rect {
+        let Self { id, language, code, marks } = *self;
+        let margin = |length: f32| (length * scale).round().clamp(0.0, f32::from(i8::MAX)) as i8;
+        let colors = code_colors::colors(ui.ctx(), language, code);
+        let font = theme::fonts::code_font((tokens::BODY_SIZE - CODE_SIZE_DELTA) * scale);
+        let job = code_job(code, colors.as_deref(), marks, &CodeStyle { font, palette });
+        let frame = egui::Frame::new()
+            .fill(palette.surface_subtle)
+            .stroke(Stroke::new(1.0, palette.border))
+            .corner_radius(tokens::RADIUS_CONTROL)
+            .inner_margin(Margin::symmetric(
+                margin(tokens::SPACE_M),
+                margin(tokens::SPACE_S + 2.0),
+            ));
+        let response = frame
+            .show(ui, |ui| {
+                let width = ui.available_width();
+                ui.set_width(width);
+                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                if galley.size().x > width + 0.5 {
+                    overflowing(ui, id, |ui| {
+                        ui.add(egui::Label::new(galley).extend());
+                    });
+                } else {
+                    ui.add(egui::Label::new(galley).extend());
+                }
+            })
+            .response;
+        copy_button(ui, id.with("copy"), response.rect, code, palette);
+        response.rect
+    }
+}
+
+struct CodeStyle<'a> {
+    font: FontId,
+    palette: &'a Palette,
 }
 
 /// A code block's text in its syntax colors (plain without `colors`), with `marks` (byte ranges
 /// of `code`) filled.
-pub(super) fn code_job(
+fn code_job(
     code: &str,
     colors: Option<&CodeColors>,
     marks: &[Fill],
@@ -75,7 +123,7 @@ pub(super) fn code_job(
 }
 
 /// The copy button in a code block's top-right corner (see [`float_button`]).
-pub(super) fn copy_button(ui: &Ui, id: Id, block: Rect, code: &str, palette: &Palette) {
+fn copy_button(ui: &Ui, id: Id, block: Rect, code: &str, palette: &Palette) {
     let button =
         FloatButton { id, slot: 0, icon: icons::COPY, label: "Copy code", copied: Some(id) };
     if float_button(ui, block, &button, palette).clicked() {

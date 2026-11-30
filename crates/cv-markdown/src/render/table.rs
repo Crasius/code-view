@@ -1,11 +1,15 @@
-//! Table geometry: how wide the columns of a table are given the room there is, and the lines
-//! and header tint drawn around its cells.
+//! Tables: how wide the columns of a table are given the room there is, its cells laid out row
+//! by row, and the lines and header tint drawn around them.
 
 use cv_base::theme::{Palette, style as tokens};
 use egui::layers::ShapeIdx;
-use egui::{Align, CornerRadius, Painter, Rect, Stroke};
+use egui::{Align, CornerRadius, FontId, Layout, Painter, Rect, Sense, Stroke, TextWrapMode, Ui};
+use egui::{pos2, vec2};
 use pulldown_cmark::Alignment;
 
+use super::Renderer;
+use super::overflow::overflowing;
+use super::paragraph::Paragraph;
 use super::typeset::Look;
 use crate::parse::Inline;
 
@@ -16,7 +20,7 @@ const MIN_COLUMN_WIDTH: f32 = 96.0;
 const MAX_WORD_WIDTH: f32 = 240.0;
 
 /// What a table's columns measure, in points at the renderer's scale.
-pub(super) struct Columns {
+struct Columns {
     /// Each column's widest cell on one line.
     pub natural: Vec<f32>,
     /// Each column's longest word.
@@ -27,7 +31,7 @@ pub(super) struct Columns {
 
 /// How a table is laid out.
 #[derive(Debug, PartialEq)]
-pub(super) struct TablePlan {
+struct TablePlan {
     /// The table's width with its padding: the text width, or more for a table that breaks out.
     pub width: f32,
     /// The text width of each column.
@@ -40,12 +44,7 @@ pub(super) struct TablePlan {
 /// (centered on the text), but only as far as its columns need to show on one line each. A
 /// column narrows to its longest word (up to a cap) where the room allows, else to the least
 /// width, breaking the word, before the table scrolls.
-pub(super) fn plan(
-    columns: &Columns,
-    available: f32,
-    breakout: Option<f32>,
-    scale: f32,
-) -> TablePlan {
+fn plan(columns: &Columns, available: f32, breakout: Option<f32>, scale: f32) -> TablePlan {
     let Columns { natural, words, frames } = columns;
     let natural_width = natural.iter().sum::<f32>() + frames;
     let width = match breakout {
@@ -69,10 +68,79 @@ pub(super) fn plan(
     TablePlan { width, widths, overflows }
 }
 
-/// A table measured for [`super::Renderer::grid`]: its rows (the header first) and the width of each
+/// A table block: its `header` cells, its `rows` and how each column aligns, in text that looks
+/// `look`; `is_top` for a top-level table, which may break out to the renderer's breakout width.
+pub(super) struct Table<'a> {
+    pub alignments: &'a [Alignment],
+    pub header: &'a [Inline],
+    pub rows: &'a [Vec<Inline>],
+    pub look: Look,
+    pub is_top: bool,
+}
+
+impl Table<'_> {
+    /// Hairline cell borders and a tinted header row, like the web renderers. The columns share
+    /// the width there is (see [`plan`]) and their text wraps; only a table that cannot fit with
+    /// every column at its least width scrolls sideways, inside its own box. A top-level table
+    /// too wide for the text may first grow to the renderer's breakout width, centered on the
+    /// text.
+    pub(super) fn show(&self, renderer: &mut Renderer, ui: &mut Ui) {
+        let Self { alignments, header, rows, look, is_top } = *self;
+        let id = renderer.next_id();
+        let head = Look { strong: true, ..look };
+        let table: Vec<(&[Inline], Look)> = std::iter::once((header, head))
+            .chain(rows.iter().map(|row| (row.as_slice(), look)))
+            .collect();
+        let column_count = table.iter().map(|(cells, _)| cells.len()).max().unwrap_or(0);
+        let available = ui.available_width();
+        let mut natural = vec![0.0_f32; column_count];
+        let mut words = vec![0.0_f32; column_count];
+        let typesetter = renderer.typesetter();
+        for (cells, cell_look) in &table {
+            for (column, cell) in cells.iter().enumerate() {
+                let width = typesetter.measure_cell(ui.ctx(), cell, *cell_look, available).x.ceil();
+                natural[column] = natural[column].max(width);
+                let word = typesetter.longest_word(ui.ctx(), cell, *cell_look, available).ceil();
+                words[column] = words[column].max(word);
+            }
+        }
+        let padding = vec2(renderer.px(tokens::SPACE_M), renderer.px(tokens::SPACE_S));
+        let columns = Columns { natural, words, frames: column_count as f32 * 2.0 * padding.x };
+        let breakout = is_top.then_some(renderer.breakout);
+        let TablePlan { width, widths, overflows } =
+            plan(&columns, available, breakout, renderer.scale);
+        let min_height = ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(look.size)));
+        let grid = Grid { alignments, table: &table, widths: &widths, padding, min_height };
+        if width <= available {
+            if overflows {
+                overflowing(ui, id, |ui| grid.show(renderer, ui));
+            } else {
+                grid.show(renderer, ui);
+            }
+            return;
+        }
+        // Centered on the text; the text's own width is what it takes in the flow.
+        let origin = ui.cursor().min - vec2((width - available) / 2.0, 0.0);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(origin, vec2(width, f32::INFINITY)))
+                .layout(Layout::top_down(Align::Min)),
+        );
+        child.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        if overflows {
+            overflowing(&mut child, id, |ui| grid.show(renderer, ui));
+        } else {
+            grid.show(renderer, &mut child);
+        }
+        let height = child.min_rect().height();
+        ui.allocate_exact_size(vec2(available, height), Sense::hover());
+    }
+}
+
+/// A table measured for [`Grid::show`]: its rows (the header first) and the width of each
 /// column's text.
 #[derive(Clone, Copy)]
-pub(super) struct Grid<'a> {
+struct Grid<'a> {
     pub alignments: &'a [Alignment],
     pub table: &'a [(&'a [Inline], Look)],
     pub widths: &'a [f32],
@@ -80,6 +148,56 @@ pub(super) struct Grid<'a> {
     pub padding: egui::Vec2,
     /// A row is at least one line tall.
     pub min_height: f32,
+}
+
+impl Grid<'_> {
+    /// Lays out the cells row by row, each row as tall as its tallest cell, then the borders and
+    /// the header's tint behind them.
+    fn show(&self, renderer: &mut Renderer, ui: &mut Ui) {
+        let Self { alignments, table, widths, padding, min_height } = *self;
+        let origin = ui.cursor().min;
+        let width: f32 = widths.iter().map(|width| width + 2.0 * padding.x).sum();
+        let painter = ui.painter().clone();
+        let header_fill = painter.add(egui::Shape::Noop);
+        let mut row_tops = Vec::with_capacity(table.len() + 1);
+        let mut y = origin.y;
+        let mut is_first_cell = true;
+        for (cells, cell_look) in table {
+            row_tops.push(y);
+            let mut height = min_height;
+            let mut x = origin.x;
+            for (column, column_width) in widths.iter().enumerate() {
+                if let Some(cell) = cells.get(column) {
+                    if !std::mem::take(&mut is_first_cell) {
+                        renderer.separator();
+                    }
+                    let align = cell_align(alignments, column);
+                    let cell_rect = Rect::from_min_size(
+                        pos2(x, y) + padding,
+                        vec2(*column_width, f32::INFINITY),
+                    );
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new().max_rect(cell_rect).layout(Layout::top_down(align)),
+                    );
+                    child.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    let text = Paragraph {
+                        look: *cell_look,
+                        role: egui::Role::Label,
+                        wrap: TextWrapMode::Wrap,
+                    };
+                    text.show(renderer, &mut child, cell);
+                    height = height.max(child.min_rect().height());
+                }
+                x += column_width + 2.0 * padding.x;
+            }
+            y += height + 2.0 * padding.y;
+        }
+        row_tops.push(y);
+        let rect = Rect::from_min_max(origin, pos2(origin.x + width, y));
+        ui.allocate_rect(rect, Sense::hover());
+
+        paint_lines(&painter, self, rect, &row_tops, header_fill, &renderer.palette);
+    }
 }
 
 /// The text width of each column of a table with `room` for all of them: the `natural` widths
@@ -128,7 +246,7 @@ fn column_widths(natural: &[f32], minimum: &[f32], room: f32) -> Vec<f32> {
 }
 
 /// How the cells of `column` align.
-pub(super) fn cell_align(alignments: &[Alignment], column: usize) -> Align {
+fn cell_align(alignments: &[Alignment], column: usize) -> Align {
     match alignments.get(column) {
         Some(Alignment::Center) => Align::Center,
         Some(Alignment::Right) => Align::Max,
@@ -138,7 +256,7 @@ pub(super) fn cell_align(alignments: &[Alignment], column: usize) -> Align {
 
 /// The header's tint (into the reserved `header_fill`), the row and column lines and the frame of
 /// a table laid out in `rect`, its rows starting at `row_tops` (the last entry is the bottom).
-pub(super) fn paint_lines(
+fn paint_lines(
     painter: &Painter,
     grid: &Grid<'_>,
     rect: Rect,
