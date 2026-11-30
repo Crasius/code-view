@@ -40,12 +40,17 @@ write_notices() {
     } >> "$notices"
 }
 
-# The Windows SDK and CRT that cargo-xwin downloads, pinned to what the image's cargo-xwin resolved
-# from the Visual Studio 17 manifest on 2026-11-30, so that a warm cache and a fresh download link the
-# same libraries. cargo-xwin takes a cache whose architectures fit as complete, whatever versions it
-# holds, so a cache with another pin is dropped first.
+# The Windows SDK and CRT that cargo-xwin downloads, so that a warm cache on GitLab and a fresh
+# download on GitHub link the same files. The ids are what the image's cargo-xwin resolved from the
+# Visual Studio 17 manifest on 2026-11-30; they pick the packages, but that channel moves, and
+# Microsoft can service a package under the same id. So the pin is also the SHA-256 of the unpacked
+# headers and libraries (xwin_content), taken from that download: other content stops the build.
+# cargo-xwin takes a cache whose architectures fit as complete, whatever it holds, so a cache with
+# other ids is dropped first, and a cache with other content is downloaded once more before the
+# build stops.
 xwin_pin() {
     export XWIN_VERSION=17 XWIN_SDK_VERSION=10.0.26100 XWIN_CRT_VERSION=14.44.17.14
+    content=bb67668e58d68553fd5223c40255ff4386a5de670ffd2517603d808d97ebfea2
     cache="${XWIN_CACHE_DIR:?Name the folder of cargo-xwin's download.}"
     pin="$XWIN_VERSION $XWIN_SDK_VERSION $XWIN_CRT_VERSION"
     if [ "$(cat "$cache/xwin-pin" 2> /dev/null || true)" != "$pin" ]; then
@@ -54,13 +59,33 @@ xwin_pin() {
         mkdir -p "$cache"
         printf '%s\n' "$pin" > "$cache/xwin-pin"
     fi
+    cargo xwin cache xwin
+    if [ "$(xwin_content "$cache/xwin")" != "$content" ]; then
+        echo "The xwin cache holds other files than the pinned download; it downloads again."
+        rm -rf "$cache/xwin"
+        cargo xwin cache xwin
+    fi
+    found="$(xwin_content "$cache/xwin")"
+    if [ "$found" != "$content" ]; then
+        echo "A fresh download of the Windows SDK and CRT $pin hashes to $found, not to the pinned" >&2
+        echo "$content: Microsoft changed the packages. Check what changed, then pin the new hash in" >&2
+        echo "xwin_pin (ci/build-release.sh); the next release then differs from the last one." >&2
+        exit 1
+    fi
+}
+
+# Prints one SHA-256 over the names and contents of the regular files below crt/ and sdk/ of an
+# xwin download; the symbolic links xwin adds for other spellings point into the same files.
+# Usage: xwin_content <folder>
+xwin_content() {
+    (cd "$1" && find crt sdk -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)
 }
 
 # A static C runtime: a fresh Windows need not have the Visual C++ redistributable. Its libraries name
 # debug files that only Microsoft has (LNK4099), and the release build strips debug info. /Brepro has
 # lld-link take the timestamp from a hash of the content instead of the clock. /DEBUG:NONE drops the
-# PDB nobody ships: its GUID hashes rustc's random temporary link folder, and the program embeds that
-# GUID, so with a PDB two links of the same input differ. The flags go through the target's variable:
+# PDB nobody ships: with a PDB, two links of the same input differed in the PDB's content-hash GUID,
+# which the program embeds (which input varies is not identified). The flags go through the target's variable:
 # cargo-xwin sets that one, and RUSTFLAGS would replace it.
 build_windows() {
     rustup target add "$1"

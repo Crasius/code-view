@@ -96,7 +96,8 @@ include:
   - crates/cv-base/assets/Phosphor-LICENSE-MIT.txt
   - crates/review-grammars/grammars/csharp-license.txt
   - crates/review-grammars/examples/grammar_notices.rs
-  # GitHub's release workflow builds the same bytes and attests them (docs/release.md).
+  # GitHub's release workflow builds the same commit and attests its files (docs/release.md); the
+  # cross-forge test decides which platforms have equal bytes (ci/release-env.sh, REPRODUCED).
   - .github/workflows/release.yml
   - ci/github-build.sh
   - ci/release-manifest.sh
