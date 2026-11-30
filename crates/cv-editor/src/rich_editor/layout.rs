@@ -10,13 +10,15 @@
 //! are rebuilt only after an edit or when a laid-out block's height differs from its estimate;
 //! a frame without either costs a binary search plus the visible blocks' cache lookups.
 
+#[cfg(test)]
+mod baseline_tests;
 mod look;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cv_base::theme::{Palette, style};
-use cv_markdown::{HEADING_SIZES, QUOTE_BAR_WIDTH};
+use cv_markdown::{Fill, HEADING_SIZES, QUOTE_BAR_WIDTH};
 use cv_widgets::atlas_watch::AtlasWatch;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, Context, FontId, Galley, Vec2, vec2};
@@ -42,6 +44,9 @@ const CHIP_PAD: f32 = 4.0;
 pub(crate) struct Laid {
     pub galley: Arc<Galley>,
     pub chips: Vec<Chip>,
+    /// Code and keys as byte ranges of the galley text, with their fills (painted with
+    /// `cv_markdown::paint_chips`, as the rendered comment paints them).
+    pub fills: Vec<Fill>,
     /// Left of the text column, from the content's left edge.
     pub indent: f32,
     /// Padding around the galley (panels only).
@@ -343,9 +348,10 @@ fn lay_out(
     let wrap = (width - indent - 2.0 * inset.x).max(24.0);
     if block.kind == Kind::Rule {
         let galley = ctx.fonts_mut(|fonts| fonts.layout_job(LayoutJob::default()));
-        return Laid { galley, chips: Vec::new(), indent, inset, height: RULE_HEIGHT };
+        let fills = Vec::new();
+        return Laid { galley, chips: Vec::new(), fills, indent, inset, height: RULE_HEIGHT };
     }
-    let look = Look::of(block, palette);
+    let look = Look::of(ctx, block, palette);
     let mut job = LayoutJob {
         first_row_min_height: ctx
             .fonts_mut(|fonts| fonts.row_height(&FontId::proportional(look.size))),
@@ -354,9 +360,10 @@ fn lay_out(
     job.wrap.max_width = wrap;
     job.wrap.break_anywhere = is_panel;
     let mut chips = Vec::new();
+    let mut fills = Vec::new();
     let mut index = 0;
     for run in block.content.runs() {
-        let format = if is_panel { look.code_format() } else { look.format(&run.marks) };
+        let format = if is_panel { look.code_format() } else { look.format(ctx, &run.marks) };
         if let Some(atom) = &run.atom {
             let (label, kind) = chip_label(atom, people, platform);
             let font = FontId::proportional(look.size.min(style::BODY_SIZE));
@@ -367,15 +374,22 @@ fn lay_out(
             job.append("\u{A0}", label_width + 2.0 * CHIP_PAD, space);
             chips.push(Chip { index, label, kind, font });
         } else {
+            let start = job.text.len();
             let text = run.text.replace(HARD_BREAK, "\n");
             job.append(&text, 0.0, format);
+            if let Some(color) = look.fill(&run.marks).filter(|_| !is_panel) {
+                fills.push((start..job.text.len(), color));
+            }
         }
         index += run.text.chars().count();
     }
     if block.content.is_empty() {
-        job.append("", 0.0, look.format(&Marks::default()));
+        job.append("", 0.0, look.format(ctx, &Marks::default()));
     }
+    // Text rows as tall as the first, a wrapped row of only code too, as the renderer's.
+    let min_height = job.first_row_min_height;
     let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+    let galley = if is_panel { galley } else { cv_markdown::even_rows(galley, min_height) };
     let height = galley.size().y + 2.0 * inset.y;
-    Laid { galley, chips, indent, inset, height }
+    Laid { galley, chips, fills, indent, inset, height }
 }

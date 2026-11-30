@@ -303,6 +303,52 @@ fn a_line_of_only_code_keeps_the_prose_line() {
     }
 }
 
+/// Every row of a wrapped paragraph is as tall as a row of prose, also a later row that holds
+/// only code, and the code in it sits on the prose baseline, at whole and fractional pixel
+/// densities.
+#[test]
+fn wrapped_rows_of_only_code_keep_the_prose_line() {
+    const WORDS: usize = 24;
+    let text = format!("Hg `{}` Hg", vec!["Hg"; WORDS].join(" "));
+    let laid = vec!["Hg"; WORDS + 2].join(" ");
+    let mut harness = Harness::builder()
+        .with_size([90.0, 800.0])
+        .with_context_setup(test_document::light)
+        .build_ui(move |ui| super::render(ui, "wrapped", &text, RenderOptions::default()));
+    let mut failures = Vec::new();
+    for pixels_per_point in [1.0, 1.25, 1.5, 2.0] {
+        harness.set_pixels_per_point(pixels_per_point);
+        harness.run();
+        let galley = harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) if shape.galley.text() == laid => {
+                    Some(Arc::clone(&shape.galley))
+                }
+                _ => None,
+            })
+            .expect("the paragraph is painted");
+        assert!(galley.rows.len() > 2, "the code wraps over rows of its own");
+        let first = &galley.rows[0].row;
+        let (height, baseline) = (first.size.y, first.glyphs[0].pos.y);
+        for (index, placed) in galley.rows.iter().enumerate().skip(1) {
+            let row = &placed.row;
+            let (tall, low) = (
+                (row.size.y - height) * pixels_per_point,
+                (row.glyphs[0].pos.y - baseline) * pixels_per_point,
+            );
+            if tall.abs() > 0.5 || low.abs() > 0.5 {
+                failures.push(format!(
+                    "row {index} at {pixels_per_point} ppp: {tall:+.2} px taller, baseline {low:+.2} px"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} rows fail:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// Code inside a subscript stands on the row's bottom in its own font, below the prose baseline,
 /// and code inside a superscript hangs from the row's top, as the scripts' text does: the line
 /// height that puts code on the prose baseline is not theirs.

@@ -10,18 +10,12 @@
 
 use egui::{CornerRadius, FontId, Galley, Painter, Pos2, Rect, pos2};
 
-use cv_base::theme;
+use cv_base::theme::{self, style as tokens};
 
 use super::typeset::Fill;
 
-/// How far a chip reaches past its first and last letter, and its corner radius, at scale 1.
-const SIDE_PAD: f32 = 2.0;
-const RADIUS: f32 = 3.0;
-/// Air between a chip's edge and the code font's descent, at scale 1.
-const AIR: f32 = 1.0;
-
 /// Paints the `chips` (byte ranges of the galley text) of `galley`, painted at `pos`, behind it.
-pub(super) fn paint(painter: &Painter, galley: &Galley, pos: Pos2, chips: &[Fill], scale: f32) {
+pub fn paint(painter: &Painter, galley: &Galley, pos: Pos2, chips: &[Fill], scale: f32) {
     if chips.is_empty() {
         return;
     }
@@ -31,7 +25,8 @@ pub(super) fn paint(painter: &Painter, galley: &Galley, pos: Pos2, chips: &[Fill
     let snap = |point: f32| pixels(point) / ppp;
     // Where the tessellator draws the galley: its position rounded to the pixel.
     let pos = pos2(snap(pos.x), snap(pos.y));
-    let radius = CornerRadius::same((RADIUS * scale).round().clamp(0.0, f32::from(u8::MAX)) as u8);
+    let radius = (f32::from(tokens::RADIUS_CODE) * scale).round().clamp(0.0, f32::from(u8::MAX));
+    let radius = CornerRadius::same(radius as u8);
     let mut chars = galley.text().char_indices().map(|(byte, _)| byte);
     for placed in &galley.rows {
         let row = &placed.row;
@@ -68,9 +63,11 @@ pub(super) fn paint(painter: &Painter, galley: &Galley, pos: Pos2, chips: &[Fill
             // Counted in pixels: the row and the capitals are whole pixels, and a zoom that is no
             // binary fraction makes their lengths in points fall a hair short.
             let free = (pixels(row.size.y) - pixels(baseline - cap_top)) / 2.0 - 1.0;
-            let room = pixels(descent + AIR * scale).min(free.floor()).max(0.0) / ppp;
-            let left = snap(pos.x + placed.pos.x + first.pos.x - SIDE_PAD * scale);
-            let right = snap(pos.x + placed.pos.x + last.max_x() + SIDE_PAD * scale);
+            let room =
+                pixels(descent + tokens::SPACE_CODE_AIR * scale).min(free.floor()).max(0.0) / ppp;
+            let side = tokens::SPACE_CODE_X * scale;
+            let left = snap(pos.x + placed.pos.x + first.pos.x - side);
+            let right = snap(pos.x + placed.pos.x + last.max_x() + side);
             let rect = Rect::from_min_max(pos2(left, cap_top - room), pos2(right, baseline + room));
             painter.rect_filled(rect, radius, chips[which].1);
         }

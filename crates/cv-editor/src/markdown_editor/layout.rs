@@ -102,15 +102,19 @@ pub(crate) fn layouter(
     move |ui, buffer, wrap_width| cache.galley_for(ui, buffer.as_str(), wrap_width, &palette)
 }
 
-/// The text in the body format, fenced code blocks in the code format.
+/// The text in the body format, fenced code blocks in the code format. A fence inside a list
+/// item or a quote starts after the item's or the quote's marker; the code format starts at the
+/// line's start, so the marker is in the code font too and no row sets two fonts side by side.
 pub(super) fn build_job(text: &str, model: &Model, palette: &Palette) -> LayoutJob {
     let mut job = LayoutJob::default();
     let mut written = 0;
     for code in model.code_blocks.iter().filter(|code| code.is_fenced) {
-        if code.block.start > written {
-            job.append(&text[written..code.block.start], 0.0, text_format(palette));
+        let line_start = text[..code.block.start].rfind('\n').map_or(0, |newline| newline + 1);
+        let start = line_start.max(written);
+        if start > written {
+            job.append(&text[written..start], 0.0, text_format(palette));
         }
-        job.append(&text[code.block.clone()], 0.0, code_format(palette));
+        job.append(&text[start..code.block.end], 0.0, code_format(palette));
         written = code.block.end;
     }
     if written < text.len() || text.is_empty() {
@@ -172,6 +176,28 @@ mod tests {
                     assert_eq!(heights.len(), 1, "one font size outside and inside the fence");
                 }
                 assert_ne!(code_heights, prose_heights, "the fence is set in the code font");
+            });
+        harness.run();
+    }
+
+    /// Regression: a fence inside a list item or a quote started the code font at the fence, so
+    /// its first row set the item's or the quote's marker in the prose font beside code, each
+    /// bottom-aligned in its own font box and off one baseline.
+    #[test]
+    fn a_fence_in_a_container_shares_no_row_with_prose() {
+        let mut harness =
+            Harness::builder().with_context_setup(theme::fonts::install).build_ui(|ui| {
+                let palette = theme::activate(ui.ctx(), ThemePreference::Light);
+                for source in ["- ```rust\n  x\n  ```\n", "> ```\n> x\n> ```\n"] {
+                    let mut cache = WriteCache::default();
+                    let galley = cache.galley_for(ui, source, 600.0, &palette);
+                    for row in galley.rows.iter().filter(|row| !row.glyphs.is_empty()) {
+                        let mut heights: Vec<_> =
+                            row.glyphs.iter().map(|glyph| glyph.font_height.to_bits()).collect();
+                        heights.dedup();
+                        assert_eq!(heights.len(), 1, "one font in each row of {source:?}");
+                    }
+                }
             });
         harness.run();
     }
