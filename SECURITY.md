@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release gets security fixes. Releases are on GitHub Releases and on Creative Downloads, each with checksums and a build provenance attestation (see [README.md](README.md#download)); a fix ships as a new release, not as a patch to an older one.
+Only the latest release gets security fixes. Releases are on GitHub Releases and on Creative Downloads, each with checksums and a build provenance attestation (see [Verify a download](docs/release.md#verify-a-download)); a fix ships as a new release, not as a patch to an older one.
 
 ## Reporting a vulnerability
 
@@ -25,4 +25,4 @@ Never put a real access token, password or private repository content into the r
 
 Code View is maintained by a small team, so there is no fixed response time. Please give us a reasonable time to release a fix before you publish details.
 
-What the app touches on your machine and network is listed in [README.md](README.md#what-code-view-does-on-your-machine).
+What the app touches on your machine and network is listed in [docs/on-your-machine.md](docs/on-your-machine.md).

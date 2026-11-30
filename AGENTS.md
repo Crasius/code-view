@@ -75,8 +75,8 @@ The app talks to the owner's real accounts on GitHub, GitLab and Azure DevOps.
 |---|---|
 | `crates/` | The workspace crates: domain crates, the `cv-*` UI crates in layers, the `review-app` bin (rule `rust`, Workspace) |
 | `tools/` | `repo-lint`, the repository rules clippy cannot check (`tools/repo-lint/README.md`) |
-| Root | `README.md` for readers and users, `CONTRIBUTING.md` for contributors, `LICENSE` (Functional Source License 1.1, FSL-1.1-ALv2; source-available, never call it open source), `CLA.md`, `SECURITY.md` |
-| `docs/` | Platform notes: `windows.md`, `linux.md`, `macos.md`; the browser extension's design: `browser-extension.md`; `release.md` for CI and releases |
+| Root | `README.md` for readers and users, `CONTRIBUTING.md` for contributors, `LICENSE` (Functional Source License, Version 1.1, ALv2 Future License, FSL-1.1-ALv2; name the license, and write neither "open source" nor "not open source" about the project), `CLA.md`, `SECURITY.md` |
+| `docs/` | Platform notes: `windows.md`, `linux.md`, `macos.md`; the browser extension's design: `browser-extension.md`; `release.md` for CI and releases; `on-your-machine.md`, every connection, process and file of the app |
 | `.github/` | The two workflows, `pull-request.yml` (the pull request checks) and `release.yml` (a tag's GitHub release; `docs/release.md`), the pull request template with the CLA statement, the issue forms |
 | `scripts/` | `check.sh` (the one gate), `affected-tests.sh` (the tests a change needs), `worktree.sh`, `land-pr.sh` (a GitHub pull request into its worktree), `bundle-macos.sh` and `package-macos.sh` (the macOS app), `start-background.ps1` and `ship.ps1` (rule `rust`, Ship) |
 | `.config/` | The nextest profiles (`docs/release.md`, Tests) |
