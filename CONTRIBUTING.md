@@ -15,7 +15,7 @@ Thank you for helping. This page says how to set up, what to check before a pull
 
 ## Set up
 
-1. Clone the repository from GitHub and install git and Rust through [rustup](https://rustup.rs). `rust-toolchain.toml` pins the toolchain; rustup installs it on the first `cargo` command.
+1. Clone the repository from GitHub and install git and [rustup](https://rustup.rs). `rust-toolchain.toml` pins the toolchain; rustup installs it on the first `cargo` command.
 2. Install what your system needs: [docs/windows.md](docs/windows.md), [docs/macos.md](docs/macos.md) or [docs/linux.md](docs/linux.md).
 3. Install the check tools CI uses, in the versions it pins: `sh ci/install-build-deps.sh cargo-deny cargo-shear cargo-about cargo-nextest` (Git Bash on Windows). It checks every download against its pinned SHA-256 and unpacks each tool into a folder of its own in your user's cache folder, which every checkout shares; it never touches `~/.cargo/bin`, and `scripts/check.sh` uses only these versions (the script's header names the folders).
 4. Run the app: `cargo run -p review-app --bin CodeView`.

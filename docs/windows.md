@@ -6,7 +6,7 @@ Every release has builds for Windows x64 and Arm64, cross-built on Linux with `c
 
 | What | Why | Get it |
 |---|---|---|
-| Rust through rustup, MSVC host (`x86_64-pc-windows-msvc`) | The compiler; `rust-toolchain.toml` pins the version and rustup installs it on the first `cargo` command | <https://rustup.rs> |
+| rustup, MSVC host (`x86_64-pc-windows-msvc`) | The compiler; `rust-toolchain.toml` pins the version and rustup installs it on the first `cargo` command | <https://rustup.rs> |
 | Visual Studio Build Tools with "Desktop development with C++" | The MSVC linker and the Windows SDK: the SDK's resource compiler embeds the icon and the version info (`crates/review-app/build.rs`, `winresource`) | Visual Studio Installer, or `winget install Microsoft.VisualStudio.2022.BuildTools` and pick the workload |
 | Git for Windows | The app runs `git` for its mirrors and diffs, at build time for the tests and at run time; its Git Bash runs the repository's `sh` scripts | <https://git-scm.com/download/win> or `winget install Git.Git` |
 | sccache, optional | Shares compiled dependencies between worktrees (`.agents/rules/worktrees.md`, Build cache) | `winget install Mozilla.sccache` |
@@ -43,5 +43,5 @@ A local release build links the C runtime dynamically, the Rust default for MSVC
 ## NOT-VERIFIED
 
 - A build on a fresh Windows machine with only the tools above; the exact Visual Studio components the Windows SDK needs.
-- A native build on Windows on Arm (`aarch64-pc-windows-msvc`); the Arm64 release build is cross-built and has not run on such a machine (`docs/release.md`, Limits).
+- A build made on Windows on Arm (`aarch64-pc-windows-msvc`); the Arm64 release build is cross-built and has not run on such a machine (`docs/release.md`, Limits).
 - A local release build with `+crt-static` running on a machine without the Visual C++ redistributable.

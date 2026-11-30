@@ -1,6 +1,6 @@
 # Code View
 
-A low-footprint pull request review desktop app for Azure DevOps, GitHub and GitLab, written in Rust with egui. The code diff viewer is the first-class feature.
+A low-footprint pull request review desktop app for Azure DevOps, GitHub and GitLab. The code diff viewer is the first-class feature.
 
 ## Start here
 - Run `git log --oneline -20` and `sh scripts/worktree.sh check`. Finish or remove what `check` lists before new work.

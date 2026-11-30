@@ -36,7 +36,7 @@ app.
 
 ## Building on a Mac
 
-You need Xcode's command-line tools (`xcode-select --install`) and Rust (rustup).
+You need Xcode's command-line tools (`xcode-select --install`) and rustup.
 
 ```sh
 cargo run -p review-app --bin CodeView            # debug build, runs from the terminal
@@ -75,7 +75,7 @@ It signs the app ad hoc, validates its metadata and signature, and creates:
 - A `.zip` beside the disk image containing the same app.
 - The app itself at `target/<Rust host>/release/bundle/Code View.app`.
 
-No Rust toolchain is needed on the Mac where the app is installed. Git is still
+No build toolchain is needed on the Mac where the app is installed. Git is still
 needed for repository operations. The script fixes its build output to the repository's
 `target` directory and replaces its generated disk image and archive on subsequent runs.
 A plain `cargo build` still builds only the executable; use this script for installation.
@@ -187,10 +187,10 @@ read each token ("Always Allow").
 
 On Apple silicon with Rust 1.99.1, with the earlier script that used cargo-bundle 0.12.0:
 
-- Native and universal release packaging completed; disk-image checksums passed.
+- Single-architecture and universal release packaging completed; disk-image checksums passed.
 - Bundle metadata, embedded `.icns` and ad-hoc signature were checked.
-- The native disk image mounted and contained the app and an Applications shortcut.
-- The packaged native executable launched from the disk image and displayed the
+- The single-architecture disk image mounted and contained the app and an Applications shortcut.
+- The packaged single-architecture executable launched from the disk image and displayed the
   pull-request screen. Its dynamic dependencies were macOS system libraries only.
 
 This is a packaging smoke test, not a pass of the full application test suite.
@@ -214,7 +214,7 @@ Remaining behavior and compatibility checks:
 - The browser extension: registering the host manifests, Chrome or Edge starting the host inside
   the app bundle, and a second start handing its link over the socket.
 - The bundle: Intel/macOS 12 runtime compatibility and icon appearance in the Dock and Finder.
-- `scripts/package-macos.sh` with `scripts/bundle-macos.sh`, native and `--universal`, on a Mac.
+- `scripts/package-macos.sh` with `scripts/bundle-macos.sh`, single-architecture and `--universal`, on a Mac.
 
 ## Traffic-light alignment regression check
 
