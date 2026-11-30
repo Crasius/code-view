@@ -26,6 +26,11 @@ pub const PAGE_MARGIN_X: i8 = 24;
 pub const SPACE_ROW_X: f32 = 14.0;
 /// Gap between a row's name and the sub line below it.
 pub const SPACE_LINE: f32 = 3.0;
+/// How far the fill of inline code or a key reaches past its first and last letter.
+pub const SPACE_CODE_X: f32 = 2.0;
+/// Air between the fill of inline code or a key and the code font's descent, above the capitals
+/// as below the baseline.
+pub const SPACE_CODE_AIR: f32 = 1.0;
 
 /// Rows with a name and a sub line: the checks table, the overview's pipelines.
 pub const ROW_TWO_LINE: f32 = 56.0;
@@ -40,6 +45,10 @@ pub(crate) const SCROLL_BAR_WIDTH: f32 = 8.0;
 /// matches the left padding, and nothing moves when the content starts to overflow.
 pub const SCROLL_GUTTER: f32 = SCROLL_BAR_WIDTH;
 
+/// The fill of inline code or a key.
+pub const RADIUS_CODE: u8 = 3;
+/// A task list's checkbox.
+pub const RADIUS_CHECKBOX: u8 = 3;
 /// Buttons, inputs, chips' hover fills.
 pub const RADIUS_CONTROL: u8 = 4;
 /// Cards and list rows.

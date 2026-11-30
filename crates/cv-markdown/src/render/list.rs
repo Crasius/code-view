@@ -125,7 +125,7 @@ fn checkbox(renderer: &Renderer, ui: &Ui, marker: Rect, checked: bool) {
         pos2(marker.right() - renderer.px(tokens::SPACE_S) - size / 2.0, marker.center().y);
     let rect = Rect::from_center_size(center, vec2(size, size));
     let painter = ui.painter();
-    let radius = CornerRadius::same(3);
+    let radius = CornerRadius::same(tokens::RADIUS_CHECKBOX);
     if checked {
         painter.rect_filled(rect, radius, palette.brand);
         let stroke = Stroke::new(renderer.px(1.6), palette.on_brand);
