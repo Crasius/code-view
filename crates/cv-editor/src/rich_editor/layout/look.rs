@@ -52,7 +52,7 @@ impl Look {
 
     /// The renderer's text format for `marks` (see `markdown::render::typeset`), plus the marks
     /// the editor writes as HTML. Code and keys outside a script sit on the prose baseline; their
-    /// fills are [`Self::chip`]s, painted behind the galley.
+    /// [`Self::fill`]s are painted behind the galley.
     pub(crate) fn format(&self, ctx: &Context, marks: &Marks) -> TextFormat {
         let family = if self.is_heading || marks.has(Mark::Bold) {
             fonts::semibold()
@@ -80,7 +80,7 @@ impl Look {
         if marks.has(Mark::Underline) {
             format.underline = Stroke::new(1.0, color);
         }
-        if self.chip(marks).is_some() {
+        if self.fill(marks).is_some() {
             format.font_id = fonts::code_font(size - CODE_SIZE_DELTA);
             // A script keeps its place at the row's top or bottom, code in it too.
             if !is_script {
@@ -91,7 +91,7 @@ impl Look {
     }
 
     /// The fill of code or a key; `None` for other text.
-    pub(crate) fn chip(&self, marks: &Marks) -> Option<Color32> {
+    pub(crate) fn fill(&self, marks: &Marks) -> Option<Color32> {
         if marks.has(Mark::Kbd) {
             Some(self.palette.pressed)
         } else {

@@ -237,7 +237,7 @@ fn list_marker(ui: &Ui, palette: &Palette, rect: Rect, marker: Marker, placed: &
         Marker::Task { checked } => {
             let center = pos2(rect.right() - style::SPACE_S - CHECKBOX_SIZE / 2.0, rect.center().y);
             let rect = Rect::from_center_size(center, vec2(CHECKBOX_SIZE, CHECKBOX_SIZE));
-            let radius = CornerRadius::same(3);
+            let radius = CornerRadius::same(style::RADIUS_CHECKBOX);
             if checked {
                 painter.rect_filled(rect, radius, palette.brand);
                 let points = vec![

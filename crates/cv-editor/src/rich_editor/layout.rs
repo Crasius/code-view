@@ -377,7 +377,7 @@ fn lay_out(
             let start = job.text.len();
             let text = run.text.replace(HARD_BREAK, "\n");
             job.append(&text, 0.0, format);
-            if let Some(color) = look.chip(&run.marks).filter(|_| !is_panel) {
+            if let Some(color) = look.fill(&run.marks).filter(|_| !is_panel) {
                 fills.push((start..job.text.len(), color));
             }
         }

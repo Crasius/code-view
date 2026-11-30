@@ -285,9 +285,9 @@ impl<T> Task<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::RecvTimeoutError;
-    use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
 
     use super::{Background, EXIT_WAIT, SHUTDOWN_WAIT, Task, TaskPoll};
@@ -309,11 +309,35 @@ mod tests {
 
         cv_testkit::poll_until("the panicked tasks count out", || background.running() == 0);
         assert!(matches!(task.poll(), TaskPoll::Lost), "the owner sees the task lost");
-        // Judged by the outcome, not by how long the drop takes: the exit has no kept task left
-        // to wait for.
-        let kept_open = || *background.kept.0.lock().unwrap_or_else(PoisonError::into_inner);
-        cv_testkit::poll_until("the panicked kept task counts out", || kept_open() == 0);
-        drop(background);
+
+        let took = run_time_of(|| drop(background));
+        assert!(took < EXIT_WAIT / 2, "the exit waited {took:?} for a kept task that panicked");
+    }
+
+    /// How long `work` takes in time this process ran, counted by a thread that ticks beside it.
+    /// Each tick counts for at most `STEP_CAP`, so seconds in which the machine holds the process
+    /// suspended count as one step, and a paused test cannot look slow.
+    fn run_time_of(work: impl FnOnce()) -> Duration {
+        const TICK: Duration = Duration::from_millis(10);
+        const STEP_CAP: Duration = Duration::from_millis(50);
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let ticker = std::thread::spawn(move || {
+            let mut counted = Duration::ZERO;
+            let mut last = Instant::now();
+            loop {
+                let is_done =
+                    !matches!(finished.recv_timeout(TICK), Err(RecvTimeoutError::Timeout));
+                let now = Instant::now();
+                counted += (now - last).min(STEP_CAP);
+                last = now;
+                if is_done {
+                    return counted;
+                }
+            }
+        });
+        work();
+        let _ticker_gone = done.send(());
+        ticker.join().expect("the ticker ends")
     }
 
     /// A kept task that has not even started when the app exits still runs to its end.
