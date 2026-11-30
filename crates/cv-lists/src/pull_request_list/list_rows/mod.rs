@@ -10,7 +10,8 @@
 //! numbers load ([`cv_services::diff_stats`]), so nothing moves when they arrive. A row the
 //! pointer rests on ([`dwell`]) goes to the page, which warms its pull request. J and K move the
 //! keyboard focus from row to row ([`keys`]). A 2 px edge on a row's left says how current it is
-//! ([`edge`]).
+//! ([`edge`]); a bar on a card's header says the card's listing is refreshing ([`refresh_bar`]).
+//! Both live in [`freshness`].
 //!
 //! The overview can group each card's rows by repository ([`cards::sections`], an option on by
 //! default):
@@ -19,8 +20,8 @@
 mod cards;
 mod column;
 mod dwell;
-mod edge;
 mod filter;
+mod freshness;
 mod header;
 mod indicators;
 mod item;
@@ -48,6 +49,8 @@ use self::cards::sections::{self, Section};
 use self::column::{Column, Columns};
 pub(crate) use self::filter::RowFilter;
 pub(super) use self::filter::matches_search;
+use self::freshness::edge;
+use self::freshness::refresh_bar::{self, CardRefresh};
 use self::item::{ItemRow, RepositoryName, RowPick};
 use self::keys::RowKeys;
 use super::favorites::{FavoriteQueries, HiddenFavorites};
@@ -190,6 +193,8 @@ struct Group<'a> {
     opening: f32,
     /// How far the first answer has faded in.
     opacity: f32,
+    /// The card's listing refreshes as a whole ([`refresh_bar`]).
+    refresh: Option<CardRefresh>,
 }
 
 impl Group<'_> {
@@ -382,6 +387,8 @@ pub(crate) fn show(
                     let picked = paint_body(&mut body, card, viewport, group, input, &mut drawn);
                     action = action.take().or(picked);
                 }
+                // After the seam's line, which the bar of an open card covers.
+                refresh_bar::paint(ui, header, group);
                 ui.painter().rect_stroke(
                     card,
                     style::RADIUS_CARD,
@@ -617,6 +624,7 @@ pub(super) fn stat_row(
 pub(super) mod tests {
     use std::collections::BTreeSet;
 
+    use cv_runtime::background::Background;
     use cv_runtime::route::Navigator;
     use cv_runtime::route::Route;
     use cv_services::diff_stats::{DiffStats, StatRow};
@@ -627,7 +635,8 @@ pub(super) mod tests {
     use egui::{Rect, pos2, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use review_core::{DiffStat, ProviderKind, PullRequestSummary, UserIdentity};
+    use review_core::http::Api;
+    use review_core::{DiffStat, ProviderError, ProviderKind, PullRequestSummary, UserIdentity};
     use review_store::{Favorites, RepositorySections, SectionCard, SectionKey};
 
     use super::{
@@ -921,6 +930,32 @@ Click to try again";
             ROW_HEIGHT,
             "the edge takes no room of its own"
         );
+    }
+
+    /// F5 or the periodic refresh: a card whose listing is on its way says so on its header, in
+    /// words too; a fresh card has no bar, and one the host's pause holds back waits still.
+    #[test]
+    fn a_card_whose_listing_refreshes_says_so_on_its_header() {
+        const UPDATING: &str = "Updating the pull requests of gl";
+        const HELD: &str = "gl waits for GitLab to accept requests again";
+        let mut harness = harness(1300.0, scene(true));
+        harness.run();
+        assert!(harness.query_by_label(UPDATING).is_none(), "a fresh card has no bar");
+        assert!(harness.query_by_label_contains(HELD).is_none());
+
+        let background = Background::new(egui::Context::default());
+        let never = std::future::pending::<Result<Vec<PullRequestSummary>, ProviderError>>();
+        harness.state_mut().queries.results[0].load.start(&background, never);
+        // The light travels on: a few frames, not until it settles.
+        harness.run_steps(3);
+        assert!(harness.query_by_label(UPDATING).is_some());
+        assert!(harness.query_by_label_contains(HELD).is_none());
+
+        harness.state_mut().pauses = Pauses::of_test("gl", Api::Rest);
+        // Settles: `run` fails when a frame keeps asking for the next.
+        harness.run();
+        assert!(harness.query_by_label_contains(HELD).is_some(), "held, the bar waits still");
+        assert!(harness.query_by_label(UPDATING).is_none());
     }
 
     /// A request a rate-limit pause holds back waits for up to an hour: its row says so with the
