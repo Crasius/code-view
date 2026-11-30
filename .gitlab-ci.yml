@@ -9,8 +9,9 @@
 # main: every push runs the checks with every test and writes the build caches. No release build:
 # the tag builds its own.
 # A scheduled pipeline runs supply-chain alone: advisories appear without a commit.
-# A protected tag vX.Y.Z runs the checks and the release build of every platform and publishes the
-# builds to Creative Downloads (cdl). The instance's only runner is Linux amd64, so the macOS,
+# A protected tag vX.Y.Z runs the checks and the release build of every platform, checks each build
+# against the attestation of GitHub's release of the same tag and publishes one attested archive per
+# platform to Creative Downloads (cdl). The instance's only runner is Linux amd64, so the macOS,
 # Windows and Linux arm64 builds are cross-builds.
 
 workflow:
@@ -109,8 +110,8 @@ include:
 
 # The one build entry point of both forges (ci/release-job.sh): it sets what the bytes depend on,
 # stops when ci/checks.yml disagrees, and refuses a tag outside the fixed root path. The artifacts
-# are dist/<platform>/, which the release stage publishes, and dist/release/ with the archive and
-# its checksum fragment.
+# are dist/<platform>/ and dist/release/ with the archive, which the release stage checks against
+# GitHub's attestation, and its checksum fragment.
 .release-build:
   stage: build
   extends: .rust

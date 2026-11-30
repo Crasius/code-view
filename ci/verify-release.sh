@@ -44,7 +44,8 @@
 set -eu
 . "$(dirname "$0")/release-env.sh"
 
-# How long to wait for GitHub's release (ours): set from a measured release workflow run.
+# How long to wait for GitHub's release (ours). A dry run of the release workflow took 10 minutes
+# (docs/release.md, Cross-forge test), less than this pipeline's checks and builds before this job.
 wait_minutes=15
 
 fail() {

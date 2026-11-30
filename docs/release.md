@@ -203,6 +203,12 @@ sh ci/verify-release.sh --version X.Y.Z --commit <commit> --ref refs/heads/main 
 
 A platform whose archives agree goes to `REPRODUCED`; one that differs goes to `REPUBLISHED`, and the per-file list the script prints says which files inside the archive differ.
 
+Measured on 2026-11-30, on one commit of `main` [observed]:
+
+- `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64`: the archive and every file inside it had the same SHA-256 on both forges, and `ci/verify-release.sh` passed for GitLab's archives against the dry run's bundle, in the job's image and without a sign-in. A wrong commit, a wrong ref and an archive with one more byte each failed.
+- `macos`: the program differed, the three other files of the bundle agreed. Two GitLab builds of one commit differ in the same file (the linker's `LC_UUID` of both slices and the signature page that covers it); the input that varies is not identified, so the platform stays in `REPUBLISHED`.
+- The GitHub dry run took 10 minutes from its start to the attestation; a clean build took 7 to 9 minutes on a hosted runner and 3 to 4 GiB of its disk.
+
 ## Third-party notices
 
 Every archive holds `THIRD-PARTY-NOTICES.txt` next to the program (macOS: in the bundle's `Contents/Resources`), as the licenses of the shipped crates ask. `ci/build-release.sh` writes it with `cargo-about` (`ci/notices.sh`), pinned by version and checksum in `ci/install-build-deps.sh`; the config and the template are `ci/about.toml` and `ci/about.hbs`.

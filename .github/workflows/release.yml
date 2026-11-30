@@ -47,8 +47,8 @@ jobs:
   build:
     needs: guard
     runs-on: ubuntu-24.04
-    # Ours, until a measured clean build sets it.
-    timeout-minutes: 120
+    # Ours: a clean build took 7 to 9 minutes (docs/release.md, Cross-forge test).
+    timeout-minutes: 45
     strategy:
       # Every platform runs to its end, so one run measures all five.
       fail-fast: false
