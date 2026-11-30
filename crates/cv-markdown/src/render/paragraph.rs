@@ -3,21 +3,21 @@
 //! paragraph with images flows its text and images in rows.
 
 use egui::text_selection::LabelSelectionState;
-use egui::{Align, CursorIcon, Layout, Sense, Stroke, TextWrapMode, Ui, WidgetInfo, vec2};
+use egui::{Align, CursorIcon, Layout, Sense, Stroke, Ui, WidgetInfo, vec2};
 
 use super::links::{byte_at, link_menu};
 use super::typeset::{Laid, Look, spoken_text};
-use super::{Renderer, chips};
+use super::{Renderer, chips, rows};
 use crate::images;
 use crate::parse::{Inline, Run};
 use crate::{InApp, ResolvedLink, link_hint, request_in_app};
 
-/// How one block's text is set: its look, what it is to a screen reader, and whether it wraps.
+/// How one block's text is set: its look and what it is to a screen reader. It wraps to the
+/// room there is.
 #[derive(Clone, Copy)]
 pub(super) struct Paragraph {
     pub look: Look,
     pub role: egui::Role,
-    pub wrap: TextWrapMode,
 }
 
 impl Paragraph {
@@ -36,8 +36,7 @@ impl Paragraph {
     fn flow(&self, renderer: &mut Renderer, ui: &mut Ui, inline: &Inline) {
         let width = ui.available_width();
         let max_width = width.max(1.0);
-        let layout =
-            Layout::left_to_right(Align::Min).with_main_wrap(self.wrap == TextWrapMode::Wrap);
+        let layout = Layout::left_to_right(Align::Min).with_main_wrap(true);
         ui.allocate_ui_with_layout(vec2(width, 0.0), layout, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, renderer.px(cv_base::theme::style::SPACE_XS));
             let runs = &inline.runs;
@@ -76,7 +75,7 @@ impl Paragraph {
 
     /// One galley of `runs`; links are hit-tested on its glyphs.
     fn text(&self, renderer: &mut Renderer, ui: &mut Ui, runs: &[Run]) {
-        let Self { look, role, wrap } = *self;
+        let Self { look, role } = *self;
         let hover_id = renderer.next_id();
         let hovered: Option<usize> = ui.ctx().data(|data| data.get_temp(hover_id));
         let marks = renderer.take_marks(runs.iter().map(|run| run.text.len()).sum());
@@ -84,8 +83,9 @@ impl Paragraph {
         let links = typesetter.resolve_links(runs);
         let Laid { job, run_ends, chips } =
             typesetter.layout_job(ui.ctx(), runs, look, hovered, &links, &marks);
-        let (pos, galley, response) =
-            egui::Label::new(job).sense(Sense::click()).wrap_mode(wrap).layout_in_ui(ui);
+        // Every row as tall as the first, which the job gives the height of a row of prose.
+        let min_height = job.first_row_min_height;
+        let (pos, galley, response) = rows::place(ui, job, Sense::click(), min_height);
         // Named by the runs' words: the galley also holds the links' icon glyphs.
         response.widget_info(|| WidgetInfo::labeled(role, ui.is_enabled(), spoken_text(runs)));
 

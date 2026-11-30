@@ -32,6 +32,7 @@ pub use render::Marks;
 /// How the rendered view sets inline code and keys: on the prose baseline, their fills painted as
 /// chips balanced around the letters. The rich editor sets its code with the same code.
 pub use render::chips::paint as paint_chips;
+pub use render::rows::even_rows;
 /// Type and shape tokens of the rendered view, shared with the rich editor so writing and
 /// reading look alike.
 pub use render::typeset::SCRIPT_SCALE;

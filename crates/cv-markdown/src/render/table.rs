@@ -3,7 +3,7 @@
 
 use cv_base::theme::{Palette, style as tokens};
 use egui::layers::ShapeIdx;
-use egui::{Align, CornerRadius, FontId, Layout, Painter, Rect, Sense, Stroke, TextWrapMode, Ui};
+use egui::{Align, CornerRadius, FontId, Layout, Painter, Rect, Sense, Stroke, Ui};
 use egui::{pos2, vec2};
 use pulldown_cmark::Alignment;
 
@@ -180,11 +180,7 @@ impl Grid<'_> {
                         egui::UiBuilder::new().max_rect(cell_rect).layout(Layout::top_down(align)),
                     );
                     child.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    let text = Paragraph {
-                        look: *cell_look,
-                        role: egui::Role::Label,
-                        wrap: TextWrapMode::Wrap,
-                    };
+                    let text = Paragraph { look: *cell_look, role: egui::Role::Label };
                     text.show(renderer, &mut child, cell);
                     height = height.max(child.min_rect().height());
                 }

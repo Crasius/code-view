@@ -4,7 +4,8 @@
 //! (`paragraph`), lists (`list`), quotes (`quote`), code frames (`code`) and tables (`table`).
 //! Every paragraph is one galley, its sections bottom-aligned; code spans and keys sit on the
 //! prose baseline because `typeset` gives them the line height measured from both fonts that puts
-//! them there, and `chips` paints their fills balanced around the letters.
+//! them there, `rows` gives every row at least the height of a row of prose, and `chips` paints
+//! their fills balanced around the letters.
 
 pub(super) mod chips;
 pub(super) mod code;
@@ -13,13 +14,14 @@ mod list;
 mod overflow;
 mod paragraph;
 mod quote;
+pub(super) mod rows;
 mod table;
 pub(super) mod typeset;
 
 use std::ops::Range;
 
 use cv_base::theme::{Palette, style as tokens};
-use egui::{Color32, Id, Sense, Stroke, TextWrapMode, Ui, pos2, vec2};
+use egui::{Color32, Id, Sense, Stroke, Ui, pos2, vec2};
 
 pub use self::list::{BULLETS, CHECKBOX_SIZE};
 pub use self::quote::QUOTE_BAR_WIDTH;
@@ -273,16 +275,14 @@ impl Renderer {
         let is_top = std::mem::take(&mut self.is_top);
         match block {
             Block::Paragraph(inline) => {
-                let paragraph =
-                    Paragraph { look, role: egui::Role::Label, wrap: TextWrapMode::Wrap };
+                let paragraph = Paragraph { look, role: egui::Role::Label };
                 paragraph.show(self, ui, inline);
             }
             Block::Heading(level, inline) => {
                 let index = usize::from(level.saturating_sub(1)).min(HEADING_SIZES.len() - 1);
                 let color = if index == 5 { self.palette.text_secondary } else { look.color };
                 let look = Look { size: self.px(HEADING_SIZES[index]), strong: true, color };
-                let heading =
-                    Paragraph { look, role: egui::Role::Heading, wrap: TextWrapMode::Wrap };
+                let heading = Paragraph { look, role: egui::Role::Heading };
                 heading.show(self, ui, inline);
             }
             Block::List { start, items } => {

@@ -386,7 +386,10 @@ fn lay_out(
     if block.content.is_empty() {
         job.append("", 0.0, look.format(ctx, &Marks::default()));
     }
+    // Text rows as tall as the first, a wrapped row of only code too, as the renderer's.
+    let min_height = job.first_row_min_height;
     let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+    let galley = if is_panel { galley } else { cv_markdown::even_rows(galley, min_height) };
     let height = galley.size().y + 2.0 * inset.y;
     Laid { galley, chips, fills, indent, inset, height }
 }
