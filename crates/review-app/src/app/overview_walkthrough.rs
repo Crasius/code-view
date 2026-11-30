@@ -446,9 +446,9 @@ fn list_header_is_one_row_at_wide_and_narrow_widths() {
     harness.run_steps(3);
     assert!(has(&harness, "Updating…"));
     assert_eq!(
-        harness.get_by_label(card()).rect(),
+        harness.get_by_label(&format!("{}, updating", card())).rect(),
         before,
-        "the list does not move while updating"
+        "the list does not move while updating, and the card says it updates"
     );
     wait_until_unsettled(&mut harness, "the refresh to end", |harness| !has(harness, "Updating…"));
 
