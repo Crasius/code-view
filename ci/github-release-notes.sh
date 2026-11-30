@@ -40,7 +40,7 @@ To check a downloaded file, put the attestation bundle \`$bundle\` from this rel
 gh attestation verify $example --repo $RELEASE_REPOSITORY --bundle $bundle --signer-workflow $RELEASE_REPOSITORY/$RELEASE_WORKFLOW --source-ref refs/tags/$tag --source-digest $commit
 \`\`\`
 
-With \`--bundle\` the command needs no GitHub sign-in. It passes when the file's SHA-256 is a subject of the attestation that the workflow \`$RELEASE_WORKFLOW\` of $RELEASE_REPOSITORY made on the tag $tag at that commit. \`SHA256SUMS\` lists the SHA-256 of the archives, and \`CodeView-$version.files.sha256\` that of each file inside them; those files are subjects of the same attestation.
+With \`--bundle\` the command needs no GitHub sign-in. It passes when the file's SHA-256 is a subject of the attestation that the workflow \`$RELEASE_WORKFLOW\` of $RELEASE_REPOSITORY made on the tag $tag at that commit. The archives and every file inside them are subjects of the same attestation. \`SHA256SUMS\` lists the SHA-256 of the archives and \`CodeView-$version.files.sha256\` that of each file inside them; these two lists are not subjects themselves.
 
 An attestation shows where a file was built. It does not show that the file is safe.
 EOF

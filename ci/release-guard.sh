@@ -3,7 +3,8 @@
 # every other run is a dry run that publishes nothing.
 #   start          job guard. Release mode: the tag has the form vX.Y.Z, the run is in
 #                  RELEASE_REPOSITORY, the tagged commit is an ancestor of origin/main, and no
-#                  published release exists for the tag. A dry run prints its mode.
+#                  published release exists for the tag. A dry run runs only on main and prints
+#                  its mode.
 #   publish-check  job release, before anything is uploaded: the archives match SHA256SUMS, each is
 #                  a subject of this run's attestation (gh attestation verify with the bundle, the
 #                  release workflow, the tag and the commit), and the tag is unmoved.
@@ -100,6 +101,9 @@ check_sums() {
 case "$mode" in
     start)
         if ! release_mode; then
+            # A dry run may attest, under this workflow's name: only main's code gets that far.
+            [ "${GITHUB_REF:-}" = refs/heads/main ] ||
+                fail "a dry run runs on main, this run is on ${GITHUB_REF:-no ref}"
             summary "Dry run on ${GITHUB_REF:-?} at ${GITHUB_SHA:-?}: builds and packages; attests only with the input attest; creates no release."
             exit 0
         fi
