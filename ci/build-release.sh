@@ -1,7 +1,8 @@
 #!/bin/sh
 # Cross-builds the release binary of one platform on the Linux runner into dist/<platform>/, the
-# folder ci/publish-creative-downloads.sh publishes. docs/release.md says why each platform is built
-# this way. Needs the image of its job (.gitlab-ci.yml) and ci/install-build-deps.sh.
+# folder ci/package-release.sh packs into the release archive. docs/release.md says why each
+# platform is built this way. Needs the image of its job (.gitlab-ci.yml) and
+# ci/install-build-deps.sh.
 # Usage: build-release.sh <linux-x64|linux-arm64|macos|windows-x64|windows-arm64> [<tag>]
 # A tag vX.Y.Z must match the version of Cargo.toml.
 set -eu

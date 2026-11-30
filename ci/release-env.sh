@@ -15,7 +15,8 @@ RELEASE_WORKFLOW=.github/workflows/release.yml
 RELEASE_ROOT=/builds/northbyte/code-view/app
 
 RELEASE_PLATFORMS="linux-x64 linux-arm64 macos windows-x64 windows-arm64"
-# Expected until the cross-forge test confirms them; macOS differs between two builds in LC_UUID.
+# As the cross-forge test measured them (docs/release.md, Cross-forge test); macOS differs between
+# two builds in LC_UUID.
 REPRODUCED="linux-x64 linux-arm64 windows-x64 windows-arm64"
 REPUBLISHED="macos"
 

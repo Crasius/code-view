@@ -2,7 +2,7 @@
 # The one place that pins the build tools beyond the toolchain, each by version and by the SHA-256
 # of every archive it is taken from: cargo-about writes the license notices of a release build,
 # cargo-nextest runs the tests, cargo-deny checks the dependency graph and cargo-shear finds unused
-# dependencies.
+# dependencies; the GitHub CLI (gh) checks a release's files against GitHub's attestation.
 #
 #   sh ci/install-build-deps.sh <tool>...    download, check and unpack the named tools
 #   sh ci/install-build-deps.sh --path <tool>     the executable scripts/check.sh uses; exit 1 and
@@ -21,7 +21,7 @@
 # Hosts: Windows x64 (Git Bash), macOS (Apple silicon; Intel where the project publishes a binary),
 # Linux x64 and arm64. A host without a published archive gets the cargo install command that puts
 # the tool into the same folder.
-# Usage: install-build-deps.sh cargo-about|cargo-nextest|cargo-deny|cargo-shear ...
+# Usage: install-build-deps.sh cargo-about|cargo-nextest|cargo-deny|cargo-shear|gh ...
 set -eu
 
 case "$(uname -s)" in
@@ -102,6 +102,28 @@ pin() {
                 x86_64-pc-windows-msvc) sha=2e87bf0f9fa80c66ded35864ae288d2568ecc8c976bbbca98cfaea34737a194d ;;
             esac
             ;;
+        gh)
+            # The GitHub CLI: job creative-downloads verifies a release's archives against GitHub's
+            # attestation bundle with it (ci/verify-release.sh), offline and without a sign-in.
+            # Checksums from the release's gh_<version>_checksums.txt.
+            version=2.87.3
+            case "$triple" in
+                x86_64-unknown-linux-musl) name="gh_${version}_linux_amd64"; sha=c6e5537631fca45f277ef405ce8751d139b491e9402cc20891a003525a8773b2 ;;
+                aarch64-unknown-linux-musl) name="gh_${version}_linux_arm64"; sha=5f5d89563bf26751e2173b37e594065504e85b6b781c1f1832d24bf2c2b4554f ;;
+                aarch64-apple-darwin) name="gh_${version}_macOS_arm64"; sha=dedfc6f569e9dbc5b92d47dce44acadbdf5b6b7a861510db0c748dfac55002f6 ;;
+                x86_64-apple-darwin) name="gh_${version}_macOS_amd64"; sha=7b8d5495fe9689494b1c69559c0d28209bc057bb028008e903ec4b3e19bd8c75 ;;
+                x86_64-pc-windows-msvc) name="gh_${version}_windows_amd64"; sha=c590bcb488f80a85c8febd5cde27edd68fdd481bd004aaf9adc50dcf1b21c09c ;;
+                aarch64-pc-windows-msvc) name="gh_${version}_windows_arm64"; sha=a3b0fa2e14a8679057824018e0dbb3f70952ea33b99eaa0e52924f480723c617 ;;
+                *) name="gh_${version}" ;;
+            esac
+            # Linux: a tarball with one top folder; macOS: a zip with one top folder; Windows: a
+            # zip without one.
+            case "$os" in
+                linux) url="https://github.com/cli/cli/releases/download/v$version/$name.tar.gz"; member="$name/bin/gh"; strip=2 ;;
+                macos) url="https://github.com/cli/cli/releases/download/v$version/$name.zip"; member="$name/bin/gh"; strip=2 ;;
+                *) url="https://github.com/cli/cli/releases/download/v$version/$name.zip"; member="bin/gh.exe"; strip=1 ;;
+            esac
+            ;;
         *)
             echo "install-build-deps: unknown tool $1" >&2
             exit 2
@@ -140,13 +162,22 @@ fetch() {
 # unpack <tool> <folder>: the pinned executable of <tool> into <folder>.
 unpack() {
     if [ -z "$sha" ]; then
-        echo "install-build-deps: $1 $version publishes no binary for $triple; build it into the same folder with" >&2
-        echo "  cargo install --locked --root \"$(tools_dir)/$1-$version\" $1@$version" >&2
+        case "$1" in
+            cargo-*)
+                echo "install-build-deps: $1 $version publishes no binary for $triple; build it into the same folder with" >&2
+                echo "  cargo install --locked --root \"$(tools_dir)/$1-$version\" $1@$version" >&2
+                ;;
+            *) echo "install-build-deps: $1 $version is not pinned for $triple" >&2 ;;
+        esac
         exit 1
     fi
     file="$(fetch "$url" "$sha")"
     mkdir -p "$2"
-    tar --no-same-owner -xzf "$file" -C "$2" --strip-components="$strip" "$member"
+    case "$file" in
+        # unzip -j drops the member's folders, which --strip-components drops from a tarball.
+        *.zip) unzip -q -o -j "$file" "$member" -d "$2" ;;
+        *) tar --no-same-owner -xzf "$file" -C "$2" --strip-components="$strip" "$member" ;;
+    esac
     rm -rf "${file%/*}"
 }
 
@@ -176,7 +207,10 @@ case "${1:-}" in
             exit 1
         fi
         # A cargo plugin takes its subcommand's name first, as cargo passes it.
-        seen="$("$found" "${tool#cargo-}" --version 2> /dev/null | head -n 1 || true)"
+        case "$tool" in
+            cargo-*) seen="$("$found" "${tool#cargo-}" --version 2> /dev/null | head -n 1 || true)" ;;
+            *) seen="$("$found" --version 2> /dev/null | head -n 1 || true)" ;;
+        esac
         case " $seen " in
             *" $version "*) printf '%s\n' "$found"; exit 0 ;;
         esac

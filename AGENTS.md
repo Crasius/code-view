@@ -77,10 +77,10 @@ The app talks to the owner's real accounts on GitHub, GitLab and Azure DevOps.
 | `tools/` | `repo-lint`, the repository rules clippy cannot check (`tools/repo-lint/README.md`) |
 | Root | `README.md` for readers and users, `CONTRIBUTING.md` for contributors, `LICENSE` (Functional Source License 1.1, FSL-1.1-ALv2; source-available, never call it open source), `CLA.md`, `SECURITY.md` |
 | `docs/` | Platform notes: `windows.md`, `linux.md`, `macos.md`; the browser extension's design: `browser-extension.md`; `release.md` for CI and releases |
-| `.github/` | The pull request workflow, the pull request template with the CLA statement, the issue forms |
+| `.github/` | The two workflows, `pull-request.yml` (the pull request checks) and `release.yml` (a tag's GitHub release; `docs/release.md`), the pull request template with the CLA statement, the issue forms |
 | `scripts/` | `check.sh` (the one gate), `affected-tests.sh` (the tests a change needs), `worktree.sh`, `land-pr.sh` (a GitHub pull request into its worktree), `bundle-macos.sh` and `package-macos.sh` (the macOS app), `start-background.ps1` and `ship.ps1` (rule `rust`, Ship) |
 | `.config/` | The nextest profiles (`docs/release.md`, Tests) |
-| `ci/` | The scripts of the CI jobs in `.gitlab-ci.yml` (`docs/release.md`) |
+| `ci/` | The scripts of the CI jobs in `.gitlab-ci.yml` and of the GitHub workflows, the release's build, attestation and verification included (`docs/release.md`) |
 | `marketing/` | Only in the owner's main checkout, not in the repository (excluded through `.git/info/exclude`): marketing material, not part of the build |
 | `crates/review-grammars/grammars/` | Our syntax grammars and the license text of the one we took (`docs/release.md`, Third-party notices) |
 | `browser-extension/` | The Chrome and Edge extension that opens pull request links in the app; `CodeView.exe` embeds and unpacks it (`docs/browser-extension.md`) |

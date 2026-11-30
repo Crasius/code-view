@@ -9,9 +9,11 @@ It is for developers and reviewers who read many pull requests across several ho
 
 ## Download
 
-Releases are on Creative Downloads: <https://creative-downloads.com/s/SSknYmWQ>. The product page is <https://codeview.northbyte.sh>.
+Releases are on GitHub Releases, <https://github.com/Crasius/code-view/releases>, and on Creative Downloads, <https://creative-downloads.com/s/SSknYmWQ>. Both offer the same archive for each system, byte for byte. The product page is <https://codeview.northbyte.sh>.
 
-The builds are not code-signed or notarized, and no checksums are published (docs/release.md, Limits). Windows SmartScreen and macOS Gatekeeper warn about a downloaded build; [docs/macos.md](docs/macos.md) shows how to open the macOS app anyway.
+Every release comes with checksums and a build provenance attestation: GitHub's release workflow built the archives from a commit of this repository and recorded that in a signed statement, which you can check yourself without a GitHub account. Download the release's `CodeView-<version>.sigstore.json` from GitHub, put it next to your download and run `gh attestation verify <file> --repo Crasius/code-view --bundle CodeView-<version>.sigstore.json`. The release notes give the full command, which also checks the workflow, the tag and the commit, and [docs/release.md](docs/release.md#verify-a-download) explains what the check proves and what it does not. The tags on GitHub come from the project's GitLab repository through a mirror, so the attestation tells you which commit GitHub built, not that it is the commit the maintainers meant to release.
+
+The builds are not signed by Apple or Microsoft and not notarized, so Windows SmartScreen and macOS Gatekeeper warn about a downloaded build; [docs/macos.md](docs/macos.md) shows how to open the macOS app anyway.
 
 ## License
 

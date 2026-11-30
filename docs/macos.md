@@ -13,7 +13,9 @@ account is needed to clone or build. To contribute, see `CONTRIBUTING.md`.
 
 ## Trying it without building
 
-A release's `.app` comes from Creative Downloads, as a zip archive (`README.md`, Download). For a
+A release's `.app` comes as a zip archive from GitHub Releases or Creative Downloads, the same file
+on both, with a build provenance attestation (`README.md`, Download; `docs/release.md`, Verify a
+download); the release notes on Creative Downloads say whether GitLab built the same bytes. For a
 build of `main` between releases, a maintainer starts `.github/workflows/pull-request.yml` by hand;
 no push starts it, and a pull request runs only its checks. The manual run's packaging job (after
 the checks pass) uploads the universal app as the artifact `CodeView-macos-universal`.
