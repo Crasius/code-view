@@ -29,12 +29,13 @@ archive="$(release_archive "$version" "$platform")"
 mkdir -p dist/release
 rm -f "dist/release/CodeView-"*"-$(release_label "$platform").zip" "dist/release/$platform.sha256"
 
-printf '%s\n' "$files" | python3 -I - "dist/$platform" "$platform" "dist/release/$archive" \
-    "dist/release/$platform.sha256" << 'EOF'
+# The program text comes on stdin, so the file list is an argument.
+python3 -I - "dist/$platform" "$platform" "dist/release/$archive" "dist/release/$platform.sha256" \
+    "$files" << 'EOF'
 import hashlib, os, sys, zipfile
 
-source, platform, archive, fragment = sys.argv[1:5]
-expected = [line for line in sys.stdin.read().split("\n") if line]
+source, platform, archive, fragment, listed = sys.argv[1:6]
+expected = [line for line in listed.split("\n") if line]
 program = expected[0]
 found = sorted(
     os.path.relpath(os.path.join(folder, name), source).replace(os.sep, "/")
