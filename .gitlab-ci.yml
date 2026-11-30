@@ -86,6 +86,9 @@ include:
   - .gitlab-ci.yml
   - ci/checks.yml
   - ci/build-release.sh
+  - ci/release-env.sh
+  - ci/release-job.sh
+  - ci/package-release.sh
   - ci/notices.sh
   - scripts/bundle-macos.sh
   - ci/install-build-deps.sh
@@ -93,7 +96,17 @@ include:
   - crates/cv-base/assets/Phosphor-LICENSE-MIT.txt
   - crates/review-grammars/grammars/csharp-license.txt
   - crates/review-grammars/examples/grammar_notices.rs
+  # GitHub's release workflow builds the same bytes and attests them (docs/release.md).
+  - .github/workflows/release.yml
+  - ci/github-build.sh
+  - ci/release-manifest.sh
+  - ci/release-guard.sh
+  - ci/github-release-notes.sh
 
+# The one build entry point of both forges (ci/release-job.sh): it sets what the bytes depend on,
+# stops when ci/checks.yml disagrees, and refuses a tag outside the fixed root path. The artifacts
+# are dist/<platform>/, which the release stage publishes, and dist/release/ with the archive and
+# its checksum fragment.
 .release-build:
   stage: build
   extends: .rust
@@ -112,8 +125,7 @@ include:
       when: manual
       allow_failure: true
   script:
-    - sh ci/install-build-deps.sh cargo-about
-    - sh ci/build-release.sh "$PLATFORM" "${CI_COMMIT_TAG:-}"
+    - sh ci/release-job.sh "$PLATFORM" "${CI_COMMIT_TAG:-}"
   artifacts:
     expire_in: 14 days
     paths: [dist/]

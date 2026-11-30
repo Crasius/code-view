@@ -40,12 +40,30 @@ write_notices() {
     } >> "$notices"
 }
 
+# The Windows SDK and CRT that cargo-xwin downloads, pinned to what the image's cargo-xwin resolved
+# from the Visual Studio 17 manifest on 2026-11-30, so that a warm cache and a fresh download link the
+# same libraries. cargo-xwin takes a cache whose architectures fit as complete, whatever versions it
+# holds, so a cache with another pin is dropped first.
+xwin_pin() {
+    export XWIN_VERSION=17 XWIN_SDK_VERSION=10.0.26100 XWIN_CRT_VERSION=14.44.17.14
+    cache="${XWIN_CACHE_DIR:?Name the folder of cargo-xwin's download.}"
+    pin="$XWIN_VERSION $XWIN_SDK_VERSION $XWIN_CRT_VERSION"
+    if [ "$(cat "$cache/xwin-pin" 2> /dev/null || true)" != "$pin" ]; then
+        echo "The xwin cache holds no download of $pin; it downloads again."
+        rm -rf "$cache/xwin"
+        mkdir -p "$cache"
+        printf '%s\n' "$pin" > "$cache/xwin-pin"
+    fi
+}
+
 # A static C runtime: a fresh Windows need not have the Visual C++ redistributable. Its libraries name
-# debug files that only Microsoft has (LNK4099), and the release build strips debug info. The flags go
-# through the target's variable: cargo-xwin sets that one, and RUSTFLAGS would replace it.
+# debug files that only Microsoft has (LNK4099), and the release build strips debug info. /Brepro has
+# lld-link take the timestamp and the build id from a hash of the content instead of the clock. The
+# flags go through the target's variable: cargo-xwin sets that one, and RUSTFLAGS would replace it.
 build_windows() {
     rustup target add "$1"
-    export "CARGO_TARGET_$(echo "$1" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/IGNORE:4099"
+    xwin_pin
+    export "CARGO_TARGET_$(echo "$1" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/IGNORE:4099 -C link-arg=/Brepro"
     cargo xwin build --locked --release -p review-app --bin CodeView --target "$1"
     cp "$target_dir/$1/release/CodeView.exe" "$output/CodeView.exe"
     write_notices "$output/THIRD-PARTY-NOTICES.txt" --target "$1"
