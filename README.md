@@ -1,24 +1,24 @@
 # Code View
 
-Code View is a native desktop app for reviewing pull requests on GitHub, GitLab and Azure DevOps, written in Rust with [egui](https://github.com/emilk/egui). It shows the pull requests of all your accounts in one window and puts the code diff first: the changed files, their diffs and the comment threads on them. It works with github.com and GitHub Enterprise Server, gitlab.com and self-managed GitLab, and Azure DevOps Services and Server. More about it, with recordings of the app, is on [codeview.northbyte.sh](https://codeview.northbyte.sh).
+Code View is a native desktop app, written in Rust with [egui](https://github.com/emilk/egui), for reviewing pull requests on GitHub and GitHub Enterprise Server, GitLab.com and self-managed GitLab, and Azure DevOps Services and Server. The pull requests of all your accounts share one window, and each one shows its changed files with the comment threads right below the lines they are about. Downloads for Windows, macOS and Linux are on [GitHub Releases](https://github.com/Crasius/code-view/releases), and [codeview.northbyte.sh](https://codeview.northbyte.sh) shows the app in short recordings.
 
 ## Features
 
-- **Diffs your way.** Read a diff side by side, inline or as the new code only, with every changed word marked.
+- **Three diff views.** Read a diff side by side, inline or as the new code only, with every changed word marked.
 - **One list for every account.** Your GitHub, GitLab and Azure DevOps accounts show together, one card per account, with your starred repositories on top.
-- **Keyboard first.** J and K move between files, N and P between changes, and N on the last change of a file carries on into the next file. Ctrl+K finds any pull request of your accounts by title or number, and pasting a pull request link opens it.
-- **Comments in the diff.** Every thread opens above the lines it is about, and you write replies in rich text or Markdown with a preview.
+- **Keyboard navigation.** J and K move between files, N and P between changes, and N on the last change of a file carries on into the next file. Ctrl+K finds a pull request in your lists by title, number, author, repository or label, and pasting a pull request link opens it.
+- **Comments in the diff.** Every thread opens right below the lines it is about, and you write replies in rich text or Markdown with a preview.
 - **Rendered Markdown and images.** A changed Markdown file can be read rendered, old and new side by side, with Mermaid diagrams drawn. A changed image can be compared 2-up, with a swipe slider or as an onion skin.
 - **Pipelines, approval and merge.** The Pipelines tab shows the runs and jobs of the pull request with their logs, and you can approve and merge without leaving the app.
 - **Questions about the code.** You can ask your own Claude Code or Codex CLI about the pull request or about selected lines, and it answers with links to the files and lines it cites.
 - **Browser extension.** An extension for Chrome and Edge comes with the app and opens pull request links from your accounts in Code View.
-- **Private by default.** Code View sends no telemetry and no crash reports, and it keeps your access tokens in your system's credential store. [What Code View does on your machine](docs/on-your-machine.md) lists every connection it makes, every program it starts and every file it writes.
+- **Privacy.** Code View sends no telemetry or crash reports and protects your access tokens with your system's secure storage. [What Code View does on your machine](docs/on-your-machine.md) has the details.
 
 ## Download
 
-Releases for Windows 10 or newer (x64 and Arm64), macOS 12 or newer (Apple silicon and Intel) and Linux with glibc 2.31 or newer (x64 and arm64) are on [GitHub Releases](https://github.com/Crasius/code-view/releases) and on [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ). Each release comes with checksums and a build provenance attestation; [Verify a download](docs/release.md#verify-a-download) shows how to check a file.
+Download Code View from [GitHub Releases](https://github.com/Crasius/code-view/releases) or [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ). Builds are available for Windows 10 or newer (x64 and Arm64), macOS 12 or newer (Apple silicon and Intel) and Linux with glibc 2.31 or newer (x64 and Arm64). [Verify a download](docs/release.md#verify-a-download) shows how to check that a file came from this repository.
 
-The builds are not code-signed, so Windows SmartScreen and macOS Gatekeeper warn when you first open one; the [Windows](docs/windows.md#running-it) and [macOS](docs/macos.md#trying-it-without-building) pages show how to start it.
+Windows SmartScreen and macOS Gatekeeper show a warning the first time you open Code View. The [Windows](docs/windows.md#running-it) and [macOS](docs/macos.md#trying-it-without-building) pages explain how to start it.
 
 ## Build from source
 
@@ -30,7 +30,7 @@ cargo run -p review-app --bin CodeView
 
 ## Contributing
 
-Issues and pull requests are welcome on [GitHub](https://github.com/Crasius/code-view). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to set up, what to check and how a pull request gets merged; every contribution needs the contributor license agreement in [CLA.md](CLA.md). Please report a security problem as [SECURITY.md](SECURITY.md) describes instead of opening a public issue.
+Issues and pull requests are welcome on [GitHub](https://github.com/Crasius/code-view). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to get started, and every contribution needs the contributor license agreement in [CLA.md](CLA.md). Please report a security problem as [SECURITY.md](SECURITY.md) describes instead of opening a public issue.
 
 ## License
 

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release gets security fixes. Releases are on GitHub Releases and on Creative Downloads, each with checksums and a build provenance attestation (see [Verify a download](docs/release.md#verify-a-download)); a fix ships as a new release, not as a patch to an older one.
+Only the latest release gets security fixes, and each fix ships as a new release. [Verify a download](docs/release.md#verify-a-download) shows how to check a file you downloaded.
 
 ## Reporting a vulnerability
 
