@@ -1,11 +1,11 @@
 # Code View
 
-Code View is a native desktop app, written in Rust with [egui](https://github.com/emilk/egui), for reviewing pull requests on GitHub and GitHub Enterprise Server, GitLab.com and self-managed GitLab, and Azure DevOps Services and Server. The pull requests of all your accounts share one window, and each one shows its changed files with the comment threads right below the lines they are about. Downloads for Windows, macOS and Linux are on [GitHub Releases](https://github.com/Crasius/code-view/releases), and [codeview.northbyte.sh](https://codeview.northbyte.sh) shows the app in short recordings.
+Code View is a native desktop app for reviewing pull requests on GitHub, GitLab and Azure DevOps, written in Rust with [egui](https://github.com/emilk/egui). The pull requests of all your accounts share one window, and each one shows its changed files with the comment threads right below the lines they are about. Downloads for Windows, macOS and Linux are on [GitHub Releases](https://github.com/Crasius/code-view/releases), and [codeview.northbyte.sh](https://codeview.northbyte.sh) shows the app in short recordings.
 
 ## Features
 
 - **Three diff views.** Read a diff side by side, inline or as the new code only, with every changed word marked.
-- **One list for every account.** Your GitHub, GitLab and Azure DevOps accounts show together, one card per account, with your starred repositories on top.
+- **One list for every account.** Your GitHub, GitLab and Azure DevOps accounts show together, one card per account, with your starred repositories on top. GitHub Enterprise Server, self-managed GitLab and Azure DevOps Server work as well.
 - **Keyboard navigation.** J and K move between files, N and P between changes, and N on the last change of a file carries on into the next file. Ctrl+K finds a pull request in your lists by title, number, author, repository or label, and pasting a pull request link opens it.
 - **Comments in the diff.** Every thread opens right below the lines it is about, and you write replies in rich text or Markdown with a preview.
 - **Rendered Markdown and images.** A changed Markdown file can be read rendered, old and new side by side, with Mermaid diagrams drawn. A changed image can be compared 2-up, with a swipe slider or as an onion skin.
