@@ -221,7 +221,7 @@ fn is_script(style: &Style) -> bool {
 }
 
 /// Sets `format`, a code span's or a key's, on the baseline of the prose beside it in one row,
-/// whose font has the metrics `prose`: the line height [`on_baseline`] solves for. The rendered
+/// whose font has the metrics `prose`: the line height `on_baseline` solves for. The rendered
 /// comment and the rich editor both set their code with it.
 pub fn code_on_baseline(ctx: &egui::Context, format: &mut TextFormat, prose: LineMetrics) {
     let code = theme::fonts::line_metrics(ctx, &format.font_id);
