@@ -285,8 +285,9 @@ impl<T> Task<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
 
     use super::{Background, EXIT_WAIT, SHUTDOWN_WAIT, Task, TaskPoll};
@@ -308,10 +309,11 @@ mod tests {
 
         cv_testkit::poll_until("the panicked tasks count out", || background.running() == 0);
         assert!(matches!(task.poll(), TaskPoll::Lost), "the owner sees the task lost");
-
-        let dropping = Instant::now();
+        // Judged by the outcome, not by how long the drop takes: the exit has no kept task left
+        // to wait for.
+        let kept_open = || *background.kept.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cv_testkit::poll_until("the panicked kept task counts out", || kept_open() == 0);
         drop(background);
-        assert!(dropping.elapsed() < EXIT_WAIT, "the exit waited for a kept task that panicked");
     }
 
     /// A kept task that has not even started when the app exits still runs to its end.
@@ -376,29 +378,40 @@ mod tests {
         let background = Background::new(egui::Context::default());
         let (release, blocked) = std::sync::mpsc::channel::<()>();
         let started = Arc::new(AtomicBool::new(false));
-        let is_started = started.clone();
+        let ended = Arc::new(AtomicBool::new(false));
+        let (is_started, has_ended) = (started.clone(), ended.clone());
         background.spawner().spawn(async move {
             let _ended = tokio::task::spawn_blocking(move || {
                 is_started.store(true, Ordering::SeqCst);
-                blocked.recv()
+                let released = blocked.recv();
+                has_ended.store(true, Ordering::SeqCst);
+                released
             })
             .await;
         });
         cv_testkit::poll_until("the blocking thread to start", || started.load(Ordering::SeqCst));
-        // Frees the blocked thread once the drop returned, or at the limit when it would wait for
-        // the thread: an unbounded drop then fails the assert below instead of hanging the test.
+        // The thread stays blocked until the drop returned. Should the drop wait for it, this
+        // frees it after the limit, so the test fails below instead of hanging. The limit is
+        // counted in ticks of this thread, not on the wall clock: a process the machine suspends
+        // ticks no further, so a pause cannot free the thread while the drop is still running.
         let (dropped, drop_returned) = std::sync::mpsc::channel::<()>();
         let freeing = std::thread::spawn(move || {
-            let _returned_or_limit = drop_returned.recv_timeout(limit);
+            const TICK: Duration = Duration::from_millis(10);
+            let ticks = limit.as_millis() / TICK.as_millis();
+            for _ in 0..ticks {
+                if !matches!(drop_returned.recv_timeout(TICK), Err(RecvTimeoutError::Timeout)) {
+                    break;
+                }
+            }
             let _thread_gone = release.send(());
         });
 
-        let dropping = Instant::now();
         drop(background);
-        let took = dropping.elapsed();
+        // Judged by the outcome, not by how long the drop took: the thread is still blocked.
+        let is_left_behind = !ended.load(Ordering::SeqCst);
 
         let _freeing_gone = dropped.send(());
         freeing.join().expect("the freeing thread ends");
-        assert!(took < limit, "the drop waited {took:?} for a blocked thread");
+        assert!(is_left_behind, "the drop waited until the blocked thread ended");
     }
 }
