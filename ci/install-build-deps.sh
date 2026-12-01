@@ -148,8 +148,9 @@ tools_dir() {
 }
 
 # fetch <url> <sha256>: downloads into a fresh folder and prints the file's path.
-# A download that fails is tried again: GitHub's release downloads fail now and then with a status
-# curl's own --retry does not treat as transient (observed: HTTP 618), and --retry-all-errors needs
+# A download that fails is tried again: on the CI runners a tool download failed now and then with a
+# status curl's own --retry does not treat as transient (observed: HTTP 618, host not identified;
+# a retry of the job passed), and --retry-all-errors needs
 # curl 7.71, so a loop keeps this independent of the curl on the runner. The attempt count and the
 # delay are our own limits. The URLs carry no token. The checksum below still decides: a partial
 # file never passes.
