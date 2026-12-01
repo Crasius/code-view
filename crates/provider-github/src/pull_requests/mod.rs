@@ -50,6 +50,7 @@ const SEARCH_QUERY: &str = "query($q: String!, $first: Int!, $cursor: String) {
         ... on Team { databaseId name slug }
       } } }
       latestOpinionatedReviews(first: 20) { nodes { state author { ...actor } } }
+      latestReviews(first: 20) { nodes { state author { ...actor } } }
       reviewDecision
       commits(last: 1) { nodes { commit { statusCheckRollup { state
         contexts(first: 50) { totalCount nodes { __typename
@@ -114,7 +115,7 @@ async fn list_repository(
         ("per_page", per_page(query.top)),
     ];
     let paging = Paging { limit: query.top, max_pages };
-    let rows = client
+    let mut rows = client
         .collect_pages(
             &format!("{}/pulls", repo.api_path()),
             &parameters,
@@ -128,6 +129,7 @@ async fn list_repository(
         )
         .await?;
     client.forget_statuses(rows.iter().map(|row| (row.repository_key.as_str(), row.number)));
+    statuses::attach(client, &mut rows).await;
     Ok(rows)
 }
 

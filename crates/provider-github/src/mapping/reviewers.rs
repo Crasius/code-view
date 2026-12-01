@@ -3,7 +3,7 @@
 use review_core::{ReviewVote, Reviewer, UserIdentity};
 
 use crate::dto::review::ReviewDto;
-use crate::dto::search::{OpinionatedReviewDto, RequestedReviewerDto, ReviewRequestDto};
+use crate::dto::search::{LatestReviewDto, RequestedReviewerDto, ReviewRequestDto};
 use crate::dto::user::{TeamDto, UserDto};
 use crate::mapping::identity;
 
@@ -43,15 +43,25 @@ pub(crate) fn from_rest(
     merge(latest_votes(reviews), users, teams)
 }
 
-/// Reviewers of a GraphQL search row (`reviewRequests` + `latestOpinionatedReviews`).
+/// Reviewers of a GraphQL row: everyone who submitted a review, then pending user requests, then
+/// teams. `opinions` (`latestOpinionatedReviews`) give the votes; `latest` (`latestReviews`) adds
+/// those whose latest review only commented or was dismissed, without a vote, as Azure DevOps lists
+/// a reviewer who has not voted. A review without an author (a deleted account) names no one.
 pub(crate) fn from_search(
     requests: Vec<ReviewRequestDto>,
-    opinions: Vec<OpinionatedReviewDto>,
+    opinions: Vec<LatestReviewDto>,
+    latest: Vec<LatestReviewDto>,
 ) -> Vec<Reviewer> {
-    let voted = opinions
-        .into_iter()
-        .map(|review| (identity::actor(review.author), vote(&review.state)))
-        .collect();
+    let mut voted: Vec<(UserIdentity, ReviewVote)> = Vec::new();
+    for review in opinions.into_iter().chain(latest) {
+        let Some(author) = review.author else {
+            continue;
+        };
+        let reviewer = identity::actor(Some(author));
+        if voted.iter().all(|(known, _)| known.id != reviewer.id) {
+            voted.push((reviewer, vote(&review.state)));
+        }
+    }
     let mut users = Vec::new();
     let mut teams = Vec::new();
     for request in requests {
@@ -144,9 +154,9 @@ mod tests {
                 {"requestedReviewer":{"__typename":"Mannequin","login":"old"}},
                 {"requestedReviewer":null}]"#,
         );
-        let opinions: Vec<OpinionatedReviewDto> =
+        let opinions: Vec<LatestReviewDto> =
             parse(r#"[{"state":"APPROVED","author":{"login":"ann","databaseId":1}}]"#);
-        let reviewers = from_search(requests, opinions);
+        let reviewers = from_search(requests, opinions, Vec::new());
         let summary: Vec<(&str, ReviewVote, bool)> = reviewers
             .iter()
             .map(|reviewer| (reviewer.identity.id.as_str(), reviewer.vote, reviewer.is_group))
@@ -160,5 +170,46 @@ mod tests {
             ]
         );
         assert_eq!(reviewers[2].identity.login.as_deref(), Some("core"), "team login is its slug");
+    }
+
+    /// Someone whose review is in counts as a reviewer though no longer asked: approvers and change
+    /// requesters with their vote, commenters and dismissed reviewers without one, each once.
+    #[test]
+    fn search_reviewers_name_everyone_whose_review_is_in() {
+        let requests: Vec<ReviewRequestDto> = parse(
+            r#"[{"requestedReviewer":{"__typename":"User","login":"bob","databaseId":2}},
+                {"requestedReviewer":{"__typename":"User","login":"eve","databaseId":5}}]"#,
+        );
+        // ann approved, then commented: her latest opinion stays the approval.
+        let opinions: Vec<LatestReviewDto> = parse(
+            r#"[{"state":"APPROVED","author":{"login":"ann","databaseId":1}},
+                {"state":"CHANGES_REQUESTED","author":{"login":"bob","databaseId":2}},
+                {"state":"APPROVED","author":null}]"#,
+        );
+        let latest: Vec<LatestReviewDto> = parse(
+            r#"[{"state":"COMMENTED","author":{"login":"ann","databaseId":1}},
+                {"state":"CHANGES_REQUESTED","author":{"login":"bob","databaseId":2}},
+                {"state":"COMMENTED","author":{"login":"cy","databaseId":3}},
+                {"state":"DISMISSED","author":{"login":"dee","databaseId":4}},
+                {"state":"COMMENTED","author":{"login":"copilot-pull-request-reviewer"}},
+                {"state":"COMMENTED","author":null}]"#,
+        );
+        let reviewers = from_search(requests, opinions, latest);
+        let summary: Vec<(&str, ReviewVote)> = reviewers
+            .iter()
+            .map(|reviewer| (reviewer.identity.id.as_str(), reviewer.vote))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("1", ReviewVote::Approved),
+                ("2", ReviewVote::ChangesRequested),
+                ("3", ReviewVote::None),
+                ("4", ReviewVote::None),
+                ("copilot-pull-request-reviewer", ReviewVote::None),
+                ("5", ReviewVote::None),
+            ],
+            "bob, asked and reviewed, once; no ghost for the reviews without an author"
+        );
     }
 }

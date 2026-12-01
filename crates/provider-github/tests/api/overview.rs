@@ -4,8 +4,8 @@
 
 use provider_github::GitHubProvider;
 use review_core::{
-    CheckState, DiffStat, Provider, ProviderError, PullRequestQuery, PullRequestScope, RunStatus,
-    StateFilter,
+    CheckState, DiffStat, Provider, ProviderError, PullRequestQuery, PullRequestScope, ReviewVote,
+    RunStatus, StateFilter,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path, query_param};
@@ -351,8 +351,8 @@ async fn a_timed_out_search_page_is_asked_again_at_half_its_size() {
     assert_eq!(error.to_string(), "502 Bad Gateway (502 from /api/graphql)");
 }
 
-/// A row a search listed and the repository's REST listing lists again: its checks come from a
-/// fresh request, not from what the earlier search saw.
+/// A row a search listed and the repository's REST listing lists again: its checks come from the
+/// listing's own status request, not from what the earlier search saw.
 #[tokio::test]
 async fn a_rest_listing_asks_for_checks_an_earlier_search_listed() {
     let server = MockServer::start().await;
@@ -401,6 +401,171 @@ async fn a_rest_listing_asks_for_checks_an_earlier_search_listed() {
         [(1234, Some(CheckState::Passed))],
         "the checks as they are now, not as the search saw them"
     );
+}
+
+/// A page of 30 rows asks for its statuses in two batches (25 and 5) side by side: each answer
+/// takes `BATCH_DELAY`, and the listing waits about one of them, not two. Every row gets the
+/// reviewer its batch names. A failed batch leaves only its own rows as the REST listing named them.
+#[tokio::test]
+async fn a_pages_status_batches_go_out_side_by_side_and_each_attaches_its_rows() {
+    const BATCH_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
+    async fn mount_page(server: &MockServer) {
+        let rows: Vec<Value> = (1..=30)
+            .map(|number| {
+                let mut row = fixture("pull_request");
+                row["number"] = json!(number);
+                row
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/contoso/app/pulls"))
+            .respond_with(ok_json(Value::Array(rows)))
+            .mount(server)
+            .await;
+    }
+    let server = MockServer::start().await;
+    mount_page(&server).await;
+    let answer = |numbers: std::ops::RangeInclusive<u64>| {
+        let aliases: serde_json::Map<String, Value> = numbers
+            .map(|number| {
+                (format!("pr{number}"), json!({ "number": number, "reviewDecision": null,
+                    "latestReviews": { "nodes": [{ "state": "COMMENTED", "author": { "login": "ann", "databaseId": 1 } }] } }))
+            })
+            .collect();
+        ok_json(json!({ "data": { "repository": aliases } })).set_delay(BATCH_DELAY)
+    };
+    let batch = |first: u64| {
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .and(body_string_contains(format!("pr{first}: pullRequest(number: {first})")))
+    };
+    batch(1).respond_with(answer(1..=25)).expect(1).mount(&server).await;
+    batch(26).respond_with(answer(26..=30)).expect(1).mount(&server).await;
+    let provider = provider(&server, &["contoso"], Some(TOKEN));
+    let repository = PullRequestQuery::in_repository(
+        "contoso/app".to_owned(),
+        PullRequestScope::Repository,
+        StateFilter::Open,
+        100,
+    );
+    let has_ann = |row: &review_core::PullRequestSummary| {
+        row.reviewers.iter().any(|reviewer| reviewer.identity.login.as_deref() == Some("ann"))
+    };
+
+    let started = std::time::Instant::now();
+    let listed = provider.list_pull_requests(&repository).await.expect("REST listing");
+    let waited = started.elapsed();
+    assert_eq!(listed.len(), 30);
+    assert!(listed.iter().all(has_ann), "every batch attached its rows");
+    assert!(waited < BATCH_DELAY * 2, "one after the other takes two delays: {waited:?}");
+
+    server.reset().await;
+    mount_page(&server).await;
+    batch(1).respond_with(answer(1..=25)).expect(1).mount(&server).await;
+    batch(26)
+        .respond_with(ok_json(json!({ "data": null, "errors": [{
+            "type": "FORBIDDEN", "message": "Resource not accessible by integration"
+        }] })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let listed = provider.list_pull_requests(&repository).await.expect("REST listing");
+    let attached: Vec<u64> =
+        listed.iter().filter(|row| has_ann(row)).map(|row| row.number).collect();
+    assert_eq!(attached, (1..=25).collect::<Vec<_>>(), "the failed batch's rows stay as listed");
+}
+
+/// The REST listing names only the reviewers still asked for (`cy` and a team). One status request
+/// for the listed rows adds everyone whose review is in, with their latest opinion: ann approved
+/// and commented after, bob commented only. The rows' checks then cost no further request.
+#[tokio::test]
+async fn a_rest_listing_names_everyone_whose_review_is_in() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/contoso/app/pulls"))
+        .respond_with(ok_json(json!([fixture("pull_request")])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let review = |login: &str, id: u64, state: &str| json!({ "state": state, "author": { "login": login, "databaseId": id } });
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .and(body_string_contains("pr1234: pullRequest(number: 1234)"))
+        .and(body_string_contains("latestReviews(first: 20)"))
+        .respond_with(ok_json(json!({ "data": { "repository": { "pr1234": {
+            "number": 1234, "reviewDecision": "APPROVED",
+            "reviewRequests": { "nodes": [
+                { "requestedReviewer": { "__typename": "User", "login": "cy", "databaseId": 3 } },
+                { "requestedReviewer": { "__typename": "Team", "databaseId": 77, "name": "Maintainers", "slug": "maintainers" } }
+            ] },
+            "latestOpinionatedReviews": { "nodes": [review("ann", 1, "APPROVED")] },
+            "latestReviews": { "nodes": [review("ann", 1, "COMMENTED"), review("bob", 2, "COMMENTED")] },
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] }
+        } } } })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["contoso"], Some(TOKEN));
+    let repository = PullRequestQuery::in_repository(
+        "contoso/app".to_owned(),
+        PullRequestScope::Repository,
+        StateFilter::Open,
+        100,
+    );
+
+    let rows = provider.list_pull_requests(&repository).await.expect("REST listing");
+    let reviewers: Vec<(&str, ReviewVote)> = rows[0]
+        .reviewers
+        .iter()
+        .map(|reviewer| (reviewer.identity.id.as_str(), reviewer.vote))
+        .collect();
+    assert_eq!(
+        reviewers,
+        [
+            ("1", ReviewVote::Approved),
+            ("2", ReviewVote::None),
+            ("3", ReviewVote::None),
+            ("team:77", ReviewVote::None)
+        ]
+    );
+    let statuses = provider.row_statuses("contoso/app", &[1234]).await.expect("checks");
+    assert_eq!(statuses[0].1.reported, Some(CheckState::Passed), "answered from the listing");
+}
+
+/// A status request that fails during the listing leaves the rows as listed; their checks are
+/// asked for again on their own, where the failure shows.
+#[tokio::test]
+async fn a_failed_status_request_keeps_the_rest_listing() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/contoso/app/pulls"))
+        .respond_with(ok_json(json!([fixture("pull_request")])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .and(body_string_contains("pr1234: pullRequest(number: 1234)"))
+        .respond_with(ok_json(json!({ "data": null, "errors": [{
+            "type": "FORBIDDEN", "message": "Resource not accessible by integration"
+        }] })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["contoso"], Some(TOKEN));
+    let repository = PullRequestQuery::in_repository(
+        "contoso/app".to_owned(),
+        PullRequestScope::Repository,
+        StateFilter::Open,
+        100,
+    );
+
+    let rows = provider.list_pull_requests(&repository).await.expect("the listing still answers");
+    let listed: Vec<&str> =
+        rows[0].reviewers.iter().map(|reviewer| reviewer.identity.id.as_str()).collect();
+    assert_eq!(listed, ["3", "team:77"], "the reviewers the REST listing names");
+    let error = provider.row_statuses("contoso/app", &[1234]).await.expect_err("asked again");
+    assert_eq!(error.status(), Some(403));
 }
 
 #[tokio::test]

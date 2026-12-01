@@ -3,9 +3,10 @@
 //!
 //! Asked for the rows on screen only, while the window is active, at most [`MAX_RUNNING`] requests
 //! at a time, and kept per pull request:
-//! - GitHub: search rows came with theirs, so the provider answers from the listing without a
-//!   request; rows of a repository's REST listing are asked together, one GraphQL request per
-//!   repository (with a token; GraphQL is closed without one).
+//! - GitHub: search rows came with theirs, and a repository's REST listing asks for its rows'
+//!   together while it lists them, so the provider answers from the listing without a request;
+//!   where that did not answer, the rows are asked together, one GraphQL request per repository
+//!   (with a token; GraphQL is closed without one).
 //! - GitLab: one GraphQL request for the rows on screen of a project (with a token: without one
 //!   GitLab allows few GraphQL requests an hour, which the line counts already spend).
 //! - Azure DevOps: one request per pull request for its policy evaluations (with a token: policies
@@ -16,9 +17,9 @@
 //! still running or the last attempt failed. So a running check shows its outcome with the list's
 //! next refresh, and settled rows cost nothing. The previous answer stays on screen meanwhile.
 //!
-//! A vote does not always change the listing: GitHub's REST listing and GitLab's list name only
-//! who is asked to review, and an approval need not move the update time the listing shows
-//! (GitLab's, say). So a refresh of the page (the scheduler's beat, a return to the window, a warm)
+//! A vote does not always change the listing: GitLab's list names only who is asked to review,
+//! GitHub's votes come with the checks, and an approval need not move the update time the listing
+//! shows (GitLab's, say). So a refresh of the page (the scheduler's beat, a return to the window, a warm)
 //! renews the answers ([`RowStatuses::renew`]): rows of those platforms ask again once their
 //! listing answered after it. Azure DevOps lists the votes, so its rows keep the rule above.
 //!

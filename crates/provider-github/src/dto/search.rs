@@ -31,7 +31,8 @@ pub(crate) struct SearchPullRequestDto {
     pub repository: SearchRepositoryDto,
     pub labels: Option<Connection<LabelDto>>,
     pub review_requests: Option<Connection<ReviewRequestDto>>,
-    pub latest_opinionated_reviews: Option<Connection<OpinionatedReviewDto>>,
+    pub latest_opinionated_reviews: Option<Connection<LatestReviewDto>>,
+    pub latest_reviews: Option<Connection<LatestReviewDto>>,
     /// `commits(last: 1)`: the head commit and its check rollup.
     pub commits: Option<Connection<HeadCommitNodeDto>>,
     pub additions: Option<u64>,
@@ -121,8 +122,12 @@ pub(crate) enum RequestedReviewerDto {
     Other,
 }
 
+/// One user's latest review, of `latestOpinionatedReviews` (what the vote is read from) or
+/// `latestReviews` (any submitted review, a plain comment too).
 #[derive(Debug, Deserialize)]
-pub(crate) struct OpinionatedReviewDto {
+pub(crate) struct LatestReviewDto {
+    /// `PullRequestReviewState`: `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED`.
     pub state: String,
+    /// Null for a deleted account.
     pub author: Option<ActorDto>,
 }
