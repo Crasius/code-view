@@ -103,10 +103,10 @@ include:
   - ci/github-build.sh
   - ci/release-manifest.sh
   - ci/release-guard.sh
-  - ci/github-release-notes.sh
+  # Every build checks that CHANGELOG.md has the version's section; both release jobs print it.
+  - ci/release-notes.sh
   # Job creative-downloads checks GitLab's builds against GitHub's attestation and publishes.
   - ci/verify-release.sh
-  - ci/verify-notes.sh
 
 # The one build entry point of both forges (ci/release-job.sh): it sets what the bytes depend on,
 # stops when ci/checks.yml disagrees, and refuses a tag outside the fixed root path. The artifacts
@@ -187,7 +187,6 @@ creative-downloads:
     - export PATH="$BUILD_DEPS/usr/bin:$PATH"
     - sh ci/verify-release.sh
     - sh ci/release-notes.sh "$CI_COMMIT_TAG" > release-notes.md
-    - sh ci/verify-notes.sh provenance.json >> release-notes.md
     - sh ci/publish-creative-downloads.sh release-notes.md provenance.json
   artifacts:
     when: always
