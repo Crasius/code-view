@@ -10,6 +10,7 @@ pub mod cache;
 pub mod history;
 pub mod intents;
 pub mod links;
+pub mod lists;
 pub mod load;
 pub mod refresh;
 pub mod route;

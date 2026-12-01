@@ -1,0 +1,361 @@
+//! Entries and views: what pages read, and what the store keeps in memory.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use review_core::listing::{AnswerKind, Keep, ListUnit, Listed, Rank, UnitRows};
+use review_core::{
+    AccessProblem, ProviderError, PullRequestScope, PullRequestState, PullRequestSummary,
+    ReviewVote, Reviewer, StateFilter, UserIdentity,
+};
+
+use crate::lists::fixture::{
+    at, full, key, planned, planned_keeping, pr, row, shown, stamp, store, unit, unit_key,
+};
+use crate::lists::{ConnectionStamp, Lease, ListKey, ListState, Merged, Overlay, Want};
+
+fn repository(name: &str) -> ListKey {
+    ListKey {
+        scope: PullRequestScope::Repository,
+        repository: Some(name.into()),
+        ..key(StateFilter::Open)
+    }
+}
+
+fn lease(key: &ListKey) -> Lease {
+    Lease { key: key.clone(), class: 1, repositories: Vec::new() }
+}
+
+fn state(store: &crate::lists::ListStore, key: &ListKey) -> ListState {
+    store.view(key).expect("planned").state
+}
+
+/// The repository page and the favorites lane show one key: one view, one `Arc`, one version,
+/// whichever of them was open when the answer landed. A change elsewhere moves neither.
+#[test]
+fn two_holders_of_one_key_read_the_same_view() {
+    let (store, _clock) = store();
+    let lane = store.clone();
+    let page = store;
+    let site = repository("acme/site");
+    planned(&page, &site, &["repo:acme/site"]);
+    planned(&page, &key(StateFilter::Open), &["search"]);
+    let before = page.changes();
+    lane.merge_answer(&unit_key("repo:acme/site"), at(0), full(vec![row(1)]));
+    assert_ne!(page.changes(), before);
+
+    let (shown_page, shown_lane) = (page.view(&site).unwrap(), lane.view(&site).unwrap());
+    assert!(Arc::ptr_eq(&shown_page, &shown_lane));
+    let version = page.version(&site);
+    assert_eq!(lane.version(&site), version);
+
+    page.merge_answer(&unit_key("search"), at(5), full(vec![row(9)]));
+    assert_eq!(lane.version(&site), version, "another list's answer");
+    assert!(Arc::ptr_eq(&lane.view(&site).unwrap(), &shown_page), "rebuilt, still the same");
+}
+
+/// An answer asked for before the one held is refused, and no view ever shows it: rows, age and
+/// version stay.
+#[test]
+fn a_view_never_shows_an_answer_the_merge_refused() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search"]);
+    let titled = |title: &str| PullRequestSummary { title: title.into(), ..row(1) };
+    store.merge_answer(&unit_key("search"), at(12), full(vec![titled("asked at 12")]));
+    let held = store.view(&open).unwrap();
+
+    clock.advance(Duration::from_secs(30));
+    let refused = full(vec![titled("asked at 10"), row(2)]);
+    assert_eq!(store.merge_answer(&unit_key("search"), at(10), refused), Merged::Refused);
+    let view = store.view(&open).unwrap();
+    assert!(Arc::ptr_eq(&view, &held), "nothing changed");
+    assert_eq!(view.rows[0].title, "asked at 12");
+    assert_eq!(view.age, Some(at(0)), "the held answer's time");
+}
+
+/// The pull request page saw a merge: every open list of the connection drops the row at once and
+/// nothing is asked of a host; the list of every state keeps it, merged.
+#[test]
+fn a_merge_seen_elsewhere_leaves_every_open_list() {
+    let (store, _clock) = store();
+    let (overview, site, all) =
+        (key(StateFilter::Open), repository("acme/app"), key(StateFilter::All));
+    planned(&store, &overview, &["search"]);
+    planned(&store, &site, &["repo:acme/app"]);
+    planned(&store, &all, &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1), row(2)]));
+    store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![row(1)]));
+
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
+    store.learn_row(&pr(1), merged, at(10));
+    assert_eq!(shown(&store, &overview), [2]);
+    assert_eq!(shown(&store, &site), Vec::<u64>::new());
+    assert_eq!(shown(&store, &all), [1, 2]);
+    assert!(store.facts().iter().all(|facts| facts.pending.is_none()), "no load asked for");
+}
+
+/// Every row of a list is at least as fresh as its oldest unit's answer; a unit that has not
+/// answered yet makes the list load.
+#[test]
+fn the_list_age_is_its_oldest_unit() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["mine", "owner:a", "owner:b"]);
+    store.merge_answer(&unit_key("owner:a"), at(0), full(vec![row(1)]));
+    clock.advance(Duration::from_secs(60));
+    store.merge_answer(&unit_key("mine"), at(60), full(vec![row(2)]));
+
+    let view = store.view(&open).unwrap();
+    assert_eq!(view.age, Some(at(0)));
+    assert_eq!(view.state, ListState::Loading { answered: 2, of: 3 });
+    clock.advance(Duration::from_secs(60));
+    store.merge_answer(&unit_key("owner:b"), at(120), full(Vec::new()));
+    store.merge_answer(&unit_key("owner:a"), at(120), full(vec![row(1)]));
+    let view = store.view(&open).unwrap();
+    assert_eq!((view.age, view.state), (Some(at(60)), ListState::Checked));
+}
+
+/// "Created by me" shares the units of "All" and keeps the rows its author wrote; switching the
+/// role needs no answer of its own.
+#[test]
+fn a_role_list_keeps_only_its_rows_of_shared_units() {
+    let (store, _clock) = store();
+    let all = key(StateFilter::Open);
+    let mine = ListKey { scope: PullRequestScope::CreatedByMe, ..all.clone() };
+    let review = ListKey { scope: PullRequestScope::ReviewRequested, ..all.clone() };
+    planned(&store, &all, &["mine:involved", "owner:acme"]);
+    planned_keeping(&store, &mine, &["mine:involved", "owner:acme"], Keep::AuthoredBy("me".into()));
+    planned_keeping(&store, &review, &["mine:involved"], Keep::ReviewRequestedOf("me".into()));
+    let me = UserIdentity { login: Some("Me".into()), ..UserIdentity::default() };
+    let asks_me = Reviewer {
+        identity: me.clone(),
+        vote: ReviewVote::None,
+        is_required: false,
+        is_group: false,
+    };
+    let written = PullRequestSummary { author: me, ..row(1) };
+    let asked = PullRequestSummary { reviewers: vec![asks_me], ..row(2) };
+    store.merge_answer(&unit_key("mine:involved"), at(0), full(vec![written, asked]));
+    store.merge_answer(&unit_key("owner:acme"), at(0), full(vec![row(3)]));
+
+    assert_eq!(shown(&store, &all), [1, 2, 3]);
+    assert_eq!(shown(&store, &mine), [1]);
+    assert_eq!(shown(&store, &review), [2]);
+    assert_eq!(state(&store, &mine), ListState::Checked, "current without a load of its own");
+}
+
+/// The reach lookup names the owners; they join the overview's recipe, are kept as units of their
+/// own and list their rows there. A list that does not name the reach lookup stays as it is.
+#[test]
+fn units_found_by_an_answer_join_the_recipe() {
+    let (store, _clock) = store();
+    let (overview, site) = (key(StateFilter::Open), repository("acme/app"));
+    planned(&store, &overview, &["reach"]);
+    planned(&store, &site, &["repo:acme/app"]);
+    let found =
+        UnitRows { found: vec![unit("owner:acme"), unit("owner:octo")], ..full(Vec::new()) };
+    store.merge_answer(&unit_key("reach"), at(0), found);
+
+    let units: Vec<String> =
+        store.view(&overview).unwrap().units.iter().map(|note| note.id.to_string()).collect();
+    assert_eq!(units, ["reach", "owner:acme", "owner:octo"]);
+    assert_eq!(state(&store, &overview), ListState::Loading { answered: 1, of: 3 });
+    assert_eq!(store.view(&site).unwrap().units.len(), 1);
+    assert!(store.facts().iter().any(|facts| facts.key == unit_key("owner:octo")));
+
+    store.merge_answer(&unit_key("owner:acme"), at(5), full(vec![row(4)]));
+    assert_eq!(shown(&store, &overview), [4]);
+}
+
+/// Rows of units no lease reaches stay within the budget, the least recently shown going first;
+/// a leased unit stays whatever it weighs.
+#[test]
+fn a_unit_without_a_lease_is_dropped_past_the_budget_and_a_leased_one_never() {
+    let (store, clock) = store();
+    let (a, c, d) = (repository("a"), repository("c"), repository("d"));
+    planned(&store, &a, &["repo:a"]);
+    planned(&store, &c, &["repo:c"]);
+    planned(&store, &d, &["repo:d"]);
+    store.set_leases("page", vec![lease(&a), lease(&c), lease(&d)]);
+    let weighing =
+        |number, chars: usize| PullRequestSummary { title: "x".repeat(chars), ..row(number) };
+    store.merge_answer(&unit_key("repo:a"), at(0), full(vec![weighing(1, 3_000_000)]));
+    store.merge_answer(&unit_key("repo:c"), at(0), full(vec![weighing(2, 1_500_000)]));
+    store.merge_answer(&unit_key("repo:d"), at(0), full(vec![weighing(3, 1_500_000)]));
+    clock.advance(Duration::from_secs(10));
+    assert!(store.view(&d).is_some(), "d was shown last");
+
+    store.set_leases("page", vec![lease(&a)]);
+    let answered = |id: &str| {
+        let facts = store.facts().into_iter().find(|facts| facts.key == unit_key(id));
+        facts.expect("a unit of its list stays").answered_at
+    };
+    assert_eq!(answered("repo:a"), Some(at(0)), "leased, though over the budget alone");
+    assert_eq!(answered("repo:d"), Some(at(0)), "within the budget once c went");
+    assert_eq!(answered("repo:c"), None, "unleased and shown least recently: its rows went");
+    assert_eq!(store.row(&pr(2)), None, "and the rows only it named");
+    assert_eq!(shown(&store, &a), [1]);
+    let view = store.view(&c).expect("its list stays");
+    assert_eq!((view.rows.len(), view.state), (0, ListState::Loading { answered: 0, of: 1 }));
+
+    let landed = store.merge_answer(&unit_key("repo:c"), at(5), full(vec![row(2)]));
+    assert_eq!(landed, Merged::Taken, "an answer under way still lands");
+    assert_eq!(shown(&store, &c), [2]);
+}
+
+/// A delta weighs its unit by every row the unit names, the ones it kept included: the budget
+/// still sees the full weight.
+#[test]
+fn a_delta_keeps_the_weight_of_the_rows_its_unit_kept() {
+    let (store, clock) = store();
+    let (c, d) = (repository("c"), repository("d"));
+    planned(&store, &c, &["repo:c"]);
+    planned(&store, &d, &["repo:d"]);
+    store.set_leases("page", vec![lease(&c), lease(&d)]);
+    let weighing =
+        |number, chars: usize| PullRequestSummary { title: "x".repeat(chars), ..row(number) };
+    store.merge_answer(&unit_key("repo:c"), at(0), full(vec![weighing(2, 1_500_000)]));
+    let delta = UnitRows { kind: AnswerKind::Delta, ..full(vec![row(5)]) };
+    store.merge_answer(&unit_key("repo:c"), at(1), delta);
+    store.merge_answer(&unit_key("repo:d"), at(0), full(vec![weighing(3, 1_500_000)]));
+    clock.advance(Duration::from_secs(10));
+    assert!(store.view(&d).is_some(), "d was shown last");
+
+    store.set_leases("page", Vec::new());
+    let answered = |id: &str| {
+        store.facts().into_iter().find(|facts| facts.key == unit_key(id)).unwrap().answered_at
+    };
+    assert_eq!(answered("repo:c"), None, "c weighs its kept row: together over the budget");
+    assert_eq!(answered("repo:d"), Some(at(0)));
+}
+
+/// The list's state names what the owner can act on first.
+#[test]
+fn the_list_state_names_the_first_thing_to_act_on() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["a", "b", "c"]);
+    for id in ["a", "b", "c"] {
+        store.merge_answer(&unit_key(id), at(0), full(vec![row(1)]));
+    }
+    assert_eq!(state(&store, &open), ListState::Checked);
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 30 };
+    store.fail_unit(&unit_key("a"), at(1), limited);
+    assert_eq!(state(&store, &open), ListState::Waiting { until: at(30) });
+    store.fail_unit(&unit_key("b"), at(1), ProviderError::Network("reset".into()));
+    assert_eq!(state(&store, &open), ListState::PartlyFailed { failed: 1, of: 3 });
+    let status = |status| ProviderError::Status { status, path: "/x".into(), body: String::new() };
+    store.fail_unit(&unit_key("c"), at(1), status(404));
+    assert_eq!(state(&store, &open), ListState::NotFound);
+    let blocked = AccessProblem {
+        status: 403,
+        title: "Blocked by single sign-on".into(),
+        fix: String::new(),
+        actions: Vec::new(),
+    };
+    store.merge_answer(
+        &unit_key("b"),
+        at(2),
+        UnitRows { access: Some(blocked), ..full(Vec::new()) },
+    );
+    assert_eq!(state(&store, &open), ListState::NeedsSso);
+    store.fail_unit(&unit_key("a"), at(3), status(401));
+    assert_eq!(state(&store, &open), ListState::SignIn);
+
+    let alone = repository("acme/app");
+    planned(&store, &alone, &["repo:acme/app"]);
+    store.fail_unit(&unit_key("repo:acme/app"), at(4), status(502));
+    assert_eq!(state(&store, &alone), ListState::Failed);
+}
+
+/// The title bar's search finds each pull request once, by title in any case or by number.
+#[test]
+fn search_finds_one_row_per_pull_request() {
+    let (store, _clock) = store();
+    planned(&store, &key(StateFilter::Open), &["search", "repo:acme/app"]);
+    let fix = PullRequestSummary { title: "Fix the Parser".into(), ..row(1) };
+    store.merge_answer(&unit_key("search"), at(0), full(vec![fix.clone(), row(2)]));
+    store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![fix, row(3)]));
+
+    let numbers = |text: &str| {
+        store.search(text, 10).into_iter().map(|(key, _)| key.number).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers("parser"), [1]);
+    assert_eq!(numbers("#3"), [3]);
+    assert_eq!(numbers("change"), [2, 3]);
+    assert_eq!(store.search("change", 1).len(), 1);
+}
+
+/// A connection that left (removed, or its token changed) takes its lists, units and rows along.
+#[test]
+fn a_connection_that_left_takes_its_lists_and_rows() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    store.set_connections(&[stamp()]);
+    assert_eq!(shown(&store, &open), [1]);
+
+    store.set_connections(&[ConnectionStamp::new("gh", "new token")]);
+    assert!(store.view(&open).is_none());
+    assert_eq!(store.row(&pr(1)), None);
+    assert_eq!(store.merge_answer(&unit_key("search"), at(1), full(vec![row(1)])), Merged::Unknown);
+
+    planned(&store, &open, &["search"]);
+    assert!(store.view(&open).is_none(), "a recipe computed for the old token is dropped");
+    assert!(store.facts().is_empty(), "and adds no unit");
+}
+
+/// A recipe that renames a unit or moves its rank reaches every view that shows the unit.
+#[test]
+fn a_new_label_reaches_the_views() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["repo:acme/app"]);
+    store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![row(1)]));
+    let version = store.version(&open);
+
+    let renamed = ListUnit { label: "acme/app".into(), rank: Rank::Named, ..unit("repo:acme/app") };
+    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All });
+    let note = store.view(&open).unwrap().units[0].clone();
+    assert_eq!((note.label.as_str(), note.rank), ("acme/app", Rank::Named));
+    assert_ne!(store.version(&open), version);
+}
+
+/// A write asks every unit that lists its row for a load sent after it, so an answer that shows
+/// the write lands before the overlay expires; a fetch sent before the write does not serve it.
+#[test]
+fn a_write_asks_the_units_that_list_its_row_again() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search", "repo:acme/app", "repo:acme/site"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![row(1), row(2)]));
+    store.merge_answer(&unit_key("repo:acme/site"), at(0), full(Vec::new()));
+    clock.advance(Duration::from_secs(15));
+    let written = Overlay {
+        row: pr(1),
+        apply: Arc::new(|row: &mut PullRequestSummary| {
+            let is_changed = row.state != PullRequestState::Merged;
+            row.state = PullRequestState::Merged;
+            is_changed
+        }),
+        written: at(15),
+        expires: at(135),
+    };
+    let want = Want { by_user: false, class: 1 };
+    store.overlay(written, want);
+    let pending = |id: &str| {
+        store.facts().into_iter().find(|facts| facts.key == unit_key(id)).unwrap().pending
+    };
+    let asked = pending("search").expect("it lists the row");
+    assert_eq!((asked.want, asked.not_before), (want, at(15)));
+    assert!(pending("repo:acme/app").is_some());
+    assert_eq!(pending("repo:acme/site"), None, "it does not list the row");
+
+    store.merge_answer(&unit_key("search"), at(10), full(vec![row(1)]));
+    assert!(pending("search").is_some(), "a fetch sent before the write");
+    store.merge_answer(&unit_key("search"), at(16), full(vec![row(1)]));
+    assert_eq!(pending("search"), None);
+}
