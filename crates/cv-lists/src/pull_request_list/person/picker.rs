@@ -8,34 +8,40 @@
 //!
 //! The search and the highlight live in egui's memory only while the list is open; it opens
 //! fresh, on the current choice, every time.
+//!
+//! Layout: the button's avatar (or icon), text and X (or caret) take mirrored slots
+//! (`column::Slots`), all on the button's centre line, so the X sits as far in from the right as
+//! the avatar from the left. The list opens under the button with its left edge on the button's,
+//! [`POPUP_WIDTH`] wide or as wide as the button, and never wider than the window allows; its
+//! blocks share one column (`column`).
 
-use cv_base::theme::{self, Palette, icons, motion, style};
-use cv_widgets::{avatar, buttons, elide, focus, glyph, row, tabs};
+use cv_base::theme::{self, icons, motion, style};
+use cv_widgets::{avatar, elide, focus, row};
 use egui::{
-    Align, Align2, Id, Key, Layout, Modifiers, Popup, PopupCloseBehavior, Rect, Response, Sense,
-    Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    Align, Align2, Frame, Id, Key, Layout, Margin, Modifiers, Popup, PopupCloseBehavior, Rect,
+    RectAlign, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use review_core::UserIdentity;
 use review_store::{ListFilters, ListPerson};
 
 use super::super::toolbar::HEADER_ROW;
 use super::choices::{self, Entry, Move};
-use super::{ANYONE, ME, ROLES, person_label, summary};
+use super::column::{self, BLOCK_GAP, Slots};
+use super::line::{self, Line};
+use super::{ANYONE, summary};
 
 /// The closed button: room for "Created by" and a full name; a longer one is cut.
 pub(super) const BUTTON_WIDTH: f32 = 228.0;
-/// The open list: room for a long name beside its login.
+/// The open list at its comfortable width: room for a long name beside its login.
 const POPUP_WIDTH: f32 = 300.0;
 /// The people scroll past this height.
 const LIST_HEIGHT: f32 = 320.0;
-/// The chosen person's avatar on the button.
+/// The chosen person's avatar on the button: the button's leading and trailing slots' width.
 const BUTTON_AVATAR: f32 = 20.0;
-/// An avatar in the list.
-const ROW_AVATAR: f32 = 24.0;
-/// The X at the button's right end: a square of the button's height less its border.
-const CLEAR_WIDTH: f32 = style::CONTROL_HEIGHT - 2.0;
-/// The search field's name and hint.
-const SEARCH: &str = "Search people";
+/// From the button's edge to its leading or trailing slot.
+const BUTTON_INSET: f32 = style::SPACE_S;
+/// The X at the button's right end: its trailing slot with the inset on both sides.
+const CLEAR_WIDTH: f32 = 2.0 * BUTTON_INSET + BUTTON_AVATAR;
 /// The X's name and tooltip; the emptied list's own button is "Clear person filter".
 const CLEAR: &str = "Remove person filter";
 
@@ -64,9 +70,10 @@ fn control(
     let id = ui.make_persistent_id("repository_person");
     let summary = summary(filters);
     // The X takes the right end while a person is chosen; the button keeps the rest.
-    let clear_rect = summary.as_ref().map(|_| {
-        Rect::from_min_max(pos2(rect.right() - CLEAR_WIDTH, rect.top()), rect.max).shrink(1.0)
-    });
+    // Its centre is the trailing slot's.
+    let clear_rect = summary
+        .as_ref()
+        .map(|_| Rect::from_min_max(pos2(rect.right() - CLEAR_WIDTH, rect.top()), rect.max));
     let face = clear_rect
         .map_or(rect, |clear| Rect::from_min_max(rect.min, pos2(clear.left(), rect.bottom())));
     let button = ui.interact(face, id, Sense::click());
@@ -98,9 +105,13 @@ fn control(
     }
 
     let state_id = id.with("open_list");
+    let room = ui.ctx().content_rect().width() - 2.0 * BLOCK_GAP;
+    let width = rect.width().max(POPUP_WIDTH).min(room);
     let shown = Popup::from_toggle_button_response(&button)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .width(POPUP_WIDTH)
+        .align(RectAlign::BOTTOM_START)
+        .width(width)
+        .frame(Frame::popup(ui.style()).inner_margin(Margin::same(BLOCK_GAP as i8)))
         .gap(style::SPACE_XS)
         .accessible_name("Choose a person")
         .show(|ui| {
@@ -163,30 +174,29 @@ impl Face<'_> {
             StrokeKind::Inside,
         );
 
-        let lead = pos2(rect.left() + style::SPACE_S + BUTTON_AVATAR / 2.0, rect.center().y);
+        let slots = Slots::new(rect.x_range(), BUTTON_INSET, BUTTON_AVATAR);
+        let middle = rect.center().y;
+        let lead = pos2(slots.lead, middle);
         if let Some(person) = self.person {
-            avatar::paint(painter, lead, BUTTON_AVATAR, &face_of(person, self.me));
+            avatar::paint(painter, lead, BUTTON_AVATAR, &line::face_of(person, self.me));
         } else {
             let font = icons::rest_font(&palette, icons::SIZE);
             painter.text(lead, Align2::CENTER_CENTER, icons::USERS, font, palette.text_secondary);
         }
-        let text_left = lead.x + BUTTON_AVATAR / 2.0 + style::SPACE_S;
-        // The X's square, or the caret's slot, ends the row.
-        let trailing = if is_active { CLEAR_WIDTH } else { style::SPACE_S + icons::SIZE_SMALL };
-        let room = rect.right() - trailing - style::SPACE_XS - text_left;
         let (text, color) = match self.summary {
             Some(summary) => (summary, palette.accent_text),
             None => ("Person", palette.text),
         };
         let font = egui::FontId::proportional(style::BODY_SIZE);
-        let galley = elide::line(painter, text, font, color, room);
+        let galley = elide::line(painter, text, font, color, slots.text.span());
         let is_cut = galley.elided;
-        painter.galley(pos2(text_left, rect.center().y - galley.size().y / 2.0), galley, color);
+        painter.galley(pos2(slots.text.min, middle - galley.size().y / 2.0), galley, color);
+        // The X (`clear`) takes the trailing slot while a person is chosen, the caret otherwise.
         if !is_active {
             let caret = if is_open { icons::CARET_UP } else { icons::CARET_DOWN };
             painter.text(
-                pos2(rect.right() - style::SPACE_S, rect.center().y),
-                Align2::RIGHT_CENTER,
+                pos2(slots.trail, middle),
+                Align2::CENTER_CENTER,
                 caret,
                 icons::rest_font(&palette, icons::SIZE_SMALL),
                 palette.text_secondary,
@@ -204,7 +214,7 @@ fn clear(ui: &Ui, id: Id, rect: Rect) -> Response {
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, CLEAR));
     let fill = row::state_fill(ui, &response, egui::Color32::TRANSPARENT);
     if fill != egui::Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect.shrink(2.0), style::RADIUS_CONTROL, fill);
+        ui.painter().rect_filled(rect.shrink(style::SPACE_XS), style::RADIUS_CONTROL, fill);
     }
     ui.painter().text(
         rect.center(),
@@ -249,9 +259,8 @@ fn list(
     me: Option<&UserIdentity>,
     known: impl FnOnce() -> Vec<UserIdentity>,
 ) -> ListAsks {
-    ui.add_space(style::SPACE_XS);
-    let mut changed = tabs::segments(ui, &mut filters.repository_role, &ROLES);
-    ui.add_space(style::SPACE_S);
+    ui.spacing_mut().item_spacing.y = BLOCK_GAP;
+    let mut changed = column::role_segment(ui, &mut filters.repository_role);
     // Before the search field, which would take Enter and the arrows for itself.
     let (up, down, enter, escape) = ui.input_mut(|input| {
         (
@@ -261,13 +270,7 @@ fn list(
             input.consume_key(Modifiers::NONE, Key::Escape),
         )
     });
-    let field = ui.add(
-        TextEdit::singleline(&mut state.search)
-            .hint_text(format!("{}  {SEARCH}\u{2026}", icons::MAGNIFYING_GLASS))
-            .desired_width(f32::INFINITY),
-    );
-    field.widget_info(|| WidgetInfo::labeled(egui::Role::SearchInput, true, SEARCH));
-    glyph::hint_as(&field, &format!("{SEARCH}\u{2026}"));
+    let field = column::search_field(ui, &mut state.search);
     if just_opened {
         field.request_focus();
     }
@@ -290,13 +293,12 @@ fn list(
     state.highlighted = at.map(|index| entries[index].clone());
     let mut picked = at.filter(|_| enter).map(|index| entries[index].clone());
 
-    ui.add_space(style::SPACE_S);
     egui::ScrollArea::vertical().id_salt("repository_person_list").max_height(LIST_HEIGHT).show(
         ui,
         |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if entries.is_empty() {
-                no_match(ui, &mut state.search);
+                line::no_match(ui, &mut state.search);
             }
             for (index, entry) in entries.iter().enumerate() {
                 let is_highlighted = at == Some(index);
@@ -311,140 +313,10 @@ fn list(
             }
         },
     );
-    ui.add_space(style::SPACE_XS);
     let closes = picked.is_some() || escape;
     if let Some(entry) = picked {
         changed |= filters.repository_person != entry;
         filters.repository_person = entry;
     }
     ListAsks { changed, closes }
-}
-
-/// A search with no entries says so and offers to clear it.
-fn no_match(ui: &mut Ui, search: &mut String) {
-    let palette = theme::palette(ui.ctx());
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(style::SPACE_S as i8, style::SPACE_S as i8))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = style::SPACE_XS;
-            let note = format!("No one matches \u{201C}{}\u{201D}.", search.trim());
-            ui.add(
-                egui::Label::new(egui::RichText::new(note).color(palette.text_secondary)).wrap(),
-            );
-            if buttons::text_link(ui, "Clear search", "Show everyone again").clicked() {
-                search.clear();
-            }
-        });
-}
-
-/// One entry of the list.
-struct Line<'a> {
-    entry: &'a Entry,
-    me: Option<&'a UserIdentity>,
-    /// The entry the filter is on: a check mark at the right end.
-    is_current: bool,
-}
-
-impl Line<'_> {
-    /// Avatar, name and (where it says more) the login; the keyboard's entry in the selection
-    /// tint. Named for screen readers by the name alone.
-    fn show(&self, ui: &mut Ui, is_highlighted: bool) -> Response {
-        let palette = theme::palette(ui.ctx());
-        let size = vec2(ui.available_width(), style::ROW_COMPACT);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-        let name = person_label(self.entry.as_ref());
-        response.widget_info(|| {
-            WidgetInfo::selected(egui::Role::ListBoxOption, true, self.is_current, name)
-        });
-        if !ui.is_rect_visible(rect) {
-            return response;
-        }
-        let rest = if is_highlighted { palette.selection } else { egui::Color32::TRANSPARENT };
-        let fill = row::state_fill(ui, &response, rest);
-        if fill != egui::Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, style::RADIUS_CONTROL, fill);
-        }
-        let lead = pos2(rect.left() + style::SPACE_S + ROW_AVATAR / 2.0, rect.center().y);
-        self.paint_lead(ui, &palette, lead);
-        let text_left = lead.x + ROW_AVATAR / 2.0 + style::SPACE_S;
-        let check_left = rect.right() - style::SPACE_S - icons::SIZE;
-        let room = check_left - style::SPACE_S - text_left;
-        let is_cut = self.paint_text(ui, &palette, pos2(text_left, rect.center().y), room);
-        if self.is_current {
-            ui.painter().text(
-                pos2(check_left + icons::SIZE / 2.0, rect.center().y),
-                Align2::CENTER_CENTER,
-                icons::CHECK,
-                icons::rest_font(&palette, icons::SIZE),
-                palette.accent_text,
-            );
-        }
-        focus::ring(ui, &response, rect);
-        if is_cut { response.on_hover_text(name) } else { response }
-    }
-
-    fn paint_lead(&self, ui: &Ui, palette: &Palette, center: egui::Pos2) {
-        if let Some(person) = self.entry {
-            avatar::paint(ui.painter(), center, ROW_AVATAR, &face_of(person, self.me));
-        } else {
-            ui.painter().circle_filled(center, ROW_AVATAR / 2.0, palette.surface_subtle);
-            ui.painter().text(
-                center,
-                Align2::CENTER_CENTER,
-                icons::USERS,
-                icons::rest_font(palette, icons::SIZE_SMALL),
-                palette.text_secondary,
-            );
-        }
-    }
-
-    /// The name from `start` (its vertical centre), then the login dimmed where it differs from
-    /// the name; both within `room`. True when the name had to be cut.
-    fn paint_text(&self, ui: &Ui, palette: &Palette, start: egui::Pos2, room: f32) -> bool {
-        let painter = ui.painter();
-        let body = egui::FontId::proportional(style::BODY_SIZE);
-        let name =
-            elide::line(painter, person_label(self.entry.as_ref()), body, palette.text, room);
-        let is_cut = name.elided;
-        let name_width = name.size().x;
-        painter.galley(pos2(start.x, start.y - name.size().y / 2.0), name, palette.text);
-        let login = match self.entry {
-            Some(ListPerson::Someone { login: Some(login), display_name, .. })
-                if !login.eq_ignore_ascii_case(display_name) =>
-            {
-                login.as_str()
-            }
-            _ => return is_cut,
-        };
-        let login_room = room - name_width - style::SPACE_S;
-        if login_room > style::SPACE_L {
-            let small = egui::FontId::proportional(style::SMALL_SIZE);
-            let galley = elide::line(painter, login, small, palette.text_secondary, login_room);
-            let left = start.x + name_width + style::SPACE_S;
-            painter.galley(
-                pos2(left, start.y - galley.size().y / 2.0),
-                galley,
-                palette.text_secondary,
-            );
-        }
-        is_cut
-    }
-}
-
-/// Whom an avatar shows for `person`: "Me" is the connection's user while known.
-fn face_of(person: &ListPerson, me: Option<&UserIdentity>) -> UserIdentity {
-    match person {
-        ListPerson::Me => me.cloned().unwrap_or_else(|| UserIdentity {
-            id: String::new(),
-            display_name: ME.to_owned(),
-            login: None,
-            avatar_url: None,
-        }),
-        ListPerson::Someone { id, login, display_name } => UserIdentity {
-            id: id.clone(),
-            display_name: display_name.clone(),
-            login: login.clone(),
-            avatar_url: None,
-        },
-    }
 }

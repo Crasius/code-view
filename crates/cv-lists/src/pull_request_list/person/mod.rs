@@ -15,10 +15,15 @@
 //!
 //! One control sets both (`picker`): a header button that names the filter and opens the role, a
 //! search field and the people at once, so role and person are set in one visit. Which entries a
-//! search keeps and where the keys move the highlight is plain logic in `choices`.
+//! search keeps and where the keys move the highlight is plain logic in `choices`. The open list's
+//! blocks share one column and one set of slots (`column`); its rows are `line`.
 
 mod choices;
+mod column;
+mod line;
 mod picker;
+#[cfg(test)]
+mod picker_tests;
 
 use cv_base::theme::style;
 use cv_services::self_review::is_same_person;
