@@ -66,17 +66,17 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
     harness.step();
     let revisited_at = harness.ctx.input(|input| input.time);
     assert_eq!(harness.state().route, Route::MyPullRequests);
-    // The first frame of the revisited page: the known row is there, no skeleton, a quiet note.
+    // The first frame of the revisited page: the known row is there, no skeleton, and the
+    // scheduled refresh shows nothing until its answer lands; the chip keeps the answer's age.
     harness.step();
     assert!(has(&harness, "Change 1"), "known rows paint in the first frame");
     assert!(!has(&harness, "Change 2"));
-    assert!(has(&harness, "Updating…"), "the background refresh says so");
+    assert!(has(&harness, "Pull requests: Checked"), "the known answer's age");
+    assert!(!has(&harness, "Checking"), "a scheduled refresh shows no note");
 
-    wait_until_unsettled(&mut harness, "the refreshed rows", |harness| has(harness, "Change 2"));
+    wait_until(&mut harness, "the refreshed rows", |harness| has(harness, "Change 2"));
     assert!(has(&harness, "Change 1"));
-    wait_until(&mut harness, "the note to leave with the new answer", |harness| {
-        !has(harness, "Updating…")
-    });
+    assert!(has(&harness, "Pull requests: Checked just now"), "the new answer's age");
     assert_eq!(host.count(LISTING), 2, "exactly one background refresh for the revisit");
 
     // Idle on the list sends nothing until its own refresh is due, one interval after the
@@ -140,7 +140,8 @@ fn list_collapsed_group_is_remembered_and_loads_nothing_until_expanded() {
     let mut harness = start_app(&paths);
     wait_until_unsettled(&mut harness, "the rows", |harness| has(harness, "Change 2"));
 
-    harness.click_at(harness.get_by_label("Mock GitLab, 2 pull requests, expanded").rect());
+    harness
+        .click_at(harness.get_by_label_contains("Mock GitLab, 2 pull requests, expanded").rect());
     pump(&mut harness, 1.0);
     assert!(
         has(&harness, "Mock GitLab, 2 pull requests, collapsed"),
@@ -167,7 +168,7 @@ fn list_collapsed_group_is_remembered_and_loads_nothing_until_expanded() {
     assert_eq!(host.count(LISTING), listings, "Refresh skips collapsed groups too");
 
     // Enter on the focused header expands it, which loads it.
-    harness.get_by_label("Mock GitLab, 2 pull requests, collapsed").focus();
+    harness.get_by_label_contains("Mock GitLab, 2 pull requests, collapsed").focus();
     harness.key_press(egui::Key::Enter);
     wait_until_unsettled(&mut harness, "the rows after expanding", |harness| {
         has(harness, "Change 2")
@@ -440,17 +441,17 @@ fn list_header_is_one_row_at_wide_and_narrow_widths() {
     harness.set_size(egui::vec2(1440.0, 900.0));
     pump(&mut harness, 0.5);
     let card = || "Mock GitLab, 4 pull requests, expanded";
-    let before = harness.get_by_label(card()).rect();
+    let before = harness.get_by_label_contains(card()).rect();
     host.publish(4, Duration::from_millis(1500));
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
     harness.run_steps(3);
-    assert!(has(&harness, "Updating…"));
+    assert!(has(&harness, "Pull requests: Checking…"));
     assert_eq!(
-        harness.get_by_label(&format!("{}, updating", card())).rect(),
+        harness.get_by_label(&format!("{}, checking", card())).rect(),
         before,
-        "the list does not move while updating, and the card says it updates"
+        "the list does not move while checking, and the card says it checks"
     );
-    wait_until_unsettled(&mut harness, "the refresh to end", |harness| !has(harness, "Updating…"));
+    wait_until_unsettled(&mut harness, "the refresh to end", |harness| !has(harness, "Checking…"));
 
     // A repository filter that hides every row offers the way back, not a dead end.
     harness.state_mut().services.settings.list_filters.repository =

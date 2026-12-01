@@ -14,7 +14,8 @@ use cv_testkit::ScratchDir;
 const CONNECTION_ID: &str = "restart";
 
 /// After a restart the list and a merge request's overview paint their last answers from the disk
-/// tier at once, each saying it is updating while the host takes its time.
+/// tier at once while the host takes its time: the list says its rows are a saved copy, the
+/// overview that it updates.
 #[test]
 fn saved_pages_show_at_once_after_a_restart() {
     let host = GitLabProject::start(3);
@@ -43,7 +44,7 @@ fn saved_pages_show_at_once_after_a_restart() {
         ReviewApp::new(creation, paths, cv_providers::create_provider)
     });
     wait_until(&mut harness, "the saved list", |harness| {
-        has(harness, "Change 3") && has(harness, "Updating…")
+        has(harness, "Change 3") && has(harness, "Pull requests: Saved")
     });
     harness.state_mut().navigator.go(Route::PullRequest(key(1)));
     wait_until(&mut harness, "the saved overview", |harness| {

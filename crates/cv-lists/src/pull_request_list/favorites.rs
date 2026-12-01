@@ -19,7 +19,6 @@ use cv_runtime::cache::page_cache;
 use cv_services::Services;
 use review_core::{PullRequestQuery, PullRequestScope, PullRequestSummary, StateFilter};
 
-use super::pauses::Pauses;
 use super::queries::{self, By, ConnectionResult, ListRequest, PAGE_SIZE};
 
 /// What the results were built for; a change rebuilds them.
@@ -37,7 +36,7 @@ struct FavoritesKey {
 #[derive(Default)]
 pub(crate) struct FavoriteQueries {
     key: Option<FavoritesKey>,
-    pub results: Vec<ConnectionResult>,
+    results: Vec<ConnectionResult>,
 }
 
 /// Starred repositories of one connection that a role hides: the connection has no token, so it
@@ -207,13 +206,13 @@ impl FavoriteQueries {
         queries::poll_results(&mut self.results, services);
     }
 
-    /// A starred repository's newer listing is under way ([`ConnectionResult::is_refreshing`]).
-    pub(crate) fn is_refreshing(&self, pauses: &Pauses) -> bool {
-        self.results.iter().any(|result| result.is_refreshing(pauses))
+    /// Every starred repository's listing, a card of its own to the rest of the list.
+    pub(crate) fn cards(&self) -> &[ConnectionResult] {
+        &self.results
     }
 
-    pub(crate) fn refresh_error(&self) -> Option<&str> {
-        self.results.iter().find_map(|result| result.load.refresh_error())
+    pub(in crate::pull_request_list) fn cards_mut(&mut self) -> &mut [ConnectionResult] {
+        &mut self.results
     }
 
     /// Every loaded row with its result, most recently updated first; a pull request that two
@@ -221,7 +220,7 @@ impl FavoriteQueries {
     pub(crate) fn rows(&self) -> Vec<(&ConnectionResult, &PullRequestSummary)> {
         let mut rows: Vec<(&ConnectionResult, &PullRequestSummary)> = Vec::new();
         for result in &self.results {
-            for pull_request in result.load.ready().into_iter().flatten() {
+            for pull_request in result.rows().into_iter().flatten() {
                 let is_known = rows.iter().any(|(known, row)| {
                     known.connection_id == result.connection_id
                         && row.repository_key == pull_request.repository_key

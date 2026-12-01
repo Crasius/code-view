@@ -1,16 +1,19 @@
-//! A card's refresh bar: while the card's listing refreshes as a whole (F5, the periodic refresh,
-//! the first fetch of new pull requests), a 2 px strip on the seam between its header and its rows
-//! says which card is still on its way, in the row edge's vocabulary ([`super::light`]):
+//! A card's refresh bar: while a refresh of the card's listing the user asked for runs (F5,
+//! Retry, expanding the card; also a failed card's retry), a 2 px strip on the seam between its
+//! header and its rows says which card is still on its way, in the row edge's vocabulary
+//! ([`super::light`]). A scheduled refresh draws no bar: nothing on screen changes until its
+//! answer lands.
+//!
 //! - updating: a short light travels along the card, left to right;
 //! - held: the host's rate-limit pause holds the listing back ([`crate::pull_request_list::pauses`]); still
 //!   dots, as a row's waiting edge, since the light would draw every frame of a pause that lasts
 //!   up to an hour.
 //!
-//! A failed refresh keeps its "Not updated" in the header ([`super::super::header`]) and shows no bar. A
-//! collapsed card has no seam: its bar sits inside the header, clear of the round bottom corners.
-//! The bar fades in and out and takes no room, so nothing moves. Color and motion say nothing to a
-//! screen reader: the header's accessible name ends with the state ([`CardRefresh::suffix`]), and
-//! the bar's hit area carries it in words as its tooltip and accessible name.
+//! A failed card keeps its "Not updated" chip in the header ([`super::super::header`]) while its
+//! retry runs. A collapsed card has no seam: its bar sits inside the header, clear of the round
+//! bottom corners. The bar fades in and out and takes no room, so nothing moves. Color and motion
+//! say nothing to a screen reader: the header's accessible name ends with the card's freshness,
+//! and the bar's hit area carries its state in words as its tooltip and accessible name.
 
 use cv_base::theme::{self, motion, style};
 use egui::{Rect, Sense, Ui};
@@ -35,41 +38,31 @@ pub(in super::super) enum CardRefresh {
 }
 
 impl CardRefresh {
-    /// A connection's card: its newer listing is under way or held; none once it failed.
+    /// A connection's card: the refresh the user asked for is under way, or held by a pause.
     pub(in super::super) fn of_connection(
         result: &ConnectionResult,
         pauses: &Pauses,
     ) -> Option<Self> {
-        if result.load.refresh_error().is_some() || !result.load.is_refreshing() {
+        if !result.is_checking() {
             None
-        } else if result.is_refreshing(pauses) {
-            Some(Self::Updating)
-        } else {
+        } else if result.is_held(pauses) {
             Some(Self::Held(result.kind))
+        } else {
+            Some(Self::Updating)
         }
     }
 
-    /// The Favorites card: updating while one starred repository's listing is under way, else
-    /// held while a pause holds one back; none once one failed.
+    /// The Favorites card: updating while the user's refresh of one starred repository is under
+    /// way, else held while a pause holds one back.
     pub(in super::super) fn of_favorites(
         queries: &FavoriteQueries,
         pauses: &Pauses,
     ) -> Option<Self> {
-        if queries.refresh_error().is_some() {
-            None
-        } else if queries.is_refreshing(pauses) {
+        let checking = || queries.cards().iter().filter(|result| result.is_checking());
+        if checking().any(|result| !result.is_held(pauses)) {
             Some(Self::Updating)
         } else {
-            let held = queries.results.iter().find(|result| result.load.is_refreshing());
-            held.map(|result| Self::Held(result.kind))
-        }
-    }
-
-    /// What the header's accessible name ends with.
-    pub(in super::super) fn suffix(self) -> String {
-        match self {
-            Self::Updating => ", updating".to_owned(),
-            Self::Held(kind) => format!(", waiting for {}", kind.label()),
+            checking().next().map(|result| Self::Held(result.kind))
         }
     }
 

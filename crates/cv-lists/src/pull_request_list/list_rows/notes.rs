@@ -24,7 +24,7 @@ pub(crate) fn paint_message(
     rect: Rect,
     result: &ConnectionResult,
 ) -> Option<ListAction> {
-    let message = result.load.error()?;
+    let message = result.error()?;
     let message = match result.repositories_label() {
         Some(repositories) => format!("{repositories} on {}: {message}", result.connection_name),
         None => message.to_owned(),

@@ -28,6 +28,8 @@ pub(crate) enum By {
 #[derive(Debug, Default)]
 pub(crate) struct Demand {
     want: Option<Want>,
+    /// Who wanted the load that started last.
+    started_by: Option<By>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,9 +60,16 @@ impl Demand {
 
     /// A load started at monotonic time `at`: it answers a want from then or before.
     pub(crate) fn started(&mut self, at: Duration) {
-        if self.want.is_some_and(|want| want.since <= at) {
+        if let Some(want) = self.want.filter(|want| want.since <= at) {
+            self.started_by = Some(want.by);
             self.want = None;
         }
+    }
+
+    /// The user wants the load that started last, or one that waits for it: while it runs, the
+    /// card says it checks.
+    pub(crate) fn is_users(&self) -> bool {
+        self.started_by == Some(By::User) || self.is_by_user()
     }
 }
 

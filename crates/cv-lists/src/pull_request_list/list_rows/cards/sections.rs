@@ -1,9 +1,12 @@
 //! Repository sections: with the option on, the overview's cards group their rows by repository,
 //! each group under a header that names the repository, counts its rows, says when the newest one
-//! was updated and opens the repository's own list. Groups follow their newest row, so the card's
-//! order (newest first; starred repositories first while the Favorites lane is hidden) carries over
-//! to the groups, and the rows keep that order within each. The Favorites card mixes connections,
-//! so a group there is one repository of one connection, its header led by the platform mark.
+//! changed on the host ("Last activity", or "Newest created" where the host's rows carry no update
+//! time, as Azure DevOps') and opens the repository's own list. That is the pull requests' age,
+//! not the list's: how current the list is says the card's chip, and the time's tooltip. Groups
+//! follow their newest row, so the card's order (newest first; starred repositories first while
+//! the Favorites lane is hidden) carries over to the groups, and the rows keep that order within
+//! each. The Favorites card mixes connections, so a group there is one repository of one
+//! connection, its header led by the platform mark.
 //!
 //! A header opens and closes its section (click, Enter, Space); the closed ones are saved
 //! ([`review_store::RepositorySections`]). A closed section keeps its header and count; its rows
@@ -25,7 +28,7 @@ use crate::pull_request_list::list_rows::header::{MARK_TO_TITLE, paint_caret};
 use crate::pull_request_list::list_rows::{
     CHIP_HEIGHT, FILES_BUTTON, FILES_INSET, ListAction, ROW_PADDING, Row, chip_width, paint_chip,
 };
-use crate::pull_request_list::queries::ConnectionResult;
+use crate::pull_request_list::queries::{ConnectionResult, Moment};
 
 /// A section header's height; shorter than a row, so it reads as the rows' heading.
 pub(crate) const SECTION_HEIGHT: f32 = 40.0;
@@ -40,6 +43,8 @@ pub(crate) struct Section<'a> {
     count: usize,
     /// Its most recently updated row; `None` while only leaving rows are left in it.
     newest: Option<&'a PullRequestSummary>,
+    /// A row of it carries the host's update time; else its rows' times are creation times.
+    has_update_time: bool,
     is_open: bool,
     /// 1, or how much is left of a section whose last rows are leaving: it closes up with them.
     presence: f32,
@@ -130,10 +135,12 @@ fn section<'a>(
     let mut count = 0;
     let mut newest: Option<&'a PullRequestSummary> = None;
     let mut leaving_left: f32 = 0.0;
+    let mut has_update_time = false;
     for row in rows {
         match row {
             Row::Item(_, pull_request) => {
                 count += 1;
+                has_update_time |= pull_request.updated_at.is_some();
                 let pull_request: &'a PullRequestSummary = pull_request;
                 if newest.is_none_or(|known| known.last_activity() < pull_request.last_activity()) {
                     newest = Some(pull_request);
@@ -149,6 +156,7 @@ fn section<'a>(
         repository_key,
         count,
         newest,
+        has_update_time,
         is_open: !sections.is_collapsed(card, &result.connection_id, repository_key),
         presence: if count > 0 { 1.0 } else { leaving_left },
     }
@@ -162,7 +170,7 @@ pub(crate) fn paint(
     ui: &Ui,
     rect: Rect,
     section: &Section<'_>,
-    (is_last, opacity): (bool, f32),
+    (is_last, opacity, moment): (bool, f32, &Moment),
     navigator: &mut Navigator,
 ) -> Option<ListAction> {
     let palette = theme::palette(ui.ctx());
@@ -201,13 +209,14 @@ pub(crate) fn paint(
         vec2(FILES_BUTTON, FILES_BUTTON),
     );
     let title_left = left + MARK_TO_TITLE;
-    let is_cut = paint_text(
-        &painter,
-        &palette,
-        section,
-        (title_left, list.left() - style::SPACE_M),
-        center_y,
-    );
+    let activity = Activity::of(section, moment);
+    let room = (title_left, list.left() - style::SPACE_M);
+    let (is_cut, time) = paint_text(&painter, &palette, section, activity.as_ref(), room, center_y);
+    if let (Some(time), Some(activity)) = (time, &activity) {
+        let response = ui.interact(time, id.with("activity"), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &activity.text));
+        response.on_hover_text(&activity.tooltip);
+    }
 
     let toggle = toggle?;
     toggle.widget_info(|| {
@@ -232,24 +241,61 @@ pub(crate) fn paint(
     toggle.clicked().then(|| ListAction::ToggleSection(section.key()))
 }
 
+/// When a section's newest pull request changed: its words and their tooltip.
+pub(crate) struct Activity {
+    pub(crate) text: String,
+    pub(crate) tooltip: String,
+}
+
+impl Activity {
+    /// The newest row's time against `moment`, with when the list was checked; `None` while only
+    /// leaving rows are left.
+    pub(crate) fn of(section: &Section<'_>, moment: &Moment) -> Option<Self> {
+        let newest = section.newest?.last_activity();
+        let now = moment.now().to_date_time().unwrap_or(newest);
+        let age = time_text::relative_to(newest, now);
+        let exact = time_text::exact(newest);
+        let checked = section.result.answered_wall().map_or_else(String::new, |at| {
+            format!(" The list was checked {}.", time_text::age(moment.now().since(at)))
+        });
+        Some(if section.has_update_time {
+            Self {
+                text: format!("Last activity {age}"),
+                tooltip: format!(
+                    "Newest change among this repository's pull requests: {exact}.{checked}"
+                ),
+            }
+        } else {
+            let host = section.result.kind.label();
+            Self {
+                text: format!("Newest created {age}"),
+                tooltip: format!(
+                    "{host} lists carry no update time. Newest pull request created: {exact}.{checked}"
+                ),
+            }
+        })
+    }
+}
+
 /// The repository's key (its namespace quiet, its name strong), the row count in a chip and, at
-/// the right end, when the newest row was updated, between `room`'s ends: a narrow card drops the
-/// time first, then cuts the key. True when the key was cut.
+/// the right end, when the newest row changed (`activity`), between `room`'s ends: a narrow card
+/// drops the time first, then cuts the key. Returns whether the key was cut and where the time
+/// went.
 fn paint_text(
     painter: &Painter,
     palette: &Palette,
     section: &Section<'_>,
+    activity: Option<&Activity>,
     (left, right): (f32, f32),
     center_y: f32,
-) -> bool {
+) -> (bool, Option<Rect>) {
     let chip_font = FontId::proportional(style::SMALL_SIZE - 1.0);
     let count =
         painter.layout_no_wrap(section.count.to_string(), chip_font, palette.text_secondary);
     let chip_width = chip_width(&count);
-    let updated = section.newest.map(|newest| {
+    let updated = activity.map(|activity| {
         let small = FontId::proportional(style::SMALL_SIZE);
-        let text = format!("Updated {}", time_text::relative(newest.last_activity()));
-        painter.layout_no_wrap(text, small, palette.text_secondary)
+        painter.layout_no_wrap(activity.text.clone(), small, palette.text_secondary)
     });
     let job = key_job(section.repository_key, palette);
     let key_width = painter.layout_job(job.clone()).size().x;
@@ -266,11 +312,13 @@ fn paint_text(
     );
     let border = Stroke::new(1.0, palette.border);
     paint_chip(painter, chip, count, (palette.surface, palette.text_secondary), Some(border));
-    if let Some(time) = updated {
+    let time = updated.map(|time| {
         let at = pos2(right - time.size().x, center_y - time.size().y / 2.0);
+        let rect = Rect::from_min_size(at, time.size());
         painter.galley(at, time, palette.text_secondary);
-    }
-    is_cut
+        rect
+    });
+    (is_cut, time)
 }
 
 /// "team/" quiet, "app" strong: the name is what tells sections apart, the namespace where it lives.

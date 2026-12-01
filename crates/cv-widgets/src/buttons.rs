@@ -219,19 +219,47 @@ pub fn menu_item(
 
 /// Text link in the accent color with an underline on hover.
 pub fn text_link(ui: &mut Ui, text: &str, tooltip: &str) -> Response {
+    let look = LinkLook { size: style::BODY_SIZE, height: None, role: egui::Role::Link, id: None };
+    link(ui, text, text, &look).on_hover_text(tooltip)
+}
+
+/// How a [`link`] is drawn and named, beyond its text.
+#[derive(Clone, Copy)]
+pub struct LinkLook {
+    /// The text's font size.
+    pub size: f32,
+    /// The row the link stands in, its text centered; `None`: as tall as the text.
+    pub height: Option<f32>,
+    /// What a screen reader calls it: a link, or a button that acts in place.
+    pub role: egui::Role,
+    /// A fixed id, for a link whose place may move while its focus must stay; `None`: by place.
+    pub id: Option<egui::Id>,
+}
+
+/// The drawing of [`text_link`]: accent text with an eased hover, an underline and the pointing
+/// hand while hovered, and a focus ring; `name` is its accessible name.
+pub fn link(ui: &mut Ui, text: &str, name: &str, look: &LinkLook) -> Response {
     let palette = theme::palette(ui.ctx());
-    let font = egui::FontId::proportional(style::BODY_SIZE);
+    let font = egui::FontId::proportional(look.size);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, palette.accent_text);
-    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, text));
+    let size = vec2(galley.size().x, look.height.unwrap_or(galley.size().y));
+    let response = match look.id {
+        Some(id) => {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.interact(rect, id, Sense::click())
+        }
+        None => ui.allocate_exact_size(size, Sense::click()).1,
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(look.role, true, name));
     let hover = row::hover_amount(ui, &response);
     let color = motion::mix(palette.accent_text, palette.accent_hover, hover);
-    ui.painter().galley(rect.min, galley, color);
+    let text_rect = egui::Rect::from_center_size(response.rect.center(), galley.size());
+    ui.painter().galley_with_override_text_color(text_rect.min, galley, color);
     if response.hovered() {
-        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, color));
+        ui.painter().hline(text_rect.x_range(), text_rect.bottom(), Stroke::new(1.0, color));
     }
-    super::focus::ring(ui, &response, rect.expand(2.0));
-    response.on_hover_text(tooltip)
+    super::focus::ring(ui, &response, text_rect.expand(2.0));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Width of a primary or secondary button with an icon and `text`, for centring a row of them.
@@ -273,5 +301,32 @@ mod tests {
         for (painted, planned) in widths {
             assert!((painted - planned).abs() < 0.01, "painted {painted}, planned {planned}");
         }
+    }
+
+    /// The chip's action words draw through `link` at their own size; a text link keeps the
+    /// size of its body text.
+    #[test]
+    fn a_text_link_keeps_the_size_of_its_text() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut harness =
+            Harness::builder().with_context_setup(theme::fonts::install).build_ui(|ui| {
+                super::text_link(ui, "Open settings", "Opens the settings");
+            });
+        harness.run();
+        let rect = harness.get_by_role_and_label(Role::Link, "Open settings").rect();
+        let ctx = Context::default();
+        theme::fonts::install(&ctx);
+        let mut text = egui::Vec2::ZERO;
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            let font = egui::FontId::proportional(cv_base::theme::style::BODY_SIZE);
+            text = ui
+                .painter()
+                .layout_no_wrap("Open settings".into(), font, egui::Color32::WHITE)
+                .size();
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(rect.size(), text, "as large as its text, no taller");
     }
 }

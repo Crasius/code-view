@@ -12,16 +12,19 @@
 use std::cmp::Reverse;
 use std::time::Duration;
 
-use cv_base::theme::{self, icons, motion, style};
+use cv_base::theme::{self, icons, style};
 use egui::{
     Align, Color32, FontId, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, WidgetInfo,
     pos2, vec2,
 };
 
-use crate::{elide, focus, states, time_text};
+use crate::{buttons, elide, focus, states, time_text};
 
+mod icon;
 mod sources;
 mod words;
+
+pub use icon::{ICON_WIDTH, show_icon};
 
 use words::{Mark, Press, Word, compact_text, implicit_words, parts, tooltip};
 
@@ -218,28 +221,16 @@ struct Label<'t> {
     implicit: Option<ChipAction>,
 }
 
-/// An action word as a button of its own, named "{word} {name}": drawn as [`buttons::text_link`]
-/// draws a link (accent text, an eased hover, an underline), at the chip's size and height.
-///
-/// [`buttons::text_link`]: crate::buttons::text_link
+/// An action word as a button of its own, named "{word} {name}": a [`buttons::link`] at the
+/// chip's size and height.
 fn word_button(row: &mut Ui, name: &str, word: &Word, id: egui::Id) -> Response {
-    let palette = theme::palette(row.ctx());
-    let font = FontId::proportional(style::SMALL_SIZE);
-    let galley = row.painter().layout_no_wrap(word.text.to_owned(), font, palette.accent_text);
-    let (rect, _) = row.allocate_exact_size(vec2(galley.size().x, HEIGHT), Sense::hover());
-    let response = row.interact(rect, id, Sense::click());
-    response.widget_info(|| {
-        WidgetInfo::labeled(egui::Role::Button, true, format!("{} {name}", word.text))
-    });
-    let hover = crate::row::hover_amount(row, &response);
-    let color = motion::mix(palette.accent_text, palette.accent_hover, hover);
-    let text_rect = Rect::from_center_size(rect.center(), galley.size());
-    if response.hovered() {
-        row.painter().hline(text_rect.x_range(), text_rect.bottom(), egui::Stroke::new(1.0, color));
-    }
-    row.painter().galley_with_override_text_color(text_rect.min, galley, color);
-    focus::ring(row, &response, text_rect.expand(2.0));
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let look = buttons::LinkLook {
+        size: style::SMALL_SIZE,
+        height: Some(HEIGHT),
+        role: egui::Role::Button,
+        id: Some(id),
+    };
+    buttons::link(row, word.text, &format!("{} {name}", word.text), &look)
 }
 
 /// The label, elided to the room the action words left, and its mark left of it. The label is

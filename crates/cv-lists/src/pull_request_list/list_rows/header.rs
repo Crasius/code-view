@@ -1,14 +1,19 @@
-//! A card's header: chevron (overview only), the card's mark and name, the row count and, when
-//! the last refresh failed, a retry. The Favorites card's context menu hides its lane. While the
-//! card's listing refreshes, a bar on the header's bottom line says so ([`super::refresh_bar`]),
-//! and the header's accessible name ends with the same state.
+//! A card's header: chevron (overview only), the card's mark and name, the row count and, at the
+//! right end, how current the card is: the freshness chip ([`cv_widgets::freshness`]) with its
+//! action (Retry, Retry now, Refresh), or its words alone on a collapsed card. The Favorites card's
+//! context menu hides its lane. While a refresh the user asked for runs, a bar on the header's
+//! bottom line says so ([`super::refresh_bar`]); the header's accessible name ends with the chip's
+//! state.
 
 use cv_base::theme::{self, Palette, icons, style};
+use cv_widgets::freshness::{self, ChipAction};
 use cv_widgets::numbers::counted;
 use cv_widgets::{buttons, elide, provider_icon, row, star};
-use egui::{Align2, Color32, CornerRadius, FontId, Painter, Rect, Sense, Ui, pos2, vec2};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Layout, Painter, Rect, Sense, Ui, UiBuilder,
+    pos2, vec2,
+};
 
-use super::freshness::refresh_bar::CardRefresh;
 use super::{CHIP_HEIGHT, Group, Header, ListAction, ROW_PADDING, chip_width, paint_chip};
 
 /// The Favorites card's menu entry; the overview's star tool and Settings bring the lane back.
@@ -19,6 +24,8 @@ const CARET_SIZE: f32 = 14.0;
 const CARET_TO_MARK: f32 = 24.0;
 /// From a header's mark to its title.
 pub(super) const MARK_TO_TITLE: f32 = 26.0;
+/// The room of a collapsed card's freshness words.
+const COMPACT_WIDTH: f32 = 160.0;
 
 /// In the overview the whole header toggles the card (click, Enter, Space). A connection's card
 /// names the connection and its platform; the Favorites card leads with a filled star and counts
@@ -31,8 +38,8 @@ pub(crate) fn paint(
 ) -> Option<ListAction> {
     let palette = theme::palette(ui.ctx());
     let key = group.key();
-    let (name, detail, refresh_error) = text(group);
-    let action = if is_collapsible { toggle(ui, rect, group, &name, &detail) } else { None };
+    let (name, detail) = text(group);
+    let toggle = is_collapsible.then(|| toggle(ui, rect, group, &name, &detail));
     let painter = ui.painter_at(rect);
     let mut left = rect.left() + ROW_PADDING;
     if is_collapsible {
@@ -57,17 +64,54 @@ pub(crate) fn paint(
             star::paint(&painter, &palette, mark.center(), icons::SIZE, true, 0.0);
         }
     }
-    let mut right = paint_count(&painter, &palette, rect, group.count);
-    let mut retry = None;
-    if let Some(message) = refresh_error {
-        let failed = Failed { name: &name, key, message };
-        let (left_end, picked) = refresh_failed(ui, &painter, rect, right, &failed);
-        right = left_end - style::SPACE_S;
-        retry = picked;
-    }
+    let right = paint_count(&painter, &palette, rect, group.count);
+    let (right, picked) = freshness_chip(ui, rect, right, group, &name);
     let title_left = left + MARK_TO_TITLE;
-    paint_title(ui, &painter, title_left..=right, rect.center().y, (&name, &detail), key);
-    retry.or(action)
+    // Over the header's toggle a title of its own would not get the pointer: the toggle names it.
+    let hover_key = toggle.is_none().then_some(key);
+    let room = title_left..=right;
+    let is_cut = paint_title(ui, &painter, room, rect.center().y, (&name, &detail), hover_key);
+    let action =
+        toggle.and_then(|response| toggle_action(response, group, is_cut.then_some(name.as_str())));
+    picked.or(action)
+}
+
+/// The card's freshness, ending at `right`: the chip on an open card, its words on a collapsed
+/// one. Returns where the title's room ends and the chip's action.
+fn freshness_chip(
+    ui: &mut Ui,
+    rect: Rect,
+    right: f32,
+    group: &Group<'_>,
+    name: &str,
+) -> (f32, Option<ListAction>) {
+    let Some(state) = &group.freshness else {
+        return (right, None);
+    };
+    let chip = state.chip();
+    let is_open = group.opening > 0.5;
+    let width = if is_open { freshness::WIDTH } else { COMPACT_WIDTH };
+    let slot = Rect::from_x_y_ranges(right - width..=right, rect.y_range());
+    let mut child =
+        ui.new_child(UiBuilder::new().max_rect(slot).layout(Layout::right_to_left(Align::Center)));
+    let picked = if is_open {
+        freshness::show(&mut child, name, &chip)
+    } else {
+        freshness::show_compact(&mut child, &chip);
+        None
+    };
+    let action = match picked {
+        Some(ChipAction::Refresh | ChipAction::Retry) => {
+            Some(ListAction::RefreshCard(group.key().to_owned()))
+        }
+        Some(ChipAction::RetryNow) => {
+            state.origin().map(|origin| ListAction::RetryNow(origin.into()))
+        }
+        _ => None,
+    };
+    // The chip draws from the slot's right end; the title may use what its text leaves.
+    let used = child.min_rect().left().max(slot.left()).min(right);
+    (used - style::SPACE_S, action)
 }
 
 /// The caret of a header that opens and closes, at `left`; returns the left of the mark after
@@ -91,15 +135,16 @@ pub(super) fn paint_caret(
 }
 
 /// The card's name and the detail after it, between `room`'s ends: a wide font or a narrow
-/// window drops the detail first, then cuts the name, which reads in full on hover.
+/// window drops the detail first, then cuts the name, which reads in full on hover of the title
+/// (under `hover_key`) or of the header's toggle. Returns whether the name was cut.
 fn paint_title(
     ui: &Ui,
     painter: &Painter,
     room: std::ops::RangeInclusive<f32>,
     center_y: f32,
     (name, detail): (&str, &str),
-    key: &str,
-) {
+    hover_key: Option<&str>,
+) -> bool {
     let palette = theme::palette(ui.ctx());
     let (left, right) = (*room.start(), *room.end());
     let font = theme::fonts::semibold_font(style::BODY_SIZE);
@@ -108,9 +153,11 @@ fn paint_title(
     let is_cut = title.elided;
     painter.galley(title_rect.min, title, palette.text);
     if is_cut {
-        let id = ui.scope_id().with(("group_title", key));
-        ui.interact(title_rect, id, Sense::hover()).on_hover_text(name);
-        return;
+        if let Some(key) = hover_key {
+            let id = ui.scope_id().with(("group_title", key));
+            ui.interact(title_rect, id, Sense::hover()).on_hover_text(name);
+        }
+        return true;
     }
     let detail = painter.layout_no_wrap(
         detail.to_owned(),
@@ -122,6 +169,7 @@ fn paint_title(
         let top = center_y - detail.size().y / 2.0;
         painter.galley(pos2(detail_left, top), detail, palette.text_secondary);
     }
+    false
 }
 
 /// The card's name: its connection's, or "Favorites".
@@ -132,13 +180,11 @@ pub(super) fn name(group: &Group<'_>) -> String {
     }
 }
 
-/// The card's name, the detail after it, and why its last refresh failed.
-fn text<'a>(group: &Group<'a>) -> (String, String, Option<&'a str>) {
+/// The card's name and the detail after it.
+fn text(group: &Group<'_>) -> (String, String) {
     match &group.header {
-        Header::Connection(result) => {
-            (name(group), result.kind.label().to_owned(), result.load.refresh_error())
-        }
-        Header::Favorites { repositories, hidden, refresh_error } => {
+        Header::Connection(result) => (name(group), result.kind.label().to_owned()),
+        Header::Favorites { repositories, hidden } => {
             let detail = match (repositories, hidden) {
                 (0, 0) => "Starred repositories from every connection".to_owned(),
                 (listed, 0) => counted(*listed, "repository", "repositories"),
@@ -146,13 +192,13 @@ fn text<'a>(group: &Group<'a>) -> (String, String, Option<&'a str>) {
                     format!("{}, {hidden} hidden", counted(*listed, "repository", "repositories"))
                 }
             };
-            (name(group), detail, *refresh_error)
+            (name(group), detail)
         }
     }
 }
 
 /// The whole header as the button that collapses or expands the card.
-fn toggle(ui: &Ui, rect: Rect, group: &Group<'_>, name: &str, detail: &str) -> Option<ListAction> {
+fn toggle(ui: &Ui, rect: Rect, group: &Group<'_>, name: &str, detail: &str) -> egui::Response {
     let is_open = group.opening > 0.5;
     let response =
         ui.interact(rect, ui.scope_id().with(("group_header", group.key())), Sense::click());
@@ -167,8 +213,9 @@ fn toggle(ui: &Ui, rect: Rect, group: &Group<'_>, name: &str, detail: &str) -> O
     } else {
         String::new()
     };
-    let refresh = group.refresh.map_or_else(String::new, CardRefresh::suffix);
-    let accessible = format!("{name}{detail}{count}, {state}{refresh}");
+    let freshness = group.freshness.as_ref();
+    let suffix = freshness.map_or_else(String::new, |state| freshness::state_suffix(&state.chip()));
+    let accessible = format!("{name}{detail}{count}, {state}{suffix}");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible));
     let fill = row::state_fill(ui, &response, Color32::TRANSPARENT);
     if fill != Color32::TRANSPARENT {
@@ -178,8 +225,23 @@ fn toggle(ui: &Ui, rect: Rect, group: &Group<'_>, name: &str, detail: &str) -> O
         ui.painter().rect_filled(rect.shrink(1.0), corner, fill);
     }
     cv_widgets::focus::ring(ui, &response, rect);
-    let tooltip = if is_open { "Collapse" } else { "Expand" };
-    let response = response.on_hover_text(tooltip);
+    response
+}
+
+/// What a click on the header's toggle asks; its tooltip names the card when the title is cut.
+fn toggle_action(
+    response: egui::Response,
+    group: &Group<'_>,
+    cut_name: Option<&str>,
+) -> Option<ListAction> {
+    let tooltip = if group.opening > 0.5 { "Collapse" } else { "Expand" };
+    let response = match cut_name {
+        Some(name) => response.on_hover_text(format!(
+            "{name}
+{tooltip}"
+        )),
+        None => response.on_hover_text(tooltip),
+    };
     if matches!(group.header, Header::Favorites { .. }) && hides_lane(&response) {
         return Some(ListAction::HideFavoritesLane);
     }
@@ -226,67 +288,28 @@ fn paint_count(painter: &Painter, palette: &Palette, rect: Rect, count: Option<u
     chip.left() - style::SPACE_S
 }
 
-/// A card whose last refresh failed: its name, its key and why.
-struct Failed<'a> {
-    name: &'a str,
-    key: &'a str,
-    message: &'a str,
-}
-
-/// "Not updated", ending at `right`: the reason on hover, a retry on click. Returns where it
-/// starts and the retry.
-fn refresh_failed(
-    ui: &Ui,
-    painter: &Painter,
-    rect: Rect,
-    right: f32,
-    failed: &Failed<'_>,
-) -> (f32, Option<ListAction>) {
-    let palette = theme::palette(ui.ctx());
-    let galley = painter.layout_no_wrap(
-        format!("{}  Not updated", icons::WARNING),
-        FontId::proportional(style::SMALL_SIZE),
-        palette.warning,
-    );
-    let target = Rect::from_min_size(
-        pos2(right - galley.size().x, rect.center().y - galley.size().y / 2.0),
-        galley.size(),
-    );
-    let response = ui.interact(
-        target.expand(4.0),
-        ui.scope_id().with(("refresh_failed", failed.key)),
-        Sense::click(),
-    );
-    response.widget_info(|| {
-        let label = format!("{} not updated, retry", failed.name);
-        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
-    });
-    painter.galley(target.min, galley, palette.warning);
-    cv_widgets::focus::ring(ui, &response, target.expand(4.0));
-    let retry = response
-        .on_hover_text(format!("{}\nClick to retry.", failed.message))
-        .clicked()
-        .then_some(ListAction::Retry);
-    (target.left(), retry)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use egui::accesskit::Role;
     use egui::{Rect, pos2, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use review_core::ProviderKind;
+    use review_core::{ProviderKind, WallTime};
 
-    use super::super::freshness::refresh_bar::CardRefresh;
     use super::super::{Group, Header};
     use crate::pull_request_list::list_rows::tests::row;
-    use crate::pull_request_list::queries::ConnectionResult;
+    use crate::pull_request_list::queries::{ConnectionResult, Moment, card_freshness};
 
-    /// Whether `gl`'s header with one pull request, while its listing is `refresh`, is the button
-    /// named `name`.
-    fn is_named(refresh: Option<CardRefresh>, name: &str) -> bool {
-        let result = ConnectionResult::loaded_for_test("gl", ProviderKind::GitLab, vec![row(1)]);
+    const ANSWERED: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
+
+    /// Whether `gl`'s header with one pull request, answered two minutes before and drawn
+    /// `opening` that far, is the button named `name`.
+    fn is_named(opening: f32, name: &str) -> bool {
+        let result = ConnectionResult::loaded_for_test("gl", ProviderKind::GitLab, vec![row(1)])
+            .answered_at_for_test(ANSWERED, false);
+        let moment = Moment::at(ANSWERED.plus(Duration::from_secs(120)));
         let mut harness = Harness::builder()
             .with_size([900.0, 120.0])
             .with_context_setup(cv_base::theme::fonts::install)
@@ -295,9 +318,10 @@ mod tests {
                     header: Header::Connection(&result),
                     count: Some(1),
                     body: Vec::new(),
-                    opening: 1.0,
+                    opening,
                     opacity: 1.0,
-                    refresh,
+                    refresh: None,
+                    freshness: card_freshness::of(&result, &moment),
                 };
                 let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 56.0));
                 super::paint(ui, rect, &group, true);
@@ -306,17 +330,13 @@ mod tests {
         harness.query_by_role_and_label(Role::Button, name).is_some()
     }
 
+    /// The header's name ends with how current the card is, for a screen reader; an open card
+    /// shows the chip, whose label refreshes the card, a collapsed one its words.
     #[test]
-    fn a_card_with_one_pull_request_names_it_in_the_singular() {
-        assert!(is_named(None, "gl, 1 pull request, expanded"));
-    }
-
-    /// Color and motion of the refresh bar say nothing to a screen reader; the header's name does.
-    #[test]
-    fn a_refreshing_card_says_so_in_its_name() {
-        let updating = Some(CardRefresh::Updating);
-        assert!(is_named(updating, "gl, 1 pull request, expanded, updating"));
-        let held = Some(CardRefresh::Held(ProviderKind::GitLab));
-        assert!(is_named(held, "gl, 1 pull request, expanded, waiting for GitLab"));
+    fn a_card_names_its_pull_requests_and_its_check_time() {
+        assert!(is_named(1.0, "gl, 1 pull request, expanded, checked 2 min ago"));
+        assert!(is_named(1.0, "Refresh gl"), "the open card's chip refreshes it");
+        assert!(is_named(0.0, "gl, 1 pull request, collapsed, checked 2 min ago"));
+        assert!(!is_named(0.0, "Refresh gl"), "a collapsed card shows the words alone");
     }
 }

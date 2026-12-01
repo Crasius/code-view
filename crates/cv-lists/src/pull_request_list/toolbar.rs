@@ -5,9 +5,10 @@ use cv_base::theme::{icons, style};
 use cv_runtime::intents;
 use cv_widgets::{buttons, elide};
 
-use super::SEARCH_TOOLTIP;
+use cv_widgets::freshness::{self, ChipAction};
 
-use cv_widgets::refresh_status::{self, RefreshStatus};
+use super::SEARCH_TOOLTIP;
+use super::queries::CardFreshness;
 
 /// The overview's star tool: on while the Favorites lane is shown. The Settings row (`cv-settings`,
 /// `settings/rows.rs`) repeats this text.
@@ -104,7 +105,7 @@ pub(crate) struct HeaderLayout {
     pub title_width: f32,
     /// The overview's repository picker.
     pub repository_width: f32,
-    /// The refresh note shrinks to an icon before the filters leave the row.
+    /// The freshness chip shrinks to its mark before the filters leave the row.
     pub compact_status: bool,
     /// Last resort: the filters move to a second row of the same height.
     pub filters_wrap: bool,
@@ -118,9 +119,7 @@ impl HeaderLayout {
         let own = if is_overview { OVERVIEW_TOOLS } else { 0.0 };
         let icons = (buttons::icon_width() + style::SPACE_XS) * (2.0 + own);
         let tools = |compact: bool| {
-            style::SPACE_M
-                + icons
-                + if compact { refresh_status::COMPACT_WIDTH } else { refresh_status::WIDTH }
+            style::SPACE_M + icons + if compact { freshness::ICON_WIDTH } else { freshness::WIDTH }
         };
         let room =
             |compact: bool| available - title_width - TITLE_GAP - tools(compact) - fixed_filters;
@@ -164,6 +163,8 @@ pub(crate) struct HeaderAsks {
     pub star: Option<HeaderStar>,
     /// The overview's sections tool was clicked: group by repository, or stop.
     pub toggles_sections: bool,
+    /// The chip's "Retry now": the origin whose rate-limit pause ends now.
+    pub resume: Option<String>,
 }
 
 /// The overview's tools and whether each is on.
@@ -182,12 +183,13 @@ pub(crate) enum HeaderStar {
     Lane,
 }
 
-/// Refresh (F5), search, the overview's Favorites lane and sections tools and the refresh note,
-/// laid out from the right edge; fills in what they asked for.
+/// Refresh (F5), search, the overview's Favorites lane and sections tools and the page's
+/// freshness chip (`slot`, named after the page's `title`), laid out from the right edge; fills in
+/// what they asked for.
 pub(crate) fn header_tools(
     ui: &mut egui::Ui,
     layout: HeaderLayout,
-    status: RefreshStatus<'_>,
+    (title, slot): (&str, Option<&CardFreshness>),
     overview: Option<OverviewTools>,
     asks: &mut HeaderAsks,
 ) {
@@ -210,12 +212,23 @@ pub(crate) fn header_tools(
                 .clicked();
         ui.add_space(style::SPACE_XS);
     }
-    let retry = if layout.compact_status {
-        refresh_status::show_compact(ui, status)
-    } else {
-        refresh_status::show(ui, status)
+    let width = if layout.compact_status { freshness::ICON_WIDTH } else { freshness::WIDTH };
+    let Some(slot) = slot else {
+        // The slot keeps its room while no card has a state yet, so nothing moves when one comes.
+        ui.add_space(width);
+        return;
     };
-    asks.wants_refresh |= retry;
+    let chip = slot.chip();
+    let picked = if layout.compact_status {
+        freshness::show_icon(ui, title, &chip)
+    } else {
+        freshness::show(ui, title, &chip)
+    };
+    match picked {
+        Some(ChipAction::Refresh | ChipAction::Retry) => asks.wants_refresh = true,
+        Some(ChipAction::RetryNow) => asks.resume = slot.origin().map(str::to_owned),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
