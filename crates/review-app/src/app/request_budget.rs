@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -24,6 +24,7 @@ use super::ReviewApp;
 use super::gitlab_mock::{diff_stats_summaries, user};
 use super::mock_host::MockHost;
 use super::recording::{Recorder, iids, template};
+use super::relay::Hold;
 use super::startup;
 use super::walkthrough::{
     self, LIMIT, NeighbourWrites, SharingWindow, click_first, filter_checks, has,
@@ -941,6 +942,7 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
 
     enter_phase(&fixture.recorder, &harness, "Open MR + Overview (20 s)");
     let window = SharingWindow::open(api_writes(&fixture.recorder));
+    fixture.opening.arm();
     harness.state_mut().navigator.go(Route::PullRequest(fixture.key()));
     wait_until_unsettled(&mut harness, "the overview", |harness| has(harness, "Budget scenario"));
     pump(&mut harness, 20.0);
@@ -1066,8 +1068,9 @@ fn assert_browsing_reads_the_mirror(
         "diffs come from the git mirror; only the probe asks the API: {browsing:?}"
     );
     let open = fixture.recorder.endpoints("Open MR + Overview (20 s)");
-    // Every merge request read is a probe (with its approvals) or a pipelines load; the detail
-    // joins one of them as the page opens (one read more when nothing joins).
+    // Every merge request read goes with its approvals (the detail, a probe) or its pipelines (a
+    // runs load); the threads' read joins the runs' as the page opens ([`OpeningReads`]; one read
+    // more when a neighbour's write ends the sharing).
     opening.assert_count(
         endpoint(&open, ""),
         endpoint(&open, "/approvals") + endpoint(&open, "/pipelines"),
@@ -1182,6 +1185,8 @@ struct Fixture {
     connection_id: String,
     /// Real time the group listing takes to answer.
     listing_delay: Arc<Mutex<Duration>>,
+    /// Holds the merge request read the page's loads share as it opens.
+    opening: Arc<OpeningReads>,
     _scratch: ScratchDir,
 }
 
@@ -1206,7 +1211,8 @@ impl Fixture {
             build_repository(&scratch.path().join("remote.git"), file_count);
         let recorder = Arc::new(Recorder::default());
         let listing_delay = Arc::new(Mutex::new(Duration::ZERO));
-        let host = MockHost::start(|base_url| MockGitLab {
+        let opening = Arc::new(OpeningReads::default());
+        let mock = |base_url: &str| MockGitLab {
             recorder: recorder.clone(),
             base_url: base_url.to_owned(),
             clone_url: file_url(&repository),
@@ -1214,7 +1220,8 @@ impl Fixture {
             head,
             older_pipelines,
             listing_delay: listing_delay.clone(),
-        });
+        };
+        let host = MockHost::relayed(mock, opening.clone());
         let connection_id = format!("budget-{name}");
         let connection = Connection {
             name: "Mock GitLab".to_owned(),
@@ -1223,7 +1230,7 @@ impl Fixture {
             ..samples::connection(&connection_id, ProviderKind::GitLab, &host.uri())
         };
         let paths = saved_paths(&scratch, &[connection]);
-        Self { host, recorder, paths, connection_id, listing_delay, _scratch: scratch }
+        Self { host, recorder, paths, connection_id, listing_delay, opening, _scratch: scratch }
     }
 
     /// The app on the fixture. Its phases let simulated minutes pass without a pointer, which
@@ -1529,6 +1536,118 @@ fn row_statuses(request: &Request) -> Value {
         })
         .collect();
     json!({ "data": { "project": { "mergeRequests": { "nodes": nodes } } } })
+}
+
+/// The merge request read that the threads' and the runs' loads both send as the page opens,
+/// identical, so the second joins the first in flight (`review_core::http`). wiremock answers it
+/// at once, before a loaded machine may have run the second load as far as its read: then nothing
+/// is in flight to join, and the read goes out twice (GitLab job "test" of pipeline 5302, 7 reads
+/// against 6). A host takes far longer to answer. Once armed, the relay holds the first such read's
+/// answer until both loads asked for their other half (discussions, pipelines), which each sends
+/// right after its merge request read joined or went out: the join no longer rests on timing.
+#[derive(Default)]
+struct OpeningReads {
+    state: Mutex<OpeningState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct OpeningState {
+    stage: OpeningStage,
+    has_discussions: bool,
+    has_pipelines: bool,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum OpeningStage {
+    /// Every read goes out at once.
+    #[default]
+    Unarmed,
+    /// The next read of the merge request waits.
+    Armed,
+    /// That read is held, or was: later ones go out at once.
+    Held,
+}
+
+impl OpeningReads {
+    /// Holds the next read of the merge request from now on.
+    fn arm(&self) {
+        self.state().stage = OpeningStage::Armed;
+    }
+
+    fn state(&self) -> MutexGuard<'_, OpeningState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Hold for OpeningReads {
+    fn holds(&self, line: &[u8]) -> bool {
+        let merge_request =
+            format!("/api/v4/projects/{}/merge_requests/{IID}", urlencoding::encode(PROJECT));
+        let Some(target) =
+            line.strip_prefix(b"GET ").and_then(|rest| rest.strip_suffix(b" HTTP/1.1"))
+        else {
+            return false;
+        };
+        let Some(rest) = target.strip_prefix(merge_request.as_bytes()) else {
+            return false;
+        };
+        let mut state = self.state();
+        if state.stage == OpeningStage::Unarmed {
+            return false;
+        }
+        if rest.is_empty() && state.stage == OpeningStage::Armed {
+            state.stage = OpeningStage::Held;
+            return true;
+        }
+        state.has_discussions |= rest.starts_with(b"/discussions");
+        state.has_pipelines |= rest.starts_with(b"/pipelines");
+        self.changed.notify_all();
+        false
+    }
+
+    /// Bounded, so an app that stopped asking for one of the halves fails its test (the held load
+    /// times out) instead of leaving the relay's thread waiting.
+    fn release(&self) {
+        let state = self.state();
+        let _bounded = self
+            .changed
+            .wait_timeout_while(state, LIMIT, |state| {
+                !(state.has_discussions && state.has_pipelines)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// The opening's merge request read waits until both loads asked for their other half, whichever
+/// load sent it; without the hold its answer comes back at once, before the other load may join it.
+#[test]
+fn the_opening_read_waits_for_both_loads() {
+    let opening = Arc::new(OpeningReads::default());
+    let host = MockHost::relayed(|_: &str| ResponseTemplate::new(200), opening.clone());
+    opening.arm();
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let client = cv_testkit::http_client();
+    let merge_request = format!(
+        "{}/api/v4/projects/{}/merge_requests/{IID}",
+        host.uri(),
+        urlencoding::encode(PROJECT)
+    );
+    let get = |url: String| {
+        let request = client.get(url);
+        runtime.spawn(async move { request.send().await })
+    };
+    let read = get(merge_request.clone());
+    cv_testkit::poll_until("the read reaching the relay", || {
+        opening.state().stage == OpeningStage::Held
+    });
+    let answered = |task: tokio::task::JoinHandle<reqwest::Result<reqwest::Response>>| {
+        runtime.block_on(task).expect("the request ran").expect("an answer")
+    };
+    answered(get(format!("{merge_request}/discussions?per_page=100")));
+    assert!(!read.is_finished(), "held until the pipelines are asked for too");
+    answered(get(format!("{merge_request}/pipelines?per_page=50")));
+    assert_eq!(answered(read).status(), 200);
 }
 
 /// A scripted GitLab REST API v4: 30 merge requests, one with a running pipeline (5 stages, 40 jobs)
