@@ -12,64 +12,51 @@
 //! The choice lives in the settings (`ListFilters::repository_role` and `repository_person`), the
 //! same in every repository, like the state tab. "Me" is the signed-in user of each repository's
 //! own connection, so it follows the user across platforms.
+//!
+//! One control sets both (`picker`): a header button that names the filter and opens the role, a
+//! search field and the people at once, so role and person are set in one visit. Which entries a
+//! search keeps and where the keys move the highlight is plain logic in `choices`.
+
+mod choices;
+mod picker;
 
 use cv_base::theme::style;
 use cv_services::self_review::is_same_person;
+use cv_widgets::tabs::Segment;
 use review_core::{PullRequestSummary, UserIdentity};
 use review_store::{ListFilters, ListPerson, PersonRole};
 
-use super::toolbar::{choice, picker};
-
-const ROLES: [(PersonRole, &str); 2] =
-    [(PersonRole::CreatedBy, "Created by"), (PersonRole::ReviewedBy, "Reviewed by")];
-
-/// The role picker: room for "Reviewed by".
-const ROLE_WIDTH: f32 = 120.0;
-/// The person picker: room for a full name; a longer one is cut, in full on hover.
-const PERSON_WIDTH: f32 = 168.0;
-/// The person picker's choice that filters nothing.
-pub(crate) const ANYONE: &str = "Anyone";
-/// The person picker's choice for the signed-in user.
+/// The roles, in the open list's segment and in the button's text.
+const ROLES: [Segment<'static, PersonRole>; 2] = [
+    Segment::new(PersonRole::CreatedBy, "Created by"),
+    Segment::new(PersonRole::ReviewedBy, "Reviewed by"),
+];
+/// The choice that filters nothing.
+const ANYONE: &str = "Anyone";
+/// The choice for the signed-in user.
 const ME: &str = "Me";
 
 /// The width [`show`] takes after the state tabs.
-pub(crate) const WIDTH: f32 = style::SPACE_M + ROLE_WIDTH + style::SPACE_XS + PERSON_WIDTH;
+pub(crate) const WIDTH: f32 = style::SPACE_M + picker::BUTTON_WIDTH;
 
-/// The role and person pickers, the person's choices "Anyone", "Me" and the `known` people; true
-/// when the user changed one.
+/// The person filter's button and, while open, its list: "Anyone", "Me" (`me`, the connection's
+/// user, when known) and the `known` people, built only while the list is open. True when the
+/// user changed the role or the person.
 pub(crate) fn show(
     ui: &mut egui::Ui,
     filters: &mut ListFilters,
+    me: Option<&UserIdentity>,
     known: impl FnOnce() -> Vec<UserIdentity>,
 ) -> bool {
     ui.add_space(style::SPACE_M);
-    let role = role_label(filters.repository_role);
-    let mut changed =
-        picker(ui, "repository_role", role, &format!("Role: {role}"), ROLE_WIDTH, |ui| {
-            ROLES.iter().fold(false, |changed, (role, label)| {
-                choice(ui, &mut filters.repository_role, *role, label).changed() || changed
-            })
-        });
-    ui.add_space(style::SPACE_XS);
-    // Owned: the picker's list below changes the person it names.
-    let person = person_label(filters.repository_person.as_ref()).to_owned();
-    let name = format!("Person: {person}");
-    changed |= picker(ui, "repository_person", &person, &name, PERSON_WIDTH, |ui| {
-        let current = &mut filters.repository_person;
-        let mut changed = choice(ui, current, None, ANYONE).changed();
-        changed |= choice(ui, current, Some(ListPerson::Me), ME).changed();
-        // Built only while the list is open: the closed picker needs none of it.
-        for identity in known() {
-            let label = identity.display_name.clone();
-            changed |= choice(ui, current, Some(someone(identity)), &label).changed();
-        }
-        changed
-    });
-    changed
+    picker::show(ui, filters, me, known)
 }
 
 fn role_label(role: PersonRole) -> &'static str {
-    ROLES.iter().find(|(known, _)| *known == role).map_or(ROLES[0].1, |(_, label)| label)
+    ROLES
+        .iter()
+        .find(|segment| segment.value == role)
+        .map_or(ROLES[0].label, |segment| segment.label)
 }
 
 fn person_label(person: Option<&ListPerson>) -> &str {
@@ -78,6 +65,12 @@ fn person_label(person: Option<&ListPerson>) -> &str {
         Some(ListPerson::Me) => ME,
         Some(ListPerson::Someone { display_name, .. }) => display_name,
     }
+}
+
+/// What the button says while a person is chosen: "Created by Ada Lovelace", "Reviewed by Me".
+fn summary(filters: &ListFilters) -> Option<String> {
+    let person = filters.repository_person.as_ref()?;
+    Some(format!("{} {}", role_label(filters.repository_role), person_label(Some(person))))
 }
 
 fn someone(identity: UserIdentity) -> ListPerson {

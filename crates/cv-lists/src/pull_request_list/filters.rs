@@ -79,10 +79,12 @@ pub(crate) fn fixed_width(ui: &egui::Ui, source: &ListSource) -> f32 {
 pub(crate) type KnownRepository = (String, String, String);
 
 /// The choices the pickers build only while their list is open.
-pub(crate) struct Known<R, P> {
+pub(crate) struct Known<'a, R, P> {
     /// The overview's repositories.
     pub repositories: R,
-    /// The people a repository's rows name.
+    /// The signed-in user of a repository's connection, while known: the person filter's "Me".
+    pub me: Option<&'a UserIdentity>,
+    /// The people a repository's rows name, besides `me`.
     pub people: P,
 }
 
@@ -94,7 +96,7 @@ pub(crate) fn show<R, P>(
     source: &ListSource,
     filters: &mut ListFilters,
     repository_width: f32,
-    known: Known<R, P>,
+    known: Known<'_, R, P>,
 ) -> bool
 where
     R: FnOnce() -> Vec<KnownRepository>,
@@ -111,7 +113,7 @@ where
             if let Some(index) = picked {
                 filters.repository_state = REPOSITORY_TABS[index].0;
             }
-            person::show(ui, filters, known.people) || picked.is_some()
+            person::show(ui, filters, known.me, known.people) || picked.is_some()
         }
         ListSource::Overview => {
             let mut scope = overview_scope(filters.scope);

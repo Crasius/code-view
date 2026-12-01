@@ -692,10 +692,10 @@ impl PullRequestListPage {
 
     /// What the pickers list once opened: the overview's repositories, a repository's people
     /// besides `me`.
-    fn known(
-        &self,
-        me: Option<&UserIdentity>,
-    ) -> Known<impl FnOnce() -> Vec<KnownRepository>, impl FnOnce() -> Vec<UserIdentity>> {
+    fn known<'a>(
+        &'a self,
+        me: Option<&'a UserIdentity>,
+    ) -> Known<'a, impl FnOnce() -> Vec<KnownRepository>, impl FnOnce() -> Vec<UserIdentity>> {
         let rows = self
             .queries
             .results
@@ -703,6 +703,7 @@ impl PullRequestListPage {
             .flat_map(|result| result.load.ready().into_iter().flatten());
         Known {
             repositories: || self.known_repositories(),
+            me,
             people: move || person::known(rows, me),
         }
     }
