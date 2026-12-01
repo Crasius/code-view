@@ -237,7 +237,7 @@ impl Writes {
                 }
             }
             is_changed |= is_touched;
-            let is_kept = !is_touched || is_listed_in(row.state, state);
+            let is_kept = !is_touched || state.lists(row.state);
             if !is_kept {
                 dropped.push(row.clone());
             }
@@ -473,16 +473,6 @@ fn reviewer(identity: &UserIdentity, vote: ReviewVote) -> Reviewer {
     Reviewer { identity: identity.clone(), vote, is_required: false, is_group: false }
 }
 
-/// Whether a list filtered by `filter` lists a pull request in `state`.
-pub fn is_listed_in(state: PullRequestState, filter: StateFilter) -> bool {
-    match filter {
-        StateFilter::All => true,
-        StateFilter::Open => state == PullRequestState::Open,
-        StateFilter::Merged => state == PullRequestState::Merged,
-        StateFilter::Closed => state == PullRequestState::Closed,
-    }
-}
-
 /// Records the writes that landed successfully since the last call ([`flights`]), with "me" as
 /// [`self_review::Identities`] knows them; true when one did. Every view that shows pull requests
 /// calls it before it polls its answers.
@@ -538,7 +528,7 @@ pub fn record(
                 let is_touched = written.is_for_lists(now)
                     && written.is_row(row)
                     && change.apply_summary(row) == Outcome::Changed;
-                let is_kept = !is_touched || is_listed_in(row.state, state);
+                let is_kept = !is_touched || state.lists(row.state);
                 is_changed |= is_touched;
                 is_kept
             });

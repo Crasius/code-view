@@ -6,7 +6,6 @@
 //! list) leaves it.
 
 use cv_runtime::cache::page_cache::{self, PageCache};
-use cv_services::writes::is_listed_in;
 use review_core::PullRequestSummary;
 
 /// Patches the rows of every list of `connection_id` but `from` with `rows`, the answer for `from`
@@ -40,7 +39,7 @@ pub(super) fn spread(
                 }
                 is_changed = true;
                 *row = merged;
-                is_listed_in(row.state, state)
+                state.lists(row.state)
             });
             is_changed
         });

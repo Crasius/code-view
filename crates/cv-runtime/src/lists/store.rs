@@ -1,0 +1,361 @@
+//! [`ListStore`]: the handle every list reader and writer shares (module doc of [`super`]).
+//!
+//! One mutex guards the state. It is held for a merge or a read only: never across an `await`,
+//! never for disk or JSON work, never while the clock is read (a test clock may take egui's
+//! context lock). Rows are decoded and weighed by the caller's task before the lock is taken.
+//! The state behind the lock and its memory budget are in `state.rs`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use review_core::listing::{ListUnit, Listed, UnitId, UnitRows, Window};
+use review_core::{Clock, ProviderError, PullRequestSummary, WallTime};
+
+use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
+use super::leases::Lease;
+use super::persist::{self, Restored};
+use super::rows::{Observation, Overlay, Source};
+use super::state::{State, key_of};
+use super::units::{Answered, Origin, Pending, UnitError, Want};
+use crate::cache::cold::ColdTier;
+use crate::cache::memory::debug_weight;
+use crate::route::PullRequestKey;
+
+/// What became of an answer or a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Merged {
+    Taken,
+    /// The fetch was sent before the answer the unit holds: nothing changed.
+    Refused,
+    /// The store holds no such unit (its connection left, or it was never planned).
+    Unknown,
+}
+
+/// What the policy reads about one unit.
+#[derive(Debug, Clone)]
+pub struct UnitFacts {
+    pub key: UnitKey,
+    pub unit: ListUnit,
+    /// The most urgent class of the leases that reach the unit; `None`: no lease, never loaded.
+    pub class: Option<u8>,
+    /// Repositories those leases name.
+    pub repositories: Vec<String>,
+    pub asked_at: Option<WallTime>,
+    pub answered_at: Option<WallTime>,
+    pub full_at: Option<WallTime>,
+    pub error: Option<UnitError>,
+    pub failures: u32,
+    pub pending: Option<Pending>,
+    pub origin: Option<Origin>,
+    pub window: Option<Window>,
+    pub page_size: Option<usize>,
+}
+
+/// The lists' shared state; cheap to clone, every clone the same store.
+#[derive(Clone)]
+pub struct ListStore {
+    state: Arc<Mutex<State>>,
+    clock: Arc<dyn Clock>,
+}
+
+impl ListStore {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
+        Self { state: Arc::default(), clock }
+    }
+
+    /// The connections as configured now: everything of another stamp leaves.
+    pub fn set_connections(&self, stamps: &[ConnectionStamp]) {
+        let mut state = self.lock();
+        let kept: HashSet<ConnectionStamp> = stamps.iter().cloned().collect();
+        state.units.retain(|stamp, _| kept.contains(stamp));
+        state.entries.retain(|key, _| kept.contains(&key.connection));
+        state.leases.retain(|key| kept.contains(&key.connection));
+        state.connections = Some(kept);
+        state.prune();
+        state.touch();
+    }
+
+    /// The units `listed` plans for `key`: new units join, known ones take the new label and
+    /// rank; the units answers found stay. A recipe of a connection that left is dropped.
+    pub fn set_recipe(&self, key: &ListKey, listed: Listed) {
+        let mut state = self.lock();
+        if !state.is_current(&key.connection) {
+            return;
+        }
+        let tick = state.touch();
+        let Listed { units, keep } = listed;
+        let recipe: Vec<UnitId> = units.iter().map(|unit| unit.id.clone()).collect();
+        state.add_units(&key.connection, units, tick);
+        let entry = state
+            .entries
+            .entry(key.clone())
+            .or_insert_with(|| Entry::new(Vec::new(), keep.clone()));
+        if entry.recipe != recipe || entry.keep != keep {
+            entry.found.retain(|id| !recipe.contains(id));
+            entry.recipe = recipe;
+            entry.keep = keep;
+            entry.content += 1;
+        }
+        state.prune();
+    }
+
+    /// Replaces `holder`'s whole lease set.
+    pub fn set_leases(&self, holder: &str, leases: Vec<Lease>) {
+        let now = self.clock.wall();
+        let mut state = self.lock();
+        if state.leases.set(holder, leases) {
+            state.touch();
+            state.evict();
+        }
+        let State { leases, entries, .. } = &mut *state;
+        for lease in leases.iter() {
+            if let Some(entry) = entries.get_mut(&lease.key) {
+                entry.shown_at = Some(now);
+            }
+        }
+    }
+
+    /// What the list of `key` shows now; `None` before its recipe is set. Reading it counts as
+    /// showing it.
+    pub fn view(&self, key: &ListKey) -> Option<Arc<ListView>> {
+        let now = self.clock.wall();
+        let mut state = self.lock();
+        state.expire(now);
+        let State { tick, rows, units, entries, .. } = &mut *state;
+        let entry = entries.get_mut(key)?;
+        entry.shown_at = Some(now);
+        Some(entry.view(key, *tick, units.get(&key.connection), rows).clone())
+    }
+
+    /// The version of the view of `key`, 0 before its recipe is set; a page reads the view again
+    /// when it moved.
+    pub fn version(&self, key: &ListKey) -> u64 {
+        self.view(key).map_or(0, |view| view.version)
+    }
+
+    /// A counter that moves with every change of the store; facts need reading again only when it
+    /// moved.
+    pub fn changes(&self) -> u64 {
+        self.lock().tick
+    }
+
+    /// The row of `key` as lists show it.
+    pub fn row(&self, key: &PullRequestKey) -> Option<Arc<PullRequestSummary>> {
+        self.expired().rows.shown(key).cloned()
+    }
+
+    /// When the copy held for `key` was asked for, and where it came from.
+    pub fn observation(&self, key: &PullRequestKey) -> Option<Observation> {
+        self.expired().rows.observation(key)
+    }
+
+    /// Up to `limit` rows whose title contains `text` (any case) or whose number is `text`, one per
+    /// pull request, the newest created first.
+    pub fn search(
+        &self,
+        text: &str,
+        limit: usize,
+    ) -> Vec<(PullRequestKey, Arc<PullRequestSummary>)> {
+        let needle = text.trim().to_lowercase();
+        let number = needle.trim_start_matches('#').parse::<u64>().ok();
+        let state = self.expired();
+        let mut found: Vec<(PullRequestKey, Arc<PullRequestSummary>)> = state
+            .rows
+            .iter()
+            .filter(|(_, row)| {
+                Some(row.number) == number || row.title.to_lowercase().contains(&needle)
+            })
+            .map(|(key, row)| (key.clone(), row.clone()))
+            .collect();
+        drop(state);
+        found.sort_by(|(a_key, a), (b_key, b)| {
+            (b.created_at, &a_key.repository_key, a.number).cmp(&(
+                a.created_at,
+                &b_key.repository_key,
+                b.number,
+            ))
+        });
+        found.truncate(limit);
+        found
+    }
+
+    /// Takes in the answer of `unit` to a fetch sent at `asked`.
+    pub fn merge_answer(&self, unit: &UnitKey, asked: WallTime, answer: UnitRows) -> Merged {
+        let now = self.clock.wall();
+        let UnitRows { rows, kind, truncated, window, page_size, found, access } = answer;
+        let weighed: Vec<(PullRequestKey, usize, PullRequestSummary)> = rows
+            .into_iter()
+            .map(|row| (key_of(&unit.connection, &row), debug_weight(&row), row))
+            .collect();
+        let mut state = self.lock();
+        state.expire(now);
+        let tick = state.touch();
+        let State { units, rows, .. } = &mut *state;
+        let Some(record) =
+            units.get_mut(&unit.connection).and_then(|units| units.get_mut(&unit.unit))
+        else {
+            return Merged::Unknown;
+        };
+        if record.is_older(asked) {
+            return Merged::Refused;
+        }
+        let observation = Observation { asked, source: Source::Listing };
+        let mut ids = Vec::with_capacity(weighed.len());
+        let mut is_changed = false;
+        for (key, weight, row) in weighed {
+            is_changed |= rows.observe(&key, row, observation, weight);
+            ids.push(key);
+        }
+        if is_changed {
+            record.content += 1;
+        }
+        record.answered(
+            asked,
+            now,
+            Answered { ids, kind, truncated, window, page_size, access },
+            tick,
+        );
+        record.weigh(rows);
+        state.add_found(unit, found, tick);
+        state.evict();
+        Merged::Taken
+    }
+
+    /// Takes in the failure of `unit`'s fetch sent at `asked`: its rows and age stay.
+    pub fn fail_unit(&self, unit: &UnitKey, asked: WallTime, error: ProviderError) -> Merged {
+        let now = self.clock.wall();
+        let mut state = self.lock();
+        let tick = state.touch();
+        let Some(record) = state.unit_mut(unit) else {
+            return Merged::Unknown;
+        };
+        if record.is_older(asked) {
+            return Merged::Refused;
+        }
+        record.failed(asked, now, error, tick);
+        Merged::Taken
+    }
+
+    /// Takes in a row the pull request page read, asked for at `asked`.
+    pub fn learn_row(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
+        let weight = debug_weight(&row);
+        let mut state = self.lock();
+        state.rows.observe(key, row, Observation { asked, source: Source::Detail }, weight);
+        state.touch();
+    }
+
+    /// Lays a write of the user's on its row (the module doc of `rows.rs`), and asks every unit
+    /// that lists the row for a load sent after the write: its answer shows the write before the
+    /// overlay expires, so the row does not fall back to what the host said before.
+    pub fn overlay(&self, overlay: Overlay, want: Want) {
+        let mut state = self.lock();
+        let tick = state.touch();
+        let (row, written) = (overlay.row.clone(), overlay.written);
+        state.rows.add_overlay(overlay);
+        for record in state.units.values_mut().flat_map(HashMap::values_mut) {
+            if record.ids.contains(&row) {
+                record.want(want, written, tick);
+            }
+        }
+    }
+
+    /// The owner reloaded by hand: every row takes the host's word.
+    pub fn retire_overlays(&self) {
+        let mut state = self.lock();
+        state.rows.retire_overlays();
+        state.touch();
+    }
+
+    /// Asks for a load of every unit of the lists `keys` name, at `now`.
+    pub fn want(&self, keys: &[ListKey], want: Want, now: WallTime) {
+        let mut state = self.lock();
+        let tick = state.touch();
+        let State { units, entries, .. } = &mut *state;
+        for key in keys {
+            let (Some(entry), Some(units)) = (entries.get(key), units.get_mut(&key.connection))
+            else {
+                continue;
+            };
+            for id in entry.units() {
+                if let Some(record) = units.get_mut(id) {
+                    record.want(want, now, tick);
+                }
+            }
+        }
+    }
+
+    /// What the policy reads about every unit the store holds.
+    pub fn facts(&self) -> Vec<UnitFacts> {
+        let state = self.lock();
+        let mut leased: HashMap<(&ConnectionStamp, &UnitId), (u8, Vec<String>)> = HashMap::new();
+        for lease in state.leases.iter() {
+            let Some(entry) = state.entries.get(&lease.key) else {
+                continue;
+            };
+            for id in entry.units() {
+                let (class, repositories) =
+                    leased.entry((&lease.key.connection, id)).or_insert((lease.class, Vec::new()));
+                *class = (*class).min(lease.class);
+                repositories.extend(lease.repositories.iter().cloned());
+            }
+        }
+        let mut facts = Vec::new();
+        for (stamp, units) in &state.units {
+            for (id, record) in units {
+                let (class, repositories) = leased
+                    .remove(&(stamp, id))
+                    .map_or((None, Vec::new()), |(class, named)| (Some(class), named));
+                facts.push(UnitFacts {
+                    key: UnitKey { connection: stamp.clone(), unit: id.clone() },
+                    unit: record.unit.clone(),
+                    class,
+                    repositories,
+                    asked_at: record.asked_at,
+                    answered_at: record.answered_at,
+                    full_at: record.full_at,
+                    error: record.error.clone(),
+                    failures: record.failures,
+                    pending: record.pending,
+                    origin: record.origin,
+                    window: record.window,
+                    page_size: record.page_size,
+                });
+            }
+        }
+        facts
+    }
+
+    /// Queues what changed since the last save for the disk tier; the encoding runs on its
+    /// writer thread.
+    pub fn save(&self, cold: &ColdTier) {
+        let now = self.clock.wall();
+        let snapshot = persist::snapshot(&mut self.lock(), now);
+        snapshot.write(cold);
+    }
+
+    /// Takes in what [`persist::restore`] read: units the store holds no newer answer of, and
+    /// entries it holds no recipe of.
+    pub fn adopt(&self, restored: Restored) {
+        let mut state = self.lock();
+        persist::adopt(&mut state, restored);
+        state.touch();
+        state.evict();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The state with the overlays that expired by now dropped; the clock is read before the
+    /// lock is taken.
+    fn expired(&self) -> MutexGuard<'_, State> {
+        let now = self.clock.wall();
+        let mut state = self.lock();
+        state.expire(now);
+        state
+    }
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

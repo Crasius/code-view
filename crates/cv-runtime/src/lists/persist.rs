@@ -1,0 +1,371 @@
+//! The lists' disk form, in kinds of their own in the cold tier: one file per unit (its rows in the
+//! host's order, when it was asked for and answered, its truncation, window, page size, label and
+//! rank) and one per entry (its recipe, the units answers found, its keep rule, when it was last
+//! shown). Errors are not saved: a new run asks again.
+//!
+//! - Saving takes a snapshot under the store's lock (the rows are shared, not copied) and encodes
+//!   it on the cold tier's writer thread. A unit is written when what it holds changed, or every
+//!   [`TIME_ONLY_EVERY`] when only its answer time moved, so a saved age is never older than that
+//!   by much and an idle list does not write every refresh.
+//! - [`restore`] is a plain blocking function for a background task: it reads the entries shown
+//!   within [`RESTORE_WITHIN`] and the units they name, and decodes and weighs them there. The
+//!   store then [adopts](super::ListStore::adopt) what it holds no newer answer of; a restored
+//!   unit keeps its true answer time and says its rows are saved.
+//! - A file of another layout does not decode and is skipped: a cache has no migration.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use review_core::http::Api;
+use review_core::listing::{Keep, ListUnit, Truncated, UnitId, Window};
+use review_core::{PullRequestSummary, WallTime};
+use serde_json::{Value, json};
+
+use super::entry::{ConnectionStamp, Entry, ListKey};
+use super::rows::{Observation, Source};
+use super::state::{State, key_of};
+use super::units::{Origin, SavedMark, UnitRecord};
+use crate::cache::cold::ColdTier;
+use crate::cache::memory::debug_weight;
+
+const UNIT_KIND: &str = "list-unit";
+const ENTRY_KIND: &str = "list-entry";
+const VERSION: u32 = 1;
+/// How often a unit whose answer time alone moved is written again: our number.
+const TIME_ONLY_EVERY: Duration = Duration::from_mins(5);
+/// Entries not shown for this long are not restored: our number. A list shown a week ago is
+/// asked for again when it is shown; its rows would be a week old.
+const RESTORE_WITHIN: Duration = Duration::from_hours(7 * 24);
+/// The entry files read at most: our number, far above what a few hundred recipes take.
+const ENTRY_BYTES: u64 = 1024 * 1024;
+
+/// A unit as it is saved and restored.
+struct UnitForm {
+    connection: ConnectionStamp,
+    unit: ListUnit,
+    rows: Vec<Arc<PullRequestSummary>>,
+    asked_at: Option<WallTime>,
+    answered_at: WallTime,
+    full_at: Option<WallTime>,
+    truncated: Option<Truncated>,
+    window: Option<Window>,
+    page_size: Option<usize>,
+}
+
+/// An entry as it is saved and restored.
+struct EntryForm {
+    key: ListKey,
+    recipe: Vec<UnitId>,
+    found: Vec<UnitId>,
+    keep: Keep,
+    shown_at: WallTime,
+}
+
+/// What changed since the last save, taken under the store's lock.
+pub(crate) struct Snapshot {
+    units: Vec<UnitForm>,
+    entries: Vec<EntryForm>,
+}
+
+/// What [`restore`] read, decoded and weighed.
+pub struct Restored {
+    units: Vec<(UnitForm, Vec<usize>)>,
+    entries: Vec<EntryForm>,
+}
+
+/// The units and entries of `state` to write at `now`; marks them written.
+pub(crate) fn snapshot(state: &mut State, now: WallTime) -> Snapshot {
+    let State { units, rows, entries, .. } = state;
+    let mut forms = Vec::new();
+    for (stamp, units) in units.iter_mut() {
+        for record in units.values_mut() {
+            let Some(answered_at) = record.answered_at else {
+                continue;
+            };
+            let saved = record.saved;
+            let is_changed = saved.at.is_none() || saved.content != record.content;
+            let is_time_due = saved.answered_at != Some(answered_at)
+                && saved.at.is_none_or(|at| now.since(at) >= TIME_ONLY_EVERY);
+            if !(is_changed || is_time_due) {
+                continue;
+            }
+            record.saved = SavedMark {
+                content: record.content,
+                answered_at: Some(answered_at),
+                at: Some(now),
+            };
+            forms.push(UnitForm {
+                connection: stamp.clone(),
+                unit: record.unit.clone(),
+                rows: record.ids.iter().filter_map(|id| rows.observed(id).cloned()).collect(),
+                asked_at: record.asked_at,
+                answered_at,
+                full_at: record.full_at,
+                truncated: record.truncated,
+                window: record.window,
+                page_size: record.page_size,
+            });
+        }
+    }
+    let mut entry_forms = Vec::new();
+    for (key, entry) in entries.iter_mut() {
+        let Some(shown_at) = entry.shown_at else {
+            continue;
+        };
+        let is_due = entry.saved.is_none_or(|(content, saved_shown)| {
+            content != entry.content
+                || saved_shown.is_none_or(|saved| shown_at.since(saved) >= TIME_ONLY_EVERY)
+        });
+        if !is_due {
+            continue;
+        }
+        entry.saved = Some((entry.content, Some(shown_at)));
+        entry_forms.push(EntryForm {
+            key: key.clone(),
+            recipe: entry.recipe.clone(),
+            found: entry.found.clone(),
+            keep: entry.keep.clone(),
+            shown_at,
+        });
+    }
+    Snapshot { units: forms, entries: entry_forms }
+}
+
+impl Snapshot {
+    /// Queues the writes; each encodes on the writer thread.
+    pub(crate) fn write(self, cold: &ColdTier) {
+        for form in self.units {
+            let key = unit_file(&form.connection, &form.unit.id);
+            cold.write(UNIT_KIND, VERSION, key, move || encode_unit(&form));
+        }
+        for form in self.entries {
+            let key = entry_file(&form.key);
+            cold.write(ENTRY_KIND, VERSION, key, move || encode_entry(&form));
+        }
+    }
+}
+
+/// Reads the entries shown within a week (`RESTORE_WITHIN`) of `now` and the units they name. Reads the
+/// disk and decodes: a background task only.
+pub fn restore(cold: &ColdTier, now: WallTime) -> Restored {
+    let entries: Vec<EntryForm> = cold
+        .read_all(ENTRY_KIND, VERSION, ENTRY_BYTES)
+        .into_iter()
+        .filter_map(|(_, bytes)| decode_entry(&bytes))
+        .filter(|entry| now.since(entry.shown_at) < RESTORE_WITHIN)
+        .collect();
+    let mut read: HashSet<String> = HashSet::new();
+    let mut units = Vec::new();
+    for entry in &entries {
+        for id in entry.recipe.iter().chain(&entry.found) {
+            let key = unit_file(&entry.key.connection, id);
+            let Some(bytes) = read.insert(key.clone()).then(|| cold.read(UNIT_KIND, VERSION, &key))
+            else {
+                continue;
+            };
+            let Some(form) = bytes.and_then(|bytes| decode_unit(&bytes)) else {
+                continue;
+            };
+            let weights = form.rows.iter().map(|row| debug_weight(&**row)).collect();
+            units.push((form, weights));
+        }
+    }
+    Restored { units, entries }
+}
+
+/// Takes `restored` into `state` (`ListStore::adopt`).
+pub(crate) fn adopt(state: &mut State, restored: Restored) {
+    let Restored { units, entries } = restored;
+    for (form, weights) in units {
+        if !state.is_current(&form.connection) {
+            continue;
+        }
+        let State { units, rows, .. } = &mut *state;
+        let held = units.entry(form.connection.clone()).or_default();
+        let record =
+            held.entry(form.unit.id.clone()).or_insert_with(|| UnitRecord::new(form.unit.clone()));
+        if record.origin.is_some() {
+            continue;
+        }
+        let asked = form.asked_at.unwrap_or(form.answered_at);
+        let observation = Observation { asked, source: Source::Listing };
+        record.ids.clear();
+        for (row, weight) in form.rows.into_iter().zip(weights) {
+            let key = key_of(&form.connection, &row);
+            rows.observe(&key, Arc::unwrap_or_clone(row), observation, weight);
+            record.ids.push(key);
+        }
+        record.weigh(rows);
+        record.asked_at = form.asked_at;
+        record.answered_at = Some(form.answered_at);
+        record.full_at = form.full_at;
+        record.truncated = form.truncated;
+        record.window = form.window;
+        record.page_size = form.page_size;
+        record.origin = Some(Origin::Restored);
+        record.saved = SavedMark {
+            content: record.content,
+            answered_at: Some(form.answered_at),
+            at: Some(form.answered_at),
+        };
+    }
+    for form in entries {
+        if !state.is_current(&form.key.connection) {
+            continue;
+        }
+        let EntryForm { key, recipe, found, keep, shown_at } = form;
+        let held = state.units.get(&key.connection);
+        let found: Vec<UnitId> =
+            found.into_iter().filter(|id| held.is_some_and(|held| held.contains_key(id))).collect();
+        let entry = state.entries.entry(key).or_insert_with(|| {
+            let mut entry = Entry::new(recipe, keep);
+            entry.shown_at = Some(shown_at);
+            entry
+        });
+        for id in &found {
+            entry.add_found(id);
+        }
+        if entry.saved.is_none() {
+            entry.saved = Some((entry.content, entry.shown_at));
+        }
+    }
+}
+
+fn unit_file(connection: &ConnectionStamp, unit: &UnitId) -> String {
+    format!("{}|{}|{unit}", connection.id, connection.digest)
+}
+
+fn entry_file(key: &ListKey) -> String {
+    let repository = key.repository.as_deref().unwrap_or("*");
+    let ListKey { connection, scope, state, .. } = key;
+    format!("{}|{}|{scope:?}|{state:?}|{repository}", connection.id, connection.digest)
+}
+
+fn millis(at: Option<WallTime>) -> Option<i64> {
+    at.map(WallTime::unix_millis)
+}
+
+fn api_text(api: Api) -> &'static str {
+    match api {
+        Api::Rest => "rest",
+        Api::GraphQl => "graphql",
+    }
+}
+
+fn encode_unit(form: &UnitForm) -> Option<Vec<u8>> {
+    let rows: Vec<&PullRequestSummary> = form.rows.iter().map(|row| &**row).collect();
+    let unit = &form.unit;
+    let value = json!({
+        "connection": { "id": form.connection.id, "digest": form.connection.digest },
+        "unit": {
+            "id": unit.id.as_str(),
+            "label": unit.label,
+            "rank": unit.rank,
+            "api": api_text(unit.api),
+            "kind": unit.kind,
+            "repository": unit.repository,
+            "batch": unit.batch,
+        },
+        "asked_at": millis(form.asked_at),
+        "answered_at": form.answered_at.unix_millis(),
+        "full_at": millis(form.full_at),
+        "truncated": form.truncated,
+        "window": form.window,
+        "page_size": form.page_size,
+        "rows": rows,
+    });
+    serde_json::to_vec(&value).ok()
+}
+
+fn encode_entry(form: &EntryForm) -> Option<Vec<u8>> {
+    fn ids(ids: &[UnitId]) -> Vec<&str> {
+        ids.iter().map(UnitId::as_str).collect()
+    }
+    let value = json!({
+        "connection": { "id": form.key.connection.id, "digest": form.key.connection.digest },
+        "scope": form.key.scope,
+        "state": form.key.state,
+        "repository": form.key.repository,
+        "keep": form.keep,
+        "recipe": ids(&form.recipe),
+        "found": ids(&form.found),
+        "shown_at": form.shown_at.unix_millis(),
+    });
+    serde_json::to_vec(&value).ok()
+}
+
+fn decode_unit(bytes: &[u8]) -> Option<UnitForm> {
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    let time =
+        |field: &str| value.get(field).and_then(Value::as_i64).map(WallTime::from_unix_millis);
+    let (asked_at, answered_at, full_at) =
+        (time("asked_at"), time("answered_at")?, time("full_at"));
+    let field = |field: &str| value.get(field).cloned().unwrap_or(Value::Null);
+    let truncated: Option<Truncated> = serde_json::from_value(field("truncated")).ok()?;
+    let window: Option<Window> = serde_json::from_value(field("window")).ok()?;
+    let page_size: Option<usize> = serde_json::from_value(field("page_size")).ok()?;
+    let connection = decode_stamp(value.get("connection")?)?;
+    let unit = decode_list_unit(value.get("unit")?)?;
+    let rows: Vec<PullRequestSummary> =
+        serde_json::from_value(value.get_mut("rows").map(Value::take)?).ok()?;
+    Some(UnitForm {
+        connection,
+        unit,
+        rows: rows.into_iter().map(Arc::new).collect(),
+        asked_at,
+        answered_at,
+        full_at,
+        truncated,
+        window,
+        page_size,
+    })
+}
+
+fn decode_list_unit(value: &Value) -> Option<ListUnit> {
+    let text = |field: &str| value.get(field).and_then(Value::as_str);
+    let api = match text("api")? {
+        "rest" => Api::Rest,
+        "graphql" => Api::GraphQl,
+        _ => return None,
+    };
+    Some(ListUnit {
+        id: UnitId::new(text("id")?),
+        label: text("label")?.to_owned(),
+        rank: serde_json::from_value(value.get("rank")?.clone()).ok()?,
+        api,
+        kind: serde_json::from_value(value.get("kind")?.clone()).ok()?,
+        repository: serde_json::from_value(value.get("repository")?.clone()).ok()?,
+        batch: usize::try_from(value.get("batch")?.as_u64()?).ok()?,
+    })
+}
+
+fn decode_entry(bytes: &[u8]) -> Option<EntryForm> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let ids = |field: &str| -> Option<Vec<UnitId>> {
+        let ids = value.get(field)?.as_array()?;
+        ids.iter().map(|id| id.as_str().map(UnitId::new)).collect()
+    };
+    let key = ListKey {
+        connection: decode_stamp(value.get("connection")?)?,
+        scope: serde_json::from_value(value.get("scope")?.clone()).ok()?,
+        state: serde_json::from_value(value.get("state")?.clone()).ok()?,
+        repository: serde_json::from_value(value.get("repository")?.clone()).ok()?,
+    };
+    Some(EntryForm {
+        key,
+        recipe: ids("recipe")?,
+        found: ids("found")?,
+        keep: serde_json::from_value(value.get("keep")?.clone()).ok()?,
+        shown_at: WallTime::from_unix_millis(value.get("shown_at")?.as_i64()?),
+    })
+}
+
+fn decode_stamp(value: &Value) -> Option<ConnectionStamp> {
+    let text = |field: &str| value.get(field).and_then(Value::as_str);
+    Some(ConnectionStamp::new(text("id")?, text("digest")?))
+}
+
+#[cfg(test)]
+#[path = "persist_tests.rs"]
+mod tests;
