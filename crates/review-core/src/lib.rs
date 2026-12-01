@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub(crate) mod assistant;
+pub mod clock;
 pub(crate) mod connection;
 pub(crate) mod error;
 pub mod http;
@@ -16,6 +17,7 @@ pub mod setup;
 pub const APP_NAME: &str = "Code View";
 
 pub use assistant::{AccessMode, AgentKind, ModelChoice};
+pub use clock::{Clock, SystemClock, WallTime};
 pub use connection::{Connection, ProviderKind};
 pub use error::{ProviderError, Result};
 // The model is the crate's surface: re-exported whole, like a prelude (RS-READ-08 exempts it).
