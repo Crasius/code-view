@@ -185,6 +185,13 @@ impl ConnectionResult {
         self
     }
 
+    /// The card before any rows, with no load running: collapsed, off screen, or without a provider.
+    #[cfg(test)]
+    pub(crate) fn without_rows(mut self) -> Self {
+        self.load = Live::seeded(None);
+        self
+    }
+
     /// The card's rows answered at `at`; `is_saved`: in an earlier run.
     #[cfg(test)]
     pub(crate) fn answered_at_for_test(mut self, at: WallTime, is_saved: bool) -> Self {

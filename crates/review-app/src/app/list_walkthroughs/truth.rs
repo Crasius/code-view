@@ -122,13 +122,20 @@ fn a_quiet_refresh_moves_checked_and_not_last_activity() {
         label_with(&harness, "Pull requests:")
     );
     assert_eq!(group.listings(), 1);
+    // The answer comes late, so the frames below see the refresh while it runs.
+    group.state.delay_ms.store(2_000, Ordering::SeqCst);
     pump(&mut harness, 15.0);
     wait_until(&mut harness, "the scheduled refresh", |_| group.listings() >= 2);
+    let shows = |text: &str| harness.query_by_label_contains(text).is_some();
+    assert!(!shows("Checking"), "a running scheduled refresh shows no note");
+    assert!(!shows("Updating the pull requests"), "and no bar");
+    let slot = label_with(&harness, "Pull requests: ");
+    let keeps = slot.starts_with("Pull requests: Checked ") && !slot.ends_with("just now");
+    assert!(keeps, "the slot keeps the last answer's time: {slot}");
     wait_until(&mut harness, "its answer", |harness| {
         has(harness, "Pull requests: Checked just now")
     });
     assert_eq!(label_with(&harness, "Last activity"), activity, "the rows did not change");
-    assert!(!has(&harness, "Checking"), "a scheduled refresh shows no note");
 }
 
 /// After a restart, rows from the disk say they are this computer's copy, with their age, while

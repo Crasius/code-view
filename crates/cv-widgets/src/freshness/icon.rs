@@ -71,3 +71,7 @@ pub fn show_icon(ui: &mut Ui, name: &str, freshness: &Freshness<'_>) -> Option<C
         None
     }
 }
+
+#[cfg(test)]
+#[path = "icon_tests.rs"]
+mod tests;

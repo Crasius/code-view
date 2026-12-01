@@ -159,7 +159,48 @@ fn a_scheduled_refresh_shows_no_bar_and_no_checking() {
     assert!(harness.query_by_label_contains("waits for the list's refresh").is_some());
 }
 
-/// The page's slot shows the oldest answer among its cards.
+/// The page header's tools with `slot` in their freshness slot, `compact` as at narrow widths,
+/// and what they asked for.
+struct Tools {
+    slot: Option<card_freshness::CardFreshness>,
+    compact: bool,
+    asks: HeaderAsks,
+}
+
+fn page_slot(
+    slot: Option<card_freshness::CardFreshness>,
+    compact: bool,
+) -> Harness<'static, Tools> {
+    Harness::builder()
+        .with_size([1200.0, 60.0])
+        .with_context_setup(cv_base::theme::fonts::install)
+        .build_ui_state(
+            |ui, state: &mut Tools| {
+                let layout = HeaderLayout {
+                    compact_status: state.compact,
+                    ..HeaderLayout::plan(ui.available_width(), 120.0, 300.0, false)
+                };
+                let mut asks = HeaderAsks::default();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    header_tools(
+                        ui,
+                        layout,
+                        ("Pull requests", state.slot.as_ref()),
+                        None,
+                        &mut asks,
+                    );
+                });
+                state.asks.wants_refresh |= asks.wants_refresh;
+                if asks.resume.is_some() {
+                    state.asks.resume = asks.resume;
+                }
+            },
+            Tools { slot, compact, asks: HeaderAsks::default() },
+        )
+}
+
+/// The page's slot shows the oldest answer among its cards; under a pause its "Retry now" lets go
+/// of the paused origin.
 #[test]
 fn the_page_slot_shows_the_oldest_answer() {
     let cards = [
@@ -167,17 +208,32 @@ fn the_page_slot_shows_the_oldest_answer() {
         card("gh", ProviderKind::GitLab, vec![row(2)], 10 * MINUTE),
         card("ado", ProviderKind::AzureDevOps, vec![row(3)], 4 * MINUTE),
     ];
-    let slot = card_freshness::roll_up(&cards, &Moment::at(NOW));
-    let mut harness = Harness::builder()
-        .with_size([1200.0, 60.0])
-        .with_context_setup(cv_base::theme::fonts::install)
-        .build_ui(move |ui| {
-            let layout = HeaderLayout::plan(ui.available_width(), 120.0, 300.0, false);
-            let mut asks = HeaderAsks::default();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                header_tools(ui, layout, ("Pull requests", slot.as_ref()), None, &mut asks);
-            });
-        });
+    let mut harness = page_slot(card_freshness::roll_up(&cards, &Moment::at(NOW)), false);
     harness.run();
     assert!(harness.query_by_label("Pull requests: Checked 10 min ago").is_some());
+
+    let held = [card("gh", ProviderKind::GitHub, vec![row(1)], 3 * MINUTE)];
+    let moment = Moment::at(NOW).holding("gh", Api::GraphQl, 5 * MINUTE);
+    harness.state_mut().slot = card_freshness::roll_up(&held, &moment);
+    harness.run();
+    harness.click_at(harness.get_by_role_and_label(Role::Button, "Retry now Pull requests").rect());
+    harness.run();
+    assert_eq!(harness.state().asks.resume.as_deref(), Some("https://gh.example.com"));
+    assert!(!harness.state().asks.wants_refresh);
+}
+
+/// A card without rows that loads nothing (collapsed, off screen, without a provider) has no
+/// state: the page's slot, here the narrow window's mark, names the checked card and stays still.
+#[test]
+fn an_unloaded_card_leaves_the_page_slot_to_the_checked_one() {
+    let idle =
+        ConnectionResult::loaded_for_test("gh", ProviderKind::GitHub, Vec::new()).without_rows();
+    assert_eq!(card_freshness::of(&idle, &Moment::at(NOW)), None, "no load runs");
+    let cards = [idle, card("gl", ProviderKind::GitLab, vec![row(1)], 3 * MINUTE)];
+    let mut harness = page_slot(card_freshness::roll_up(&cards, &Moment::at(NOW)), true);
+    // Settles: `run` fails when a frame keeps asking for the next, as a spinner does.
+    harness.run();
+    let label = "Pull requests: Checked 3 min ago";
+    harness.get_by_role_and_label(Role::Button, label);
+    assert!(harness.query_by_label_contains("Loading").is_none());
 }

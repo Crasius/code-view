@@ -584,8 +584,8 @@ impl PullRequestListPage {
                 toggle_favorite(services, &connection_id, &repository_key);
             }
             ListAction::Retry => self.reload_by_hand(services),
+            // Unlike Refresh, the other cards' next answers still show the user's recent writes.
             ListAction::RefreshCard(key) => {
-                services.writes.lists_reloaded_by_hand();
                 if key == list_rows::FAVORITES_KEY {
                     self.favorites.revalidate(services, true);
                 } else {
@@ -673,6 +673,41 @@ mod tests {
         let listed: Vec<(String, String, String)> = super::loaded::known_repositories(&page);
         let ids: Vec<&str> = listed.iter().map(|(id, _, _)| id.as_str()).collect();
         assert_eq!(ids, ["gh-1", "gh-2"], "{listed:?}");
+    }
+
+    /// One card's Refresh lets that card's answer arrive; the user's write on another card's row
+    /// still shows when that card answers next.
+    #[test]
+    fn a_card_refresh_keeps_the_writes_on_the_other_cards() {
+        use cv_runtime::route::PullRequestKey;
+        use cv_services::writes::Effect;
+        use review_core::PullRequestState;
+
+        let scratch = cv_testkit::ScratchDir::new("lists-card-refresh-keeps-writes");
+        let mut services = crate::pull_request_list::queries::tests::services(&scratch);
+        let row = || super::list_rows::tests::row(1);
+        let card =
+            |id: &str| ConnectionResult::loaded_for_test(id, ProviderKind::GitHub, vec![row()]);
+        let queries = ConnectionQueries::of_cards_for_test(vec![card("gh-1"), card("gh-2")]);
+        let mut page = PullRequestListPage::new_for_test(queries, FavoriteQueries::default());
+        let merged = PullRequestKey {
+            connection_id: "gh-2".into(),
+            repository_key: row().repository_key,
+            number: 1,
+        };
+        let effect = Effect::State(PullRequestState::Merged);
+        assert!(services.writes.logged_for_test(&merged, effect, None, 1.0));
+
+        page.apply(&mut services, super::list_rows::ListAction::RefreshCard("gh-1".into()));
+        let (mut rows, mut dropped) = (vec![row()], Vec::new());
+        assert!(services.writes.settle_rows(
+            "gh-2",
+            StateFilter::Open,
+            &mut rows,
+            &mut dropped,
+            1.0
+        ));
+        assert_eq!(dropped.len(), 1, "the merged row leaves gh-2's open list");
     }
 
     #[test]

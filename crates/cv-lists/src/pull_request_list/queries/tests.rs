@@ -45,7 +45,7 @@ struct NoScript;
 impl cv_testkit::provider::Script for NoScript {}
 
 /// Services in `scratch` whose providers answer as an empty platform; it stores no connection.
-pub(super) fn services(scratch: &ScratchDir) -> Services {
+pub(in crate::pull_request_list) fn services(scratch: &ScratchDir) -> Services {
     Services::new(egui::Context::default(), scratch.app_paths(), |_, _| {
         Arc::new(cv_testkit::provider::Scripted(NoScript))
     })

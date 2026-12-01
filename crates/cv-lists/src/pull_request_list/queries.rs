@@ -361,4 +361,4 @@ pub(super) fn key_of(connection_id: &str, summary: &PullRequestSummary) -> PullR
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

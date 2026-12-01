@@ -138,7 +138,8 @@ impl CardFreshness {
     }
 }
 
-/// `card`'s freshness at `moment`, failure first; `None` for rows of no known answer time.
+/// `card`'s freshness at `moment`, failure first; `None` for rows of no known answer time and for
+/// a card without rows whose load does not run, so a set of cards leaves it out.
 pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
     let age = card.answered_wall().map(|at| moment.now.since(at));
     if let Some(message) = card.load.refresh_error() {
@@ -159,7 +160,9 @@ pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshne
         });
     }
     if card.load.ready().is_none() {
-        return Some(CardFreshness::Loading);
+        // Only a load that runs is loading: a collapsed card, one off screen or one without a
+        // provider has no rows and asks for none, and has nothing to say yet.
+        return card.load.is_loading().then_some(CardFreshness::Loading);
     }
     if card.is_checking() {
         return Some(CardFreshness::Checking { host });

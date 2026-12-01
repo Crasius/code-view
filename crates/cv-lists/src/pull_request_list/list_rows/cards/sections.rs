@@ -2,10 +2,11 @@
 //! each group under a header that names the repository, counts its rows, says when the newest one
 //! changed on the host ("Last activity", or "Newest created" where the host's rows carry no update
 //! time, as Azure DevOps') and opens the repository's own list. That is the pull requests' age,
-//! not the list's: how current the list is says the card's chip, and the time's tooltip. Groups follow their newest row, so the card's
-//! order (newest first; starred repositories first while the Favorites lane is hidden) carries over
-//! to the groups, and the rows keep that order within each. The Favorites card mixes connections,
-//! so a group there is one repository of one connection, its header led by the platform mark.
+//! not the list's: how current the list is says the card's chip, and the time's tooltip. Groups
+//! follow their newest row, so the card's order (newest first; starred repositories first while
+//! the Favorites lane is hidden) carries over to the groups, and the rows keep that order within
+//! each. The Favorites card mixes connections, so a group there is one repository of one
+//! connection, its header led by the platform mark.
 //!
 //! A header opens and closes its section (click, Enter, Space); the closed ones are saved
 //! ([`review_store::RepositorySections`]). A closed section keeps its header and count; its rows
