@@ -218,13 +218,36 @@ pub fn segments<T: PartialEq + Copy>(
     value: &mut T,
     options: &[Segment<'_, T>],
 ) -> bool {
+    segments_sized(ui, value, options, |ui, segment| segment_width(ui, segment.label, segment.icon))
+}
+
+/// [`segments`] `width` wide, every option equally wide with its label centred: for a control
+/// that spans its container, so its edges meet the blocks above and below it.
+pub fn segments_filled<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    value: &mut T,
+    options: &[Segment<'_, T>],
+    width: f32,
+) -> bool {
+    #[expect(clippy::cast_precision_loss, reason = "a segmented control has a handful of options")]
+    let each = width / options.len().max(1) as f32;
+    segments_sized(ui, value, options, |_, _| each)
+}
+
+/// The segmented control with each option `width_of` wide.
+fn segments_sized<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    value: &mut T,
+    options: &[Segment<'_, T>],
+    width_of: impl Fn(&Ui, &Segment<'_, T>) -> f32,
+) -> bool {
     let palette = theme::palette(ui.ctx());
     let mut changed = false;
     let inner = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for segment in options {
             let is_selected = *value == segment.value;
-            let size = vec2(segment_width(ui, segment.label, segment.icon), style::CONTROL_HEIGHT);
+            let size = vec2(width_of(ui, segment), style::CONTROL_HEIGHT);
             let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
             response.widget_info(|| {
                 egui::WidgetInfo::selected(
@@ -367,5 +390,27 @@ mod tests {
         assert_eq!(picked.get(), 2, "an icon segment keeps its label as its name");
         let (painted, planned) = widths.get();
         assert!((painted - planned).abs() < 0.5, "painted {painted}, planned {planned}");
+    }
+
+    /// A filled control spans the width it is given, every option equally wide.
+    #[test]
+    fn filled_segments_split_their_width_equally() {
+        const ROLES: [Segment<'static, u8>; 2] =
+            [Segment::new(0, "Created by"), Segment::new(1, "Reviewed by")];
+        let mut harness = Harness::builder()
+            .with_size([600.0, 80.0])
+            .with_context_setup(|ctx| {
+                theme::fonts::install(ctx);
+                theme::activate(ctx, ThemePreference::Light);
+            })
+            .build_ui(|ui| {
+                let mut current = 0_u8;
+                super::segments_filled(ui, &mut current, &ROLES, 300.0);
+            });
+        harness.run();
+        let created = harness.get_by_label("Created by").rect();
+        let reviewed = harness.get_by_label("Reviewed by").rect();
+        assert!((created.width() - reviewed.width()).abs() < 0.5, "{created:?} {reviewed:?}");
+        assert!((reviewed.right() - created.left() - 300.0).abs() < 0.5, "spans the width");
     }
 }

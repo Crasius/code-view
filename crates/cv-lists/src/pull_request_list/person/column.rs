@@ -9,12 +9,9 @@
 //!
 //! The closed button lays out with the same [`Slots`], on its own inset and avatar size.
 
-use cv_base::theme::{self, icons, motion, style};
-use cv_widgets::{focus, row};
-use egui::{
-    Align2, Margin, Rangef, Response, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2,
-    vec2,
-};
+use cv_base::theme::{self, icons, style};
+use cv_widgets::tabs;
+use egui::{Align2, Margin, Rangef, Response, TextEdit, Ui, WidgetInfo, pos2, vec2};
 use review_store::PersonRole;
 
 use super::ROLES;
@@ -56,45 +53,11 @@ impl Slots {
     }
 }
 
-/// "Created by | Reviewed by" across the column, the two halves equally wide and each label
-/// centred in its half; true when the role changed.
+/// "Created by | Reviewed by" across the column, the two halves equally wide; true when the role
+/// changed.
 pub(super) fn role_segment(ui: &mut Ui, role: &mut PersonRole) -> bool {
-    let palette = theme::palette(ui.ctx());
-    let size = vec2(ui.available_width(), style::CONTROL_HEIGHT);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let (left, right) = rect.split_left_right_at_fraction(0.5);
-    let mut changed = false;
-    for (segment, part) in ROLES.iter().zip([left, right]) {
-        let is_selected = *role == segment.value;
-        let response = ui.interact(part, ui.scope_id().with(segment.label), Sense::click());
-        response.widget_info(|| {
-            WidgetInfo::selected(egui::Role::RadioButton, true, is_selected, segment.label)
-        });
-        let selected =
-            motion::toggle(ui.ctx(), response.id.with("selected"), is_selected, motion::FAST);
-        let rest = row::state_fill(ui, &response, palette.surface);
-        let fill = motion::mix(rest, palette.selection, selected);
-        ui.painter().rect_filled(part.shrink(1.0), style::RADIUS_CONTROL, fill);
-        let font = if is_selected {
-            theme::fonts::semibold_font(style::BODY_SIZE)
-        } else {
-            egui::FontId::proportional(style::BODY_SIZE)
-        };
-        let color = motion::mix(palette.text, palette.accent_text, selected);
-        ui.painter().text(part.center(), Align2::CENTER_CENTER, segment.label, font, color);
-        focus::ring(ui, &response, part);
-        if response.clicked() && !is_selected {
-            *role = segment.value;
-            changed = true;
-        }
-    }
-    ui.painter().rect_stroke(
-        rect,
-        style::RADIUS_CONTROL,
-        Stroke::new(1.0, palette.border_strong),
-        StrokeKind::Inside,
-    );
-    changed
+    let width = ui.available_width();
+    tabs::segments_filled(ui, role, &ROLES, width)
 }
 
 /// The search field across the column: the magnifier in the leading slot, the text from where the
