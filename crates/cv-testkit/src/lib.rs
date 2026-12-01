@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 mod clicks;
+pub mod clock;
 pub mod frame_bench;
 pub mod provider;
 pub mod samples;
