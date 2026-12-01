@@ -1,0 +1,183 @@
+//! How current each card says it is: the chip in its header, the section headers' activity, and
+//! what a scheduled refresh leaves alone (plan section 3).
+
+use std::time::Duration;
+
+use cv_runtime::background::Background;
+use cv_testkit::Clicks;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use review_core::http::Api;
+use review_core::{ProviderKind, PullRequestSummary, WallTime};
+use review_store::RepositorySections;
+use time::OffsetDateTime;
+
+use super::{Scene, harness, row, scene};
+use crate::pull_request_list::queries::{
+    ConnectionQueries, ConnectionResult, Moment, card_freshness,
+};
+use crate::pull_request_list::toolbar::{HeaderAsks, HeaderLayout, header_tools};
+
+const NOW: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn ago(span: Duration) -> WallTime {
+    WallTime::from_unix_millis(NOW.unix_millis() - i64::try_from(span.as_millis()).unwrap())
+}
+
+fn date(at: WallTime) -> OffsetDateTime {
+    at.to_date_time().unwrap()
+}
+
+/// `kind`'s card `id` with `rows`, answered `age` ago in this run.
+fn card(
+    id: &str,
+    kind: ProviderKind,
+    rows: Vec<PullRequestSummary>,
+    age: Duration,
+) -> ConnectionResult {
+    ConnectionResult::loaded_for_test(id, kind, rows).answered_at_for_test(ago(age), false)
+}
+
+fn with_cards(cards: Vec<ConnectionResult>) -> Scene {
+    Scene { queries: ConnectionQueries::of_cards_for_test(cards), ..scene(true) }
+}
+
+fn has(harness: &Harness<'_, Scene>, label: &str) -> bool {
+    harness.query_by_label(label).is_some()
+}
+
+/// The section's time is the newest pull request's change on the host, not when the list was
+/// checked; the card's chip says that, and the time's tooltip repeats it.
+#[test]
+fn a_section_names_last_activity_and_the_card_its_check_time() {
+    let mut rows = vec![row(1), row(2)];
+    rows[0].updated_at = Some(date(ago(180 * MINUTE)));
+    rows[1].updated_at = Some(date(ago(300 * MINUTE)));
+    let mut scene = with_cards(vec![card("gl", ProviderKind::GitLab, rows, 2 * MINUTE)]);
+    scene.sections = Some(RepositorySections::default());
+    let mut harness = harness(1300.0, scene);
+    harness.run();
+    assert!(has(&harness, "Last activity 3 h ago"), "the newest change among the rows");
+    assert!(harness.query_by_label_contains("Updated").is_none());
+    assert!(has(&harness, "gl: Checked 2 min ago"), "the card's own check time");
+}
+
+/// Azure DevOps rows carry no update time: the section says what its time is.
+#[test]
+fn an_azure_section_names_creation_not_activity() {
+    let mut rows = vec![row(1)];
+    rows[0].updated_at = None;
+    rows[0].created_at = date(ago(2 * 24 * 60 * MINUTE));
+    let mut scene = with_cards(vec![card("ado", ProviderKind::AzureDevOps, rows, MINUTE)]);
+    scene.sections = Some(RepositorySections::default());
+    let mut harness = harness(1300.0, scene);
+    harness.run();
+    assert!(has(&harness, "Newest created 2 d ago"));
+    assert!(harness.query_by_label_contains("Last activity").is_none());
+}
+
+/// One card's refresh failed while the user's refresh of another runs: the failure stays named
+/// on its card and wins the page's slot; its Retry retries that card.
+#[test]
+fn a_failed_card_shows_while_another_refreshes() {
+    let mut failed = card("gl", ProviderKind::GitLab, vec![row(1)], 5 * MINUTE);
+    failed.failed_for_test("502 Bad Gateway");
+    let mut checking = card("gh", ProviderKind::GitHub, vec![row(2)], MINUTE);
+    let background = Background::new(egui::Context::default());
+    checking.loading_for_test(&background, true);
+    let scene = with_cards(vec![checking, failed]);
+
+    let slot = card_freshness::roll_up(scene.queries.cards(), &scene.moment);
+    assert!(
+        matches!(slot, Some(card_freshness::CardFreshness::Failed { has_rows: true, .. })),
+        "failure first: {slot:?}"
+    );
+    let mut harness = harness(1300.0, scene);
+    harness.run_steps(3);
+    assert!(has(&harness, "gl: Not updated"));
+    assert!(has(&harness, "gh: Checking…"));
+    assert!(has(&harness, "Updating the pull requests of gh"), "the user's refresh shows its bar");
+    harness.click_at(harness.get_by_role_and_label(Role::Button, "Retry gl").rect());
+    harness.run_steps(3);
+    assert_eq!(harness.state().chip_asks, ["refresh gl"]);
+}
+
+/// A GitHub overview lists through the GraphQL search; its pause holds the card, which says so
+/// with the time left and offers "Retry now" for that origin.
+#[test]
+fn a_card_held_by_the_graphql_pause_says_waiting_with_the_time() {
+    let mut scene = with_cards(vec![card("gh", ProviderKind::GitHub, vec![row(1)], 3 * MINUTE)]);
+    scene.moment = Moment::at(NOW).holding("gh", Api::GraphQl, 5 * MINUTE);
+    let mut harness = harness(1300.0, scene);
+    harness.run();
+    assert!(harness.query_by_label_contains("gh: Waiting for GitHub · 5 min").is_some());
+    harness.click_at(harness.get_by_role_and_label(Role::Button, "Retry now gh").rect());
+    harness.run();
+    assert_eq!(harness.state().chip_asks, ["resume https://gh.example.com"]);
+
+    // A REST pause does not hold the search.
+    harness.state_mut().moment = Moment::at(NOW).holding("gh", Api::Rest, 5 * MINUTE);
+    harness.run();
+    assert!(has(&harness, "gh: Checked 3 min ago"));
+}
+
+/// Rows from this computer's copy of an earlier run say so, with their age.
+#[test]
+fn a_saved_card_says_saved_with_its_age() {
+    let saved = ConnectionResult::loaded_for_test("gl", ProviderKind::GitLab, vec![row(1)])
+        .answered_at_for_test(ago(180 * MINUTE), true);
+    let mut harness = harness(1300.0, with_cards(vec![saved]));
+    harness.run();
+    assert!(has(&harness, "gl: Saved 3 h ago"));
+    assert!(has(&harness, "Refresh gl"), "a click checks it");
+}
+
+/// A scheduled refresh changes nothing on screen until its answer lands: no "Checking", no bar,
+/// no waiting edge, and no frame asked for while it runs. One the user asked for shows all three.
+#[test]
+fn a_scheduled_refresh_shows_no_bar_and_no_checking() {
+    let mut harness = harness(
+        1300.0,
+        with_cards(vec![card("gl", ProviderKind::GitLab, vec![row(1)], 2 * MINUTE)]),
+    );
+    harness.run();
+    let background = Background::new(egui::Context::default());
+    harness.state_mut().queries.cards_mut()[0].loading_for_test(&background, false);
+    // Settles: `run` fails when a frame keeps asking for the next.
+    harness.run();
+    assert!(has(&harness, "gl: Checked 2 min ago"));
+    assert!(harness.query_by_label_contains("Checking").is_none());
+    assert!(harness.query_by_label_contains("Updating the pull requests").is_none());
+    assert!(harness.query_by_label_contains("waits for the list's refresh").is_none());
+
+    harness.state_mut().queries.cards_mut()[0].loading_for_test(&background, true);
+    harness.run_steps(3);
+    assert!(has(&harness, "gl: Checking…"));
+    assert!(has(&harness, "Updating the pull requests of gl"));
+    assert!(harness.query_by_label_contains("waits for the list's refresh").is_some());
+}
+
+/// The page's slot shows the oldest answer among its cards.
+#[test]
+fn the_page_slot_shows_the_oldest_answer() {
+    let cards = [
+        card("gl", ProviderKind::GitLab, vec![row(1)], 2 * MINUTE),
+        card("gh", ProviderKind::GitLab, vec![row(2)], 10 * MINUTE),
+        card("ado", ProviderKind::AzureDevOps, vec![row(3)], 4 * MINUTE),
+    ];
+    let slot = card_freshness::roll_up(&cards, &Moment::at(NOW));
+    let mut harness = Harness::builder()
+        .with_size([1200.0, 60.0])
+        .with_context_setup(cv_base::theme::fonts::install)
+        .build_ui(move |ui| {
+            let layout = HeaderLayout::plan(ui.available_width(), 120.0, 300.0, false);
+            let mut asks = HeaderAsks::default();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                header_tools(ui, layout, ("Pull requests", slot.as_ref()), None, &mut asks);
+            });
+        });
+    harness.run();
+    assert!(harness.query_by_label("Pull requests: Checked 10 min ago").is_some());
+}

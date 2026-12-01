@@ -31,7 +31,7 @@ pub(super) fn insert<'a>(
     result: &'a ConnectionResult,
     filter: &RowFilter,
 ) {
-    for leaving in &result.leaving {
+    for leaving in result.leaving() {
         let gone = gone(ctx, leaving.since);
         if gone < 1.0 && filter.matches(&result.connection_id, &leaving.row) {
             let at = (first + leaving.index).min(body.len());
@@ -50,7 +50,7 @@ pub(super) fn insert_by_update<'a>(
     filter: &RowFilter,
 ) {
     for result in results {
-        for leaving in &result.leaving {
+        for leaving in result.leaving() {
             let gone = gone(ctx, leaving.since);
             if gone >= 1.0 || !filter.matches(&result.connection_id, &leaving.row) {
                 continue;

@@ -130,6 +130,8 @@ mod layout_walkthrough;
 #[cfg(test)]
 mod leave_page_e2e;
 #[cfg(test)]
+mod list_walkthroughs;
+#[cfg(test)]
 mod list_warm_walkthrough;
 #[cfg(test)]
 mod live_check;

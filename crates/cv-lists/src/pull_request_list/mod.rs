@@ -33,6 +33,7 @@ mod favorites;
 mod filters;
 mod interest;
 mod list_rows;
+mod loaded;
 mod pauses;
 mod person;
 mod queries;
@@ -48,10 +49,9 @@ use cv_base::theme::{self, icons, style};
 use cv_pr_session::session::hand_over_row;
 use cv_runtime::route::{Navigator, Route};
 use cv_services::Services;
-use cv_services::diff_stats::{self, StatRow};
+use cv_services::diff_stats;
 use cv_services::self_review::{Identities, RowRequests};
 use cv_services::writes::{self, Added, Effect};
-use cv_widgets::refresh_status::RefreshStatus;
 use cv_widgets::states::{self, Action};
 use cv_widgets::{elide, scroll, star};
 use egui::RichText;
@@ -59,13 +59,13 @@ use review_core::{ProviderKind, PullRequestScope, PullRequestSummary, StateFilte
 use review_store::{AppSettings, ListFilters};
 
 use self::favorites::FavoriteQueries;
-use self::filters::{Known, KnownRepository, STAR_GAP, narrows, overview_scope};
+use self::filters::{STAR_GAP, narrows, overview_scope};
 use self::list_rows::{EmptyOffer, FavoritesLane, ListAction, ListInput, RowFilter, SIDE_MARGIN};
 use self::pauses::Pauses;
 use self::person::PersonMatch;
-use self::queries::ConnectionQueries;
 pub use self::queries::LIST_INTERVAL;
 pub(crate) use self::queries::cache_stamp;
+use self::queries::{CardFreshness, ConnectionQueries, Moment, card_freshness};
 use self::statuses::RowStatuses;
 pub use self::toolbar::{FAVORITES_LANE, GROUP_BY_REPOSITORY};
 use self::toolbar::{
@@ -192,7 +192,7 @@ impl PullRequestListPage {
     #[cfg(any(test, feature = "test-support"))]
     fn new_for_test(queries: ConnectionQueries, favorites: FavoriteQueries) -> Self {
         let mut on_screen: BTreeSet<String> =
-            queries.results.iter().map(|result| result.connection_id.clone()).collect();
+            queries.cards().iter().map(|result| result.connection_id.clone()).collect();
         on_screen.insert(list_rows::FAVORITES_KEY.to_owned());
         Self {
             source: ListSource::Overview,
@@ -209,48 +209,21 @@ impl PullRequestListPage {
     #[cfg(any(test, feature = "test-support"))]
     pub fn poll_for_test(&mut self, services: &mut Services) -> bool {
         self.land(services);
-        self.is_refreshing(&Pauses::default())
+        let mut cards = self.queries.cards().iter().chain(self.favorites.cards());
+        cards.any(queries::ConnectionResult::is_refreshing)
     }
 
     /// The rows on their way out of the cards after a write of the user's.
     #[cfg(any(test, feature = "test-support"))]
     pub fn leaving_for_test(&self) -> usize {
-        let results = self.queries.results.iter().chain(&self.favorites.results);
-        results.map(|result| result.leaving.len()).sum()
+        let results = self.queries.cards().iter().chain(self.favorites.cards());
+        results.map(|result| result.leaving().len()).sum()
     }
 
     /// Loaded rows that match `search` by title, author, repository, label or number, in list
     /// order: the Favorites card's first. A pull request listed by two cards counts once.
     pub fn loaded_matching(&self, search: &str) -> Vec<LoadedPullRequest<'_>> {
-        let query = search.trim().to_lowercase();
-        let mut found: Vec<LoadedPullRequest<'_>> = Vec::new();
-        let favorites = self.favorites.rows().into_iter();
-        let listed = self.queries.results.iter().flat_map(|result| {
-            result
-                .load
-                .ready()
-                .into_iter()
-                .flatten()
-                .map(move |pull_request| (result, pull_request))
-        });
-        for (result, pull_request) in favorites
-            .chain(listed)
-            .filter(|(_, pull_request)| list_rows::matches_search(pull_request, &query))
-        {
-            let is_known = found.iter().any(|known| {
-                known.connection_id == result.connection_id
-                    && known.pull_request.repository_key == pull_request.repository_key
-                    && known.pull_request.number == pull_request.number
-            });
-            if !is_known {
-                found.push(LoadedPullRequest {
-                    connection_id: &result.connection_id,
-                    kind: result.kind,
-                    pull_request,
-                });
-            }
-        }
-        found
+        loaded::matching(self, search)
     }
 
     /// Each frame the page is hidden: the cards' answers land as they arrive (a Refresh just
@@ -284,11 +257,6 @@ impl PullRequestListPage {
         }
         self.statuses.renew(services.now());
         self.revisit(services);
-    }
-
-    /// A card's or the Favorites card's newer listing is under way, unless `pauses` hold it back.
-    fn is_refreshing(&self, pauses: &Pauses) -> bool {
-        self.queries.is_refreshing(pauses) || self.favorites.is_refreshing(pauses)
     }
 
     /// The overview with its Favorites lane shown.
@@ -359,10 +327,16 @@ impl PullRequestListPage {
         }
         self.poll_requests(services);
         let pauses = Pauses::of(services);
+        let moment = Moment::of(services);
+        let cards = self.queries.cards().iter().chain(self.favorites.cards());
+        let slot = card_freshness::roll_up(cards, &moment);
         let me = self.me(services);
-        let asks = self.header(ui, &mut services.settings, &pauses, me.as_ref());
+        let asks = self.header(ui, &mut services.settings, slot.as_ref(), me.as_ref());
         if asks.wants_refresh {
             self.reload_by_hand(services);
+        }
+        if let Some(origin) = &asks.resume {
+            review_core::http::resume(origin);
         }
         if asks.toggles_sections {
             let sections = &mut services.settings.repository_sections;
@@ -396,7 +370,7 @@ impl PullRequestListPage {
             }
             return;
         }
-        let cards = self.list(ui, services, navigator, (scope, me), &pauses);
+        let cards = self.list(ui, services, navigator, (scope, me), (&pauses, &moment));
         self.follow(services, cards);
     }
 
@@ -406,7 +380,7 @@ impl PullRequestListPage {
         &self,
         ui: &mut egui::Ui,
         settings: &mut AppSettings,
-        pauses: &Pauses,
+        slot: Option<&CardFreshness>,
         me: Option<&UserIdentity>,
     ) -> HeaderAsks {
         let palette = theme::palette(ui.ctx());
@@ -434,15 +408,9 @@ impl PullRequestListPage {
                     filters::fixed_width(ui, &self.source),
                     self.source.is_overview(),
                 );
-                let failure = self
-                    .queries
-                    .refresh_error()
-                    .or_else(|| self.favorites.refresh_error())
-                    .map(str::to_owned);
-                let status = RefreshStatus::of(self.is_refreshing(pauses), failure.as_deref());
                 // One row: title, filters, then the tools from the right edge. Every width is planned
                 // above, so nothing moves while the window keeps its size.
-                asks = self.header_row(ui, settings, (&title, me), layout, status);
+                asks = self.header_row(ui, settings, (&title, me), layout, slot);
                 if layout.filters_wrap {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -452,7 +420,7 @@ impl PullRequestListPage {
                             &self.source,
                             &mut settings.list_filters,
                             layout.repository_width,
-                            self.known(me),
+                            loaded::known(self, me),
                         );
                     });
                 }
@@ -476,7 +444,7 @@ impl PullRequestListPage {
         settings: &mut AppSettings,
         (title, me): (&str, Option<&UserIdentity>),
         layout: HeaderLayout,
-        status: RefreshStatus<'_>,
+        slot: Option<&CardFreshness>,
     ) -> HeaderAsks {
         let mut asks = HeaderAsks::default();
         ui.horizontal(|ui| {
@@ -504,7 +472,7 @@ impl PullRequestListPage {
                     &self.source,
                     &mut settings.list_filters,
                     layout.repository_width,
-                    self.known(me),
+                    loaded::known(self, me),
                 );
             }
             let overview = self.source.is_overview().then_some(OverviewTools {
@@ -512,7 +480,7 @@ impl PullRequestListPage {
                 is_grouped: settings.repository_sections.is_grouped,
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                header_tools(ui, layout, status, overview, &mut asks);
+                header_tools(ui, layout, (title, slot), overview, &mut asks);
             });
         });
         asks
@@ -525,7 +493,7 @@ impl PullRequestListPage {
         services: &mut Services,
         navigator: &mut Navigator,
         (scope, me): (PullRequestScope, Option<UserIdentity>),
-        pauses: &Pauses,
+        (pauses, moment): (&Pauses, &Moment),
     ) -> BTreeSet<String> {
         let filters = &services.settings.list_filters;
         let offer = match self.source {
@@ -543,6 +511,7 @@ impl PullRequestListPage {
         let hosts = list_rows::Hosts {
             collapsed: &services.settings.collapsed_connections,
             pauses,
+            moment,
             favorites: &services.settings.favorites,
             lifts_favorites: is_overview && !services.settings.favorites.is_lane_shown,
             sections: Some(&services.settings.repository_sections)
@@ -580,12 +549,12 @@ impl PullRequestListPage {
             hand_over_row(services, &key, summary);
         }
         if let Some(key) = visible.seen.take() {
-            queries::seen(&mut self.queries.results, &key);
-            queries::seen(&mut self.favorites.results, &key);
+            queries::seen(self.queries.cards_mut(), &key);
+            queries::seen(self.favorites.cards_mut(), &key);
         }
         self.warming.rest(services, &visible.ahead, visible.rested);
         let painted = visible.ahead.iter().map(|ahead| &ahead.row);
-        diff_stats::want(services, painted, |row| self.project_rows(row));
+        diff_stats::want(services, painted, |row| loaded::project_rows(self, row));
         statuses::want(&mut self.statuses, services, &visible.statuses);
         visible.cards
     }
@@ -615,6 +584,16 @@ impl PullRequestListPage {
                 toggle_favorite(services, &connection_id, &repository_key);
             }
             ListAction::Retry => self.reload_by_hand(services),
+            ListAction::RefreshCard(key) => {
+                services.writes.lists_reloaded_by_hand();
+                if key == list_rows::FAVORITES_KEY {
+                    self.favorites.revalidate(services, true);
+                } else {
+                    self.queries.refresh(services, &key);
+                }
+                self.load_owed(services, true);
+            }
+            ListAction::RetryNow(origin) => review_core::http::resume(&origin),
             ListAction::ClearFilters => {
                 let filters = &mut services.settings.list_filters;
                 let defaults = ListFilters::default();
@@ -632,7 +611,7 @@ impl PullRequestListPage {
                 services.save_settings();
             }
             ListAction::CountLines(row) => {
-                diff_stats::count(services, &row, |row| self.project_rows(row));
+                diff_stats::count(services, &row, |row| loaded::project_rows(self, row));
             }
             ListAction::AddMe(key) => self.requests.start(services, key),
             ListAction::ToggleSection(key) => {
@@ -666,73 +645,6 @@ impl PullRequestListPage {
         self.favorites.poll(services);
         self.statuses.poll(&services.writes, services.now());
     }
-
-    /// Every loaded row of `row`'s repository (each once), whose lines a platform that batches
-    /// counts together.
-    fn project_rows(&self, row: &StatRow) -> Vec<StatRow> {
-        let (connection_id, repository_key) =
-            (row.connection_id.as_str(), row.repository_key.as_str());
-        let mut rows: Vec<StatRow> = self
-            .queries
-            .results
-            .iter()
-            .chain(&self.favorites.results)
-            .filter(|result| result.connection_id == connection_id)
-            .flat_map(|result| {
-                let listed = result.load.ready().into_iter().flatten();
-                listed.filter(|pull_request| pull_request.repository_key == repository_key).map(
-                    move |pull_request| list_rows::stat_row(result, pull_request, row.is_favorite),
-                )
-            })
-            .collect();
-        rows.sort_by_key(|row| row.number);
-        rows.dedup_by_key(|row| row.number);
-        rows
-    }
-
-    /// What the pickers list once opened: the overview's repositories, a repository's people
-    /// besides `me`.
-    fn known<'a>(
-        &'a self,
-        me: Option<&'a UserIdentity>,
-    ) -> Known<'a, impl FnOnce() -> Vec<KnownRepository>, impl FnOnce() -> Vec<UserIdentity>> {
-        let rows = self
-            .queries
-            .results
-            .iter()
-            .flat_map(|result| result.load.ready().into_iter().flatten());
-        Known {
-            repositories: || self.known_repositories(),
-            me,
-            people: move || person::known(rows, me),
-        }
-    }
-
-    /// Repositories in the rows loaded so far: (connection id, connection name, repository key).
-    fn known_repositories(&self) -> Vec<(String, String, String)> {
-        let mut repositories: Vec<(String, String, String)> = self
-            .queries
-            .results
-            .iter()
-            .chain(&self.favorites.results)
-            .flat_map(|result| {
-                result.load.ready().into_iter().flatten().map(|pull_request| {
-                    (
-                        result.connection_id.clone(),
-                        result.connection_name.clone(),
-                        pull_request.repository_key.clone(),
-                    )
-                })
-            })
-            .collect();
-        // Sorted down to the id and the exact key, so equal entries are neighbours for `dedup`
-        // also where two connections share a name.
-        repositories.sort_by_cached_key(|(id, name, key)| {
-            (key.to_lowercase(), name.clone(), id.clone(), key.clone())
-        });
-        repositories.dedup();
-        repositories
-    }
 }
 
 #[cfg(test)]
@@ -755,11 +667,10 @@ mod tests {
             result.connection_name = "GitHub".into();
             result
         };
-        let mut queries = ConnectionQueries::default();
-        queries.results = vec![named("gh-1"), named("gh-2")];
+        let queries = ConnectionQueries::of_cards_for_test(vec![named("gh-1"), named("gh-2")]);
         let favorites = FavoriteQueries::loaded_for_test(vec![named("gh-1")]);
         let page = PullRequestListPage::new_for_test(queries, favorites);
-        let listed: Vec<(String, String, String)> = page.known_repositories();
+        let listed: Vec<(String, String, String)> = super::loaded::known_repositories(&page);
         let ids: Vec<&str> = listed.iter().map(|(id, _, _)| id.as_str()).collect();
         assert_eq!(ids, ["gh-1", "gh-2"], "{listed:?}");
     }

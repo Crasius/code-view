@@ -18,6 +18,7 @@
 //! a header per repository names it once, so the repository's column shows only the branches.
 
 mod cards;
+mod chip;
 mod column;
 mod dwell;
 mod filter;
@@ -32,7 +33,6 @@ mod pending;
 mod size;
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use cv_base::theme::{self, icons, style};
 use cv_runtime::route::{Landing, Navigator, PullRequestKey, Route};
@@ -41,11 +41,12 @@ use cv_services::self_review::{Identities, RowAsk, RowRequests};
 use cv_services::writes::flights::Flights;
 use cv_widgets::numbers::number_prefix;
 use cv_widgets::states::{self, Action};
-use egui::{Color32, Galley, Painter, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use review_core::{ProviderKind, PullRequestSummary};
 use review_store::{Favorites, RepositorySections, SectionKey};
 
 use self::cards::sections::{self, Section};
+use self::chip::{chip_width, paint_chip};
 use self::column::{Column, Columns};
 pub(crate) use self::filter::RowFilter;
 pub(super) use self::filter::matches_search;
@@ -56,7 +57,7 @@ use self::keys::RowKeys;
 use super::favorites::{FavoriteQueries, HiddenFavorites};
 use super::interest::Interest;
 use super::pauses::Pauses;
-use super::queries::{ConnectionQueries, ConnectionResult, key_of};
+use super::queries::{CardFreshness, ConnectionQueries, ConnectionResult, Moment, key_of};
 use super::statuses::{RowStatuses, StatusRow};
 use super::warm::AheadRow;
 
@@ -95,30 +96,14 @@ const CHIP_HEIGHT: f32 = 18.0;
 /// The room left and right of a chip's text, together.
 const CHIP_PADDING_X: f32 = 14.0;
 
-/// The width of a chip around `galley`; never narrower than high, so one digit sits in a circle.
-fn chip_width(galley: &Galley) -> f32 {
-    (galley.size().x + CHIP_PADDING_X).max(CHIP_HEIGHT)
-}
-
-/// Paints the chip `rect` filled with `fill`, inside `stroke` when given, with `galley` centered
-/// in `text`.
-fn paint_chip(
-    painter: &Painter,
-    rect: Rect,
-    galley: Arc<Galley>,
-    (fill, text): (Color32, Color32),
-    stroke: Option<Stroke>,
-) {
-    painter.rect_filled(rect, style::RADIUS_CHIP, fill);
-    if let Some(stroke) = stroke {
-        painter.rect_stroke(rect, style::RADIUS_CHIP, stroke, StrokeKind::Inside);
-    }
-    painter.galley(rect.center() - galley.size() / 2.0, galley, text);
-}
-
 /// What a click in the list asks the page to do.
 pub(crate) enum ListAction {
+    /// Retry every card (a failed row's edge, a failed card's note).
     Retry,
+    /// Refresh or retry one card: a connection's id, or [`FAVORITES_KEY`].
+    RefreshCard(String),
+    /// A waiting card's "Retry now": the origin whose rate-limit pause ends now.
+    RetryNow(String),
     /// Back to the overview's default filters: every role, active, all repositories.
     ClearFilters,
     /// Switch to the tab that lists pull requests in every state.
@@ -132,10 +117,7 @@ pub(crate) enum ListAction {
     /// The Favorites card's menu: hide the lane.
     HideFavoritesLane,
     /// Star or unstar a repository (a row's context menu).
-    ToggleStar {
-        connection_id: String,
-        repository_key: String,
-    },
+    ToggleStar { connection_id: String, repository_key: String },
     /// A row's "Count lines": count its pull request's lines now.
     CountLines(StatRow),
     /// A row's "Add me as reviewer".
@@ -177,11 +159,10 @@ enum Row<'a> {
 /// What a card's header shows.
 enum Header<'a> {
     Connection(&'a ConnectionResult),
-    /// The Favorites card: how many repositories it lists and hides, and a failed refresh of one of them.
+    /// The Favorites card: how many repositories it lists and hides.
     Favorites {
         repositories: usize,
         hidden: usize,
-        refresh_error: Option<&'a str>,
     },
 }
 
@@ -197,6 +178,8 @@ struct Group<'a> {
     opacity: f32,
     /// The card's listing refreshes as a whole ([`refresh_bar`]).
     refresh: Option<CardRefresh>,
+    /// How current the card is: its header's chip.
+    freshness: Option<CardFreshness>,
 }
 
 impl Group<'_> {
@@ -242,6 +225,8 @@ pub(crate) struct Hosts<'a> {
     pub collapsed: &'a BTreeSet<String>,
     /// The requests a host's rate limit holds back.
     pub pauses: &'a Pauses,
+    /// Now, and the pauses' time left: how current each card is.
+    pub moment: &'a Moment,
     /// Starred repositories, for the rows' context menu.
     pub favorites: &'a Favorites,
     /// The overview without its Favorites lane: starred repositories' rows lead each card, starred.
@@ -326,7 +311,7 @@ pub(crate) fn show(
 ) -> Option<ListAction> {
     let ListInput { queries, lane, hosts, filter, .. } = *input;
     let mut groups: Vec<Group<'_>> = queries
-        .results
+        .cards()
         .iter()
         .map(|result| cards::connection(ui, queries, hosts, filter, result))
         .collect();
@@ -474,8 +459,8 @@ fn paint_body(
             }
             Row::HiddenFavorites(hidden) => notes::paint_hidden_favorites(ui, rect, hidden),
             Row::Section(section) => {
-                let toggled =
-                    sections::paint(ui, rect, section, (is_last, opacity), drawn.navigator);
+                let look = (is_last, opacity, hosts.moment);
+                let toggled = sections::paint(ui, rect, section, look, drawn.navigator);
                 action = action.take().or(toggled);
             }
             Row::Item(result, pull_request) => {
@@ -523,7 +508,7 @@ fn paint_pull_request(
     let connection_id = &result.connection_id;
     let id = ui.scope_id().with((connection_id, &pull_request.repository_key, pull_request.number));
     let is_favorite = hosts.favorites.contains(connection_id, &pull_request.repository_key);
-    let has_token = result.has_token;
+    let has_token = result.has_token();
     let stat_row = stat_row(result, pull_request, is_favorite);
     let shown = hosts.stats.shown(&stat_row);
     let (is_running, failure) =
@@ -536,7 +521,7 @@ fn paint_pull_request(
         result.kind,
         has_token,
         stat_row.storage_key.clone(),
-        result.answered_at,
+        result.listed_at(),
         pull_request,
     );
     let checks = hosts.statuses.checks(&status_row, pull_request.checks);
@@ -620,7 +605,7 @@ pub(super) fn stat_row(
     StatRow::new(
         &result.connection_id,
         result.kind,
-        result.has_token,
+        result.has_token(),
         is_favorite,
         storage_key,
         pull_request,
@@ -643,15 +628,17 @@ pub(super) mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use review_core::http::Api;
-    use review_core::{DiffStat, ProviderError, ProviderKind, PullRequestSummary, UserIdentity};
+    use review_core::{DiffStat, ProviderKind, PullRequestSummary, UserIdentity};
     use review_store::{Favorites, RepositorySections, SectionCard, SectionKey};
 
     use super::{
         Columns, EmptyOffer, Hosts, ListAction, ListInput, Painted, ROW_HEIGHT, RowFilter, show,
     };
     use crate::pull_request_list::pauses::Pauses;
-    use crate::pull_request_list::queries::ConnectionQueries;
+    use crate::pull_request_list::queries::{ConnectionQueries, ConnectionResult, Moment};
     use crate::pull_request_list::statuses::RowStatuses;
+
+    mod truth;
 
     /// Row `number` of `group/app`, by "Ada" from `feature`: the meta line and branch tests read
     /// both.
@@ -684,12 +671,17 @@ pub(super) mod tests {
         statuses: RowStatuses,
         flights: Flights,
         pauses: Pauses,
+        /// Now, and the pauses' time left, for the cards' chips.
+        moment: Moment,
+        /// What the cards' chips asked for: "refresh {card}", "resume {origin}".
+        chip_asks: Vec<String>,
     }
 
     fn scene(has_token: bool) -> Scene {
-        let mut queries =
-            ConnectionQueries::loaded_for_test("gl", ProviderKind::GitLab, vec![row(1), row(2)]);
-        queries.results[0].has_token = has_token;
+        let result =
+            ConnectionResult::loaded_for_test("gl", ProviderKind::GitLab, vec![row(1), row(2)]);
+        let result = if has_token { result } else { result.without_token() };
+        let queries = ConnectionQueries::of_cards_for_test(vec![result]);
         Scene {
             queries,
             stats: DiffStats::default(),
@@ -706,6 +698,8 @@ pub(super) mod tests {
             statuses: RowStatuses::default(),
             flights: Flights::default(),
             pauses: Pauses::default(),
+            moment: Moment::at(review_core::WallTime::from_unix_millis(1_700_000_000_000)),
+            chip_asks: Vec::new(),
         }
     }
 
@@ -718,6 +712,7 @@ pub(super) mod tests {
                     let hosts = Hosts {
                         collapsed: &scene.collapsed,
                         pauses: &scene.pauses,
+                        moment: &scene.moment,
                         favorites: &scene.favorites,
                         lifts_favorites: scene.lifts_favorites,
                         sections: scene.sections.as_ref(),
@@ -738,8 +733,15 @@ pub(super) mod tests {
                     let action = show(ui, &input, &mut scene.navigator, &mut scene.painted);
                     scene.asked_to_count |= matches!(action, Some(ListAction::CountLines(_)));
                     scene.retries += usize::from(matches!(action, Some(ListAction::Retry)));
-                    if let Some(ListAction::ToggleSection(key)) = action {
-                        scene.toggled = Some(key);
+                    match action {
+                        Some(ListAction::ToggleSection(key)) => scene.toggled = Some(key),
+                        Some(ListAction::RefreshCard(key)) => {
+                            scene.chip_asks.push(format!("refresh {key}"));
+                        }
+                        Some(ListAction::RetryNow(origin)) => {
+                            scene.chip_asks.push(format!("resume {origin}"));
+                        }
+                        _ => {}
                     }
                 },
                 scene,
@@ -912,7 +914,7 @@ pub(super) mod tests {
         {
             let scene = harness.state_mut();
             scene.statuses.running_for_test(&rows[0]);
-            let changes = &mut scene.queries.results[0].changes;
+            let changes = scene.queries.cards_mut()[0].changes_mut();
             changes.answered(&[row(1), row(2)]);
             changes.answered(&[row(1), changed]);
         }
@@ -939,8 +941,8 @@ Click to try again";
         );
     }
 
-    /// F5 or the periodic refresh: a card whose listing is on its way says so on its header, in
-    /// words too; a fresh card has no bar, and one the host's pause holds back waits still.
+    /// F5: a card whose listing the user asked for is on its way says so on its header, in words
+    /// too; a fresh card has no bar, and one the host's pause holds back waits still.
     #[test]
     fn a_card_whose_listing_refreshes_says_so_on_its_header() {
         const UPDATING: &str = "Updating the pull requests of gl";
@@ -951,14 +953,16 @@ Click to try again";
         assert!(harness.query_by_label_contains(HELD).is_none());
 
         let background = Background::new(egui::Context::default());
-        let never = std::future::pending::<Result<Vec<PullRequestSummary>, ProviderError>>();
-        harness.state_mut().queries.results[0].load.start(&background, never);
+        harness.state_mut().queries.cards_mut()[0].loading_for_test(&background, true);
         // The light travels on: a few frames, not until it settles.
         harness.run_steps(3);
         assert!(harness.query_by_label(UPDATING).is_some());
         assert!(harness.query_by_label_contains(HELD).is_none());
 
         harness.state_mut().pauses = Pauses::of_test("gl", Api::Rest);
+        let held = Moment::at(harness.state().moment.now());
+        let resumes_in = std::time::Duration::from_secs(300);
+        harness.state_mut().moment = held.holding("gl", Api::Rest, resumes_in);
         // Settles: `run` fails when a frame keeps asking for the next.
         harness.run();
         assert!(harness.query_by_label_contains(HELD).is_some(), "held, the bar waits still");

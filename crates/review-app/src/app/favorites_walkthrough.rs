@@ -343,7 +343,10 @@ fn lane_hidden_lifts_starred_rows_and_asks_nothing() {
         "with the lane shown the cards keep their own order"
     );
 
-    secondary_press(&mut harness, "Favorites (1 repository), 2 pull requests, expanded");
+    // The header's name ends with how current the lane is, which the test does not pin.
+    let lane = harness.get_by_label_contains("Favorites (1 repository), 2 pull requests, expanded");
+    harness.secondary_click_at(lane.rect());
+    pump(&mut harness, 0.5);
     press(&mut harness, "Hide the Favorites lane");
     pump(&mut harness, 0.5);
     assert!(!has(&harness, "Favorites (") && !saved_lane(&harness), "the card's menu hides it");

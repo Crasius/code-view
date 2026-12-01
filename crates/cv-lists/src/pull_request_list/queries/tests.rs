@@ -185,9 +185,9 @@ fn a_github_listing_is_held_by_the_graphql_pause() {
     let graphql = Pauses::of_test("gh-1", Api::GraphQl);
     let rest = Pauses::of_test("gh-1", Api::Rest);
 
-    assert!(overview.is_refreshing(&Pauses::default()), "under way without a pause");
-    assert!(overview.is_held(&graphql) && !overview.is_refreshing(&graphql), "held");
-    assert!(!overview.is_held(&rest) && overview.is_refreshing(&rest), "not the search's");
+    assert!(overview.is_refreshing(), "under way");
+    assert!(overview.is_held(&graphql), "held");
+    assert!(!overview.is_held(&rest), "not the search's");
     assert!(repository.is_held(&rest) && !repository.is_held(&graphql), "a REST list");
 
     let mut gitlab = shown("gl", vec![row(1, Open)]);

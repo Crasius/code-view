@@ -7,8 +7,9 @@
 //! - held (dotted, as waiting): the row's checks and votes are asked for, but the host's rate-limit
 //!   pause holds the request back ([`crate::pull_request_list::pauses`]). The light is for work under way; a
 //!   pause lasts up to an hour, and the light would draw every frame of it;
-//! - waiting (dotted, quiet): the card's listing is refreshing, so the row shows the last known state
-//!   (the card's header says so too, [`super::refresh_bar`]);
+//! - waiting (dotted, quiet): a refresh of the card the user asked for runs, so the row shows the
+//!   last known state (the card's header says so too, [`super::refresh_bar`]). A scheduled refresh
+//!   shows nothing until its answer lands: the rows then update in place;
 //! - changed (accent): the host changed the row since the user last saw it
 //!   ([`crate::pull_request_list::changes`]).
 //!
@@ -48,15 +49,15 @@ pub(crate) fn of<'a>(
     pauses: &Pauses,
     row: &StatusRow,
 ) -> Edge<'a> {
-    if let Some(message) = statuses.failure(row).or_else(|| result.load.refresh_error()) {
+    if let Some(message) = statuses.failure(row).or_else(|| result.refresh_error()) {
         Edge::Failed(message)
     } else if statuses.is_held(row, pauses) {
         Edge::Held(row.kind)
     } else if statuses.is_running(row) {
         Edge::Updating
-    } else if result.load.is_refreshing() {
+    } else if result.is_checking() {
         Edge::Waiting
-    } else if result.changes.is_changed(&row.repository_key, row.number) {
+    } else if result.changes().is_changed(&row.repository_key, row.number) {
         Edge::Changed
     } else {
         Edge::Fresh

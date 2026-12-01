@@ -10,7 +10,7 @@ use review_core::PullRequestSummary;
 use review_store::SectionCard;
 
 use super::super::favorites::FavoriteQueries;
-use super::super::queries::{ConnectionQueries, ConnectionResult};
+use super::super::queries::{ConnectionQueries, ConnectionResult, card_freshness};
 use super::{
     CardRefresh, FAVORITES_KEY, FavoritesLane, Group, Header, Hosts, Row, RowFilter, SKELETON_ROWS,
     filter, leaving,
@@ -25,7 +25,7 @@ pub(crate) fn connection<'a>(
     filter: &RowFilter,
     result: &'a ConnectionResult,
 ) -> Group<'a> {
-    let is_ready = result.load.ready().is_some() || result.load.error().is_some();
+    let is_ready = result.rows().is_some() || result.error().is_some();
     let opacity = motion::reveal(
         ui.ctx(),
         Id::unique(("pull_request_list", &result.connection_id)),
@@ -40,7 +40,7 @@ pub(crate) fn connection<'a>(
     );
     let mut body = Vec::new();
     let mut count = None;
-    if let Some(pull_requests) = result.load.ready() {
+    if let Some(pull_requests) = result.rows() {
         let mut matching: Vec<&PullRequestSummary> = pull_requests
             .iter()
             .filter(|pull_request| filter.matches(&result.connection_id, pull_request))
@@ -57,7 +57,7 @@ pub(crate) fn connection<'a>(
         if let Some(grouping) = hosts.sections {
             sections::split(&mut body, SectionCard::Connection, grouping);
         }
-    } else if result.load.error().is_some() {
+    } else if result.error().is_some() {
         body.push(Row::Message(result));
     } else if hosts.pauses.holds_any(&result.connection_id) {
         // A pause can last minutes; a still note says why instead of a skeleton shimmering on.
@@ -66,7 +66,8 @@ pub(crate) fn connection<'a>(
         body.extend((0..SKELETON_ROWS).map(Row::Skeleton));
     }
     let refresh = CardRefresh::of_connection(result, hosts.pauses);
-    Group { header: Header::Connection(result), count, body, opening, opacity, refresh }
+    let freshness = card_freshness::of(result, hosts.moment);
+    Group { header: Header::Connection(result), count, body, opening, opacity, refresh, freshness }
 }
 
 /// The Favorites card: skeleton rows until every starred repository answered once (or failed, or
@@ -81,9 +82,10 @@ pub(crate) fn favorites<'a>(
 ) -> Group<'a> {
     let queries: &'a FavoriteQueries = lane.queries;
     let is_waiting = |result: &ConnectionResult| hosts.pauses.holds_any(&result.connection_id);
-    let is_settled = queries.results.iter().all(|result| {
-        result.load.ready().is_some() || result.load.error().is_some() || is_waiting(result)
-    });
+    let is_settled = queries
+        .cards()
+        .iter()
+        .all(|result| result.rows().is_some() || result.error().is_some() || is_waiting(result));
     let opacity =
         motion::reveal(ui.ctx(), Id::unique(("pull_request_list", FAVORITES_KEY)), is_settled);
     let opening = motion::toggle(
@@ -92,11 +94,8 @@ pub(crate) fn favorites<'a>(
         !lane.is_collapsed,
         motion::MEDIUM,
     );
-    let header = Header::Favorites {
-        repositories: lane.repositories,
-        hidden: lane.hidden_repositories(),
-        refresh_error: queries.refresh_error(),
-    };
+    let header =
+        Header::Favorites { repositories: lane.repositories, hidden: lane.hidden_repositories() };
     let mut body: Vec<Row<'a>> = lane.hidden.iter().map(Row::HiddenFavorites).collect();
     let mut count = None;
     if lane.repositories == 0 && lane.hidden.is_empty() {
@@ -112,11 +111,11 @@ pub(crate) fn favorites<'a>(
             .collect();
         count = Some(matching.len());
         let unanswered: Vec<Row<'a>> = queries
-            .results
+            .cards()
             .iter()
-            .filter(|result| result.load.ready().is_none())
+            .filter(|result| result.rows().is_none())
             .map(|result| {
-                if result.load.error().is_some() {
+                if result.error().is_some() {
                     Row::Message(result)
                 } else {
                     Row::Waiting(result.kind)
@@ -130,12 +129,13 @@ pub(crate) fn favorites<'a>(
         body.extend(
             matching.into_iter().map(|(result, pull_request)| Row::Item(result, pull_request)),
         );
-        leaving::insert_by_update(ui.ctx(), &mut body, first, &queries.results, filter);
+        leaving::insert_by_update(ui.ctx(), &mut body, first, queries.cards(), filter);
         if let Some(grouping) = hosts.sections {
             sections::split(&mut body, SectionCard::Favorites, grouping);
         }
         body.extend(unanswered);
     }
     let refresh = CardRefresh::of_favorites(queries, hosts.pauses);
-    Group { header, count, body, opening, opacity, refresh }
+    let freshness = card_freshness::roll_up(queries.cards(), hosts.moment);
+    Group { header, count, body, opening, opacity, refresh, freshness }
 }

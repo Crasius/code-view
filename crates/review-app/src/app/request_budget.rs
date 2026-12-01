@@ -498,7 +498,7 @@ fn favorites_load_only_while_open_and_focused() {
     assert_eq!(hits("collapsed"), 0, "a collapsed card asks nothing");
 
     fixture.recorder.enter("expanded");
-    harness.click_at(harness.get_by_label("Favorites (1 repository), collapsed").rect());
+    harness.click_at(harness.get_by_label_contains("Favorites (1 repository), collapsed").rect());
     wait_until_unsettled(&mut harness, "the favorite's rows", |harness| {
         has(harness, "Favorites (1 repository), 30 pull requests, expanded")
     });
