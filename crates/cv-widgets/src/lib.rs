@@ -22,6 +22,7 @@ pub mod crumb_fit;
 pub mod elide;
 pub mod find_bar;
 pub mod focus;
+pub mod freshness;
 pub mod glyph;
 pub mod merge_strategy_icon;
 pub mod mono_text;
