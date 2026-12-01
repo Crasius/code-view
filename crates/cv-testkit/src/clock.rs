@@ -22,29 +22,33 @@ pub struct ManualClock {
     now: Arc<Mutex<Now>>,
 }
 
+/// The wall time is derived from the monotonic time, as [`FrameClock`] derives it, so steps
+/// shorter than a millisecond add up on both clocks alike.
 #[derive(Debug)]
 struct Now {
-    wall: WallTime,
+    start: WallTime,
     mono: Duration,
+    /// The sum of every [`ManualClock::jump_wall`], in milliseconds.
+    wall_offset_ms: i64,
 }
 
 impl ManualClock {
     /// Starts at `wall`, with no monotonic time passed.
     pub fn new(wall: WallTime) -> Self {
-        Self { now: Arc::new(Mutex::new(Now { wall, mono: Duration::ZERO })) }
+        let now = Now { start: wall, mono: Duration::ZERO, wall_offset_ms: 0 };
+        Self { now: Arc::new(Mutex::new(now)) }
     }
 
     /// Lets `by` pass: both times move on.
     pub fn advance(&self, by: Duration) {
         let mut now = self.now();
-        now.wall = now.wall.plus(by);
         now.mono = now.mono.saturating_add(by);
     }
 
     /// Sets the wall clock by `delta_ms` (negative sets it back); the monotonic time stays.
     pub fn jump_wall(&self, delta_ms: i64) {
         let mut now = self.now();
-        now.wall = WallTime::from_unix_millis(now.wall.unix_millis().saturating_add(delta_ms));
+        now.wall_offset_ms = now.wall_offset_ms.saturating_add(delta_ms);
     }
 
     fn now(&self) -> MutexGuard<'_, Now> {
@@ -54,7 +58,9 @@ impl ManualClock {
 
 impl Clock for ManualClock {
     fn wall(&self) -> WallTime {
-        self.now().wall
+        let now = self.now();
+        let wall = now.start.plus(now.mono);
+        WallTime::from_unix_millis(wall.unix_millis().saturating_add(now.wall_offset_ms))
     }
 
     fn mono(&self) -> Duration {
@@ -64,7 +70,8 @@ impl Clock for ManualClock {
 
 /// A clock on egui's input time: the monotonic time is the context's input time, the wall time is
 /// `start` plus that. A test that pins the input time back holds the clock where it was, so the
-/// monotonic time never runs back.
+/// monotonic time never runs back. Reading it takes egui's context lock, so never read it inside
+/// a `ctx.input`, `ctx.memory`, `ctx.data` or other context closure: that deadlocks the test.
 #[derive(Debug)]
 pub struct FrameClock {
     ctx: egui::Context,
@@ -74,6 +81,8 @@ pub struct FrameClock {
 }
 
 impl FrameClock {
+    /// `start` is the wall time at egui input time zero; the wall time reads `start` plus the
+    /// input time.
     pub fn new(ctx: egui::Context, start: WallTime) -> Self {
         Self { ctx, start, latest: AtomicU64::new(0) }
     }
@@ -111,6 +120,13 @@ mod tests {
         clock.advance(Duration::from_secs(90));
         assert_eq!(held.mono(), Duration::from_secs(90), "clones share one time");
         assert_eq!(held.wall(), START.plus(Duration::from_secs(90)));
+
+        let steps = ManualClock::new(START);
+        for _ in 0..3 {
+            steps.advance(Duration::from_micros(400));
+        }
+        assert_eq!(steps.wall(), START.plus(steps.mono()), "sub-millisecond steps add up alike");
+        assert_eq!(steps.wall(), START.plus(Duration::from_millis(1)));
     }
 
     #[test]

@@ -26,10 +26,12 @@ use time::OffsetDateTime;
 pub struct WallTime(i64);
 
 impl WallTime {
+    /// The wall time `millis` milliseconds after the Unix epoch (negative: before it).
     pub const fn from_unix_millis(millis: i64) -> Self {
         Self(millis)
     }
 
+    /// Milliseconds since the Unix epoch, the number a saved answer carries.
     pub const fn unix_millis(self) -> i64 {
         self.0
     }
@@ -81,6 +83,7 @@ pub struct SystemClock {
 }
 
 impl SystemClock {
+    /// A clock whose monotonic time starts now.
     pub fn new() -> Self {
         Self { started: Instant::now() }
     }
