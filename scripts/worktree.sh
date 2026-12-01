@@ -15,7 +15,8 @@
 # reads. With sccache on PATH it first writes a git-ignored .cargo/config.toml that compiles through it, so cacheable
 # dependencies come from the shared cache; our own crates build incrementally as before. Its log is tmp/warm.log, tmp/warm.done marks the end. Cargo's lock
 # on the target folder makes a lane's own cargo command wait for the warm-up instead of building twice.
-# WORKTREE_WARM=0 skips the warm-up. One script for macOS, Linux and Windows (Git Bash).
+# WORKTREE_WARM=0 skips the warm-up. 'done' stops a warm-up that still runs (tmp/warm.pid), because on Windows its
+# open files make the removal fail. One script for macOS, Linux and Windows (Git Bash).
 
 set -u
 
@@ -82,7 +83,23 @@ warm() {
     cd "$1" || exit 1
     nohup sh -c 'cargo test -q --workspace --no-run; cargo clippy -q --workspace --all-targets; date > tmp/warm.done' \
       > tmp/warm.log 2>&1 &
+    printf '%s\n' "$!" > tmp/warm.pid
   )
+}
+
+# Stops the warm-up of <dir> while it runs, with the cargo and rustc processes it started. Git Bash runs them as
+# Windows processes under the shell's own, so taskkill /T reaches them; elsewhere the shell's children get TERM.
+stop_warm() {
+  [ -f "$1/tmp/warm.pid" ] && [ ! -f "$1/tmp/warm.done" ] || return 0
+  pid=$(cat "$1/tmp/warm.pid")
+  kill -0 "$pid" 2>/dev/null || return 0
+  if [ -r "/proc/$pid/winpid" ]; then
+    taskkill //F //T //PID "$(cat "/proc/$pid/winpid")" >/dev/null 2>&1
+  else
+    pkill -TERM -P "$pid" 2>/dev/null
+    kill "$pid" 2>/dev/null
+  fi
+  printf 'worktree: stopped the warm-up of %s\n' "$1"
 }
 
 cmd_new() {
@@ -132,6 +149,7 @@ cmd_done() {
   git -C "$main" merge-base --is-ancestor "refs/heads/$name" "$base" || die "branch '$name' is not merged into '$base'"
   if [ -n "$path" ]; then
     if [ -d "$path" ]; then
+      stop_warm "$path"
       git -C "$main" worktree remove "$path" || die "git worktree remove failed"
     else
       git -C "$main" worktree prune
