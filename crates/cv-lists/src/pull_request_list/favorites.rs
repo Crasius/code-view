@@ -20,7 +20,7 @@ use cv_services::Services;
 use review_core::{PullRequestQuery, PullRequestScope, PullRequestSummary, StateFilter};
 
 use super::pauses::Pauses;
-use super::queries::{self, ConnectionResult, ListRequest, PAGE_SIZE};
+use super::queries::{self, By, ConnectionResult, ListRequest, PAGE_SIZE};
 
 /// What the results were built for; a change rebuilds them.
 #[derive(Clone, PartialEq, Eq)]
@@ -153,23 +153,23 @@ impl FavoriteQueries {
             }
         }
         for result in &mut self.results {
-            result.owed = result.is_due(services);
+            queries::want_if_due(result, services, By::Schedule);
         }
         self.key = Some(key);
     }
 
-    /// Sends the owed loads while the lane is open and `is_on_screen`; `by_user`: also while the
+    /// Sends the wanted loads while the lane is open and `is_on_screen`; `by_user`: also while the
     /// window is inactive.
     pub(crate) fn load_owed(&mut self, services: &mut Services, is_on_screen: bool, by_user: bool) {
         if services.settings.favorites.is_collapsed || !is_on_screen {
             return;
         }
         for result in &mut self.results {
-            result.load_owed(services, by_user);
+            queries::load_owed(result, services, by_user);
         }
     }
 
-    /// Each frame the lane is open and on screen: `came` on screen, it owes stale answers a load,
+    /// Each frame the lane is open and on screen: `came` on screen, it wants stale answers loaded,
     /// and each of its listings follows the scheduler's beat. True on a beat.
     pub(crate) fn follow(&mut self, services: &Services, came: bool) -> bool {
         if services.settings.favorites.is_collapsed {
@@ -177,26 +177,28 @@ impl FavoriteQueries {
         }
         let mut has_beat = false;
         for result in &mut self.results {
-            has_beat |= result.follow(services, came);
+            has_beat |= queries::follow(result, services, came);
         }
         has_beat
     }
 
-    /// The lane was expanded (a user action): loads what is owed, missing or stale at once.
+    /// The lane was expanded (a user action): loads what is wanted, missing or stale at once.
     pub(crate) fn expand(&mut self, services: &mut Services) {
         for result in &mut self.results {
-            if (result.owed || result.is_due(services)) && !result.load.is_loading() {
-                result.start(services);
-            }
-            result.owed = false;
+            queries::expand(result, services);
         }
     }
 
-    /// `force` (Refresh, Retry) owes every listing a load; a revisit owes one to answers older than
-    /// the cache's freshness window.
+    /// `force` (Refresh, Retry): the user wants every listing loaded, also one whose load runs (it
+    /// goes out after it); a revisit wants missing answers and those older than the cache's
+    /// freshness window.
     pub(crate) fn revalidate(&mut self, services: &Services, force: bool) {
         for result in &mut self.results {
-            result.owed |= force || result.is_due(services);
+            if force {
+                queries::want(result, services, By::User);
+            } else {
+                queries::want_if_due(result, services, By::Schedule);
+            }
         }
     }
 

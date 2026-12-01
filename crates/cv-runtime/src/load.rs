@@ -234,6 +234,14 @@ impl<T> Live<T> {
         self.error = None;
         self.version += 1;
     }
+
+    /// A value changed by something other than the load's own answer (another list's answer, a
+    /// write of the user's) replaces the shown one. Unlike [`Self::set`] it leaves the error: the
+    /// load's own last try still failed, and the view keeps saying so.
+    pub fn patch(&mut self, value: T) {
+        self.current = Some(value);
+        self.version += 1;
+    }
 }
 
 #[cfg(test)]
@@ -315,6 +323,23 @@ mod tests {
         release.send(()).expect("the load waits");
         poll_until("the result arrives", || live.poll());
         assert_eq!((live.ready(), live.is_loading(), live.version()), (Some(&3), false, 2));
+    }
+
+    /// Another list's rows patched into a failed card show, and the card still says its own load
+    /// failed; a value of its own load clears the failure.
+    #[test]
+    fn a_patch_keeps_the_error() {
+        let failed = Task::ready(Err(ProviderError::Local("offline".into())));
+        let mut live = Live { next: Load::Loading(failed), ..Live::seeded(Some(1)) };
+        assert!(!live.poll(), "a failure brings no value");
+        let seen = live.version();
+
+        live.patch(2);
+        assert_eq!((live.ready(), live.refresh_error()), (Some(&2), Some("offline")));
+        assert!(live.version() > seen, "pollers see the patched value");
+
+        live.set(3);
+        assert_eq!((live.ready(), live.refresh_error()), (Some(&3), None));
     }
 
     /// A watcher that saw a version before the clear still sees the values after it, however

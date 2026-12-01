@@ -31,7 +31,7 @@ pub(super) fn spread(
                 let fresh = rows.iter().find(|fresh| {
                     fresh.number == row.number && fresh.repository_key == row.repository_key
                 });
-                let Some(fresh) = fresh.filter(|fresh| !is_older(fresh, row)) else {
+                let Some(fresh) = fresh.filter(|fresh| !page_cache::is_older(fresh, row)) else {
                     return true;
                 };
                 let merged = merged(fresh, row);
@@ -45,11 +45,6 @@ pub(super) fn spread(
             is_changed
         });
     }
-}
-
-/// The host updated `held` after it answered `fresh`: the other list asked later than it seemed.
-fn is_older(fresh: &PullRequestSummary, held: &PullRequestSummary) -> bool {
-    matches!((fresh.updated_at, held.updated_at), (Some(fresh), Some(held)) if fresh < held)
 }
 
 /// `fresh`, with what its listing does not report kept from `held`: the reviewers, and the checks
@@ -103,6 +98,7 @@ mod tests {
         };
         cache.put_answer(&repository, vec![counted, row(2), row(3)], 10.0, 11.0);
         cache.put_answer(&other_connection, vec![row(1)], 10.0, 11.0);
+        let (held, other) = (cache.revision(&repository), cache.revision(&other_connection));
 
         let renamed = PullRequestSummary { title: "Renamed".into(), ..row(1) };
         let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(2) };
@@ -120,7 +116,8 @@ mod tests {
             row(1).title,
             "another connection"
         );
-        assert_eq!(cache.patches(), 1);
+        assert_ne!(cache.revision(&repository), held, "the patched list reads again");
+        assert_eq!(cache.revision(&other_connection), other);
 
         let pushed = PullRequestSummary { head_sha: Some("pushed".into()), ..row(1) };
         spread(&mut cache, "gl", &overview, &[pushed], 30.0);
@@ -135,9 +132,10 @@ mod tests {
         let mut cache = PageCache::default();
         let repository = key("group/app", StateFilter::Open);
         cache.put_answer(&repository, vec![row(1)], 30.0, 31.0);
+        let held = cache.revision(&repository);
         let renamed = PullRequestSummary { title: "Renamed".into(), ..row(1) };
         spread(&mut cache, "gl", &key("*", StateFilter::Open), &[renamed], 20.0);
         assert_eq!(rows(&mut cache, &repository), [row(1)]);
-        assert_eq!(cache.patches(), 0);
+        assert_eq!(cache.revision(&repository), held);
     }
 }
