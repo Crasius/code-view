@@ -191,13 +191,12 @@ pub(crate) fn adopt(state: &mut State, restored: Restored) {
         let asked = form.asked_at.unwrap_or(form.answered_at);
         let observation = Observation { asked, source: Source::Listing };
         record.ids.clear();
-        record.bytes = 0;
         for (row, weight) in form.rows.into_iter().zip(weights) {
             let key = key_of(&form.connection, &row);
-            rows.observe(&key, Arc::unwrap_or_clone(row), observation);
-            record.bytes += weight;
+            rows.observe(&key, Arc::unwrap_or_clone(row), observation, weight);
             record.ids.push(key);
         }
+        record.weigh(rows);
         record.asked_at = form.asked_at;
         record.answered_at = Some(form.answered_at);
         record.full_at = form.full_at;
@@ -265,6 +264,7 @@ fn encode_unit(form: &UnitForm) -> Option<Vec<u8>> {
             "rank": unit.rank,
             "api": api_text(unit.api),
             "kind": unit.kind,
+            "repository": unit.repository,
             "batch": unit.batch,
         },
         "asked_at": millis(form.asked_at),
@@ -335,6 +335,7 @@ fn decode_list_unit(value: &Value) -> Option<ListUnit> {
         rank: serde_json::from_value(value.get("rank")?.clone()).ok()?,
         api,
         kind: serde_json::from_value(value.get("kind")?.clone()).ok()?,
+        repository: serde_json::from_value(value.get("repository")?.clone()).ok()?,
         batch: usize::try_from(value.get("batch")?.as_u64()?).ok()?,
     })
 }

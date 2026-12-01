@@ -6,7 +6,10 @@ use std::time::Duration;
 use review_core::{DiffStat, PullRequestState, PullRequestSummary, RunStatus, StateFilter};
 
 use crate::lists::fixture::{at, full, key, planned, pr, row, shown, store, unit_key, updated};
-use crate::lists::{Observation, Overlay, Source};
+use crate::lists::{Observation, Overlay, Source, Want};
+
+/// What a write asks of the units that list its row.
+const AFTER_WRITE: Want = Want { by_user: false, class: 1 };
 
 fn merged(row: PullRequestSummary) -> PullRequestSummary {
     PullRequestSummary { state: PullRequestState::Merged, ..row }
@@ -78,7 +81,7 @@ fn an_answer_asked_before_a_write_keeps_the_write() {
     planned(&store, &open, &["search"]);
     planned(&store, &all, &["search"]);
     store.merge_answer(&unit_key("search"), at(10), full(vec![row(1)]));
-    store.overlay(merge_written(1, 15));
+    store.overlay(merge_written(1, 15), AFTER_WRITE);
 
     store.merge_answer(&unit_key("search"), at(12), full(vec![row(1), row(2)]));
     assert_eq!(shown(&store, &open), [2], "the merged row stays out, the new one comes in");
@@ -133,17 +136,21 @@ fn an_overlay_expires() {
     let open = key(StateFilter::Open);
     planned(&store, &open, &["search"]);
     store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
-    store.overlay(merge_written(1, 0));
+    store.overlay(merge_written(1, 0), AFTER_WRITE);
     assert_eq!(shown(&store, &open), Vec::<u64>::new());
     let version = store.version(&open);
 
     clock.advance(Duration::from_secs(119));
     assert_eq!(store.version(&open), version, "still applied");
     clock.advance(Duration::from_secs(1));
+    let state = store.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Open), "the page's header, no list read first");
+    let found = store.search("#1", 1);
+    assert_eq!(found[0].1.state, PullRequestState::Open, "the title bar's search");
     assert_eq!(shown(&store, &open), [1], "expired: the host's copy is open");
     assert_ne!(store.version(&open), version);
 
-    store.overlay(merge_written(1, 120));
+    store.overlay(merge_written(1, 120), AFTER_WRITE);
     store.retire_overlays();
     assert_eq!(shown(&store, &open), [1], "a reload by hand retires it at once");
 }

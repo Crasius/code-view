@@ -1,9 +1,10 @@
 //! The store's shared state behind its one lock, and its upkeep: the change count views rebuild
 //! by, the units a recipe or an answer adds, the overlays that expire, and the memory budget.
 //!
-//! Memory: units a lease reaches stay. The others keep at most [`UNLEASED_BUDGET`] of rows, the
-//! least recently shown going first; they come back from disk. Rows no unit names are dropped,
-//! as are unleased entries none of whose units the store still holds.
+//! Memory: units a lease reaches keep their rows. The others keep at most [`UNLEASED_BUDGET`] of
+//! rows, the least recently shown going first: such a unit drops its rows and answer time but
+//! stays a unit of its lists, so an answer under way still lands and a lease loads it again (or
+//! the disk brings it back). Units no entry names are dropped, and rows no unit names.
 
 use std::collections::{HashMap, HashSet};
 
@@ -47,14 +48,19 @@ impl State {
         self.units.get_mut(&unit.connection)?.get_mut(&unit.unit)
     }
 
-    /// Adds the units of `stamp` the store does not hold; known ones take the new description.
-    pub(crate) fn add_units(&mut self, stamp: &ConnectionStamp, units: Vec<ListUnit>) {
+    /// Adds the units of `stamp` the store does not hold; known ones take the new description at
+    /// revision `rev`, so the views that show them change. A connection that left adds nothing.
+    pub(crate) fn add_units(&mut self, stamp: &ConnectionStamp, units: Vec<ListUnit>, rev: u64) {
+        if !self.is_current(stamp) {
+            return;
+        }
         let held = self.units.entry(stamp.clone()).or_default();
         for unit in units {
             match held.get_mut(&unit.id) {
                 Some(record) if record.unit != unit => {
                     record.unit = unit;
                     record.content += 1;
+                    record.rev = rev;
                 }
                 Some(_) => {}
                 None => {
@@ -65,12 +71,12 @@ impl State {
     }
 
     /// The units `found` by `unit`'s answer join the store and every entry that names `unit`.
-    pub(crate) fn add_found(&mut self, unit: &UnitKey, found: Vec<ListUnit>) {
-        if found.is_empty() {
+    pub(crate) fn add_found(&mut self, unit: &UnitKey, found: Vec<ListUnit>, rev: u64) {
+        if found.is_empty() || !self.is_current(&unit.connection) {
             return;
         }
         let ids: Vec<UnitId> = found.iter().map(|unit| unit.id.clone()).collect();
-        self.add_units(&unit.connection, found);
+        self.add_units(&unit.connection, found, rev);
         for (key, entry) in &mut self.entries {
             if key.connection == unit.connection && entry.names(&unit.unit) {
                 for id in &ids {
@@ -86,9 +92,8 @@ impl State {
         }
     }
 
-    /// Keeps the unleased units within [`UNLEASED_BUDGET`], the least recently shown going
-    /// first; entries left without units and without a lease go with them, and so do rows no
-    /// unit names.
+    /// Keeps the rows of the unleased units within [`UNLEASED_BUDGET`], the least recently shown
+    /// unit dropping its rows first (module doc), then prunes.
     pub(crate) fn evict(&mut self) {
         let leased: HashSet<(&ConnectionStamp, &UnitId)> = self
             .leases
@@ -117,27 +122,34 @@ impl State {
             .collect();
         drop((leased, shown));
         let mut total: usize = unleased.iter().map(|(.., bytes)| bytes).sum();
-        unleased.sort_by_key(|(used, ..)| *used);
-        for (_, stamp, id, bytes) in unleased {
-            if total <= UNLEASED_BUDGET {
-                break;
+        if total > UNLEASED_BUDGET {
+            unleased.sort_by_key(|(used, ..)| *used);
+            let tick = self.touch();
+            for (_, stamp, id, bytes) in unleased {
+                if total <= UNLEASED_BUDGET {
+                    break;
+                }
+                if let Some(record) = self.units.get_mut(&stamp).and_then(|held| held.get_mut(&id))
+                {
+                    record.evict(tick);
+                }
+                total -= bytes;
             }
-            if let Some(units) = self.units.get_mut(&stamp) {
-                units.remove(&id);
-            }
-            total -= bytes;
         }
         self.prune();
     }
 
-    /// Drops unleased entries none of whose units the store holds, and rows no unit names.
+    /// Drops the units no entry names and the rows no unit names.
     pub(crate) fn prune(&mut self) {
-        let State { units, entries, leases, rows, .. } = self;
-        entries.retain(|key, entry| {
-            let held = units.get(&key.connection);
-            leases.is_leased(key)
-                || entry.units().any(|id| held.is_some_and(|held| held.contains_key(id)))
-        });
+        let State { units, entries, rows, .. } = self;
+        let listed: HashSet<(&ConnectionStamp, &UnitId)> = entries
+            .iter()
+            .flat_map(|(key, entry)| entry.units().map(move |id| (&key.connection, id)))
+            .collect();
+        for (stamp, held) in units.iter_mut() {
+            held.retain(|id, _| listed.contains(&(stamp, id)));
+        }
+        units.retain(|_, held| !held.is_empty());
         let named: HashSet<&PullRequestKey> =
             units.values().flat_map(HashMap::values).flat_map(|record| &record.ids).collect();
         rows.retain(|key| named.contains(key));

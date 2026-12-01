@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::listing::{Keep, UnitRows};
+use review_core::listing::{AnswerKind, Keep, ListUnit, Listed, Rank, UnitRows};
 use review_core::{
     AccessProblem, ProviderError, PullRequestScope, PullRequestState, PullRequestSummary,
     ReviewVote, Reviewer, StateFilter, UserIdentity,
@@ -12,7 +12,7 @@ use review_core::{
 use crate::lists::fixture::{
     at, full, key, planned, planned_keeping, pr, row, shown, stamp, store, unit, unit_key,
 };
-use crate::lists::{ConnectionStamp, Lease, ListKey, ListState, Merged};
+use crate::lists::{ConnectionStamp, Lease, ListKey, ListState, Merged, Overlay, Want};
 
 fn repository(name: &str) -> ListKey {
     ListKey {
@@ -187,13 +187,47 @@ fn a_unit_without_a_lease_is_dropped_past_the_budget_and_a_leased_one_never() {
     assert!(store.view(&d).is_some(), "d was shown last");
 
     store.set_leases("page", vec![lease(&a)]);
-    let held: Vec<String> = store.facts().iter().map(|facts| facts.key.unit.to_string()).collect();
-    assert!(held.contains(&"repo:a".to_owned()), "leased, though over the budget alone");
-    assert!(held.contains(&"repo:d".to_owned()), "within the budget once c went");
-    assert!(!held.contains(&"repo:c".to_owned()), "unleased and shown least recently");
-    assert!(store.view(&c).is_none(), "an unleased entry without units goes with them");
+    let answered = |id: &str| {
+        let facts = store.facts().into_iter().find(|facts| facts.key == unit_key(id));
+        facts.expect("a unit of its list stays").answered_at
+    };
+    assert_eq!(answered("repo:a"), Some(at(0)), "leased, though over the budget alone");
+    assert_eq!(answered("repo:d"), Some(at(0)), "within the budget once c went");
+    assert_eq!(answered("repo:c"), None, "unleased and shown least recently: its rows went");
     assert_eq!(store.row(&pr(2)), None, "and the rows only it named");
     assert_eq!(shown(&store, &a), [1]);
+    let view = store.view(&c).expect("its list stays");
+    assert_eq!((view.rows.len(), view.state), (0, ListState::Loading { answered: 0, of: 1 }));
+
+    let landed = store.merge_answer(&unit_key("repo:c"), at(5), full(vec![row(2)]));
+    assert_eq!(landed, Merged::Taken, "an answer under way still lands");
+    assert_eq!(shown(&store, &c), [2]);
+}
+
+/// A delta weighs its unit by every row the unit names, the ones it kept included: the budget
+/// still sees the full weight.
+#[test]
+fn a_delta_keeps_the_weight_of_the_rows_its_unit_kept() {
+    let (store, clock) = store();
+    let (c, d) = (repository("c"), repository("d"));
+    planned(&store, &c, &["repo:c"]);
+    planned(&store, &d, &["repo:d"]);
+    store.set_leases("page", vec![lease(&c), lease(&d)]);
+    let weighing =
+        |number, chars: usize| PullRequestSummary { title: "x".repeat(chars), ..row(number) };
+    store.merge_answer(&unit_key("repo:c"), at(0), full(vec![weighing(2, 1_500_000)]));
+    let delta = UnitRows { kind: AnswerKind::Delta, ..full(vec![row(5)]) };
+    store.merge_answer(&unit_key("repo:c"), at(1), delta);
+    store.merge_answer(&unit_key("repo:d"), at(0), full(vec![weighing(3, 1_500_000)]));
+    clock.advance(Duration::from_secs(10));
+    assert!(store.view(&d).is_some(), "d was shown last");
+
+    store.set_leases("page", Vec::new());
+    let answered = |id: &str| {
+        store.facts().into_iter().find(|facts| facts.key == unit_key(id)).unwrap().answered_at
+    };
+    assert_eq!(answered("repo:c"), None, "c weighs its kept row: together over the budget");
+    assert_eq!(answered("repo:d"), Some(at(0)));
 }
 
 /// The list's state names what the owner can act on first.
@@ -267,4 +301,61 @@ fn a_connection_that_left_takes_its_lists_and_rows() {
     assert!(store.view(&open).is_none());
     assert_eq!(store.row(&pr(1)), None);
     assert_eq!(store.merge_answer(&unit_key("search"), at(1), full(vec![row(1)])), Merged::Unknown);
+
+    planned(&store, &open, &["search"]);
+    assert!(store.view(&open).is_none(), "a recipe computed for the old token is dropped");
+    assert!(store.facts().is_empty(), "and adds no unit");
+}
+
+/// A recipe that renames a unit or moves its rank reaches every view that shows the unit.
+#[test]
+fn a_new_label_reaches_the_views() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["repo:acme/app"]);
+    store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![row(1)]));
+    let version = store.version(&open);
+
+    let renamed = ListUnit { label: "acme/app".into(), rank: Rank::Named, ..unit("repo:acme/app") };
+    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All });
+    let note = store.view(&open).unwrap().units[0].clone();
+    assert_eq!((note.label.as_str(), note.rank), ("acme/app", Rank::Named));
+    assert_ne!(store.version(&open), version);
+}
+
+/// A write asks every unit that lists its row for a load sent after it, so an answer that shows
+/// the write lands before the overlay expires; a fetch sent before the write does not serve it.
+#[test]
+fn a_write_asks_the_units_that_list_its_row_again() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search", "repo:acme/app", "repo:acme/site"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![row(1), row(2)]));
+    store.merge_answer(&unit_key("repo:acme/site"), at(0), full(Vec::new()));
+    clock.advance(Duration::from_secs(15));
+    let written = Overlay {
+        row: pr(1),
+        apply: Arc::new(|row: &mut PullRequestSummary| {
+            let is_changed = row.state != PullRequestState::Merged;
+            row.state = PullRequestState::Merged;
+            is_changed
+        }),
+        written: at(15),
+        expires: at(135),
+    };
+    let want = Want { by_user: false, class: 1 };
+    store.overlay(written, want);
+    let pending = |id: &str| {
+        store.facts().into_iter().find(|facts| facts.key == unit_key(id)).unwrap().pending
+    };
+    let asked = pending("search").expect("it lists the row");
+    assert_eq!((asked.want, asked.not_before), (want, at(15)));
+    assert!(pending("repo:acme/app").is_some());
+    assert_eq!(pending("repo:acme/site"), None, "it does not list the row");
+
+    store.merge_answer(&unit_key("search"), at(10), full(vec![row(1)]));
+    assert!(pending("search").is_some(), "a fetch sent before the write");
+    store.merge_answer(&unit_key("search"), at(16), full(vec![row(1)]));
+    assert_eq!(pending("search"), None);
 }

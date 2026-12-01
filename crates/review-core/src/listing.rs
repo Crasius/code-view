@@ -109,6 +109,9 @@ pub struct ListUnit {
     /// The API kind its requests go to, whose pause and quota it shares.
     pub api: Api,
     pub kind: UnitKind,
+    /// The repository the unit lists alone ("acme/site"), so a lease that names repositories
+    /// reaches it without reading the provider's id; `None` for a unit that spans repositories.
+    pub repository: Option<String>,
     /// How many units of this kind one request may answer together (one search for several
     /// repositories); 1 answers each alone. A failed batch is retried unit by unit.
     pub batch: usize,

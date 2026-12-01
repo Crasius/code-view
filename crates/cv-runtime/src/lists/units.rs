@@ -14,6 +14,7 @@ use std::time::Duration;
 use review_core::listing::{AnswerKind, ErrorKind, ListUnit, Truncated, Window};
 use review_core::{AccessProblem, ProviderError, WallTime};
 
+use super::rows::Rows;
 use crate::route::PullRequestKey;
 
 /// Our wait after a limit answer that names no time: GitHub asks for at least a minute.
@@ -156,16 +157,20 @@ impl UnitRecord {
     }
 
     /// Takes in the unit's own answer, of a fetch sent at `asked`, arrived at `now`. A full answer
-    /// replaces the ids, a delta adds the new ones in front and keeps the rest. The error stays
-    /// only when the failed fetch was sent after this one.
+    /// replaces the ids, the truncation, the window and the access problem; a delta adds the new
+    /// ids in front, keeps the rest, and keeps what it does not report. The error stays only when
+    /// the failed fetch was sent after this one.
     pub(crate) fn answered(&mut self, asked: WallTime, now: WallTime, answer: Answered, rev: u64) {
-        let Answered { ids, kind, truncated, window, page_size, access } = answer;
+        let Answered { ids, kind, mut truncated, mut window, page_size, mut access } = answer;
         let ids = match kind {
             AnswerKind::Full => {
                 self.full_at = Some(now);
                 ids
             }
             AnswerKind::Delta => {
+                truncated = truncated.or(self.truncated);
+                window = window.or(self.window);
+                access = access.or_else(|| self.access.take());
                 let mut merged: Vec<PullRequestKey> =
                     ids.into_iter().filter(|id| !self.ids.contains(id)).collect();
                 merged.append(&mut self.ids);
@@ -210,6 +215,27 @@ impl UnitRecord {
         }
         self.error = Some(UnitError { kind, error, asked, at: now });
         self.served(asked);
+        self.rev = rev;
+    }
+
+    /// Weighs the unit by every row it names now, the ones a delta kept included.
+    pub(crate) fn weigh(&mut self, rows: &Rows) {
+        self.bytes = self.ids.iter().filter_map(|id| rows.weight(id)).sum();
+    }
+
+    /// Drops the rows from memory (the budget in `state.rs`) and keeps the unit: it stays in its
+    /// lists, an answer under way lands, and its error and pending load stay. Without an answer
+    /// time it is loaded again when a lease reaches it, or restored from disk.
+    pub(crate) fn evict(&mut self, rev: u64) {
+        self.ids = Vec::new();
+        self.bytes = 0;
+        self.asked_at = None;
+        self.answered_at = None;
+        self.full_at = None;
+        self.truncated = None;
+        self.window = None;
+        self.access = None;
+        self.origin = None;
         self.rev = rev;
     }
 

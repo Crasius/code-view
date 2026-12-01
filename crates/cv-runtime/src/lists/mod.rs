@@ -23,7 +23,8 @@
 //! - **List age** is the oldest answer among the entry's units; **list state** names what the
 //!   owner can act on first.
 //! - **Leases** (`leases.rs`): holders replace their whole lease set; units no lease reaches are
-//!   never loaded and leave memory first (`store.rs`).
+//!   never loaded and drop their rows from memory first (`state.rs`); a unit stays while a list
+//!   names it. A write asks the units that list its row for a load sent after it.
 //! - **Loads belong to the store**: an answer is merged whatever became of the page that wanted it.
 //! - **Locking** (`store.rs`): rows are decoded and weighed before the lock; the lock covers the
 //!   merge only, never an `await`, the disk, JSON or the clock; a view is an `Arc` swapped when it
@@ -98,6 +99,7 @@ pub(crate) mod fixture {
             rank: Rank::Rest,
             api: Api::Rest,
             kind: UnitKind::Repository,
+            repository: id.strip_prefix("repo:").map(str::to_owned),
             batch: 1,
         }
     }

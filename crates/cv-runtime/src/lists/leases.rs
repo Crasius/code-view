@@ -46,10 +46,6 @@ impl Leases {
         self.by_holder.values().flatten()
     }
 
-    pub(crate) fn is_leased(&self, key: &ListKey) -> bool {
-        self.iter().any(|lease| lease.key == *key)
-    }
-
     /// Drops the leases on lists `keep` refuses (a connection that left).
     pub(crate) fn retain(&mut self, keep: impl Fn(&ListKey) -> bool) {
         for leases in self.by_holder.values_mut() {

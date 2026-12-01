@@ -76,12 +76,16 @@ impl ListStore {
     }
 
     /// The units `listed` plans for `key`: new units join, known ones take the new label and
-    /// rank; the units answers found stay.
+    /// rank; the units answers found stay. A recipe of a connection that left is dropped.
     pub fn set_recipe(&self, key: &ListKey, listed: Listed) {
         let mut state = self.lock();
+        if !state.is_current(&key.connection) {
+            return;
+        }
+        let tick = state.touch();
         let Listed { units, keep } = listed;
         let recipe: Vec<UnitId> = units.iter().map(|unit| unit.id.clone()).collect();
-        state.add_units(&key.connection, units);
+        state.add_units(&key.connection, units, tick);
         let entry = state
             .entries
             .entry(key.clone())
@@ -92,7 +96,7 @@ impl ListStore {
             entry.keep = keep;
             entry.content += 1;
         }
-        state.touch();
+        state.prune();
     }
 
     /// Replaces `holder`'s whole lease set.
@@ -137,12 +141,12 @@ impl ListStore {
 
     /// The row of `key` as lists show it.
     pub fn row(&self, key: &PullRequestKey) -> Option<Arc<PullRequestSummary>> {
-        self.lock().rows.shown(key).cloned()
+        self.expired().rows.shown(key).cloned()
     }
 
     /// When the copy held for `key` was asked for, and where it came from.
     pub fn observation(&self, key: &PullRequestKey) -> Option<Observation> {
-        self.lock().rows.observation(key)
+        self.expired().rows.observation(key)
     }
 
     /// Up to `limit` rows whose title contains `text` (any case) or whose number is `text`, one per
@@ -154,7 +158,7 @@ impl ListStore {
     ) -> Vec<(PullRequestKey, Arc<PullRequestSummary>)> {
         let needle = text.trim().to_lowercase();
         let number = needle.trim_start_matches('#').parse::<u64>().ok();
-        let state = self.lock();
+        let state = self.expired();
         let mut found: Vec<(PullRequestKey, Arc<PullRequestSummary>)> = state
             .rows
             .iter()
@@ -198,10 +202,8 @@ impl ListStore {
         let observation = Observation { asked, source: Source::Listing };
         let mut ids = Vec::with_capacity(weighed.len());
         let mut is_changed = false;
-        record.bytes = 0;
         for (key, weight, row) in weighed {
-            is_changed |= rows.observe(&key, row, observation);
-            record.bytes += weight;
+            is_changed |= rows.observe(&key, row, observation, weight);
             ids.push(key);
         }
         if is_changed {
@@ -213,7 +215,8 @@ impl ListStore {
             Answered { ids, kind, truncated, window, page_size, access },
             tick,
         );
-        state.add_found(unit, found);
+        record.weigh(rows);
+        state.add_found(unit, found, tick);
         state.evict();
         Merged::Taken
     }
@@ -235,16 +238,25 @@ impl ListStore {
 
     /// Takes in a row the pull request page read, asked for at `asked`.
     pub fn learn_row(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
+        let weight = debug_weight(&row);
         let mut state = self.lock();
-        state.rows.observe(key, row, Observation { asked, source: Source::Detail });
+        state.rows.observe(key, row, Observation { asked, source: Source::Detail }, weight);
         state.touch();
     }
 
-    /// Lays a write of the user's on its row (the module doc of `rows.rs`).
-    pub fn overlay(&self, overlay: Overlay) {
+    /// Lays a write of the user's on its row (the module doc of `rows.rs`), and asks every unit
+    /// that lists the row for a load sent after the write: its answer shows the write before the
+    /// overlay expires, so the row does not fall back to what the host said before.
+    pub fn overlay(&self, overlay: Overlay, want: Want) {
         let mut state = self.lock();
+        let tick = state.touch();
+        let (row, written) = (overlay.row.clone(), overlay.written);
         state.rows.add_overlay(overlay);
-        state.touch();
+        for record in state.units.values_mut().flat_map(HashMap::values_mut) {
+            if record.ids.contains(&row) {
+                record.want(want, written, tick);
+            }
+        }
     }
 
     /// The owner reloaded by hand: every row takes the host's word.
@@ -332,6 +344,15 @@ impl ListStore {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The state with the overlays that expired by now dropped; the clock is read before the
+    /// lock is taken.
+    fn expired(&self) -> MutexGuard<'_, State> {
+        let now = self.clock.wall();
+        let mut state = self.lock();
+        state.expire(now);
+        state
     }
 }
 

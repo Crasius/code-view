@@ -73,6 +73,8 @@ struct RowRecord {
     observed: Arc<PullRequestSummary>,
     shown: Arc<PullRequestSummary>,
     observation: Observation,
+    /// The bytes of the observed copy, weighed by the caller before the lock.
+    weight: usize,
 }
 
 /// Every row the store holds, and the overlays on them.
@@ -83,18 +85,20 @@ pub(crate) struct Rows {
 }
 
 impl Rows {
-    /// Takes `row`, asked for at `asked`, in by the merge guard; true when the copy lists show
-    /// changed.
+    /// Takes `row`, asked for at `asked` and weighing `weight` bytes, in by the merge guard; true
+    /// when the copy lists show changed.
     pub(crate) fn observe(
         &mut self,
         key: &PullRequestKey,
         row: PullRequestSummary,
         observation: Observation,
+        weight: usize,
     ) -> bool {
         let Some(held) = self.records.get(key) else {
             let shown = Arc::new(self.overlaid(key, &row));
             let observed = Arc::new(row);
-            self.records.insert(key.clone(), RowRecord { observed, shown, observation });
+            let record = RowRecord { observed, shown, observation, weight };
+            self.records.insert(key.clone(), record);
             return true;
         };
         if !takes_over(&row, observation.asked, &held.observed, held.observation.asked) {
@@ -114,6 +118,7 @@ impl Rows {
         };
         held.observed = Arc::new(row);
         held.observation = observation;
+        held.weight = weight;
         replace_if_changed(&mut held.shown, shown)
     }
 
@@ -155,6 +160,11 @@ impl Rows {
 
     pub(crate) fn observation(&self, key: &PullRequestKey) -> Option<Observation> {
         self.records.get(key).map(|record| record.observation)
+    }
+
+    /// The bytes of the copy held for `key`.
+    pub(crate) fn weight(&self, key: &PullRequestKey) -> Option<usize> {
+        self.records.get(key).map(|record| record.weight)
     }
 
     /// Every row with its key, in no particular order.

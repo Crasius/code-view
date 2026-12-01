@@ -26,8 +26,8 @@ fn a_restored_unit_keeps_its_answer_time() {
     let cold = ColdTier::new(&dir.app_paths());
     let (store, clock) = store();
     let open = key(StateFilter::Open);
-    planned(&store, &open, &["search"]);
-    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    planned(&store, &open, &["repo:acme/app"]);
+    store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![row(1)]));
     assert_eq!(shown(&store, &open), [1]);
     store.save(&cold);
     cold.flush();
@@ -38,8 +38,10 @@ fn a_restored_unit_keeps_its_answer_time() {
     assert_eq!((view.age, view.state), (Some(at(0)), ListState::Saved));
     assert_eq!(view.units[0].origin, Some(Origin::Restored));
     assert_eq!(shown(&restarted, &open), [1]);
+    let facts = restarted.facts().into_iter().find(|facts| facts.key == unit_key("repo:acme/app"));
+    assert_eq!(facts.map(|facts| facts.unit), Some(unit("repo:acme/app")), "with its repository");
 
-    restarted.merge_answer(&unit_key("search"), at(3_600), full(vec![row(1)]));
+    restarted.merge_answer(&unit_key("repo:acme/app"), at(3_600), full(vec![row(1)]));
     let view = restarted.view(&open).unwrap();
     assert_eq!((view.age, view.state), (Some(at(3_600)), ListState::Checked));
 }

@@ -1,12 +1,13 @@
 //! Unit state through the store: answer times, errors, pending loads, membership.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::listing::{AnswerKind, ErrorKind, UnitRows};
-use review_core::{ProviderError, PullRequestSummary, StateFilter};
+use review_core::listing::{AnswerKind, ErrorKind, Truncated, UnitRows, Window};
+use review_core::{AccessProblem, ProviderError, PullRequestSummary, StateFilter};
 
 use crate::lists::fixture::{at, full, key, planned, pr, row, shown, store, unit_key, updated};
-use crate::lists::{ListState, Merged, Want};
+use crate::lists::{ListState, Merged, Overlay, Want};
 
 fn network() -> ProviderError {
     ProviderError::Network("connection reset".into())
@@ -30,6 +31,18 @@ fn only_a_units_own_answer_clears_its_error_or_moves_its_time() {
     let renamed = PullRequestSummary { title: "Renamed".into(), ..updated(row(1), 1) };
     store.merge_answer(&unit_key("repository"), at(70), full(vec![renamed]));
     store.learn_row(&pr(1), updated(row(1), 2), at(80));
+    let written = Overlay {
+        row: pr(1),
+        apply: Arc::new(|row: &mut PullRequestSummary| {
+            let is_changed = row.title != "Written";
+            row.title = "Written".into();
+            is_changed
+        }),
+        written: at(90),
+        expires: at(210),
+    };
+    store.overlay(written, Want { by_user: false, class: 1 });
+    assert_eq!(store.row(&pr(1)).unwrap().title, "Written");
     let overview = note_of(&store, "overview");
     assert_eq!(overview.error.map(|error| error.kind), Some(ErrorKind::Network));
     assert_eq!(overview.answered_at, Some(at(0)), "no answer of its own since");
@@ -53,13 +66,15 @@ fn a_failed_unit_keeps_its_rows_and_its_age() {
     let open = key(StateFilter::Open);
     planned(&store, &open, &["group:a", "group:b"]);
     store.merge_answer(&unit_key("group:a"), at(0), full(vec![row(1)]));
-    store.merge_answer(&unit_key("group:b"), at(0), full(vec![row(2)]));
-    clock.advance(Duration::from_secs(300));
+    clock.advance(Duration::from_secs(30));
+    store.merge_answer(&unit_key("group:b"), at(30), full(vec![row(2)]));
+    clock.advance(Duration::from_secs(270));
 
     assert_eq!(store.fail_unit(&unit_key("group:a"), at(300), network()), Merged::Taken);
     let view = store.view(&open).unwrap();
     assert_eq!(shown(&store, &open), [1, 2], "the failed unit's row stays");
-    assert_eq!(view.age, Some(at(0)));
+    assert_eq!(note_of(&store, "group:a").answered_at, Some(at(0)), "its own age stays");
+    assert_eq!(view.age, Some(at(0)), "the list is as old as the failed unit's rows");
     assert_eq!(view.state, ListState::PartlyFailed { failed: 1, of: 2 });
     assert_eq!(note_of(&store, "group:b").error.map(|error| error.kind), None, "fails alone");
 
@@ -100,15 +115,29 @@ fn a_delta_adds_and_a_full_answer_replaces_the_ids() {
     let all = key(StateFilter::All);
     planned(&store, &all, &["owner"]);
     let unit = unit_key("owner");
-    store.merge_answer(&unit, at(0), full(vec![row(1), row(2)]));
+    let truncated = Some(Truncated { shown: 2, total: Some(40) });
+    let window = Some(Window { days: 30 });
+    let sso = AccessProblem {
+        status: 403,
+        title: "Blocked by single sign-on".into(),
+        fix: String::new(),
+        actions: Vec::new(),
+    };
+    let first = full(vec![row(1), row(2)]);
+    store.merge_answer(&unit, at(0), UnitRows { truncated, window, access: Some(sso), ..first });
 
     let renamed = PullRequestSummary { title: "Renamed".into(), ..row(2) };
     let delta = UnitRows { kind: AnswerKind::Delta, ..full(vec![row(3), renamed]) };
     store.merge_answer(&unit, at(10), delta);
     assert_eq!(shown(&store, &all), [1, 2, 3], "the delta's new row joins, none leaves");
     assert_eq!(store.row(&pr(2)).unwrap().title, "Renamed");
+    let note = store.view(&all).unwrap().units[0].clone();
+    assert_eq!((note.truncated, note.window), (truncated, window), "a delta reports neither");
+    assert!(note.access.is_some(), "nor the access problem");
 
     store.merge_answer(&unit, at(20), full(vec![row(3)]));
     assert_eq!(shown(&store, &all), [3], "rows a full answer leaves out left the unit");
     assert_eq!(store.row(&pr(1)), None, "a row no unit names is dropped");
+    let note = store.view(&all).unwrap().units[0].clone();
+    assert_eq!((note.truncated, note.window, note.access), (None, None, None), "a full answer");
 }
