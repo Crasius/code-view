@@ -19,7 +19,7 @@ pub mod writes;
 
 use std::sync::Arc;
 
-use review_core::{Connection, Provider};
+use review_core::{Clock, Connection, Provider, SystemClock, WallTime};
 use review_store::retention::{Retention, Schedule};
 use review_store::{AppPaths, AppSettings, ConnectionStore};
 
@@ -53,6 +53,11 @@ pub struct Services {
     pub toasts: Toasts,
     /// Every automatic refresh asks here; nothing fires while the window is inactive.
     pub refresh: RefreshScheduler,
+    /// The time source of list code (`review_core::clock`): the wall-clock time an answer is
+    /// stamped with, which survives a restart. The shipped app runs on [`SystemClock`]; tests run
+    /// on `cv_testkit::clock::FrameClock` over the harness's input time, or on the clock they set
+    /// (`Self::set_clock`, test builds only). The page cache holds the same clock.
+    pub clock: Arc<dyn Clock>,
     /// Last answers of lists and pull request parts, shown at once on a revisit.
     pub cache: PageCache,
     /// The disk tier behind the memory caches: what is expensive to get again after a restart.
@@ -134,6 +139,15 @@ impl Services {
             Arc::new(move || repaint.request_repaint()),
             Schedule::APP,
         );
+        #[cfg(not(any(test, feature = "test-support")))]
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+        // Walkthroughs move list time the way they move the frames (plan D16); the wall time starts
+        // at the machine's, so saved answers of an earlier run read as older.
+        #[cfg(any(test, feature = "test-support"))]
+        let clock: Arc<dyn Clock> =
+            Arc::new(cv_testkit::clock::FrameClock::new(ctx.clone(), SystemClock::new().wall()));
+        let mut cache = PageCache::with_cold(cold.clone());
+        cache.set_clock(clock.clone());
         let background = Background::new(ctx);
         let images = Arc::new(ImageStore::new(background.spawner()));
         let image_clipboard = ImageClipboard::new(background.spawner());
@@ -149,7 +163,8 @@ impl Services {
             retention,
             toasts,
             refresh: RefreshScheduler::default(),
-            cache: PageCache::with_cold(cold.clone()),
+            clock,
+            cache,
             cold,
             linked: LinkedCache::default(),
             merge_policies: MergePolicies::default(),
@@ -198,9 +213,25 @@ impl Services {
         video::player::Players::release_unseen(ctx);
     }
 
-    /// egui's input time, the clock of the page cache and the refresh scheduler.
+    /// egui's input time, for UI timing: the refresh scheduler and the page cache's ask and arrival
+    /// times. It starts at zero with each run; an age that survives a restart reads
+    /// [`Self::wall_now`].
     pub fn now(&self) -> f64 {
         self.background.ctx().input(|input| input.time)
+    }
+
+    /// Now on [`Self::clock`]'s wall clock. Reads egui's context under tests (`FrameClock`), so
+    /// never call it inside a `ctx.input`, `ctx.memory` or `ctx.data` closure.
+    pub fn wall_now(&self) -> WallTime {
+        self.clock.wall()
+    }
+
+    /// Runs list code and the page cache on `clock` from now on, for tests that move time by hand
+    /// (`cv_testkit::clock::ManualClock`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.cache.set_clock(clock.clone());
+        self.clock = clock;
     }
 
     pub fn save_settings(&mut self) {

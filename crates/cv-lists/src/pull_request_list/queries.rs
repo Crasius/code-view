@@ -3,7 +3,8 @@
 //! loads (stale-while-revalidate). The user's own writes ([`cv_services::writes`]) apply to its
 //! rows as they succeed and to every answer that arrives while the host has not caught up; a row a
 //! write moved out of the list leaves it eased ([`Leaving`]). An answer also updates the rows other
-//! lists of the connection show ([`spread`]).
+//! lists of the connection show ([`super::spread`]). When a listing goes out is [`demand`]'s
+//! business, how its answer lands [`landing`]'s.
 //!
 //! Answers rest in the page cache under a key per connection, repository, role and state
 //! ([`query_cache_key`]); its connection part ([`cache_stamp`]) digests the connection's
@@ -13,22 +14,27 @@ use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
-use cv_base::platform::is_window_active;
-use cv_runtime::cache::page_cache::{self, PageCache};
+use cv_runtime::cache::page_cache;
 use cv_runtime::load::Live;
-use cv_runtime::refresh::{ANONYMOUS_PIPELINE_INTERVAL, WhenInactive};
+use cv_runtime::refresh::ANONYMOUS_PIPELINE_INTERVAL;
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use review_core::http::Api;
 use review_core::{
-    Connection, ProviderKind, PullRequestQuery, PullRequestScope, PullRequestState,
-    PullRequestSummary, StateFilter,
+    Connection, ProviderKind, PullRequestQuery, PullRequestScope, PullRequestSummary, StateFilter,
+    WallTime,
 };
 
+use self::demand::Demand;
+pub(super) use self::demand::{By, expand, follow, load_owed, want, want_if_due};
+use self::landing::Answered;
+pub(super) use self::landing::poll_results;
 use super::ListSource;
 use super::changes::RowChanges;
 use super::pauses::Pauses;
-use super::spread::spread;
+
+mod demand;
+mod landing;
 
 /// The page size of every listing, per repository where a request names several.
 pub(super) const PAGE_SIZE: usize = 100;
@@ -56,20 +62,22 @@ pub(crate) struct ConnectionResult {
     /// When the provider last answered ([`Services::now`]); 0 while the rows come from the page
     /// cache. Rows ask for their checks again once it moves (see [`super::statuses`]).
     pub answered_at: f64,
+    /// The wall-clock time of the rows' answer ([`Self::answered_wall`], [`Self::is_saved`]).
+    answered: Option<Answered>,
     pub(super) cache_key: String,
     request: ListRequest,
     /// When the running (or last) request was asked for ([`Services::now`]).
     asked_at: f64,
     /// The last write of the user's the rows show ([`cv_services::writes::Writes::last`]).
     writes_seen: u64,
-    /// The page cache's [`PageCache::patches`] the rows show.
-    patches_seen: u64,
+    /// The page cache's revision of the key the rows show (`PageCache::revision`).
+    revision_seen: u64,
     /// Rows a write of the user's just moved out of the list, while they leave it.
     pub leaving: Vec<Leaving>,
     /// The rows the host changed since the user last saw them.
     pub changes: RowChanges,
-    /// A load is owed: it goes out once the card is on screen and open ([`Self::load_owed`]).
-    pub(super) owed: bool,
+    /// A wanted load: it goes out once the card is on screen and open ([`demand`]).
+    demand: Demand,
 }
 
 /// A row on its way out of the list: a write of the user's moved it out of the state filter (a
@@ -118,7 +126,7 @@ pub(crate) struct ConnectionQueries {
 
 impl ConnectionQueries {
     /// Builds the results when the filter or the connections changed. Remembered answers show at
-    /// once; only stale ones are owed a load.
+    /// once; only missing and stale ones want a load.
     pub(crate) fn ensure(
         &mut self,
         services: &mut Services,
@@ -162,10 +170,10 @@ impl ConnectionQueries {
                 top: PAGE_SIZE,
             };
             let cache_key = query_cache_key(&connection, repository_key.as_deref(), scope, state);
-            // A missing or stale answer is owed: it goes out once the card is on screen and open.
+            // A missing or stale answer is wanted: it goes out once the card is on screen and open.
             let mut result =
                 ConnectionResult::new(services, &connection, cache_key, ListRequest::Query(query));
-            result.owed = result.is_due(services);
+            demand::want_if_due(&mut result, services, By::Schedule);
             self.results.push(result);
         }
     }
@@ -173,15 +181,10 @@ impl ConnectionQueries {
     /// A group was expanded (a user action): load it unless a fresh answer is on screen or on its
     /// way.
     pub(crate) fn expand(&mut self, services: &mut Services, connection_id: &str) {
-        let Some(result) =
-            self.results.iter_mut().find(|result| result.connection_id == connection_id)
-        else {
-            return;
-        };
-        if (result.owed || result.is_due(services)) && !result.load.is_loading() {
-            result.start(services);
+        let result = self.results.iter_mut().find(|result| result.connection_id == connection_id);
+        if let Some(result) = result {
+            demand::expand(result, services);
         }
-        result.owed = false;
     }
 
     /// Moves arrived answers on screen and into the page cache.
@@ -189,17 +192,21 @@ impl ConnectionQueries {
         poll_results(&mut self.results, services);
     }
 
-    /// Refreshes in the background, keeping the rows on screen: owes a load to every card
-    /// (`force`: Refresh, Retry) or to those whose answer is older than the cache's freshness window
-    /// (a revisit). Only the open cards on screen send it ([`Self::load_owed`]).
+    /// Refreshes in the background, keeping the rows on screen: the user wants a load of every
+    /// card (`force`: Refresh, Retry, also of a card whose load runs: it goes out after it), a
+    /// revisit one of those whose answer is missing or older than the cache's freshness window.
+    /// Only the open cards on screen send it ([`Self::load_owed`]).
     pub(crate) fn revalidate(&mut self, services: &Services, force: bool) {
-        let now = services.now();
         for result in &mut self.results {
-            result.owed |= force || services.cache.is_stale(&result.cache_key, now);
+            if force {
+                demand::want(result, services, By::User);
+            } else {
+                demand::want_if_due(result, services, By::Schedule);
+            }
         }
     }
 
-    /// Sends the owed loads of the open cards in `on_screen` (connection ids); the others keep
+    /// Sends the wanted loads of the open cards in `on_screen` (connection ids); the others keep
     /// theirs until they scroll in or are expanded. `by_user`: also while the window is inactive.
     pub(crate) fn load_owed(
         &mut self,
@@ -210,13 +217,13 @@ impl ConnectionQueries {
         let shown = self.shown(services, on_screen);
         for (result, is_shown) in self.results.iter_mut().zip(shown) {
             if is_shown {
-                result.load_owed(services, by_user);
+                demand::load_owed(result, services, by_user);
             }
         }
     }
 
-    /// Each frame: an open card in `on_screen` that was not in `before` owes a load when its answer
-    /// is stale, and every open card on screen follows the scheduler's beat. True on a beat.
+    /// Each frame: an open card in `on_screen` that was not in `before` wants a load when its
+    /// answer is stale, and every open card on screen follows the scheduler's beat. True on a beat.
     pub(crate) fn follow(
         &mut self,
         services: &Services,
@@ -228,7 +235,7 @@ impl ConnectionQueries {
         for (result, is_shown) in self.results.iter_mut().zip(shown) {
             if is_shown {
                 let came = before.is_none_or(|before| !before.contains(&result.connection_id));
-                has_beat |= result.follow(services, came);
+                has_beat |= demand::follow(result, services, came);
             }
         }
         has_beat
@@ -280,11 +287,40 @@ impl ConnectionQueries {
 }
 
 impl ConnectionResult {
-    /// A newer listing is under way: not while the host's REST pause, which every listing goes
-    /// through, holds it back. Then it waits, which the rows' edges and the banner say, and a
-    /// spinner would turn for the whole pause.
+    /// A newer listing is under way: not while a rate-limit pause holds it back ([`Self::is_held`]).
+    /// Then it waits, which the rows' edges and the banner say, and a spinner would turn for the
+    /// whole pause.
     pub(crate) fn is_refreshing(&self, pauses: &Pauses) -> bool {
-        self.load.is_refreshing() && !pauses.holds(&self.connection_id, Api::Rest)
+        self.load.is_refreshing() && !self.is_held(pauses)
+    }
+
+    /// The wall-clock time of the last answer for the card's list: its own, or one seeded from the
+    /// page cache or caught up from another page on the same list. `None` before any.
+    pub(crate) fn answered_wall(&self) -> Option<WallTime> {
+        self.answered.map(|answered| answered.at)
+    }
+
+    /// The card's rows are a saved copy of an earlier run that nothing answered in this one.
+    pub(crate) fn is_saved(&self) -> bool {
+        self.answered.is_some_and(|answered| answered.is_saved)
+    }
+
+    /// The pause of the API the listing goes through ([`Self::listing_api`]) holds it back.
+    pub(crate) fn is_held(&self, pauses: &Pauses) -> bool {
+        pauses.holds(&self.connection_id, self.listing_api())
+    }
+
+    /// The API the listing goes through: GitHub lists across repositories, and a repository's
+    /// part for a role, through the GraphQL search (with a token; without one it lists only
+    /// repositories, through REST); a GitHub repository's own list, GitLab and Azure DevOps through
+    /// REST. The provider decides this, so the mapping repeats it here until `prl-contract` gives
+    /// every listing unit its API (`ListUnit.api`) and this function goes.
+    fn listing_api(&self) -> Api {
+        let is_search = match &self.request {
+            ListRequest::Query(query) => query.scope != PullRequestScope::Repository,
+            ListRequest::Repositories { .. } => true,
+        };
+        if self.kind == ProviderKind::GitHub && is_search { Api::GraphQl } else { Api::Rest }
     }
 
     /// One connection's rows as if they had loaded.
@@ -312,10 +348,11 @@ impl ConnectionResult {
             request: ListRequest::Query(query),
             asked_at: 0.0,
             writes_seen: 0,
-            patches_seen: 0,
+            revision_seen: 0,
+            answered: None,
             leaving: Vec::new(),
             changes: RowChanges::default(),
-            owed: false,
+            demand: Demand::default(),
         }
     }
 
@@ -336,83 +373,16 @@ impl ConnectionResult {
             changes: RowChanges::new(cached.as_deref()),
             load: Live::seeded(cached),
             answered_at: 0.0,
-            cache_key,
             request,
             asked_at: 0.0,
             // Seeded rows catch up with the writes on the first poll.
             writes_seen: 0,
-            // Seeded with the patches so far.
-            patches_seen: services.cache.patches(),
+            revision_seen: services.cache.revision(&cache_key),
+            answered: Answered::of(&services.cache, &cache_key),
+            cache_key,
             leaving: Vec::new(),
-            owed: false,
+            demand: Demand::default(),
         }
-    }
-
-    /// The `dropped` rows that were on screen start to leave; a row it never showed just stays out.
-    fn leave(&mut self, dropped: Vec<PullRequestSummary>, now: f64) {
-        let Some(shown) = self.load.ready() else {
-            return;
-        };
-        for row in dropped {
-            let place = shown.iter().position(|old| {
-                old.number == row.number && old.repository_key == row.repository_key
-            });
-            if let Some(index) = place {
-                self.leaving.push(Leaving { row, index, since: now });
-            }
-        }
-    }
-
-    /// Asks the provider now; the card's next beat comes a full interval later.
-    pub(super) fn start(&mut self, services: &mut Services) {
-        let Some(provider) = services.provider(&self.connection_id) else {
-            return;
-        };
-        services.refresh.restart(&services.background.ctx(), &self.refresh_key());
-        let request = self.request.clone();
-        self.asked_at = services.now();
-        self.load.start(&services.background, async move {
-            match request {
-                ListRequest::Query(query) => provider.list_pull_requests(&query).await,
-                ListRequest::Repositories { keys, role, state } => {
-                    provider.list_repositories_pull_requests(&keys, role, state, PAGE_SIZE).await
-                }
-            }
-        });
-    }
-
-    /// Sends the owed load unless one is on its way already; automatic ones only while the window is
-    /// active, the user's (`by_user`) always.
-    pub(super) fn load_owed(&mut self, services: &mut Services, by_user: bool) {
-        let ctx = services.background.ctx();
-        if !self.owed || !(by_user || ctx.input(|input| is_window_active(input.viewport()))) {
-            return;
-        }
-        if !self.load.is_loading() {
-            self.start(services);
-        }
-        self.owed = false;
-    }
-
-    /// Each frame its card is on screen and open: owes a load when the card just `came` on screen
-    /// with a stale answer, or on the scheduler's beat ([`LIST_INTERVAL`], caught up once after the
-    /// window was inactive, at once after a return). True on a beat.
-    pub(super) fn follow(&mut self, services: &Services, came: bool) -> bool {
-        if came && self.is_due(services) {
-            self.owed = true;
-        }
-        let interval = if self.has_token { LIST_INTERVAL } else { ANONYMOUS_LIST_INTERVAL };
-        let ctx = services.background.ctx();
-        let has_beat =
-            services.refresh.due(&ctx, &self.refresh_key(), interval, WhenInactive::Pause);
-        self.owed |= has_beat;
-        has_beat
-    }
-
-    /// The scheduler's key, per listing: a repository's list and the Favorites card that share one
-    /// share its beat.
-    fn refresh_key(&self) -> String {
-        format!("list|{}", self.cache_key)
     }
 
     /// The repositories the request names, for messages about it; `None` for a connection's listing.
@@ -429,69 +399,6 @@ impl ConnectionResult {
             ListRequest::Query(query) => query.state,
             ListRequest::Repositories { state, .. } => *state,
         }
-    }
-
-    /// Shows the page cache's rows when another list's answer patched them since the last look; a
-    /// change the host made counts as one ([`RowChanges::answered`]).
-    fn catch_up(&mut self, cache: &mut PageCache) {
-        if self.patches_seen == cache.patches() {
-            return;
-        }
-        self.patches_seen = cache.patches();
-        let Some(rows) = cache.get::<Vec<PullRequestSummary>>(&self.cache_key) else {
-            return;
-        };
-        if self.load.ready() != Some(&rows) {
-            self.changes.answered(&rows);
-            self.load.set(rows);
-        }
-    }
-
-    /// No answer yet, or the shown one is older than the page cache's freshness window.
-    pub(super) fn is_due(&self, services: &Services) -> bool {
-        self.load.ready().is_none() || services.cache.is_stale(&self.cache_key, services.now())
-    }
-}
-
-/// Moves arrived answers on screen and into the page cache, each with the user's writes the host
-/// may not show yet applied, and shows the writes logged since the rows last caught up.
-/// Rows another list's answer patched into the page cache ([`spread`]) replace the shown ones too.
-pub(super) fn poll_results(results: &mut [ConnectionResult], services: &mut Services) {
-    let now = services.now();
-    for result in results {
-        result.leaving.retain(|leaving| now - leaving.since < f64::from(LEAVE_SECONDS));
-        result.catch_up(&mut services.cache);
-        let is_answered = result.load.poll();
-        let is_behind = result.writes_seen != services.writes.last();
-        result.writes_seen = services.writes.last();
-        if !is_answered && !is_behind {
-            continue;
-        }
-        let Some(mut rows) = result.load.ready().cloned() else {
-            continue;
-        };
-        let mut dropped = Vec::new();
-        let writes = &services.writes;
-        let is_changed =
-            writes.settle_rows(&result.connection_id, result.state(), &mut rows, &mut dropped, now);
-        // Where the rows on screen had them.
-        result.leave(dropped, now);
-        if is_changed {
-            result.load.set(rows.clone());
-        }
-        if !is_answered {
-            result.changes.follow(&rows);
-            // The page cache had the writes applied when they were logged.
-            continue;
-        }
-        result.changes.answered(&rows);
-        result.answered_at = now;
-        for key in finished_keys(&result.connection_id, &rows) {
-            services.retention.pull_request_finished(&result.connection_id, &key);
-        }
-        let cache = &mut services.cache;
-        spread(cache, &result.connection_id, &result.cache_key, &rows, result.asked_at);
-        cache.put_answer(&result.cache_key, rows, result.asked_at, now);
     }
 }
 
@@ -549,15 +456,6 @@ pub(super) fn signature(connection: &Connection) -> String {
     )
 }
 
-/// Storage keys of the merged and closed rows: their local data goes now (retention keeps an
-/// open page's data until it closes).
-fn finished_keys(connection_id: &str, rows: &[PullRequestSummary]) -> Vec<String> {
-    rows.iter()
-        .filter(|row| row.state != PullRequestState::Open)
-        .map(|row| key_of(connection_id, row).storage_key())
-        .collect()
-}
-
 /// The key of `summary`, listed by the connection `connection_id`.
 pub(super) fn key_of(connection_id: &str, summary: &PullRequestSummary) -> PullRequestKey {
     PullRequestKey {
@@ -568,91 +466,4 @@ pub(super) fn key_of(connection_id: &str, summary: &PullRequestSummary) -> PullR
 }
 
 #[cfg(test)]
-mod tests {
-    use review_core::{
-        Connection, ProviderKind, PullRequestScope, PullRequestState, PullRequestSummary,
-        StateFilter,
-    };
-
-    use PullRequestScope::Visible;
-    use PullRequestState::Open;
-
-    use super::{
-        ConnectionResult, PageCache, RowChanges, finished_keys, page_cache, query_cache_key, spread,
-    };
-
-    fn row(number: u64, state: PullRequestState) -> PullRequestSummary {
-        let row = crate::pull_request_list::list_rows::tests::row;
-        PullRequestSummary {
-            state,
-            repository_key: "cli/cli".into(),
-            repository_name: "cli".into(),
-            ..row(number)
-        }
-    }
-
-    #[test]
-    fn an_edited_connection_lists_under_a_cache_key_of_its_own() {
-        let connection = Connection {
-            id: "gh-1".into(),
-            name: "GitHub".into(),
-            kind: ProviderKind::GitHub,
-            base_url: ProviderKind::GitHub.default_base_url().into(),
-            organizations: vec!["acme".into()],
-            token: None,
-        };
-        let key = |connection: &Connection| {
-            query_cache_key(connection, None, PullRequestScope::Visible, StateFilter::Open)
-        };
-        let renamed = Connection { name: "Work".into(), ..connection.clone() };
-        assert_eq!(key(&connection), key(&renamed), "a new name lists the same rows");
-        let edits = [
-            Connection {
-                organizations: vec!["acme".into(), "umbrella".into()],
-                ..connection.clone()
-            },
-            Connection { token: Some("token".into()), ..connection.clone() },
-            Connection { base_url: "https://github.example.com".into(), ..connection.clone() },
-        ];
-        for edited in &edits {
-            assert_ne!(key(&connection), key(edited), "{:?}", edited.organizations);
-            assert!(key(edited).starts_with("pulls|gh-1|"), "{}", key(edited));
-        }
-    }
-
-    #[test]
-    fn merged_and_closed_rows_are_reported_as_finished() {
-        let rows = [
-            row(1, PullRequestState::Open),
-            row(2, PullRequestState::Merged),
-            row(3, PullRequestState::Closed),
-        ];
-        assert_eq!(finished_keys("gh-1", &rows), ["gh-1|cli/cli|2", "gh-1|cli/cli|3"]);
-    }
-
-    /// A list kept off screen shows the rows another list's answer updated once it polls again,
-    /// marked as changed by the host.
-    #[test]
-    fn a_shown_list_takes_the_rows_another_answer_patched() {
-        let key = page_cache::list_part("gh-1|00ff", "cli/cli", Visible, StateFilter::Open);
-        let mut cache = PageCache::default();
-        cache.put_answer(&key, vec![row(1, Open), row(2, Open)], 10.0, 11.0);
-        let mut result = ConnectionResult::loaded_for_test(
-            "gh-1",
-            ProviderKind::GitHub,
-            vec![row(1, Open), row(2, Open)],
-        );
-        result.cache_key.clone_from(&key);
-        result.changes = RowChanges::new(result.load.ready().map(Vec::as_slice));
-        result.catch_up(&mut cache);
-        assert_eq!(result.load.ready().map(Vec::len), Some(2), "nothing patched");
-
-        let overview = page_cache::list_part("gh-1|00ff", "*", Visible, StateFilter::Open);
-        let pushed = PullRequestSummary { head_sha: Some("pushed".into()), ..row(2, Open) };
-        spread(&mut cache, "gh-1", &overview, std::slice::from_ref(&pushed), 20.0);
-        result.catch_up(&mut cache);
-        assert_eq!(result.load.ready(), Some(&vec![row(1, Open), pushed]));
-        assert!(result.changes.is_changed("cli/cli", 2), "pushed on the host");
-        assert!(!result.changes.is_changed("cli/cli", 1));
-    }
-}
+mod tests;

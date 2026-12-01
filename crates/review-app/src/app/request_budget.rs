@@ -145,7 +145,9 @@ fn unfocused_window_is_silent_and_catches_up_once() {
     // out, although its request starts in an unfocused frame.
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 1.0);
-    // The revisit refreshes the list in the background; a Refresh while it runs joins it.
+    // The revisit refreshes the list in the background, and that answer lands before the click
+    // (`wait_idle`), so the Refresh is one listing of its own. A Refresh during a running load
+    // would not join it: it goes out once that load landed (`queries/demand.rs`).
     wait_idle(&mut harness);
     fixture.recorder.enter("user refresh");
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
