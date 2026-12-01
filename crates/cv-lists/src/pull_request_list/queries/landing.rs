@@ -70,17 +70,14 @@ pub(in crate::pull_request_list) fn poll_results(
 }
 
 /// `result`'s own answer `rows` (the writes applied) arrived at input time `now`: stores it and
-/// shows what the page cache holds after that (see the module doc).
+/// shows what the page cache holds after that (see the module doc). A dropped answer wants no new
+/// load: the answer held was asked for after it, so it is as current as a new one would be.
 fn land(
     result: &mut ConnectionResult,
     services: &mut Services,
     rows: Vec<PullRequestSummary>,
     now: f64,
 ) {
-    for key in finished_keys(&result.connection_id, &rows) {
-        services.retention.pull_request_finished(&result.connection_id, &key);
-    }
-    let answered = services.wall_now();
     let cache = &mut services.cache;
     let stored = cache.put_answer(&result.cache_key, rows.clone(), result.asked_at, now);
     result.revision_seen = cache.revision(&result.cache_key);
@@ -91,20 +88,27 @@ fn land(
     if result.load.ready() != Some(&shown) {
         result.load.patch(shown.clone());
     }
+    for key in finished_keys(&result.connection_id, stored, &shown) {
+        services.retention.pull_request_finished(&result.connection_id, &key);
+    }
+    let cache = &mut services.cache;
     if stored == Stored::Dropped {
         result.changes.follow(&shown);
         return;
     }
     result.changes.answered(&shown);
     result.answered_at = now;
-    result.answered = Some(Answered { at: answered, is_saved: false });
+    // The cache's own stamp: one clock read per answer, so a page on the same key catches up to
+    // exactly this time.
+    result.answered = Answered::of(cache, &result.cache_key);
     spread(cache, &result.connection_id, &result.cache_key, &shown, result.asked_at);
 }
 
 /// Shows the page cache's rows on `result`'s card when they changed since it last looked: another
 /// list's answer patched them, or another page answered the same list. A change the host made
-/// counts as one (`RowChanges::answered`). The card's failure stays; its answer time moves only to
-/// a later answer for its own key.
+/// counts as one (`RowChanges::answered`). The card's failure stays; its answer time moves only
+/// with a new answer for its own key: a patch or a write keeps the cache's time, so any other time
+/// there is a new answer's, even one the wall clock stepped back for.
 pub(super) fn catch_up(result: &mut ConnectionResult, cache: &mut PageCache) {
     let revision = cache.revision(&result.cache_key);
     if result.revision_seen == revision {
@@ -116,7 +120,7 @@ pub(super) fn catch_up(result: &mut ConnectionResult, cache: &mut PageCache) {
     };
     let own = result.answered_wall();
     let held = Answered::of(cache, &result.cache_key);
-    if let Some(held) = held.filter(|held| own.is_none_or(|own| held.at > own)) {
+    if let Some(held) = held.filter(|held| own != Some(held.at)) {
         result.answered = Some(held);
     }
     if result.load.ready() != Some(&rows) {
@@ -141,9 +145,13 @@ fn leave(result: &mut ConnectionResult, dropped: Vec<PullRequestSummary>, now: f
     }
 }
 
-/// Storage keys of the merged and closed rows: their local data goes now (retention keeps an
-/// open page's data until it closes).
-fn finished_keys(connection_id: &str, rows: &[PullRequestSummary]) -> Vec<String> {
+/// Storage keys of the merged and closed rows an answer `stored` this way shows: their local data
+/// goes now (retention keeps an open page's data until it closes). A dropped answer finishes
+/// nothing; the rows held were finished when they landed.
+fn finished_keys(connection_id: &str, stored: Stored, rows: &[PullRequestSummary]) -> Vec<String> {
+    if stored == Stored::Dropped {
+        return Vec::new();
+    }
     rows.iter()
         .filter(|row| row.state != PullRequestState::Open)
         .map(|row| key_of(connection_id, row).storage_key())

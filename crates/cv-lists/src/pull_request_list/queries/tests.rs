@@ -1,13 +1,15 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use cv_runtime::background::Background;
 use cv_runtime::cache::page_cache::{self, PageCache};
 use cv_services::Services;
+use cv_testkit::clock::ManualClock;
 use cv_testkit::{ScratchDir, poll_until, samples};
 use review_core::http::Api;
 use review_core::{
-    Connection, ProviderError, ProviderKind, PullRequestQuery, PullRequestScope, PullRequestState,
-    PullRequestSummary, StateFilter,
+    Clock, Connection, ProviderError, ProviderKind, PullRequestQuery, PullRequestScope,
+    PullRequestState, PullRequestSummary, StateFilter, WallTime,
 };
 
 use PullRequestScope::Visible;
@@ -134,12 +136,16 @@ fn two_pages_on_one_key_show_the_same_rows() {
     let query =
         PullRequestQuery::in_repository("cli/cli".into(), Visible, StateFilter::Open, PAGE_SIZE);
     let key = query_cache_key(&connection, Some("cli/cli"), query.scope, StateFilter::Open);
+    let clock = ManualClock::new(WallTime::from_unix_millis(1_700_000_000_000));
+    services.set_clock(Arc::new(clock.clone()));
     services.cache.put(&key, vec![row(1, Open)], 0.0);
     let request = ListRequest::Query(query);
     let page = |services: &mut Services| {
         ConnectionResult::new(services, &connection, key.clone(), request.clone())
     };
     let mut pages = [page(&mut services), page(&mut services)];
+    let seeded = pages[1].answered_wall();
+    clock.advance(Duration::from_secs(90));
 
     let renamed = PullRequestSummary { title: "Renamed".into(), ..row(1, Open) };
     let answer = vec![renamed, row(2, Open)];
@@ -152,7 +158,10 @@ fn two_pages_on_one_key_show_the_same_rows() {
 
     assert_eq!(pages[0].load.ready(), Some(&answer));
     assert_eq!(pages[1].load.ready(), Some(&answer), "the lane shows the same rows");
-    assert_eq!(pages[1].answered_wall(), pages[0].answered_wall());
+    let answered = clock.wall();
+    assert_eq!(pages[0].answered_wall(), Some(answered));
+    assert_eq!(pages[1].answered_wall(), Some(answered), "the answer's time, not the seeded one");
+    assert_ne!(pages[1].answered_wall(), seeded);
     assert!(!demand::is_due(&pages[1], &services), "nothing left to ask");
     assert!(!pages[1].load.is_loading() && !pages[1].demand.is_wanted());
 }

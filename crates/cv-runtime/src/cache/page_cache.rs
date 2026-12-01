@@ -30,24 +30,25 @@
 //!
 //! A row two lists share is one pull request: an answer for one list patches the row in the
 //! others ([`PageCache::patch`], `pull_request_list::spread`) without changing their age. A list
-//! answer asked for before such a patch or a write lands row by row ([`PageValue::reconcile`]), so
-//! it never takes back what the later one showed. Every change of a key moves its
-//! [`PageCache::revision`], which tells the views showing a copy to read it again.
+//! answer asked for before such a patch or a write lands row by row ([`PageValue::reconcile`]): the
+//! rows they changed or moved out stay as they made them, the rest is the answer's. Every change
+//! of a key moves its [`PageCache::revision`], which tells the views showing a copy to read it
+//! again.
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::{
-    Clock, PipelineRun, PullRequestDetail, PullRequestScope, PullRequestSummary, RepositoryInfo,
-    ReviewThread, StateFilter, SystemClock, WallTime,
-};
-use review_git::{ChangedFile, CommitInfo};
+use review_core::{Clock, PullRequestScope, StateFilter, SystemClock, WallTime};
 
+use self::stamps::{Stamps, envelope, open_envelope};
+pub use self::value::{PageValue, is_older};
 use super::cold::ColdTier;
 use super::memory::{self, BoundedCache, Holder};
+
+mod stamps;
+mod value;
 
 /// A few MB for everything remembered; the app aims for a small memory footprint.
 const BUDGET_BYTES: usize = 4 * 1024 * 1024;
@@ -72,82 +73,6 @@ pub enum Stored {
     Reconciled,
     /// An answer asked for later is held (or the kind cannot be reconciled): it was refused.
     Dropped,
-}
-
-/// A value the page cache keeps. Those with a disk form say so; the others stay in memory only.
-pub trait PageValue: Any + Clone + Send + Sync + Debug {
-    /// The value as stored on disk, `None` for one kept in memory only.
-    fn to_cold(&self) -> Option<Vec<u8>> {
-        None
-    }
-
-    /// The value from its disk form; `None` when it does not decode (another layout).
-    fn from_cold(_bytes: &[u8]) -> Option<Self> {
-        None
-    }
-
-    /// `self`, an answer asked for before a write or another list's answer changed `held`, with
-    /// what those changed kept. `None` (the default): the kind cannot tell, and the answer is
-    /// dropped.
-    fn reconcile(self, _held: &Self) -> Option<Self> {
-        None
-    }
-}
-
-/// Overviews, threads and repositories: the pages a person comes back to, whose host answers take
-/// a round trip each.
-macro_rules! saved_as_json {
-    ($($value:ty),* $(,)?) => {$(
-        impl PageValue for $value {
-            fn to_cold(&self) -> Option<Vec<u8>> {
-                serde_json::to_vec(self).ok()
-            }
-
-            fn from_cold(bytes: &[u8]) -> Option<Self> {
-                serde_json::from_slice(bytes).ok()
-            }
-        }
-    )*};
-}
-
-saved_as_json!(PullRequestDetail, Vec<ReviewThread>, Vec<RepositoryInfo>);
-impl PageValue for Arc<[PipelineRun]> {}
-impl PageValue for Arc<Vec<ChangedFile>> {}
-impl PageValue for Vec<CommitInfo> {}
-/// The row a pull request was opened from (a list click or the title bar's search), under its
-/// `summary` part: the header paints it until the detail is in. Memory only: the detail replaces it
-/// within one round trip.
-impl PageValue for PullRequestSummary {}
-
-/// A pull request list, saved like the overviews. Its rows reconcile one by one: the answer lists
-/// which pull requests are in, and a row the held list changed later stays unless the host says
-/// the answer's copy is newer ([`is_older`]).
-impl PageValue for Vec<PullRequestSummary> {
-    fn to_cold(&self) -> Option<Vec<u8>> {
-        serde_json::to_vec(self).ok()
-    }
-
-    fn from_cold(bytes: &[u8]) -> Option<Self> {
-        serde_json::from_slice(bytes).ok()
-    }
-
-    fn reconcile(mut self, held: &Self) -> Option<Self> {
-        for row in &mut self {
-            let later = held.iter().find(|later| {
-                later.number == row.number && later.repository_key == row.repository_key
-            });
-            if let Some(later) = later.filter(|later| !is_older(later, row)) {
-                row.clone_from(later);
-            }
-        }
-        Some(self)
-    }
-}
-
-/// The host updated `than` after it answered `row`: both carry an update time, and `row`'s is
-/// earlier. Rows without one (Azure DevOps lists) are never older by this rule.
-pub fn is_older(row: &PullRequestSummary, than: &PullRequestSummary) -> bool {
-    matches!((row.updated_at, than.updated_at), (Some(row), Some(than)) if row < than)
 }
 
 /// The key of one part (`detail`, `threads`, `files`, …) of the pull request whose storage key is
@@ -190,73 +115,16 @@ pub struct PageCache {
     revisions: u64,
 }
 
+/// A value held, how it came, and what an older answer must not take back.
 struct Entry {
     value: Arc<dyn Any + Send + Sync>,
     stamps: Stamps,
+    /// The value as its last answer had it, while writes or patches changed it since (kinds that
+    /// reconcile only, [`PageValue::RECONCILES`]); an answer asked for before them reconciles
+    /// with both.
+    answered: Option<Arc<dyn Any + Send + Sync>>,
     /// See [`PageCache::revision`].
     revision: u64,
-}
-
-/// When an answer was asked for and arrived, what changed it since, and whether a write outdated
-/// it.
-#[derive(Clone, Copy)]
-struct Stamps {
-    /// Input time (seconds) the answer was asked for from the host: no answer asked for earlier
-    /// replaces it.
-    asked_at: f64,
-    /// Input time (seconds) the value arrived, which its freshness counts from.
-    stored_at: f64,
-    /// Input time (seconds) of the last write of the user's that changed it.
-    written_at: f64,
-    /// Input time (seconds) the last answer that patched it was asked for ([`PageCache::patch`]).
-    patched_at: f64,
-    /// Wall-clock time the answer arrived, also in this run's absence (saved with it).
-    answered: WallTime,
-    /// Restored from an earlier run and not answered in this one.
-    is_saved: bool,
-    /// A write of the user's changed what the host would answer now: stale whatever its age.
-    is_outdated: bool,
-}
-
-impl Stamps {
-    /// An answer asked for at `asked_at` that arrived at `now`, at `answered` on the wall clock.
-    fn answer(asked_at: f64, now: f64, answered: WallTime) -> Self {
-        Self {
-            asked_at,
-            stored_at: now,
-            written_at: f64::NEG_INFINITY,
-            patched_at: f64::NEG_INFINITY,
-            answered,
-            is_saved: false,
-            is_outdated: false,
-        }
-    }
-
-    /// An answer saved by an earlier run at `answered`: stale, and replaced by any answer.
-    fn saved(answered: WallTime) -> Self {
-        let never = f64::NEG_INFINITY;
-        Self { is_saved: true, ..Self::answer(never, never, answered) }
-    }
-
-    /// When a write or another list's answer last changed the value.
-    fn touched_at(self) -> f64 {
-        self.written_at.max(self.patched_at)
-    }
-}
-
-/// The disk form of an answer: its wall-clock answer time in Unix milliseconds (8 bytes, little
-/// endian), then the value's own bytes.
-fn envelope(answered: WallTime, value: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(8 + value.len());
-    bytes.extend_from_slice(&answered.unix_millis().to_le_bytes());
-    bytes.extend_from_slice(value);
-    bytes
-}
-
-/// The answer time and the value's bytes of an [`envelope`]; `None` for a damaged one.
-fn open_envelope(bytes: &[u8]) -> Option<(WallTime, &[u8])> {
-    let (head, value) = bytes.split_first_chunk::<8>()?;
-    Some((WallTime::from_unix_millis(i64::from_le_bytes(*head)), value))
 }
 
 impl Default for PageCache {
@@ -293,8 +161,9 @@ impl PageCache {
     /// Remembers `value`, asked for at input time `asked_at` and arrived at `now`, as the answer
     /// for `key`, stamps it with the clock's wall time and saves it to the disk tier when it has a
     /// disk form. An answer asked for before the one held is dropped (see the module doc); one
-    /// asked for before a write or a patch changed the held one is reconciled with it, or dropped
-    /// when its kind cannot reconcile. Values larger than half the budget are not kept in memory:
+    /// asked for before a write or a patch changed the held one is reconciled with it and with the
+    /// value as its last answer had it ([`PageValue::reconcile`]), or dropped when its kind cannot
+    /// reconcile. Values larger than half the budget are not kept in memory:
     /// they would push out everything else.
     pub fn put_answer<T: PageValue>(
         &mut self,
@@ -304,19 +173,22 @@ impl PageCache {
         now: f64,
     ) -> Stored {
         let answered = Stamps::answer(asked_at, now, self.clock.wall());
-        let Some(held) = self.entries.peek(key).map(|entry| entry.stamps) else {
-            self.keep(key, value, answered);
+        let Some(entry) = self.entries.peek(key) else {
+            self.keep(key, value, answered, None);
             return Stored::Kept;
         };
+        let held = entry.stamps;
         if held.asked_at > asked_at {
             return Stored::Dropped;
         }
-        let current = self.entries.peek(key).and_then(|entry| entry.value.downcast_ref::<T>());
+        let current = entry.value.downcast_ref::<T>();
         let Some(current) = current.filter(|_| held.touched_at() > asked_at) else {
-            self.keep(key, value, answered);
+            self.keep(key, value, answered, None);
             return Stored::Kept;
         };
-        let Some(value) = value.reconcile(current) else {
+        let before = entry.answered.as_ref().and_then(|before| before.downcast_ref::<T>());
+        let raw: Arc<dyn Any + Send + Sync> = Arc::new(value.clone());
+        let Some(value) = before.and_then(|before| value.reconcile(before, current)) else {
             return Stored::Dropped;
         };
         let stamps = Stamps {
@@ -325,12 +197,21 @@ impl PageCache {
             is_outdated: held.is_outdated,
             ..answered
         };
-        self.keep(key, value, stamps);
+        // The raw answer is what the next older answer reconciles against.
+        self.keep(key, value, stamps, Some(raw));
         Stored::Reconciled
     }
 
-    fn keep<T: PageValue>(&mut self, key: &str, value: T, stamps: Stamps) {
-        let weight = memory::debug_weight(&value);
+    fn keep<T: PageValue>(
+        &mut self,
+        key: &str,
+        value: T,
+        stamps: Stamps,
+        answered: Option<Arc<dyn Any + Send + Sync>>,
+    ) {
+        // The answer kept beside the value weighs about as much.
+        let copies = if answered.is_some() { 2 } else { 1 };
+        let weight = memory::debug_weight(&value) * copies;
         let value = Arc::new(value);
         self.saved.remove(key);
         if let Some(cold) = &self.cold {
@@ -339,7 +220,7 @@ impl PageCache {
             cold.write(COLD_KIND, COLD_VERSION, key.to_owned(), encode);
         }
         self.revisions += 1;
-        let entry = Entry { value, stamps, revision: self.revisions };
+        let entry = Entry { value, stamps, answered, revision: self.revisions };
         self.entries.insert(key.to_owned(), entry, weight);
     }
 
@@ -352,20 +233,22 @@ impl PageCache {
             let weight = memory::debug_weight(&value);
             let stamps = Stamps::saved(answered);
             // Restored, not changed: a view seeded before the decode holds the same revision.
-            let entry = Entry { value: Arc::new(value.clone()), stamps, revision: 0 };
+            let value_held = Arc::new(value.clone());
+            let entry = Entry { value: value_held, stamps, answered: None, revision: 0 };
             self.entries.insert(key.to_owned(), entry, weight);
             return Some(value);
         }
         self.entries.get(key)?.value.downcast_ref::<T>().cloned()
     }
 
-    /// The stamps of the answer held for `key`; for one too large to stay in memory, an answer of
-    /// unknown time.
-    fn held(&self, key: &str) -> Stamps {
-        let never = f64::NEG_INFINITY;
-        self.entries
-            .peek(key)
-            .map_or_else(|| Stamps::answer(never, never, self.clock.wall()), |entry| entry.stamps)
+    /// The stamps of the answer held for `key`, also of one saved by an earlier run that the
+    /// memory tier does not hold (too large for it); `None` when none is held.
+    fn stamps(&self, key: &str) -> Option<Stamps> {
+        if let Some(entry) = self.entries.peek(key) {
+            return Some(entry.stamps);
+        }
+        let (answered, _) = open_envelope(self.saved.get(key)?)?;
+        Some(Stamps::saved(answered))
     }
 
     /// Changes the remembered answer for `key` with `change`, which says whether it changed
@@ -379,16 +262,11 @@ impl PageCache {
         written_at: f64,
         change: impl FnOnce(&mut T) -> bool,
     ) -> bool {
-        let Some(mut value) = self.get::<T>(key) else {
+        let Some(held) = self.stamps(key) else {
             return false;
         };
-        if !change(&mut value) {
-            return false;
-        }
-        let held = self.held(key);
         let written_at = held.written_at.max(written_at);
-        self.keep(key, value, Stamps { written_at, is_outdated: true, ..held });
-        true
+        self.rewrite(key, change, Stamps { written_at, is_outdated: true, ..held })
     }
 
     /// Changes the remembered answer for `key` with `change`, which says whether it changed
@@ -402,15 +280,35 @@ impl PageCache {
         asked_at: f64,
         change: impl FnOnce(&mut T) -> bool,
     ) -> bool {
-        let Some(mut value) = self.get::<T>(key) else {
+        let Some(held) = self.stamps(key) else {
             return false;
         };
-        let held = self.held(key);
-        if held.asked_at.max(held.written_at) >= asked_at || !change(&mut value) {
+        if held.asked_at.max(held.written_at) >= asked_at {
             return false;
         }
         let patched_at = held.patched_at.max(asked_at);
-        self.keep(key, value, Stamps { patched_at, ..held });
+        self.rewrite(key, change, Stamps { patched_at, ..held })
+    }
+
+    /// Changes the value held for `key` with `change` and keeps it with `stamps`, beside the value
+    /// as its last answer had it ([`Entry::answered`]). True when it changed.
+    fn rewrite<T: PageValue>(
+        &mut self,
+        key: &str,
+        change: impl FnOnce(&mut T) -> bool,
+        stamps: Stamps,
+    ) -> bool {
+        let Some(mut value) = self.get::<T>(key) else {
+            return false;
+        };
+        let answered = self.entries.peek(key).and_then(|entry| entry.answered.clone());
+        let answered = answered.or_else(|| {
+            T::RECONCILES.then(|| Arc::new(value.clone()) as Arc<dyn Any + Send + Sync>)
+        });
+        if !change(&mut value) {
+            return false;
+        }
+        self.keep(key, value, stamps, answered);
         true
     }
 

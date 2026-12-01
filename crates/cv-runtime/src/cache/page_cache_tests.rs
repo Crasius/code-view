@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use cv_testkit::clock::ManualClock;
 use cv_testkit::samples;
-use review_core::PullRequestState;
+use review_core::{PipelineRun, PullRequestState, PullRequestSummary, RepositoryInfo};
 
 use super::*;
 
@@ -147,6 +147,73 @@ fn an_older_answer_does_not_overwrite_rows_a_later_answer_patched() {
     assert_eq!(cache.get::<Vec<PullRequestSummary>>("repository"), Some(vec![later]), "newer");
     let stored = cache.put_answer("repository", vec![row(3, "after")], 21.0, 33.0);
     assert_eq!(stored, Stored::Kept, "asked after the patch");
+}
+
+/// Azure DevOps rows carry no update time. The overview, asked at 20, patched row 1; the list's
+/// answer, asked at 15, keeps that row and brings the host's change of row 2, which nothing
+/// patched.
+#[test]
+fn an_older_answer_keeps_only_the_patched_rows_without_update_times() {
+    let mut cache = PageCache::default();
+    cache.put_answer("repository", vec![row(1, "old"), row(2, "old")], 10.0, 11.0);
+    assert!(cache.patch("repository", 20.0, |rows: &mut Vec<PullRequestSummary>| {
+        rows[0] = row(1, "renamed by the overview");
+        true
+    }));
+
+    let answer = vec![row(1, "old"), row(2, "renamed on the host")];
+    let stored = cache.put_answer("repository", answer, 15.0, 30.0);
+    assert_eq!(stored, Stored::Reconciled);
+    let held: Vec<PullRequestSummary> = cache.get("repository").expect("held");
+    assert_eq!(held, [row(1, "renamed by the overview"), row(2, "renamed on the host")]);
+
+    let answer = vec![row(1, "old"), row(2, "renamed again")];
+    assert_eq!(cache.put_answer("repository", answer, 16.0, 31.0), Stored::Reconciled);
+    let held: Vec<PullRequestSummary> = cache.get("repository").expect("held");
+    assert_eq!(held, [row(1, "renamed by the overview"), row(2, "renamed again")], "still");
+}
+
+/// A merge of the user's at 15 moved row 2 out of the open list. The list's answer, asked at 12,
+/// still lists it: it stays out, and the answer's new row comes in.
+#[test]
+fn an_answer_asked_before_a_write_keeps_the_rows_it_moved_out() {
+    let mut cache = PageCache::default();
+    cache.put_answer("open", vec![row(1, "open"), row(2, "merged")], 10.0, 11.0);
+    assert!(cache.update("open", 15.0, |rows: &mut Vec<PullRequestSummary>| {
+        rows.retain(|row| row.number != 2);
+        true
+    }));
+
+    let answer = vec![row(1, "open"), row(2, "merged"), row(3, "new")];
+    assert_eq!(cache.put_answer("open", answer, 12.0, 20.0), Stored::Reconciled);
+    let held: Vec<PullRequestSummary> = cache.get("open").expect("held");
+    assert_eq!(held, [row(1, "open"), row(3, "new")]);
+}
+
+/// An answer too large for the memory tier still lives on the disk. A write on it after a restart
+/// keeps the time it was answered at, and it stays a saved copy.
+#[test]
+fn a_write_on_an_answer_too_large_for_memory_keeps_its_time() {
+    let dir = cv_testkit::ScratchDir::new("page-cache-large-write");
+    let cold = ColdTier::new(&dir.app_paths());
+    let clock = ManualClock::new(START);
+    let large = vec![row(1, &"long title ".repeat(300_000))];
+    let mut cache = PageCache::with_cold(cold.clone());
+    cache.set_clock(Arc::new(clock.clone()));
+    cache.put("list", large, 10.0);
+    cold.flush();
+
+    clock.advance(Duration::from_secs(3_600));
+    let mut restarted = PageCache::with_cold(cold.clone());
+    restarted.set_clock(Arc::new(clock));
+    assert!(restarted.update("list", 1.0, |rows: &mut Vec<PullRequestSummary>| {
+        rows[0].state = PullRequestState::Merged;
+        true
+    }));
+    cold.flush();
+
+    let again = PageCache::with_cold(cold);
+    assert_eq!((again.answered_wall("list"), again.is_saved("list")), (Some(START), true));
 }
 
 /// A merge of the user's changed a row at 15; the list's answer, asked at 12, cannot show it. The

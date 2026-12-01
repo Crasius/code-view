@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use cv_runtime::cache::page_cache::Stored;
 use cv_services::Services;
 use cv_testkit::clock::ManualClock;
 use cv_testkit::{ScratchDir, poll_until, samples};
@@ -38,7 +39,10 @@ fn merged_and_closed_rows_are_reported_as_finished() {
         finished(2, PullRequestState::Merged),
         finished(3, PullRequestState::Closed),
     ];
-    assert_eq!(finished_keys("gh-1", &rows), ["gh-1|cli/cli|2", "gh-1|cli/cli|3"]);
+    let finished = ["gh-1|cli/cli|2", "gh-1|cli/cli|3"];
+    assert_eq!(finished_keys("gh-1", Stored::Kept, &rows), finished);
+    assert_eq!(finished_keys("gh-1", Stored::Reconciled, &rows), finished);
+    assert!(finished_keys("gh-1", Stored::Dropped, &rows).is_empty(), "a refused answer");
 }
 
 /// The card's answer was asked at 10, another page's for the same list at 12 and is held. The
@@ -75,6 +79,7 @@ fn a_dropped_answer_is_never_shown() {
     assert_eq!(result.load.ready(), Some(&held), "the held rows, not the refused answer");
     assert_eq!(result.answered_wall(), seeded, "a refused answer moves no answer time");
     assert!(result.answered_at.abs() < f64::EPSILON);
+    assert!(!result.demand.is_wanted(), "the held answer was asked later: nothing to ask again");
 
     answer(&services, &mut result, vec![row(1, "own, asked at 20")], 20.0);
     poll_until("the later answer", || {
