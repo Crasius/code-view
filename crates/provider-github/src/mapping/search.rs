@@ -135,6 +135,7 @@ fn row(dto: SearchPullRequestDto, checks: Option<RunStatus>) -> PullRequestSumma
     let requests = dto.review_requests.map(|requests| requests.into_nodes().1).unwrap_or_default();
     let opinions =
         dto.latest_opinionated_reviews.map(|reviews| reviews.into_nodes().1).unwrap_or_default();
+    let latest = dto.latest_reviews.map(|reviews| reviews.into_nodes().1).unwrap_or_default();
     PullRequestSummary {
         repository_key: dto.repository.name_with_owner,
         repository_name: dto.repository.name,
@@ -149,7 +150,7 @@ fn row(dto: SearchPullRequestDto, checks: Option<RunStatus>) -> PullRequestSumma
         updated_at: dto.updated_at,
         web_url: dto.url,
         labels: labels.into_iter().map(identity::label).collect(),
-        reviewers: reviewers::from_search(requests, opinions),
+        reviewers: reviewers::from_search(requests, opinions, latest),
         checks,
         diff_stat: DiffStat {
             lines: dto

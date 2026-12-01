@@ -4,10 +4,10 @@
 //! loaded rows already name their author and their reviewers.
 //!
 //! The rows hold what the listing names (`PullRequestSummary::reviewers`): Azure DevOps lists
-//! every reviewer with their vote, GitLab the assigned reviewers; GitHub's REST listing names only
-//! the reviewers still asked for, so someone whose review is in no longer counts as a reviewer of
-//! that row. The listing reaches as far as the host's page limit, so the filter narrows those rows,
-//! not the repository's whole history.
+//! every reviewer with their vote, GitLab the assigned reviewers, GitHub the reviewers asked for and
+//! everyone whose review is in (the provider adds them to its REST listing with a token; without
+//! one only those still asked for). The listing reaches as far as the host's page limit, so the
+//! filter narrows those rows, not the repository's whole history.
 //!
 //! The choice lives in the settings (`ListFilters::repository_role` and `repository_person`), the
 //! same in every repository, like the state tab. "Me" is the signed-in user of each repository's

@@ -3,22 +3,25 @@
 //! Search rows bring theirs: the search query selects the head commit's check rollup with its
 //! first page of check runs and statuses, and the review decision, and the client keeps them
 //! ([`GitHubClient::listed_status`]), so those rows cost no request. Rows of a repository's REST
-//! listing have neither checks nor votes; one GraphQL request per [`ROWS_PER_QUERY`] of them asks
-//! each pull request under an alias (`pr7: pullRequest(number: 7)`), which also tells the required
-//! checks (`isRequired` takes the pull request as an argument, so only a query that names it can
-//! ask) and the reviewers' latest opinions. A number GitHub does not know comes back as `null` with
-//! a `NOT_FOUND` error and is left out ([`graphql::execute_found`]). GraphQL needs a token:
-//! anonymous rows report nothing.
+//! listing have neither checks nor votes, and name only the reviewers still asked for; one GraphQL
+//! request per [`ROWS_PER_QUERY`] of them asks each pull request under an alias
+//! (`pr7: pullRequest(number: 7)`), which also tells the required checks (`isRequired` takes the
+//! pull request as an argument, so only a query that names it can ask) and every user's latest
+//! review. The listing runs it for all its rows at once ([`attach`]), so the rows name everyone
+//! whose review is in before they are filtered by person, and their checks are answered from it.
+//! A number GitHub does not know comes back as `null` with a `NOT_FOUND` error and is left out
+//! ([`graphql::execute_found`]). GraphQL needs a token: anonymous rows report nothing and keep the
+//! listed reviewers.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use review_core::{Result, RowStatus};
+use review_core::{PullRequestSummary, Result, RowStatus, http};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::client::GitHubClient;
-use crate::dto::search::{HeadCommitNodeDto, OpinionatedReviewDto, ReviewRequestDto};
+use crate::dto::search::{HeadCommitNodeDto, LatestReviewDto, ReviewRequestDto};
 use crate::graphql::{self, ACTOR_FRAGMENT, Connection};
 use crate::mapping::{checks, reviewers};
 use crate::repo_key::RepoKey;
@@ -38,7 +41,8 @@ struct RowDto {
     number: u64,
     review_decision: Option<String>,
     review_requests: Option<Connection<ReviewRequestDto>>,
-    latest_opinionated_reviews: Option<Connection<OpinionatedReviewDto>>,
+    latest_opinionated_reviews: Option<Connection<LatestReviewDto>>,
+    latest_reviews: Option<Connection<LatestReviewDto>>,
     commits: Option<Connection<HeadCommitNodeDto>>,
 }
 
@@ -58,8 +62,47 @@ pub(crate) async fn row_statuses(
     if unlisted.is_empty() || !client.has_token() {
         return Ok(statuses);
     }
+    statuses.extend(fetch(client, repo, &unlisted).await?);
+    Ok(statuses)
+}
+
+/// Gives the rows of a repository's REST listing everyone whose review is in, which that listing
+/// leaves out (it names only `requested_reviewers`): the rows' batched status query runs with the
+/// listing, its reviewers replace the listed ones, and the client keeps its answers so the rows'
+/// [`row_statuses`] cost no further request. It adds to the listing and never holds it back: no
+/// token, a rate-limit pause or a failure leave the rows as listed, and their checks are then asked
+/// for on their own, where a failure shows on the row.
+pub(crate) async fn attach(client: &GitHubClient, rows: &mut [PullRequestSummary]) {
+    let Some(repo) = rows.first().map(|row| row.repository_key.clone()) else {
+        return;
+    };
+    if !client.has_token() {
+        return;
+    }
+    let numbers: Vec<u64> = rows.iter().map(|row| row.number).collect();
+    let Ok(statuses) = http::without_waiting(fetch(client, &repo, &numbers)).await else {
+        return;
+    };
+    for (number, status) in &statuses {
+        let row = rows.iter_mut().find(|row| row.number == *number);
+        if let (Some(row), Some(reviewers)) = (row, &status.reviewers) {
+            row.reviewers.clone_from(reviewers);
+        }
+    }
+    client.remember_statuses(
+        statuses.into_iter().map(|(number, status)| ((repo.clone(), number), status)).collect(),
+    );
+}
+
+/// The statuses of `numbers` in `repo`, one GraphQL request per [`ROWS_PER_QUERY`] of them.
+async fn fetch(
+    client: &GitHubClient,
+    repo: &str,
+    numbers: &[u64],
+) -> Result<Vec<(u64, RowStatus)>> {
     let key = RepoKey::parse(repo)?;
-    for chunk in unlisted.chunks(ROWS_PER_QUERY) {
+    let mut statuses = Vec::new();
+    for chunk in numbers.chunks(ROWS_PER_QUERY) {
         let document = [query(chunk).as_str(), ACTOR_FRAGMENT].concat();
         let variables = json!({ "owner": key.owner, "name": key.name });
         let data: Data = graphql::execute_found(
@@ -83,8 +126,9 @@ fn row_status(row: RowDto) -> RowStatus {
     let requests = row.review_requests.map(|requests| requests.into_nodes().1).unwrap_or_default();
     let opinions =
         row.latest_opinionated_reviews.map(|reviews| reviews.into_nodes().1).unwrap_or_default();
+    let latest = row.latest_reviews.map(|reviews| reviews.into_nodes().1).unwrap_or_default();
     RowStatus {
-        reviewers: Some(reviewers::from_search(requests, opinions)),
+        reviewers: Some(reviewers::from_search(requests, opinions, latest)),
         ..checks::row_status(rollup, row.review_decision.as_deref())
     }
 }
@@ -101,6 +145,7 @@ fn query(numbers: &[u64]) -> String {
   reviewRequests(first: 20) {{ nodes {{ requestedReviewer {{ __typename
     ... on User {{ login avatarUrl databaseId name }} ... on Team {{ databaseId name slug }} }} }} }}
   latestOpinionatedReviews(first: 20) {{ nodes {{ state author {{ ...actor }} }} }}
+  latestReviews(first: 20) {{ nodes {{ state author {{ ...actor }} }} }}
   commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state
     contexts(first: 50) {{ totalCount nodes {{ __typename
       ... on CheckRun {{ name status conclusion isRequired(pullRequestNumber: {number}) }}
@@ -124,6 +169,7 @@ mod tests {
         assert!(document.contains("pr7: pullRequest(number: 7)"), "{document}");
         assert!(document.contains("isRequired(pullRequestNumber: 12)"), "{document}");
         assert_eq!(document.matches("pullRequest(number:").count(), 2);
+        assert_eq!(document.matches("latestReviews(first: 20)").count(), 2, "every review in");
     }
 
     #[test]
