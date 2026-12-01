@@ -5,11 +5,9 @@
 //! [`TOKEN`].
 
 use std::cell::Cell;
-use std::io::{Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 
 use cv_testkit::{Clicks, ScratchDir, git, samples};
@@ -24,6 +22,7 @@ use wiremock::matchers::{body_string_contains, header, method, path, path_regex}
 use wiremock::{Mock, MockBuilder, MockServer, Request, Respond, ResponseTemplate};
 
 use super::ReviewApp;
+use super::relay::{Hold, Relay};
 use super::walkthrough::{files_tab, open_in_tree, shows_file_view, wait_for_diff, wait_until};
 
 pub(super) const TOKEN: &str = "test-token";
@@ -174,7 +173,7 @@ impl GitHubHost {
     /// after this reach the server through a [`Relay`], so call it before [`Self::connection`].
     pub(super) fn hold_batch_downloads(&mut self) -> HeldDownloads {
         let gate = Arc::new(Gate::default());
-        self.relay = Some(Relay::start(*self.server.address(), Arc::clone(&gate)));
+        self.relay = Some(Relay::start(*self.server.address(), Arc::<Gate>::clone(&gate)));
         HeldDownloads(gate)
     }
 
@@ -523,7 +522,7 @@ impl GitHubHost {
     pub(super) fn connection(&self, id: &str, name: &str) -> Connection {
         // Any host but github.com is GitHub Enterprise Server: REST below /api/v3, GraphQL at /api/graphql.
         let base_url =
-            self.relay.as_ref().map_or_else(|| self.server.uri(), |relay| relay.uri.clone());
+            self.relay.as_ref().map_or_else(|| self.server.uri(), |relay| relay.uri().to_owned());
         Connection {
             name: name.to_owned(),
             organizations: vec![self.owner.clone()],
@@ -883,92 +882,20 @@ impl Gate {
     }
 }
 
-/// How git marks a compressed request body. git compresses a body only above 1 KiB and writes a
-/// want line of 50 bytes per object, so only a fetch of more objects than one file has carries it.
+/// How git marks a compressed request body (header names compare without case). git compresses a
+/// body only above 1 KiB and writes a want line of 50 bytes per object, so only a fetch of more
+/// objects than one file has carries it.
 const LARGE_FETCH: &[u8] = b"content-encoding: gzip";
 
-/// A loopback relay in front of the mock server, on threads of its own: bytes pass unchanged both
-/// ways, but on a connection that sent a [`LARGE_FETCH`] the answer waits for the [`Gate`].
-/// wiremock answers each request at once and can only hold one for a fixed time, so the hold
-/// lives here, where blocking a thread stops nothing else.
-struct Relay {
-    uri: String,
-    address: SocketAddr,
-    is_stopped: Arc<AtomicBool>,
-}
-
-impl Relay {
-    fn start(server: SocketAddr, gate: Arc<Gate>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a relay port");
-        let address = listener.local_addr().expect("the relay's address");
-        let is_stopped = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&is_stopped);
-        std::thread::spawn(move || {
-            for client in listener.incoming() {
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                let client = client.expect("an accepted connection");
-                let upstream = TcpStream::connect(server).expect("the mock server answers");
-                relay_connection(client, upstream, Arc::clone(&gate));
-            }
-        });
-        Self { uri: format!("http://{address}"), address, is_stopped }
+/// A large fetch's answer waits for the gate; every other answer goes out at once.
+impl Hold for Gate {
+    fn holds(&self, line: &[u8]) -> bool {
+        line.eq_ignore_ascii_case(LARGE_FETCH)
     }
-}
 
-impl Drop for Relay {
-    fn drop(&mut self) {
-        self.is_stopped.store(true, Ordering::Release);
-        // Wakes the accepting thread so it sees the stop; a refused connection means it is gone.
-        let _gone = TcpStream::connect(self.address);
+    fn release(&self) {
+        self.wait();
     }
-}
-
-/// Copies `client` to `upstream` and back, each way on its own thread. The way back waits for
-/// `gate` once the way there has carried a [`LARGE_FETCH`]: the mark is noted before its bytes
-/// go on, so no byte of that answer passes before the check. One wait per connection: each
-/// download is a git process of its own, with its own connection.
-fn relay_connection(client: TcpStream, upstream: TcpStream, gate: Arc<Gate>) {
-    let is_held = Arc::new(AtomicBool::new(false));
-    let mut from_client = client.try_clone().expect("a second handle of the client");
-    let mut to_upstream = upstream.try_clone().expect("a second handle of the server");
-    let marks = Arc::clone(&is_held);
-    std::thread::spawn(move || {
-        let mut buffer = [0; 16 * 1024];
-        // The tail of the bytes before and the bytes just read, so a mark split across two reads
-        // is found too.
-        let mut seen = Vec::new();
-        while let Ok(read @ 1..) = from_client.read(&mut buffer) {
-            let bytes = &buffer[..read];
-            seen.extend(bytes.iter().map(u8::to_ascii_lowercase));
-            if seen.windows(LARGE_FETCH.len()).any(|window| window == LARGE_FETCH) {
-                marks.store(true, Ordering::Release);
-            }
-            seen.drain(..seen.len().saturating_sub(LARGE_FETCH.len()));
-            if to_upstream.write_all(bytes).is_err() {
-                break;
-            }
-        }
-        // The server may have closed already; then there is nothing left to end.
-        let _closed = to_upstream.shutdown(Shutdown::Write);
-    });
-    std::thread::spawn(move || {
-        let (mut from_upstream, mut to_client) = (upstream, client);
-        let mut buffer = [0; 16 * 1024];
-        let mut is_let_through = false;
-        while let Ok(read @ 1..) = from_upstream.read(&mut buffer) {
-            if !is_let_through && is_held.load(Ordering::Acquire) {
-                gate.wait();
-                is_let_through = true;
-            }
-            if to_client.write_all(&buffer[..read]).is_err() {
-                break;
-            }
-        }
-        // git may have closed already; then there is nothing left to end.
-        let _closed = to_client.shutdown(Shutdown::Write);
-    });
 }
 
 /// CGI output: header lines (`Status` among them), a blank line, then the body.
