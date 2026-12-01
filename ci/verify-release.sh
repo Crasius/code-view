@@ -175,14 +175,22 @@ attested() {
     printf '%s\n' "$result" | cut -f 1-5 >> "$github/certs"
 }
 
-# GitHub's archive of a platform: downloaded, or from the bundle's folder.
+# GitHub's archive of a platform: downloaded, or from the bundle's folder. A failed download is
+# tried again: the release asset of v0.1.11 answered the runner HTTP 500 on two job runs while it
+# answered 200 elsewhere [observed 2026-12-01]. Attempts and delay are our own limits; the
+# attestation check that follows still decides on the bytes.
 github_archive() {
     if [ -n "$bundle_file" ]; then
         [ -f "$from/$1" ] || return 1
         cp "$from/$1" "$github/$1"
     else
-        curl --fail --silent --show-error --location --proto '=https' --output "$github/$1" "$base/$1" ||
-            return 1
+        tries=1
+        until curl --fail --silent --show-error --location --proto '=https' --output "$github/$1" "$base/$1"; do
+            echo "verify-release: download of $base/$1 failed (curl exit $?, attempt $tries of ${FETCH_ATTEMPTS:-4})" >&2
+            [ "$tries" -ge "${FETCH_ATTEMPTS:-4}" ] && return 1
+            sleep "${FETCH_DELAY:-15}"
+            tries=$((tries + 1))
+        done
     fi
     printf '%s\n' "$github/$1"
 }
