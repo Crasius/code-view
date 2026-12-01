@@ -1,14 +1,15 @@
 //! The list page's filters: the overview's role, state and repository pickers, and a repository
-//! list's state tabs. They live in the settings (`ListFilters`), the same on every visit.
+//! list's state tabs and person filter (`person`). They live in the settings (`ListFilters`), the
+//! same on every visit.
 
 use cv_base::theme::style;
 use cv_widgets::buttons;
 use cv_widgets::tabs::{self, Segment};
-use review_core::{PullRequestScope, StateFilter};
+use review_core::{PullRequestScope, StateFilter, UserIdentity};
 use review_store::ListFilters;
 
-use super::ListSource;
 use super::toolbar::{choice, picker};
+use super::{ListSource, person};
 
 /// Between a repository's title and its favorite star.
 pub(crate) const STAR_GAP: f32 = style::SPACE_XS;
@@ -61,9 +62,12 @@ pub(crate) fn overview_scope(saved: PullRequestScope) -> PullRequestScope {
 /// The filters' width without the overview's repository picker: what [`show`] lays out besides it.
 pub(crate) fn fixed_width(ui: &egui::Ui, source: &ListSource) -> f32 {
     match source {
-        // The favorite star sits between the title and the tabs.
+        // The favorite star sits between the title and the tabs, the person filter after them.
         ListSource::Repository { .. } => {
-            STAR_GAP + buttons::icon_width() + tabs::pivot_width(ui, &repository_tab_labels())
+            STAR_GAP
+                + buttons::icon_width()
+                + tabs::pivot_width(ui, &repository_tab_labels())
+                + person::WIDTH
         }
         ListSource::Overview => {
             tabs::segments_width(ui, &ROLE_SCOPES) + style::SPACE_M + STATE_WIDTH + style::SPACE_S
@@ -71,16 +75,31 @@ pub(crate) fn fixed_width(ui: &egui::Ui, source: &ListSource) -> f32 {
     }
 }
 
-/// The role, state and repository pickers, the repository one `repository_width` wide and its
-/// choices the `known` repositories (connection id, connection name, repository key); true
-/// when the user changed one. The pickers cut a long choice with an ellipsis instead of growing.
-pub(crate) fn show(
+/// An overview repository picker's choice: (connection id, connection name, repository key).
+pub(crate) type KnownRepository = (String, String, String);
+
+/// The choices the pickers build only while their list is open.
+pub(crate) struct Known<R, P> {
+    /// The overview's repositories.
+    pub repositories: R,
+    /// The people a repository's rows name.
+    pub people: P,
+}
+
+/// The overview's role, state and repository pickers, the repository one `repository_width` wide,
+/// or a repository list's state tabs and person filter; true when the user changed one. The
+/// pickers cut a long choice with an ellipsis instead of growing.
+pub(crate) fn show<R, P>(
     ui: &mut egui::Ui,
     source: &ListSource,
     filters: &mut ListFilters,
     repository_width: f32,
-    known: impl FnOnce() -> Vec<(String, String, String)>,
-) -> bool {
+    known: Known<R, P>,
+) -> bool
+where
+    R: FnOnce() -> Vec<KnownRepository>,
+    P: FnOnce() -> Vec<UserIdentity>,
+{
     match source {
         ListSource::Repository { .. } => {
             let selected = REPOSITORY_TABS
@@ -92,7 +111,7 @@ pub(crate) fn show(
             if let Some(index) = picked {
                 filters.repository_state = REPOSITORY_TABS[index].0;
             }
-            picked.is_some()
+            person::show(ui, filters, known.people) || picked.is_some()
         }
         ListSource::Overview => {
             let mut scope = overview_scope(filters.scope);
@@ -127,7 +146,7 @@ pub(crate) fn show(
                     let mut changed =
                         choice(ui, &mut filters.repository, None, "All repositories").changed();
                     // Built only while the list is open: the closed picker needs none of it.
-                    for (connection_id, connection_name, repository_key) in known() {
+                    for (connection_id, connection_name, repository_key) in (known.repositories)() {
                         let label = format!("{repository_key}  ·  {connection_name}");
                         changed |= choice(
                             ui,

@@ -38,8 +38,8 @@ pub use overview::{Favorites, RepositorySections, SectionCard, SectionKey};
 pub use paths::AppPaths;
 pub use settings::{
     AppSettings, CheckFilter, CommentEditor, CommentEditors, DiffLayout, FileFilters, FilesStart,
-    FrameRateLimit, ImageCompare, ListFilters, PaneSizes, PullRequestStart, RenderedWidth,
-    ThemePreference, ThreadFilters, TreeSide, WindowPlacement,
+    FrameRateLimit, ImageCompare, ListFilters, ListPerson, PaneSizes, PersonRole, PullRequestStart,
+    RenderedWidth, ThemePreference, ThreadFilters, TreeSide, WindowPlacement,
 };
 pub use settings::{HeaderMode, HeaderModes};
 pub use threads::{Draft, DraftAnchor, DraftRange, ThreadStore};

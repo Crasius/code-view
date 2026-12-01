@@ -13,7 +13,8 @@ use super::super::favorites::HiddenFavorites;
 use super::super::queries::ConnectionResult;
 use super::indicators::{self, REVIEWER_SIZE};
 use super::{
-    AVATAR_SIZE, Columns, EmptyOffer, LINE_OFFSET, ListAction, META_MARK_GAP, ROW_PADDING, size,
+    AVATAR_SIZE, Columns, EmptyOffer, LINE_OFFSET, ListAction, META_MARK_GAP, ROW_PADDING,
+    RowFilter, size,
 };
 
 /// A failed first answer with Retry and the connection's setup. Where the request named
@@ -47,33 +48,30 @@ pub(crate) fn paint_message(
     }
 }
 
-/// The note of an empty card and its way forward: a card whose rows the repository filter hid
-/// always offers to clear the filters, any other one the page's `offer`.
+/// The note of an empty card and its way forward: a card whose rows `filtered` hid says why and
+/// offers to lift that filter, any other one the page's `offer`.
 pub(crate) fn paint_empty(
     ui: &mut Ui,
     rect: Rect,
-    is_filtered: bool,
+    filtered: Option<&RowFilter>,
     offer: EmptyOffer,
 ) -> Option<ListAction> {
     let palette = theme::palette(ui.ctx());
-    let (text, offer) = if is_filtered {
-        ("No pull requests in the chosen repository.", EmptyOffer::ClearFilters)
+    let (text, button) = if let Some(filter) = filtered {
+        let (text, icon, label, action) = filter.empty_note();
+        (text, Some((icon, label, action)))
     } else {
-        ("No pull requests in this view.", offer)
+        let button = match offer {
+            EmptyOffer::Nothing => None,
+            EmptyOffer::ClearFilters => Some((icons::X, "Clear filters", ListAction::ClearFilters)),
+            EmptyOffer::ShowAll => Some((icons::FUNNEL, "Show all states", ListAction::ShowAll)),
+        };
+        ("No pull requests in this view.".to_owned(), button)
     };
     let mut action = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(ROW_PADDING, 0.0))), |ui| {
         ui.horizontal_centered(|ui| {
             ui.label(egui::RichText::new(text).color(palette.text_secondary));
-            let button = match offer {
-                EmptyOffer::Nothing => None,
-                EmptyOffer::ClearFilters => {
-                    Some((icons::X, "Clear filters", ListAction::ClearFilters))
-                }
-                EmptyOffer::ShowAll => {
-                    Some((icons::FUNNEL, "Show all states", ListAction::ShowAll))
-                }
-            };
             if let Some((icon, label, picked)) = button
                 && cv_widgets::buttons::subtle(ui, icon, label).clicked()
             {

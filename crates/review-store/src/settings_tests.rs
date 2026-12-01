@@ -16,8 +16,9 @@ use crate::test_support::TestDir;
 use crate::{
     AppSettings, AssistantSettings, CheckFilter, CommentEditor, CommentEditors, DiffLayout,
     Favorites, FileFilters, FilesStart, FrameRateLimit, HeaderMode, HeaderModes, ImageCompare,
-    ListFilters, MergePreferences, PaneSizes, PullRequestStart, RenderedWidth, RepositorySections,
-    SectionCard, SectionKey, ThemePreference, ThreadFilters, TreeSide, WindowPlacement,
+    ListFilters, ListPerson, MergePreferences, PaneSizes, PersonRole, PullRequestStart,
+    RenderedWidth, RepositorySections, SectionCard, SectionKey, ThemePreference, ThreadFilters,
+    TreeSide, WindowPlacement,
 };
 use crate::{DEFAULT_INSTRUCTIONS, InstructionsKind, MAX_INSTRUCTIONS_CHARS};
 use review_core::{AccessMode, AgentKind, ModelChoice};
@@ -70,12 +71,7 @@ fn customized() -> AppSettings {
             summary_preview: true,
             image_compare: ImageCompare::OnionSkin,
         },
-        list_filters: ListFilters {
-            scope: PullRequestScope::ReviewRequested,
-            state: StateFilter::Merged,
-            repository: Some(("ado-work".to_owned(), "Shop/web".to_owned())),
-            repository_state: StateFilter::All,
-        },
+        list_filters: customized_list_filters(),
         threads_panel: ThreadsPanel {
             is_open: true,
             filters: ThreadFilters { active: false, resolved: true, unread: true, mine: true },
@@ -204,6 +200,40 @@ fn a_setting_missing_from_an_older_file_loads_with_its_default() {
     assert_eq!(gone_pane, AppSettings::default());
     let first_start = AppSettings::load(&dir.path().join("missing.json")).expect("no file is fine");
     assert_eq!(first_start, AppSettings::default());
+}
+
+/// Every list filter away from its default.
+fn customized_list_filters() -> ListFilters {
+    ListFilters {
+        scope: PullRequestScope::ReviewRequested,
+        state: StateFilter::Merged,
+        repository: Some(("ado-work".to_owned(), "Shop/web".to_owned())),
+        repository_state: StateFilter::All,
+        repository_role: PersonRole::ReviewedBy,
+        repository_person: Some(ListPerson::Someone {
+            id: "42".to_owned(),
+            login: Some("ada".to_owned()),
+            display_name: "Ada Lovelace".to_owned(),
+        }),
+    }
+}
+
+/// List filters saved before a repository's list had its person filter load with anyone's rows,
+/// keeping the filters saved beside them.
+#[test]
+fn list_filters_without_the_person_filter_show_anyone() {
+    let dir = TestDir::new("settings-list-person");
+    let older = load_text(
+        &dir,
+        r#"{"list_filters":{"scope":"CreatedByMe","state":"Merged","repository":null,"repository_state":"All"}}"#,
+    );
+    let filters = older.list_filters;
+    assert_eq!(filters.repository_person, None);
+    assert_eq!(filters.repository_role, PersonRole::CreatedBy);
+    assert_eq!(
+        (filters.scope, filters.repository_state),
+        (PullRequestScope::CreatedByMe, StateFilter::All)
+    );
 }
 
 /// A setting an older version saved and this one dropped (the find bar's side, now the focused

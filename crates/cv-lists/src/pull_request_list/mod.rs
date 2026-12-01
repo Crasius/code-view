@@ -34,6 +34,7 @@ mod filters;
 mod interest;
 mod list_rows;
 mod pauses;
+mod person;
 mod queries;
 mod spread;
 mod statuses;
@@ -54,13 +55,14 @@ use cv_widgets::refresh_status::RefreshStatus;
 use cv_widgets::states::{self, Action};
 use cv_widgets::{elide, scroll, star};
 use egui::RichText;
-use review_core::{ProviderKind, PullRequestScope, PullRequestSummary, StateFilter};
+use review_core::{ProviderKind, PullRequestScope, PullRequestSummary, StateFilter, UserIdentity};
 use review_store::{AppSettings, ListFilters};
 
 use self::favorites::FavoriteQueries;
-use self::filters::{STAR_GAP, narrows, overview_scope};
+use self::filters::{Known, KnownRepository, STAR_GAP, narrows, overview_scope};
 use self::list_rows::{EmptyOffer, FavoritesLane, ListAction, ListInput, RowFilter, SIDE_MARGIN};
 use self::pauses::Pauses;
+use self::person::PersonMatch;
 use self::queries::ConnectionQueries;
 pub use self::queries::LIST_INTERVAL;
 pub(crate) use self::queries::cache_stamp;
@@ -294,6 +296,15 @@ impl PullRequestListPage {
         self.source.is_overview() && services.settings.favorites.is_lane_shown
     }
 
+    /// A repository list's signed-in user, asked for until known: its person filter offers "Me".
+    fn me(&self, services: &Services) -> Option<UserIdentity> {
+        let ListSource::Repository { connection_id, .. } = &self.source else {
+            return None;
+        };
+        services.identities.ask(connection_id);
+        services.identities.known(connection_id)
+    }
+
     /// Sends the owed loads of the open cards on screen ([`Self::on_screen`]); automatic ones only
     /// while the window is active, the user's (`by_user`) always.
     fn load_owed(&mut self, services: &mut Services, by_user: bool) {
@@ -348,7 +359,8 @@ impl PullRequestListPage {
         }
         self.poll_requests(services);
         let pauses = Pauses::of(services);
-        let asks = self.header(ui, &mut services.settings, &pauses);
+        let me = self.me(services);
+        let asks = self.header(ui, &mut services.settings, &pauses, me.as_ref());
         if asks.wants_refresh {
             self.reload_by_hand(services);
         }
@@ -384,13 +396,19 @@ impl PullRequestListPage {
             }
             return;
         }
-        let cards = self.list(ui, services, navigator, scope, &pauses);
+        let cards = self.list(ui, services, navigator, (scope, me), &pauses);
         self.follow(services, cards);
     }
 
     /// The header: title (with the repository's star), filters and tools, on one row or with the
     /// filters on a second one; returns what it asked for.
-    fn header(&self, ui: &mut egui::Ui, settings: &mut AppSettings, pauses: &Pauses) -> HeaderAsks {
+    fn header(
+        &self,
+        ui: &mut egui::Ui,
+        settings: &mut AppSettings,
+        pauses: &Pauses,
+        me: Option<&UserIdentity>,
+    ) -> HeaderAsks {
         let palette = theme::palette(ui.ctx());
         let mut asks = HeaderAsks::default();
         egui::Frame::new()
@@ -424,7 +442,7 @@ impl PullRequestListPage {
                 let status = RefreshStatus::of(self.is_refreshing(pauses), failure.as_deref());
                 // One row: title, filters, then the tools from the right edge. Every width is planned
                 // above, so nothing moves while the window keeps its size.
-                asks = self.header_row(ui, settings, &title, layout, status);
+                asks = self.header_row(ui, settings, (&title, me), layout, status);
                 if layout.filters_wrap {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -434,7 +452,7 @@ impl PullRequestListPage {
                             &self.source,
                             &mut settings.list_filters,
                             layout.repository_width,
-                            || self.known_repositories(),
+                            self.known(me),
                         );
                     });
                 }
@@ -456,7 +474,7 @@ impl PullRequestListPage {
         &self,
         ui: &mut egui::Ui,
         settings: &mut AppSettings,
-        title: &str,
+        (title, me): (&str, Option<&UserIdentity>),
         layout: HeaderLayout,
         status: RefreshStatus<'_>,
     ) -> HeaderAsks {
@@ -486,7 +504,7 @@ impl PullRequestListPage {
                     &self.source,
                     &mut settings.list_filters,
                     layout.repository_width,
-                    || self.known_repositories(),
+                    self.known(me),
                 );
             }
             let overview = self.source.is_overview().then_some(OverviewTools {
@@ -506,7 +524,7 @@ impl PullRequestListPage {
         ui: &mut egui::Ui,
         services: &mut Services,
         navigator: &mut Navigator,
-        scope: PullRequestScope,
+        (scope, me): (PullRequestScope, Option<UserIdentity>),
         pauses: &Pauses,
     ) -> BTreeSet<String> {
         let filters = &services.settings.list_filters;
@@ -519,7 +537,8 @@ impl PullRequestListPage {
         };
         // Repository lists show one repository already; the overview's repository filter is not theirs.
         let repository = filters.repository.as_ref().filter(|_| self.source.is_overview());
-        let filter = RowFilter::new(repository);
+        let person = PersonMatch::of(filters, me).filter(|_| !self.source.is_overview());
+        let filter = RowFilter::new(repository, person);
         let is_overview = self.source.is_overview();
         let hosts = list_rows::Hosts {
             collapsed: &services.settings.collapsed_connections,
@@ -604,6 +623,10 @@ impl PullRequestListPage {
                 filters.repository = None;
                 services.save_settings();
             }
+            ListAction::ClearPerson => {
+                services.settings.list_filters.repository_person = None;
+                services.save_settings();
+            }
             ListAction::ShowAll => {
                 services.settings.list_filters.repository_state = StateFilter::All;
                 services.save_settings();
@@ -665,6 +688,23 @@ impl PullRequestListPage {
         rows.sort_by_key(|row| row.number);
         rows.dedup_by_key(|row| row.number);
         rows
+    }
+
+    /// What the pickers list once opened: the overview's repositories, a repository's people
+    /// besides `me`.
+    fn known(
+        &self,
+        me: Option<&UserIdentity>,
+    ) -> Known<impl FnOnce() -> Vec<KnownRepository>, impl FnOnce() -> Vec<UserIdentity>> {
+        let rows = self
+            .queries
+            .results
+            .iter()
+            .flat_map(|result| result.load.ready().into_iter().flatten());
+        Known {
+            repositories: || self.known_repositories(),
+            people: move || person::known(rows, me),
+        }
     }
 
     /// Repositories in the rows loaded so far: (connection id, connection name, repository key).
@@ -730,6 +770,7 @@ mod tests {
             state: StateFilter::Merged,
             repository: None,
             repository_state: StateFilter::Closed,
+            ..ListFilters::default()
         };
         // A new page (another visit, a restart) starts from what was picked last.
         assert_eq!(

@@ -1,24 +1,48 @@
-//! Which loaded rows a list shows and in what order: the overview's repository choice
-//! ([`RowFilter`]), the starred repositories first ([`favorites_first`]) and the title bar's search
+//! Which loaded rows a list shows and in what order: the overview's repository choice and a
+//! repository list's person ([`RowFilter`]), the starred repositories first ([`favorites_first`]) and the title bar's search
 //! ([`matches_search`]).
 
+use cv_base::theme::icons;
 use review_core::PullRequestSummary;
 use review_store::Favorites;
 
-/// The overview's repository choice applied to loaded rows.
+use super::super::person::PersonMatch;
+use super::ListAction;
+
+/// The overview's repository choice and a repository list's person, applied to loaded rows.
 pub(crate) struct RowFilter {
     repository: Option<(String, String)>,
+    person: Option<PersonMatch>,
 }
 
 impl RowFilter {
-    pub(crate) fn new(repository: Option<&(String, String)>) -> Self {
-        Self { repository: repository.cloned() }
+    pub(crate) fn new(repository: Option<&(String, String)>, person: Option<PersonMatch>) -> Self {
+        Self { repository: repository.cloned(), person }
     }
 
     pub(super) fn matches(&self, connection_id: &str, pull_request: &PullRequestSummary) -> bool {
-        self.repository.as_ref().is_none_or(|(wanted_connection, wanted_repository)| {
-            wanted_connection == connection_id && *wanted_repository == pull_request.repository_key
-        })
+        let in_repository =
+            self.repository.as_ref().is_none_or(|(wanted_connection, wanted_repository)| {
+                wanted_connection == connection_id
+                    && *wanted_repository == pull_request.repository_key
+            });
+        in_repository && self.person.as_ref().is_none_or(|person| person.matches(pull_request))
+    }
+
+    /// The note of a card whose rows this filter hid, and the button that lifts it: (text, icon,
+    /// label, action).
+    pub(super) fn empty_note(&self) -> (String, &'static str, &'static str, ListAction) {
+        match &self.person {
+            Some(person) => {
+                (person.empty_note(), icons::X, "Clear person filter", ListAction::ClearPerson)
+            }
+            None => (
+                "No pull requests in the chosen repository.".to_owned(),
+                icons::X,
+                "Clear filters",
+                ListAction::ClearFilters,
+            ),
+        }
     }
 }
 

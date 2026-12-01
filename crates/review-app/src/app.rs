@@ -174,6 +174,8 @@ mod recording;
 #[cfg(test)]
 mod remove_connection_e2e;
 #[cfg(test)]
+mod repository_person_walkthrough;
+#[cfg(test)]
 mod request_budget;
 #[cfg(test)]
 mod restart_walkthrough;
