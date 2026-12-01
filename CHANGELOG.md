@@ -2,6 +2,12 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.11 (2026-12-01)
+
+### Improved
+
+- In a GitHub repository, "Reviewed by" also finds the people who have already submitted their review. The reviewers of a GitHub pull request in the list show whether they approved or asked for changes.
+
 ## 0.1.10 (2026-12-01)
 
 ### New
