@@ -4,7 +4,7 @@
 # platform is built this way. Needs the image of its job (.gitlab-ci.yml) and
 # ci/install-build-deps.sh.
 # Usage: build-release.sh <linux-x64|linux-arm64|macos|windows-x64|windows-arm64> [<tag>]
-# A tag vX.Y.Z must match the version of Cargo.toml.
+# A tag vX.Y.Z must match the version of Cargo.toml, and CHANGELOG.md must have that version's section.
 set -eu
 platform="${1:?Name the platform: linux-x64, linux-arm64, macos, windows-x64 or windows-arm64.}"
 tag="${2:-}"
@@ -17,6 +17,8 @@ if [ -n "$tag" ] && [ "$tag" != "v$version" ]; then
     echo "The tag $tag does not match the version $version in Cargo.toml." >&2
     exit 1
 fi
+# Every release carries its CHANGELOG.md section as notes; a build without one stops before a tag.
+sh ci/release-notes.sh "v$version" > /dev/null
 
 # The oldest glibc the Linux builds run on: Debian 11 and Ubuntu 20.04.
 glibc=2.31

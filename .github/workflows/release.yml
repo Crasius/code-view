@@ -5,7 +5,7 @@
 # other branch): it builds, packages and
 # uploads the archives and the lists as artifacts of the run, attests only with the input attest
 # and creates no release. The logic is in ci/ (github-build.sh, release-manifest.sh,
-# release-guard.sh, github-release-notes.sh); the build itself is ci/release-job.sh, the same entry
+# release-guard.sh, release-notes.sh); the build itself is ci/release-job.sh, the same entry
 # point as GitLab's.
 name: Release
 
@@ -81,7 +81,6 @@ jobs:
       attestations: write
     outputs:
       version: ${{ steps.manifest.outputs.version }}
-      attestation-url: ${{ steps.attest.outputs.attestation-url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # ci/release-notes.sh reads the previous tag; release-guard.sh compares the tags.
+          # release-guard.sh compares the tags.
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -141,10 +140,7 @@ jobs:
       - name: Notes
         env:
           TAG: ${{ github.ref_name }}
-          ATTESTATION_URL: ${{ needs.attest.outputs.attestation-url }}
-        run: |
-          sh ci/release-notes.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
-          sh ci/github-release-notes.sh "$TAG" "$ATTESTATION_URL" >> "$RUNNER_TEMP/release-notes.md"
+        run: sh ci/release-notes.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
       - name: Draft and upload
         run: sh ci/release-guard.sh upload "$RUNNER_TEMP/release-notes.md" dist/release
       - name: Asset checksums, tag, publish
