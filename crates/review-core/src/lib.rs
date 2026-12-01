@@ -9,6 +9,7 @@ pub mod clock;
 pub(crate) mod connection;
 pub(crate) mod error;
 pub mod http;
+pub mod listing;
 pub(crate) mod model;
 pub mod provider;
 pub mod setup;
