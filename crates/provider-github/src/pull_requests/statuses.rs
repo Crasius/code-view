@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use futures_util::{StreamExt, stream};
 use review_core::{PullRequestSummary, Result, RowStatus, http};
 use serde::Deserialize;
 use serde_json::json;
@@ -29,6 +30,10 @@ use crate::repo_key::RepoKey;
 /// Pull requests one query asks for; each alias selects a few small connections, so 25 keep the
 /// query far below GitHub's node limit and its rate-limit cost at one point.
 const ROWS_PER_QUERY: usize = 25;
+
+/// Batches a listing's [`attach`] has in flight at once: a full page of 100 rows waits one round
+/// trip, and the host's budget (six requests at a time) keeps room for the others. Our own limit.
+const MAX_BATCHES_IN_FLIGHT: usize = 4;
 
 #[derive(Debug, Deserialize)]
 struct Data {
@@ -68,10 +73,11 @@ pub(crate) async fn row_statuses(
 
 /// Gives the rows of a repository's REST listing everyone whose review is in, which that listing
 /// leaves out (it names only `requested_reviewers`): the rows' batched status query runs with the
-/// listing, its reviewers replace the listed ones, and the client keeps its answers so the rows'
-/// [`row_statuses`] cost no further request. It adds to the listing and never holds it back: no
-/// token, a rate-limit pause or a failure leave the rows as listed, and their checks are then asked
-/// for on their own, where a failure shows on the row.
+/// listing, its batches side by side (at most [`MAX_BATCHES_IN_FLIGHT`]), its reviewers replace the
+/// listed ones, and the client keeps its answers so the rows' [`row_statuses`] cost no further
+/// request. It adds to the listing and never holds it back: no token, a rate-limit pause or a
+/// failed batch leave that batch's rows as listed, and their checks are then asked for on their
+/// own, where a failure shows on the row.
 pub(crate) async fn attach(client: &GitHubClient, rows: &mut [PullRequestSummary]) {
     let Some(repo) = rows.first().map(|row| row.repository_key.clone()) else {
         return;
@@ -79,10 +85,23 @@ pub(crate) async fn attach(client: &GitHubClient, rows: &mut [PullRequestSummary
     if !client.has_token() {
         return;
     }
-    let numbers: Vec<u64> = rows.iter().map(|row| row.number).collect();
-    let Ok(statuses) = http::without_waiting(fetch(client, &repo, &numbers)).await else {
+    let Ok(key) = RepoKey::parse(&repo) else {
         return;
     };
+    let numbers: Vec<u64> = rows.iter().map(|row| row.number).collect();
+    let key = &key;
+    // Owned batches: a closure taking a borrowed one is not general enough for the provider's
+    // `Send` future.
+    let chunks = numbers.chunks(ROWS_PER_QUERY).map(<[u64]>::to_vec);
+    let batches: Vec<Result<Vec<(u64, RowStatus)>>> = http::without_waiting(
+        stream::iter(chunks)
+            .map(|chunk| async move { fetch_chunk(client, key, &chunk).await })
+            .buffered(MAX_BATCHES_IN_FLIGHT)
+            .collect(),
+    )
+    .await;
+    let statuses: Vec<(u64, RowStatus)> =
+        batches.into_iter().filter_map(Result::ok).flatten().collect();
     for (number, status) in &statuses {
         let row = rows.iter_mut().find(|row| row.number == *number);
         if let (Some(row), Some(reviewers)) = (row, &status.reviewers) {
@@ -103,19 +122,24 @@ async fn fetch(
     let key = RepoKey::parse(repo)?;
     let mut statuses = Vec::new();
     for chunk in numbers.chunks(ROWS_PER_QUERY) {
-        let document = [query(chunk).as_str(), ACTOR_FRAGMENT].concat();
-        let variables = json!({ "owner": key.owner, "name": key.name });
-        let data: Data = graphql::execute_found(
-            client,
-            "Loading the checks of pull requests",
-            &document,
-            variables,
-        )
-        .await?;
-        let rows = data.repository.into_iter().flat_map(HashMap::into_values).flatten();
-        statuses.extend(rows.map(|row| (row.number, row_status(row))));
+        statuses.extend(fetch_chunk(client, &key, chunk).await?);
     }
     Ok(statuses)
+}
+
+/// The statuses of one batch of at most [`ROWS_PER_QUERY`] pull requests: one GraphQL request.
+async fn fetch_chunk(
+    client: &GitHubClient,
+    key: &RepoKey<'_>,
+    chunk: &[u64],
+) -> Result<Vec<(u64, RowStatus)>> {
+    let document = [query(chunk).as_str(), ACTOR_FRAGMENT].concat();
+    let variables = json!({ "owner": key.owner, "name": key.name });
+    let data: Data =
+        graphql::execute_found(client, "Loading the checks of pull requests", &document, variables)
+            .await?;
+    let rows = data.repository.into_iter().flat_map(HashMap::into_values).flatten();
+    Ok(rows.map(|row| (row.number, row_status(row))).collect())
 }
 
 fn row_status(row: RowDto) -> RowStatus {
