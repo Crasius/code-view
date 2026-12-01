@@ -30,7 +30,10 @@ fn list(ui: &mut Ui, sources: &[FailedSource<'_>], can_retry: bool) -> Option<Ch
         ui.add_space(style::SPACE_XS);
         ui.label(RichText::new(source.name).strong());
         let detail = match source.age {
-            Some(age) => format!("{}{SEPARATOR}checked {}", source.message, time_text::age(age)),
+            Some(age) => {
+                super::tick(ui, time_text::until_next_change(age));
+                format!("{}{SEPARATOR}checked {}", source.message, time_text::age(age))
+            }
             None => source.message.to_owned(),
         };
         ui.label(RichText::new(detail).size(style::SMALL_SIZE).color(palette.text_secondary));

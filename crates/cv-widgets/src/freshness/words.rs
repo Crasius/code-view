@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use cv_base::theme::icons;
 
-use super::{ChipAction, Freshness, SEPARATOR};
+use super::{ChipAction, Freshness, Next, SEPARATOR};
 use crate::time_text;
 
 /// The busy mark, an icon, or nothing, left of the label.
@@ -167,7 +167,7 @@ pub(super) fn tooltip(freshness: &Freshness<'_>) -> Option<String> {
             format!("From this computer's copy of {exact}. {}", next.sentence())
         }
         Freshness::Slowed { host, until, .. } => {
-            format!("Paused to stay inside {host}'s limit until {until}. Click to check now.")
+            format!("{} Click to check now.", Next::Slowed { host, until }.sentence())
         }
         Freshness::Checked { exact, .. } => {
             format!("Every source of this list answered. Oldest answer: {exact}.")

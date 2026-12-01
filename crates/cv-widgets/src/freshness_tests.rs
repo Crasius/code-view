@@ -1,14 +1,14 @@
 use std::time::Duration;
 
-use cv_base::theme::{self, motion};
-use egui::{Context, Event, Modifiers, PointerButton, RawInput, Rect, Role, ViewportId};
+use cv_base::theme::{self, icons, motion, style};
+use egui::{Context, Event, FontId, Modifiers, PointerButton, RawInput, Rect, Role, ViewportId};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use review_store::ThemePreference;
 
 use super::{
-    ChipAction, FailedSource, Freshness, Next, SourceAction, WIDTH, precedence, roll_up, show,
-    show_compact, state_suffix,
+    ChipAction, FailedSource, Freshness, MARK_GAP, Next, SourceAction, WIDTH, precedence, roll_up,
+    show, show_compact, state_suffix,
 };
 
 const NAME: &str = "Overview";
@@ -23,10 +23,12 @@ struct Scene {
     picked: Vec<ChipAction>,
     /// Where the slot starts and where what the chip took ends.
     slot: (f32, f32),
+    /// Draws a widget before the chip, as a badge that appears in a card header.
+    has_badge: bool,
 }
 
 fn chip(freshness: Freshness<'static>) -> Harness<'static, Scene> {
-    let scene = Scene { freshness, picked: Vec::new(), slot: (0.0, 0.0) };
+    let scene = Scene { freshness, picked: Vec::new(), slot: (0.0, 0.0), has_badge: false };
     let mut harness = Harness::builder()
         .with_size([640.0, 420.0])
         .with_context_setup(|ctx| {
@@ -37,6 +39,9 @@ fn chip(freshness: Freshness<'static>) -> Harness<'static, Scene> {
         .build_ui_state(
             |ui, scene: &mut Scene| {
                 ui.horizontal(|ui| {
+                    if scene.has_badge {
+                        ui.label("New");
+                    }
                     let start = ui.cursor().min.x;
                     if let Some(action) = show(ui, NAME, &scene.freshness) {
                         scene.picked.push(action);
@@ -345,6 +350,47 @@ fn a_partly_failed_list_lists_each_source_with_its_action() {
     assert!(harness.query_by_label("Retry all").is_none(), "nothing to retry");
 }
 
+/// The list behind "Show" stays open when a widget appears before the chip, as a badge in a card
+/// header does: the chip's ids hang on the list's name, not on the slot's place.
+#[test]
+fn the_sources_list_stays_open_when_the_header_gains_a_widget() {
+    let mut harness = chip(Freshness::PartlyFailed {
+        failed: 4,
+        of: 9,
+        sources: FAILED_SOURCES,
+        can_retry: true,
+    });
+    press(&mut harness, "Show Overview");
+    harness.get_by_label("contoso/app");
+    harness.state_mut().has_badge = true;
+    harness.run();
+    harness.get_by_label("New");
+    harness.get_by_label("contoso/app");
+    assert_eq!(press(&mut harness, "Retry contoso/app"), [ChipAction::RetrySource(0)]);
+}
+
+/// The slot is wide enough for the longer fixed texts with their mark, measured in the theme's
+/// fonts: an elided countdown would lose its live end.
+#[test]
+fn the_longest_fixed_texts_fit_the_slot() {
+    let ctx = Context::default();
+    theme::fonts::install(&ctx);
+    let mut widths = Vec::new();
+    let output = ctx.run_ui(RawInput::default(), |ui| {
+        let font = FontId::proportional(style::SMALL_SIZE);
+        let mark = icons::SIZE + MARK_GAP;
+        for (text, mark) in
+            [("Waiting for Azure DevOps · 9 min 59 s", mark), ("Checked 23 h ago · slowed", 0.0)]
+        {
+            widths.push((text, crate::elide::text_width(ui, text, &font) + mark));
+        }
+    });
+    output.drop_without_applying_deltas();
+    for (text, width) in widths {
+        assert!(width <= WIDTH, "{text}: {width} px of {WIDTH}");
+    }
+}
+
 #[test]
 fn a_slowed_list_says_so() {
     let mut harness =
@@ -461,6 +507,22 @@ fn an_idle_chip_asks_for_the_next_frame_at_its_next_change_only() {
         Freshness::Failed { has_rows: true, message: "timed out", age: None, next_try: None };
     assert_eq!(repaint_delay(failed, false), Duration::MAX, "no text of its own changes");
     assert_eq!(repaint_delay(checked, true), Duration::MAX, "a minimized window draws nothing");
+}
+
+/// While the pointer rests on a failed chip, its tooltip's countdown ("Next try in 16 s") ticks.
+#[test]
+fn a_hovered_failure_ticks_its_tooltip_countdown() {
+    let mut harness = chip(Freshness::Failed {
+        has_rows: true,
+        message: "timed out",
+        age: Some(Duration::from_mins(14)),
+        next_try: Some(Duration::from_millis(15_600)),
+    });
+    let tooltip = "The last refresh failed: timed out. Rows were checked 14 min ago. Next try in \
+                   16 s.";
+    assert!(tooltip_of(&mut harness, "Overview: Not updated", tooltip));
+    let delay = harness.output().viewport_output[&ViewportId::ROOT].repaint_delay;
+    assert_eq!(delay, Duration::from_millis(600), "the countdown's next second");
 }
 
 /// The page slot shows the state of highest precedence; a running refresh never hides a failure.

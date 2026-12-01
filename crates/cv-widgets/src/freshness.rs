@@ -12,7 +12,7 @@
 use std::cmp::Reverse;
 use std::time::Duration;
 
-use cv_base::theme::{self, icons, style};
+use cv_base::theme::{self, icons, motion, style};
 use egui::{
     Align, Color32, FontId, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, WidgetInfo,
     pos2, vec2,
@@ -26,7 +26,7 @@ mod words;
 use words::{Mark, Press, Word, compact_text, implicit_words, parts, tooltip};
 
 /// The slot's width, sized for the longer fixed texts of the chip such as "Waiting for Azure
-/// DevOps · 9 min 59 s"; a longer label (a long organisation's name, "Repository not found"
+/// DevOps · 9 min 59 s" with its mark (a test measures them in the theme's fonts); a longer label (a long organisation's name, "Repository not found"
 /// beside both of its buttons) elides.
 pub const WIDTH: f32 = 240.0;
 const HEIGHT: f32 = 28.0;
@@ -157,7 +157,11 @@ pub fn state_suffix(freshness: &Freshness<'_>) -> String {
 /// The chip in its fixed slot, for the page and a card header. `name` names the list for screen
 /// readers ("{name}: Not updated"; the action "Retry {name}"). Returns the action clicked.
 pub fn show(ui: &mut Ui, name: &str, freshness: &Freshness<'_>) -> Option<ChipAction> {
-    let (rect, slot) = ui.allocate_exact_size(vec2(WIDTH, HEIGHT), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, HEIGHT), Sense::hover());
+    // The ids of the action words, the label button and the "Show" list come from the scope and
+    // the list's name, not from the slot's place: a widget that appears before the chip must not
+    // close the list or move keyboard focus.
+    let id = ui.scope_id().with(("freshness", name));
     let parts = parts(freshness);
     let palette = theme::palette(ui.ctx());
     let tone = if parts.is_warning { palette.warning } else { palette.text_secondary };
@@ -167,7 +171,7 @@ pub fn show(ui: &mut Ui, name: &str, freshness: &Freshness<'_>) -> Option<ChipAc
     row.spacing_mut().item_spacing.x = 0.0;
     let mut picked = None;
     for word in parts.words.iter().rev() {
-        let response = word_button(&mut row, name, word, slot.id.with(word.text));
+        let response = word_button(&mut row, name, word, id.with(word.text));
         picked = picked.or(match word.press {
             Press::Act(action) => response.clicked().then_some(action),
             Press::OpenSources => sources::popup(&response, freshness),
@@ -181,7 +185,7 @@ pub fn show(ui: &mut Ui, name: &str, freshness: &Freshness<'_>) -> Option<ChipAc
         );
     }
     let label = Label { text: &parts.label, mark: parts.mark, tone, implicit: parts.implicit };
-    picked = picked.or(label_and_mark(&mut row, name, &label, freshness, slot.id));
+    picked = picked.or(label_and_mark(&mut row, name, &label, freshness, id));
     if let Some(change) = age_change(freshness).or_else(|| countdown_change(freshness)) {
         tick(ui, change);
     }
@@ -195,10 +199,14 @@ pub fn show_compact(ui: &mut Ui, freshness: &Freshness<'_>) -> Response {
     let is_warning = parts(freshness).is_warning;
     let color = if is_warning { palette.warning } else { palette.text_secondary };
     let text = RichText::new(compact_text(freshness)).size(style::SMALL_SIZE).color(color);
-    let response = ui.add(egui::Label::new(text).truncate());
+    // The chip's tooltip carries the meaning; the label's own tooltip of the elided text would
+    // stack a second one on it.
+    let label = egui::Label::new(text).truncate().show_tooltip_when_elided(false);
+    let response = ui.add(label);
     if let Some(change) = age_change(freshness) {
         tick(ui, change);
     }
+    tick_tooltip(ui, &response, freshness);
     with_tooltip(response, freshness)
 }
 
@@ -210,7 +218,10 @@ struct Label<'t> {
     implicit: Option<ChipAction>,
 }
 
-/// An action word as a button of its own, named "{word} {name}".
+/// An action word as a button of its own, named "{word} {name}": drawn as [`buttons::text_link`]
+/// draws a link (accent text, an eased hover, an underline), at the chip's size and height.
+///
+/// [`buttons::text_link`]: crate::buttons::text_link
 fn word_button(row: &mut Ui, name: &str, word: &Word, id: egui::Id) -> Response {
     let palette = theme::palette(row.ctx());
     let font = FontId::proportional(style::SMALL_SIZE);
@@ -220,14 +231,15 @@ fn word_button(row: &mut Ui, name: &str, word: &Word, id: egui::Id) -> Response 
     response.widget_info(|| {
         WidgetInfo::labeled(egui::Role::Button, true, format!("{} {name}", word.text))
     });
-    let color = if response.hovered() { palette.accent_hover } else { palette.accent_text };
+    let hover = crate::row::hover_amount(row, &response);
+    let color = motion::mix(palette.accent_text, palette.accent_hover, hover);
     let text_rect = Rect::from_center_size(rect.center(), galley.size());
     if response.hovered() {
         row.painter().hline(text_rect.x_range(), text_rect.bottom(), egui::Stroke::new(1.0, color));
     }
     row.painter().galley_with_override_text_color(text_rect.min, galley, color);
     focus::ring(row, &response, text_rect.expand(2.0));
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The label, elided to the room the action words left, and its mark left of it. The label is
@@ -265,6 +277,7 @@ fn label_and_mark(
         }
         None => (status, None),
     };
+    tick_tooltip(row, &target, freshness);
     let target = with_tooltip(target, freshness);
     let is_lit = target.hovered() && label.implicit.is_some();
     let color = if is_lit { palette.text } else { label.tone };
@@ -311,6 +324,28 @@ fn countdown_change(freshness: &Freshness<'_>) -> Option<Duration> {
     match *freshness {
         Freshness::Waiting { until, .. } => Some(time_text::countdown_changes_in(until)),
         _ => None,
+    }
+}
+
+/// When an age or a countdown in the chip's tooltip next changes its text.
+fn tooltip_change(freshness: &Freshness<'_>) -> Option<Duration> {
+    let age = |age: Option<Duration>| age.map(time_text::until_next_change);
+    match *freshness {
+        Freshness::Failed { has_rows: true, age: shown, next_try, .. } => {
+            let next = next_try.map(time_text::countdown_changes_in);
+            [age(shown), next].into_iter().flatten().min()
+        }
+        Freshness::SignInNeeded { age: shown, .. }
+        | Freshness::NeedsSso { age: shown, .. }
+        | Freshness::Waiting { age: shown, .. } => age(shown),
+        _ => None,
+    }
+}
+
+/// Keeps the tooltip's ages and countdowns live while the pointer rests on `target`.
+fn tick_tooltip(ui: &Ui, target: &Response, freshness: &Freshness<'_>) {
+    if let Some(change) = tooltip_change(freshness).filter(|_| target.hovered()) {
+        tick(ui, change);
     }
 }
 

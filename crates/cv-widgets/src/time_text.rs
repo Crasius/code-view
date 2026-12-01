@@ -11,12 +11,13 @@ pub fn relative(moment: OffsetDateTime) -> String {
 /// [`relative`] against a given `now` instead of the clock's.
 pub fn relative_to(moment: OffsetDateTime, now: OffsetDateTime) -> String {
     let seconds = (now - moment).whole_seconds();
-    match seconds {
-        ..60 => "just now".into(),
-        60..3_600 => format!("{} min ago", seconds / 60),
-        3_600..86_400 => format!("{} h ago", seconds / 3_600),
-        86_400..2_592_000 => format!("{} d ago", seconds / 86_400),
-        _ => format!("{:04}-{:02}-{:02}", moment.year(), u8::from(moment.month()), moment.day()),
+    match u64::try_from(seconds) {
+        // A moment ahead of `now` (clock skew) reads as "just now".
+        Err(_) => age(Duration::ZERO),
+        Ok(seconds @ ..2_592_000) => age(Duration::from_secs(seconds)),
+        Ok(_) => {
+            format!("{:04}-{:02}-{:02}", moment.year(), u8::from(moment.month()), moment.day())
+        }
     }
 }
 
@@ -107,6 +108,7 @@ mod tests {
         assert_eq!(relative_to(datetime!(2026-10-18 09:00 UTC), now), "3 h ago");
         assert_eq!(relative_to(datetime!(2026-10-16 12:00 UTC), now), "2 d ago");
         assert_eq!(relative_to(datetime!(2026-01-02 12:00 UTC), now), "2026-01-02");
+        assert_eq!(relative_to(datetime!(2026-10-18 12:05 UTC), now), "just now", "ahead of now");
     }
 
     #[test]
@@ -160,6 +162,9 @@ mod tests {
             countdown_changes_in(Duration::from_millis(2_390_400)),
             Duration::from_millis(50_400)
         );
+        assert_eq!(countdown_changes_in(Duration::from_secs(600)), Duration::from_secs(1));
+        assert_eq!(countdown_changes_in(Duration::from_secs(120)), Duration::from_secs(1));
+        assert_eq!(countdown_changes_in(Duration::from_millis(400)), Duration::from_millis(400));
     }
 
     #[test]
