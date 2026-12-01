@@ -148,9 +148,24 @@ tools_dir() {
 }
 
 # fetch <url> <sha256>: downloads into a fresh folder and prints the file's path.
+# A download that fails is tried again: GitHub's release downloads fail now and then with a status
+# curl's own --retry does not treat as transient (observed: HTTP 618), and --retry-all-errors needs
+# curl 7.71, so a loop keeps this independent of the curl on the runner. The attempt count and the
+# delay are our own limits. The URLs carry no token. The checksum below still decides: a partial
+# file never passes.
 fetch() {
     file="$(mktemp -d)/${1##*/}"
-    curl --fail --silent --show-error --location --proto '=https' --output "$file" "$1"
+    attempt=1
+    until curl --fail --silent --show-error --location --proto '=https' --output "$file" "$1"; do
+        status=$?
+        echo "install-build-deps: download of $1 failed (curl exit $status, attempt $attempt of ${FETCH_ATTEMPTS:-4})" >&2
+        if [ "$attempt" -ge "${FETCH_ATTEMPTS:-4}" ]; then
+            rm -rf "${file%/*}"
+            exit 1
+        fi
+        sleep "${FETCH_DELAY:-5}"
+        attempt=$((attempt + 1))
+    done
     if command -v sha256sum > /dev/null; then
         echo "$2  $file" | sha256sum -c - >&2 || { rm -rf "${file%/*}"; exit 1; }
     else
