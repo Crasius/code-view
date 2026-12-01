@@ -1,0 +1,243 @@
+//! A repository list's person filter: "Created by" or "Reviewed by", and whom. It narrows the
+//! rows already loaded instead of asking the host again: a repository's listing is one request
+//! per state tab, so another request per person would cost a round trip for every pick, and the
+//! loaded rows already name their author and their reviewers.
+//!
+//! The rows hold what the listing names (`PullRequestSummary::reviewers`): Azure DevOps lists
+//! every reviewer with their vote, GitLab the assigned reviewers; GitHub's REST listing names only
+//! the reviewers still asked for, so someone whose review is in no longer counts as a reviewer of
+//! that row. The listing reaches as far as the host's page limit, so the filter narrows those rows,
+//! not the repository's whole history.
+//!
+//! The choice lives in the settings (`ListFilters::repository_role` and `repository_person`), the
+//! same in every repository, like the state tab. "Me" is the signed-in user of each repository's
+//! own connection, so it follows the user across platforms.
+
+use cv_base::theme::style;
+use cv_services::self_review::is_same_person;
+use review_core::{PullRequestSummary, UserIdentity};
+use review_store::{ListFilters, ListPerson, PersonRole};
+
+use super::toolbar::{choice, picker};
+
+const ROLES: [(PersonRole, &str); 2] =
+    [(PersonRole::CreatedBy, "Created by"), (PersonRole::ReviewedBy, "Reviewed by")];
+
+/// The role picker: room for "Reviewed by".
+const ROLE_WIDTH: f32 = 120.0;
+/// The person picker: room for a full name; a longer one is cut, in full on hover.
+const PERSON_WIDTH: f32 = 168.0;
+/// The person picker's choice that filters nothing.
+pub(crate) const ANYONE: &str = "Anyone";
+/// The person picker's choice for the signed-in user.
+const ME: &str = "Me";
+
+/// The width [`show`] takes after the state tabs.
+pub(crate) const WIDTH: f32 = style::SPACE_M + ROLE_WIDTH + style::SPACE_XS + PERSON_WIDTH;
+
+/// The role and person pickers, the person's choices "Anyone", "Me" and the `known` people; true
+/// when the user changed one.
+pub(crate) fn show(
+    ui: &mut egui::Ui,
+    filters: &mut ListFilters,
+    known: impl FnOnce() -> Vec<UserIdentity>,
+) -> bool {
+    ui.add_space(style::SPACE_M);
+    let role = role_label(filters.repository_role);
+    let mut changed =
+        picker(ui, "repository_role", role, &format!("Role: {role}"), ROLE_WIDTH, |ui| {
+            ROLES.iter().fold(false, |changed, (role, label)| {
+                choice(ui, &mut filters.repository_role, *role, label).changed() || changed
+            })
+        });
+    ui.add_space(style::SPACE_XS);
+    // Owned: the picker's list below changes the person it names.
+    let person = person_label(filters.repository_person.as_ref()).to_owned();
+    let name = format!("Person: {person}");
+    changed |= picker(ui, "repository_person", &person, &name, PERSON_WIDTH, |ui| {
+        let current = &mut filters.repository_person;
+        let mut changed = choice(ui, current, None, ANYONE).changed();
+        changed |= choice(ui, current, Some(ListPerson::Me), ME).changed();
+        // Built only while the list is open: the closed picker needs none of it.
+        for identity in known() {
+            let label = identity.display_name.clone();
+            changed |= choice(ui, current, Some(someone(identity)), &label).changed();
+        }
+        changed
+    });
+    changed
+}
+
+fn role_label(role: PersonRole) -> &'static str {
+    ROLES.iter().find(|(known, _)| *known == role).map_or(ROLES[0].1, |(_, label)| label)
+}
+
+fn person_label(person: Option<&ListPerson>) -> &str {
+    match person {
+        None => ANYONE,
+        Some(ListPerson::Me) => ME,
+        Some(ListPerson::Someone { display_name, .. }) => display_name,
+    }
+}
+
+fn someone(identity: UserIdentity) -> ListPerson {
+    let UserIdentity { id, display_name, login, .. } = identity;
+    ListPerson::Someone { id, login, display_name }
+}
+
+/// The people `rows` name, authors and reviewers (not reviewer groups), each once and without
+/// `me`, by display name.
+pub(crate) fn known<'a>(
+    rows: impl IntoIterator<Item = &'a PullRequestSummary>,
+    me: Option<&UserIdentity>,
+) -> Vec<UserIdentity> {
+    let mut people: Vec<UserIdentity> = Vec::new();
+    for row in rows {
+        let reviewers = row.reviewers.iter().filter(|reviewer| !reviewer.is_group);
+        for identity in
+            std::iter::once(&row.author).chain(reviewers.map(|reviewer| &reviewer.identity))
+        {
+            let is_me = me.is_some_and(|me| is_same_person(identity, me));
+            let is_known = people.iter().any(|person| is_same_person(identity, person));
+            if !is_me && !is_known && !identity.display_name.is_empty() {
+                people.push(identity.clone());
+            }
+        }
+    }
+    people.sort_by_cached_key(|person| (person.display_name.to_lowercase(), person.id.clone()));
+    people
+}
+
+/// The saved person filter of one repository list, with "Me" resolved for its connection.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PersonMatch {
+    role: PersonRole,
+    /// `None` while "Me" is not known on the connection: no row matches then.
+    person: Option<UserIdentity>,
+}
+
+impl PersonMatch {
+    /// The filter of `filters`, `None` while it shows anyone; `me` is the connection's user.
+    pub(crate) fn of(filters: &ListFilters, me: Option<UserIdentity>) -> Option<Self> {
+        let person = match filters.repository_person.as_ref()? {
+            ListPerson::Me => me,
+            ListPerson::Someone { id, login, display_name } => Some(UserIdentity {
+                id: id.clone(),
+                display_name: display_name.clone(),
+                login: login.clone(),
+                avatar_url: None,
+            }),
+        };
+        Some(Self { role: filters.repository_role, person })
+    }
+
+    pub(crate) fn matches(&self, pull_request: &PullRequestSummary) -> bool {
+        let Some(person) = &self.person else {
+            return false;
+        };
+        match self.role {
+            PersonRole::CreatedBy => is_same_person(&pull_request.author, person),
+            PersonRole::ReviewedBy => pull_request
+                .reviewers
+                .iter()
+                .any(|reviewer| !reviewer.is_group && is_same_person(&reviewer.identity, person)),
+        }
+    }
+
+    /// Why a list that has rows shows none of them.
+    pub(crate) fn empty_note(&self) -> String {
+        let Some(person) = &self.person else {
+            return "Not known yet who you are on this connection.".to_owned();
+        };
+        let role = match self.role {
+            PersonRole::CreatedBy => "created",
+            PersonRole::ReviewedBy => "reviewed",
+        };
+        format!("No pull requests {role} by {} here.", person.display_name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cv_testkit::samples;
+    use review_core::{ReviewVote, Reviewer, UserIdentity};
+    use review_store::{ListFilters, ListPerson, PersonRole};
+
+    use super::{PersonMatch, known};
+    use crate::pull_request_list::list_rows::tests::row;
+
+    fn person(id: &str, name: &str) -> UserIdentity {
+        UserIdentity {
+            id: id.to_owned(),
+            display_name: name.to_owned(),
+            login: Some(name.to_lowercase()),
+            avatar_url: None,
+        }
+    }
+
+    fn reviewer(identity: UserIdentity, is_group: bool) -> Reviewer {
+        Reviewer { identity, vote: ReviewVote::None, is_required: false, is_group }
+    }
+
+    fn filters(role: PersonRole, person: Option<ListPerson>) -> ListFilters {
+        ListFilters { repository_role: role, repository_person: person, ..ListFilters::default() }
+    }
+
+    fn someone(identity: &UserIdentity) -> ListPerson {
+        ListPerson::Someone {
+            id: identity.id.clone(),
+            login: identity.login.clone(),
+            display_name: identity.display_name.clone(),
+        }
+    }
+
+    #[test]
+    fn known_people_are_authors_and_reviewers_once_by_name_without_me_or_groups() {
+        let (ada, bob, me) = (person("1", "ada"), person("2", "Bob"), person("9", "Me Myself"));
+        let mut first = row(1);
+        first.author = bob;
+        first.reviewers = vec![reviewer(ada.clone(), false), reviewer(person("7", "Team"), true)];
+        let mut second = row(2);
+        second.author = me.clone();
+        // Another id with the same login: Azure DevOps ids differ per organization.
+        second.reviewers = vec![reviewer(UserIdentity { id: "1b".into(), ..ada }, false)];
+        let names: Vec<String> = known([&first, &second], Some(&me))
+            .into_iter()
+            .map(|person| person.display_name)
+            .collect();
+        assert_eq!(names, ["ada", "Bob"]);
+    }
+
+    #[test]
+    fn the_filter_narrows_to_the_role_of_the_person() {
+        let (ada, bob) = (person("1", "Ada"), person("2", "Bob"));
+        let mut by_ada = row(1);
+        by_ada.author = ada.clone();
+        by_ada.reviewers = vec![reviewer(bob.clone(), false)];
+        let mut by_bob = row(2);
+        by_bob.author = bob.clone();
+        let numbers = |filter: &PersonMatch| -> Vec<u64> {
+            [&by_ada, &by_bob]
+                .into_iter()
+                .filter(|row| filter.matches(row))
+                .map(|row| row.number)
+                .collect()
+        };
+        let created = PersonMatch::of(&filters(PersonRole::CreatedBy, Some(someone(&bob))), None);
+        assert_eq!(numbers(&created.expect("a person is chosen")), [2]);
+        let reviewed = PersonMatch::of(&filters(PersonRole::ReviewedBy, Some(someone(&bob))), None);
+        assert_eq!(numbers(&reviewed.expect("a person is chosen")), [1]);
+        let me = PersonMatch::of(&filters(PersonRole::CreatedBy, Some(ListPerson::Me)), Some(ada));
+        assert_eq!(numbers(&me.expect("a person is chosen")), [1], "me is the connection's user");
+        assert_eq!(PersonMatch::of(&filters(PersonRole::ReviewedBy, None), None), None, "anyone");
+    }
+
+    #[test]
+    fn me_unknown_on_the_connection_matches_nothing() {
+        let unknown = PersonMatch::of(&filters(PersonRole::CreatedBy, Some(ListPerson::Me)), None)
+            .expect("a person is chosen");
+        let mut mine = row(1);
+        mine.author = samples::author();
+        assert!(!unknown.matches(&mine));
+    }
+}

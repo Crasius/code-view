@@ -123,6 +123,8 @@ pub(crate) enum ListAction {
     ClearFilters,
     /// Switch to the tab that lists pull requests in every state.
     ShowAll,
+    /// A repository's list shows anyone's pull requests again.
+    ClearPerson,
     /// Collapse or expand the overview group of this connection.
     ToggleConnectionCard(String),
     /// Collapse or expand the Favorites card.
@@ -154,7 +156,7 @@ pub(crate) enum EmptyOffer {
 
 enum Row<'a> {
     Message(&'a ConnectionResult),
-    /// The query worked but returned nothing; true when the repository filter hid everything.
+    /// The query worked but returned nothing; true when the row filter hid everything.
     Empty {
         is_filtered: bool,
     },
@@ -456,7 +458,12 @@ fn paint_body(
                 action = action.take().or(notes::paint_message(ui, rect, result));
             }
             Row::Empty { is_filtered } => {
-                action = action.take().or(notes::paint_empty(ui, rect, *is_filtered, input.offer));
+                action = action.take().or(notes::paint_empty(
+                    ui,
+                    rect,
+                    is_filtered.then_some(input.filter),
+                    input.offer,
+                ));
             }
             Row::Waiting(kind) => notes::paint_waiting(ui, rect, *kind),
             Row::Skeleton(seed) => notes::paint_skeleton(ui, rect, *seed),
@@ -725,7 +732,7 @@ pub(super) mod tests {
                         queries: &scene.queries,
                         lane: None,
                         hosts: &hosts,
-                        filter: &RowFilter::new(None),
+                        filter: &RowFilter::new(None, None),
                         offer: EmptyOffer::Nothing,
                     };
                     let action = show(ui, &input, &mut scene.navigator, &mut scene.painted);

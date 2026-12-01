@@ -285,6 +285,10 @@ pub struct ListFilters {
     pub repository: Option<(String, String)>,
     /// The state tab of a repository's own list.
     pub repository_state: StateFilter,
+    /// A repository's list: the part [`Self::repository_person`] plays in its rows.
+    pub repository_role: PersonRole,
+    /// A repository's list: the person whose rows it shows; `None` shows anyone's.
+    pub repository_person: Option<ListPerson>,
 }
 
 impl Default for ListFilters {
@@ -294,8 +298,29 @@ impl Default for ListFilters {
             state: StateFilter::Open,
             repository: None,
             repository_state: StateFilter::Open,
+            repository_role: PersonRole::CreatedBy,
+            repository_person: None,
         }
     }
+}
+
+/// The part a person plays in a pull request, for a repository list's person filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PersonRole {
+    /// The author.
+    #[default]
+    CreatedBy,
+    /// A reviewer, asked for or one who reviewed, as far as the listing names them.
+    ReviewedBy,
+}
+
+/// The person a repository list's filter shows the rows of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ListPerson {
+    /// The signed-in user of the repository's connection, whoever that is there.
+    Me,
+    /// Someone the listing named, kept with what identifies them on the platform.
+    Someone { id: String, login: Option<String>, display_name: String },
 }
 
 /// How a comment box edits: as the comment will look, or as its Markdown source.
