@@ -117,22 +117,28 @@ impl Checkouts {
     }
 
     /// The pull request's head moved to `head` (the page saw it): the checkout follows it silently
-    /// where that is safe. Once per head; never while its checkout or another update runs.
+    /// where that is safe. Once per head, unless the update ended without a verdict: then again
+    /// when its retry is due at `now` (egui's input time), for which an idle window is woken.
+    /// Never while its checkout or another update runs.
     pub fn follow_head(
         &mut self,
         key: &PullRequestKey,
         mirror: &Arc<GitMirror>,
         head: &str,
+        now: f64,
         background: &Background,
     ) {
         let Some(record) = self.record(key) else {
             return;
         };
-        if record.head == head
-            || self.jobs.contains_key(key)
-            || self.is_busy(key)
-            || !self.upkeep.wants_update(key, head)
-        {
+        if record.head == head || self.jobs.contains_key(key) || self.is_busy(key) {
+            return;
+        }
+        if !self.upkeep.wants_update(key, head, now) {
+            if let Some(retry_at) = self.upkeep.retry_at(key, head) {
+                let wait = std::time::Duration::from_secs_f64((retry_at - now).max(0.0));
+                background.ctx().request_repaint_after(wait);
+            }
             return;
         }
         let record = record.clone();
@@ -291,7 +297,8 @@ pub fn terminal_name(settings: &CheckoutSettings) -> String {
 pub(crate) fn poll(services: &mut Services) {
     services.checkouts.clones.poll();
     poll_finished(services);
-    let changes = services.checkouts.upkeep.poll();
+    let now = services.background.ctx().input(|input| input.time);
+    let changes = services.checkouts.upkeep.poll(now);
     for change in changes {
         let records = &mut services.checkouts.records;
         let saved = match change {

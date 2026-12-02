@@ -9,6 +9,7 @@ use cv_base::mailbox;
 use cv_base::theme::{self, icons, motion, style};
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
+use cv_services::checkouts::{Status, reason};
 use cv_widgets::numbers::counted;
 use cv_widgets::{buttons, elide, focus, row};
 
@@ -103,8 +104,10 @@ pub(super) fn face(ui: &mut Ui, state: Face, is_open: bool, compact: bool) -> Re
     response
 }
 
-/// The chip after the branches: "Checked out", or "Checked out · 2 commits behind" in the warning
-/// colors; the path in its tooltip. Nothing without a checkout. Once the pull request is merged or
+/// The chip after the branches: "Checked out", or in the warning colors "Checked out · 2 commits
+/// behind" or, when the update failed before the distance could be told, "Checked out · Not
+/// updated" with the reason in its tooltip; the path in its tooltip. Nothing without a checkout.
+/// Once the pull request is merged or
 /// closed (`is_finished`), a worktree the app made offers its removal beside it when it did not go
 /// by itself ([`cv_services::checkouts::finished`]); the tooltip says why.
 pub(crate) fn chip(ui: &mut Ui, key: &PullRequestKey, services: &Services, is_finished: bool) {
@@ -117,21 +120,50 @@ pub(crate) fn chip(ui: &mut Ui, key: &PullRequestKey, services: &Services, is_fi
         mailbox::post(ui.ctx(), egui::Id::unique(REMOVAL_ID), key.clone());
     }
     let palette = theme::palette(ui.ctx());
-    let behind = services
-        .checkouts
-        .status(key)
-        .map_or(0, |status| if status.blocked.is_some() { status.behind } else { 0 });
-    let (text, fill, color) = if behind > 0 {
-        (
+    let path = record.path.display().to_string();
+    let (text, fill, color, tooltip) = match chip_state(services.checkouts.status(key)) {
+        ChipState::Current => {
+            ("Checked out".to_owned(), palette.surface_subtle, palette.success, path)
+        }
+        ChipState::Behind(behind) => (
             format!("Checked out · {} behind", counted(behind, "commit", "commits")),
             palette.warning_surface,
             palette.warning,
-        )
-    } else {
-        ("Checked out".to_owned(), palette.surface_subtle, palette.success)
+            path,
+        ),
+        ChipState::NotUpdated(why) => (
+            NOT_UPDATED.to_owned(),
+            palette.warning_surface,
+            palette.warning,
+            format!("{path}\nNot updated: {why}"),
+        ),
     };
     let response = cv_widgets::badges::pill(ui, &text, fill, color);
-    response.on_hover_text(record.path.display().to_string());
+    response.on_hover_text(tooltip);
+}
+
+const NOT_UPDATED: &str = "Checked out · Not updated";
+
+/// What the chip says about the last update.
+#[derive(Debug, PartialEq, Eq)]
+enum ChipState {
+    /// No blocked update, or one with nothing to catch up.
+    Current,
+    /// A blocked update and the commits the checkout lacks.
+    Behind(usize),
+    /// A blocked update whose distance could not be told, and why it was blocked.
+    NotUpdated(String),
+}
+
+fn chip_state(status: Option<&Status>) -> ChipState {
+    match status {
+        Some(Status { blocked: Some(blocked), behind, .. }) => match behind {
+            Some(0) => ChipState::Current,
+            Some(behind) => ChipState::Behind(*behind),
+            None => ChipState::NotUpdated(reason(blocked)),
+        },
+        _ => ChipState::Current,
+    }
 }
 
 /// The chip's width (and its removal link's), reserved before the branches take the line's room.
@@ -151,7 +183,9 @@ pub(crate) fn chip_width(
     } else {
         0.0
     };
-    width("Checked out · 99 commits behind", style::SMALL_SIZE) + style::SPACE_M * 2.0 + link
+    let text = width("Checked out · 99 commits behind", style::SMALL_SIZE)
+        .max(width(NOT_UPDATED, style::SMALL_SIZE));
+    text + style::SPACE_M * 2.0 + link
 }
 
 /// The removal link's tooltip, when the page offers the removal.
@@ -166,4 +200,31 @@ fn offered_removal<'a>(
     }
     let offer = services.checkouts.offer(key)?;
     Some(offer.kept.as_deref().unwrap_or("The pull request is done; its worktree can go"))
+}
+
+#[cfg(test)]
+mod tests {
+    use review_git::checkout::Blocked;
+
+    use super::{ChipState, Status, chip_state};
+
+    /// Regression: a failed update left `behind` at 0 and the chip said a clean "Checked out"
+    /// on a stale checkout. A blocked update whose distance is unknown says "Not updated" with
+    /// git's reason; a known distance says how far behind.
+    #[test]
+    fn the_chip_names_a_blocked_update_also_when_its_distance_is_unknown() {
+        let blocked = |behind| Status {
+            behind,
+            blocked: Some(Blocked::Refused("cannot lock ref".into())),
+            is_updating: false,
+        };
+        assert_eq!(chip_state(None), ChipState::Current);
+        assert_eq!(chip_state(Some(&Status::default())), ChipState::Current);
+        assert_eq!(chip_state(Some(&blocked(Some(0)))), ChipState::Current);
+        assert_eq!(chip_state(Some(&blocked(Some(2)))), ChipState::Behind(2));
+        assert_eq!(
+            chip_state(Some(&blocked(None))),
+            ChipState::NotUpdated("git refused: cannot lock ref".into())
+        );
+    }
 }

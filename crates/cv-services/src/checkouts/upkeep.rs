@@ -4,6 +4,11 @@
 //! No toast, no popover, no focus change: each update only adds a line to the checkout's log. One
 //! update (or removal) per checkout at a time, and none while its checkout job runs.
 //!
+//! An update that ends without a verdict (git failed while it supplied the head, the task was
+//! lost) is tried again on the frames' clock after [`retry_delay`]; one with a verdict (updated,
+//! local commits, changed files, no branch, a refused merge or reset) waits for the next head or
+//! the user's "Update checkout".
+//!
 //! Removing a worktree also lives here: asked once, and once more when the worktree has changes.
 
 use std::collections::HashMap;
@@ -25,8 +30,9 @@ use cv_widgets::progress_log::{ProgressLog, redact, timestamp};
 /// How a checkout stands against the pull request's head the page last saw.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
-    /// Commits of the pull request the checkout lacks.
-    pub behind: usize,
+    /// Commits of the pull request the checkout lacks; `None` when that could not be told (git
+    /// failed before the head reached the clone, or while it counted).
+    pub behind: Option<usize>,
     /// Why the last update changed nothing.
     pub blocked: Option<Blocked>,
     pub is_updating: bool,
@@ -44,15 +50,36 @@ pub enum RemovalState {
 struct UpdateResult {
     outcome: Result<UpdateOutcome, CheckoutError>,
     head: String,
-    behind: usize,
+    behind: Option<usize>,
     log: Vec<String>,
+}
+
+/// The first wait before an update without a verdict is tried again; our own number.
+const FIRST_RETRY_SECS: f64 = 10.0;
+/// The longest such wait; our own number.
+const LAST_RETRY_SECS: f64 = 300.0;
+
+/// The wait before the next try after `failures` updates of one head ended without a verdict:
+/// 10 s, doubling up to 5 min.
+fn retry_delay(failures: u32) -> f64 {
+    let doublings = failures.saturating_sub(1).min(16);
+    (FIRST_RETRY_SECS * f64::from(1u32 << doublings)).min(LAST_RETRY_SECS)
+}
+
+/// The head an update last ran for and, when it ended without a verdict, when to try again.
+struct Tried {
+    head: String,
+    /// Updates of this head in a row that ended without a verdict.
+    failures: u32,
+    /// The frames' time (egui's input time) the next try is due at.
+    retry_at: Option<f64>,
 }
 
 #[derive(Default)]
 pub(super) struct Upkeep {
     statuses: HashMap<PullRequestKey, Status>,
-    /// The head an update last ran for, so one head is tried once.
-    tried: HashMap<PullRequestKey, String>,
+    /// The head an update last ran for: a head with a verdict is tried once.
+    tried: HashMap<PullRequestKey, Tried>,
     updates: HashMap<PullRequestKey, Task<UpdateResult>>,
     removals: HashMap<PullRequestKey, Task<Result<Removal, CheckoutError>>>,
     removal_states: HashMap<PullRequestKey, RemovalState>,
@@ -87,8 +114,17 @@ impl Upkeep {
         self.updates.contains_key(key) || self.removals.contains_key(key)
     }
 
-    pub(super) fn wants_update(&self, key: &PullRequestKey, head: &str) -> bool {
-        self.tried.get(key).is_none_or(|tried| tried != head)
+    /// A new head, or the head whose last update ended without a verdict once its retry is due
+    /// at `now` (egui's input time).
+    pub(super) fn wants_update(&self, key: &PullRequestKey, head: &str, now: f64) -> bool {
+        self.tried.get(key).is_none_or(|tried| {
+            tried.head != head || tried.retry_at.is_some_and(|retry_at| retry_at <= now)
+        })
+    }
+
+    /// When the update of `head` is tried again, if it ended without a verdict.
+    pub(super) fn retry_at(&self, key: &PullRequestKey, head: &str) -> Option<f64> {
+        self.tried.get(key).filter(|tried| tried.head == head).and_then(|tried| tried.retry_at)
     }
 
     /// Fetches `head` from the mirror and moves the checkout's branch to it where that is safe.
@@ -100,8 +136,7 @@ impl Upkeep {
         head: &str,
         background: &Background,
     ) {
-        self.tried.insert(key.clone(), head.to_owned());
-        self.statuses.entry(key.clone()).or_default().is_updating = true;
+        self.starts(key, head);
         let request = UpdateRequest {
             clone: record.clone.clone(),
             branch: record.branch.clone(),
@@ -119,7 +154,7 @@ impl Upkeep {
             };
             let outcome = checkout::update(&mirror, &request, &events).await;
             let behind = match &outcome {
-                Ok(UpdateOutcome::Updated(_)) => 0,
+                Ok(UpdateOutcome::Updated(_)) => Some(0),
                 Ok(UpdateOutcome::Blocked(_)) | Err(_) => behind(&request).await,
             };
             ctx.request_repaint();
@@ -132,6 +167,18 @@ impl Upkeep {
             }
         });
         self.updates.insert(key.clone(), task);
+    }
+
+    /// An update of `key` to `head` starts: it is the head tried last, and no retry is due while
+    /// it runs. The failures in a row count on while the head stays.
+    fn starts(&mut self, key: &PullRequestKey, head: &str) {
+        let failures = self
+            .tried
+            .get(key)
+            .filter(|tried| tried.head == head)
+            .map_or(0, |tried| tried.failures);
+        self.tried.insert(key.clone(), Tried { head: head.to_owned(), failures, retry_at: None });
+        self.statuses.entry(key.clone()).or_default().is_updating = true;
     }
 
     /// Removes the checkout's worktree; `changes` is [`Changes::Discard`] after the second yes for
@@ -167,7 +214,8 @@ impl Upkeep {
         self.removal_states.remove(key);
     }
 
-    pub(super) fn poll(&mut self) -> Vec<Change> {
+    /// Applies finished updates and removals; `now` is egui's input time of the frame.
+    pub(super) fn poll(&mut self, now: f64) -> Vec<Change> {
         let mut changes = Vec::new();
         let mut finished = Vec::new();
         for (key, task) in &mut self.updates {
@@ -179,7 +227,7 @@ impl Upkeep {
         }
         for (key, result) in finished {
             self.updates.remove(&key);
-            changes.push(self.updated(key, result));
+            changes.push(self.updated(key, result, now));
         }
         let mut removed = Vec::new();
         for (key, task) in &mut self.removals {
@@ -211,21 +259,34 @@ impl Upkeep {
         changes
     }
 
-    fn updated(&mut self, key: PullRequestKey, result: Option<UpdateResult>) -> Change {
+    /// Lands a finished update (`None`: its task was lost); `now` is egui's input time, from which
+    /// an update without a verdict is tried again.
+    fn updated(&mut self, key: PullRequestKey, result: Option<UpdateResult>, now: f64) -> Change {
+        let has_verdict = result.as_ref().is_some_and(|result| result.outcome.is_ok());
+        if let Some(tried) = self.tried.get_mut(&key) {
+            if has_verdict {
+                tried.failures = 0;
+            } else {
+                tried.failures = tried.failures.saturating_add(1);
+                tried.retry_at = Some(now + retry_delay(tried.failures));
+            }
+        }
         let Some(result) = result else {
             let blocked = Blocked::Refused(TASK_LOST.into());
+            let stamp = timestamp(time::OffsetDateTime::now_utc());
+            let log = vec![format!("{stamp}  Not updated: {}", reason(&blocked))];
             self.statuses
                 .insert(key.clone(), Status { blocked: Some(blocked), ..Status::default() });
-            return Change::Stayed { key, log: Vec::new() };
+            return Change::Stayed { key, log };
         };
-        let now = timestamp(time::OffsetDateTime::now_utc());
+        let stamp = timestamp(time::OffsetDateTime::now_utc());
         let mut log = result.log;
         let outcome = result
             .outcome
             .unwrap_or_else(|error| UpdateOutcome::Blocked(Blocked::Refused(error.to_string())));
         match outcome {
             UpdateOutcome::Updated(updated) => {
-                self.statuses.insert(key.clone(), Status::default());
+                self.statuses.insert(key.clone(), Status { behind: Some(0), ..Status::default() });
                 let how = match updated {
                     Updated::UpToDate => "already there".to_owned(),
                     Updated::FastForwarded { from } => {
@@ -235,11 +296,11 @@ impl Upkeep {
                         format!("followed a force-push from {}", short_sha(&from))
                     }
                 };
-                log.push(format!("{now}  Updated to {} ({how})", short_sha(&result.head)));
+                log.push(format!("{stamp}  Updated to {} ({how})", short_sha(&result.head)));
                 Change::Updated { key, head: result.head, log }
             }
             UpdateOutcome::Blocked(blocked) => {
-                log.push(format!("{now}  Not updated: {}", reason(&blocked, result.behind)));
+                log.push(format!("{stamp}  Not updated: {}", reason(&blocked)));
                 let status =
                     Status { behind: result.behind, blocked: Some(blocked), is_updating: false };
                 self.statuses.insert(key.clone(), status);
@@ -249,17 +310,16 @@ impl Upkeep {
     }
 }
 
-/// How many of the head's commits the branch lacks; 0 when that cannot be told.
-async fn behind(request: &UpdateRequest) -> usize {
+/// How many of the head's commits the branch lacks; `None` when that cannot be told (the branch
+/// is gone, the head never reached the clone, or git failed).
+async fn behind(request: &UpdateRequest) -> Option<usize> {
     let repo = LocalRepo::new(&request.clone);
-    let Ok(Some(tip)) = repo.branch_tip(&request.branch).await else {
-        return 0;
-    };
-    repo.behind(&tip, &request.head).await.unwrap_or(0)
+    let tip = repo.branch_tip(&request.branch).await.ok()??;
+    repo.behind(&tip, &request.head).await.ok()
 }
 
 /// Why a checkout was not updated, for its log and the menu's Update item.
-pub fn reason(blocked: &Blocked, behind: usize) -> String {
+pub fn reason(blocked: &Blocked) -> String {
     match blocked {
         Blocked::Changed(files) => {
             format!("{} in the checkout", counted(files.len(), "changed file", "changed files"))
@@ -269,39 +329,89 @@ pub fn reason(blocked: &Blocked, behind: usize) -> String {
             format!("{commits} not in the pull request")
         }
         Blocked::Refused(message) => {
-            let first = message.lines().next().unwrap_or(message);
-            redact(&format!("git refused: {first}"))
+            // git's own error line, not the progress lines a fetch writes before it.
+            let mut lines = message.lines();
+            let error = lines.clone().find(|line| {
+                let line = line.trim_start();
+                line.starts_with("error:") || line.starts_with("fatal:")
+            });
+            let first = error.or_else(|| lines.next()).unwrap_or(message);
+            redact(&format!("git refused: {}", first.trim()))
         }
-        Blocked::NoBranch => format!("the branch is gone ({behind} behind)"),
+        Blocked::NoBranch => "the branch is gone".to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use review_git::checkout::{Blocked, UpdateOutcome};
+    use review_git::checkout::{Blocked, CheckoutError, UpdateOutcome};
 
     use super::{Change, UpdateResult, Upkeep};
     use cv_runtime::route::PullRequestKey;
+
+    fn key() -> PullRequestKey {
+        PullRequestKey { connection_id: "gh".into(), repository_key: "acme/app".into(), number: 7 }
+    }
+
+    fn result(outcome: Result<UpdateOutcome, CheckoutError>) -> UpdateResult {
+        UpdateResult { outcome, head: "def".into(), behind: None, log: Vec::new() }
+    }
+
+    /// Regression: an update that failed while git supplied the head was marked as tried for that
+    /// head and never tried again, so the checkout stayed stale until the next push. Without a
+    /// verdict it is wanted again once the backoff passed (10 s, then 20 s); a verdict (local
+    /// commits) is never retried on a timer.
+    #[test]
+    fn an_update_without_a_verdict_is_tried_again_after_its_backoff() {
+        let (key, mut upkeep) = (key(), Upkeep::default());
+        upkeep.starts(&key, "def");
+        let failed = Err(CheckoutError::Git("cannot lock ref 'refs/codeview/pull/7/head'".into()));
+        upkeep.updated(key.clone(), Some(result(failed)), 100.0);
+        assert!(!upkeep.wants_update(&key, "def", 109.0), "not before the backoff");
+        assert_eq!(upkeep.retry_at(&key, "def"), Some(110.0));
+        assert!(upkeep.wants_update(&key, "def", 110.0), "tried again once it passed");
+        assert!(upkeep.wants_update(&key, "abc", 100.0), "a new head is always wanted");
+
+        upkeep.starts(&key, "def");
+        assert!(!upkeep.wants_update(&key, "def", 1_000.0), "not while it runs");
+        upkeep.updated(key.clone(), None, 120.0);
+        assert_eq!(upkeep.retry_at(&key, "def"), Some(140.0), "a lost task doubles the wait");
+
+        upkeep.starts(&key, "def");
+        let local =
+            Ok(UpdateOutcome::Blocked(Blocked::LocalCommits(vec!["abc1234  Notes".into()])));
+        upkeep.updated(key.clone(), Some(result(local)), 200.0);
+        assert!(!upkeep.wants_update(&key, "def", 1.0e9), "a verdict is never retried");
+        assert_eq!(upkeep.retry_at(&key, "def"), None);
+    }
+
+    /// A failed fetch's message starts with its progress; the reason names git's error line.
+    #[test]
+    fn a_refusal_names_gits_error_line_not_its_progress() {
+        let message = "git failed: remote: Total 4 (delta 1), reused 3 (delta 0)\n\
+                       error: cannot lock ref 'refs/codeview/pull/7/head': File exists.\n\
+                       Another git process seems to be running in this repository";
+        assert_eq!(
+            super::reason(&Blocked::Refused(message.into())),
+            "git refused: error: cannot lock ref 'refs/codeview/pull/7/head': File exists."
+        );
+        assert_eq!(
+            super::reason(&Blocked::Refused("untracked file".into())),
+            "git refused: untracked file"
+        );
+    }
 
     /// Regression: the "Not updated" line carries git's message, and the Log panel no longer hides
     /// a token in it on screen, so it has to reach the log redacted.
     #[test]
     fn a_refused_update_is_stored_redacted() {
-        let key = PullRequestKey {
-            connection_id: "gh".into(),
-            repository_key: "acme/app".into(),
-            number: 7,
-        };
+        let key = key();
         let refused = "fatal: unable to access https://ci:ghp_secret123@github.com/acme/app";
-        let shown = super::reason(&Blocked::Refused(refused.into()), 2);
+        let shown = super::reason(&Blocked::Refused(refused.into()));
         assert!(!shown.contains("ghp_secret123"), "the menu shows it redacted too: {shown}");
-        let result = UpdateResult {
-            outcome: Ok(UpdateOutcome::Blocked(Blocked::Refused(refused.into()))),
-            head: "def".into(),
-            behind: 2,
-            log: Vec::new(),
-        };
-        let change = Upkeep::default().updated(key, Some(result));
+        let refusal = Ok(UpdateOutcome::Blocked(Blocked::Refused(refused.into())));
+        let result = UpdateResult { behind: Some(2), ..result(refusal) };
+        let change = Upkeep::default().updated(key, Some(result), 0.0);
         let Change::Stayed { log, .. } = change else {
             panic!("the checkout stays when git refuses");
         };

@@ -587,8 +587,9 @@ fn look_up(
 }
 
 /// The pull request's head as the page has it in the mirror: the checkout follows it; once the
-/// pull request shows merged or closed, its checkout gets what Settings says. Call once per frame.
-pub(crate) fn follow(session: &PullRequestSession, services: &mut Services) {
+/// pull request shows merged or closed, its checkout gets what Settings says. Call once per frame
+/// with the frame's input time (`now`), on which a failed update is tried again.
+pub(crate) fn follow(session: &PullRequestSession, services: &mut Services, now: f64) {
     if session.detail.ready().is_some_and(|detail| detail.summary.state != PullRequestState::Open) {
         checkouts::finished(services, &session.key);
     }
@@ -597,6 +598,7 @@ pub(crate) fn follow(session: &PullRequestSession, services: &mut Services) {
             &session.key,
             &mirror.git,
             &mirror.head,
+            now,
             &services.background,
         );
     }

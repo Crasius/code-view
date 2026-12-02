@@ -165,11 +165,12 @@ fn menu(
             act = Some(Act::Open(with));
         }
     }
-    if let Some(Status { blocked: Some(blocked), behind, .. }) = status
-        && *behind > 0
-    {
+    if let Some(Status { blocked: Some(blocked), behind, .. }) = status {
         ui.separator();
-        let subtitle = format!("{behind} behind · {}", reason(blocked, *behind));
+        let subtitle = match behind {
+            Some(behind) if *behind > 0 => format!("{behind} behind · {}", reason(blocked)),
+            _ => reason(blocked),
+        };
         if entry(ui, icons::ARROWS_CLOCKWISE, "Update checkout", Some(&subtitle), None, true)
             .clicked()
         {
