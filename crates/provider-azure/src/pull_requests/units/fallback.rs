@@ -104,3 +104,55 @@ pub(super) async fn per_project(
         .collect();
     Ok(UnitRows { found, ..UnitRows::full(Vec::new()) })
 }
+
+#[cfg(test)]
+mod tests {
+    use review_core::{Connection, ProviderKind};
+    use serde_json::json;
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    /// Kept project names expire after [`PROJECTS_TTL`]: names that old are read again from
+    /// "Repositories - List", names a second younger are used as kept. The ages are set on the
+    /// kept entries; no test waits for the clock.
+    #[tokio::test]
+    async fn kept_project_names_are_read_again_once_they_expire() {
+        let server = MockServer::start().await;
+        for organization in ["north", "south"] {
+            Mock::given(path(format!("/{organization}/_apis/git/repositories")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "value": [{ "name": "site", "project": { "name": "Fresh" } }]
+                })))
+                .mount(&server)
+                .await;
+        }
+        let connection = Connection {
+            id: "c".to_owned(),
+            name: "c".to_owned(),
+            kind: ProviderKind::AzureDevOps,
+            base_url: server.uri(),
+            organizations: vec!["north".to_owned(), "south".to_owned()],
+            token: None,
+        };
+        let client = Client::new(connection, reqwest::Client::new());
+        let memory = Memory::default();
+        let read_at = |age: Duration| Instant::now().checked_sub(age).expect("an uptime past it");
+        let kept: Arc<[String]> = vec!["Kept".to_owned()].into();
+        lock(&memory.projects)
+            .insert("north".to_owned(), (read_at(PROJECTS_TTL), Arc::clone(&kept)));
+        let younger = PROJECTS_TTL - Duration::from_secs(1);
+        lock(&memory.projects).insert("south".to_owned(), (read_at(younger), kept));
+
+        let expired = memory.projects(&client, "north").await.expect("north's projects");
+        let fresh = memory.projects(&client, "south").await.expect("south's projects");
+        assert_eq!(
+            (&expired[..], &fresh[..]),
+            (&["Fresh".to_owned()][..], &["Kept".to_owned()][..])
+        );
+        let requests = server.received_requests().await.unwrap_or_default();
+        let paths: Vec<&str> = requests.iter().map(|request| request.url.path()).collect();
+        assert_eq!(paths, ["/north/_apis/git/repositories"]);
+    }
+}

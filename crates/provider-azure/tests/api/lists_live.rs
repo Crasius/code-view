@@ -4,6 +4,10 @@
 //! public project (Q6, a project-level route) lists. Reads only; asks dev.azure.com without a
 //! token, so it is ignored by default (RS-TEST-06):
 //! `cargo test -p provider-azure --test api lists_live -- --ignored --nocapture`
+//!
+//! It calls no `allow_real_network`: this crate's tests build their client with
+//! `http::build_client()`, not through `cv_testkit`, so there is no hermetic guard to lift (as in
+//! provider-github's `linked_live.rs`).
 
 use provider_azure::AzureDevOpsProvider;
 use review_core::listing::{ListAsk, UnitRequest};

@@ -3,7 +3,7 @@
 //! its rows, and a page that brings nothing new ends the walk with a cut.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use review_core::listing::Truncated;
 use review_core::{PullRequestScope, StateFilter};
@@ -59,6 +59,62 @@ async fn a_role_unit_outside_open_reads_one_page() {
     let rows = answers[0].outcome.as_ref().expect("the role unit answers");
     assert_eq!((rows.rows.len(), rows.truncated), (250, None), "Open walks to the short page");
     assert_eq!(received(&server, LIST).await, 4, "three pages and the first again");
+}
+
+/// Regression: a walk that met an empty page after its last full one said it was cut, so an
+/// organization with exactly 100 or 200 open pull requests showed "Showing the newest". The empty
+/// page ends the list: every row, no cut, and the first page read once more.
+#[tokio::test]
+async fn a_walk_that_ends_on_an_empty_page_is_whole() {
+    // The rows, then the requests: the page unit's one, and the deep unit's full pages, its empty
+    // page and the first page again.
+    for (count, requests) in [(100_usize, 4), (200, 5)] {
+        let server = MockServer::start().await;
+        let rows = u64::try_from(count).expect("a small count");
+        organization_listing("north")
+            .respond_with(Paged { project: "Web", rows })
+            .mount(&server)
+            .await;
+        let provider = provider(&server, &["north"], None);
+
+        let answers = load(&provider, &query(PullRequestScope::Visible)).await;
+        assert_eq!(ids(&answers), ["org:north:all:open", "org:north:deep:open"], "{count}");
+        let deep = answers[1].outcome.as_ref().expect("the deep unit answers");
+        assert_eq!((deep.rows.len(), deep.truncated), (count, None), "{count}");
+        assert_eq!(received(&server, LIST).await, requests, "{count}");
+    }
+}
+
+/// A list of 999 pull requests that has two more when it is asked a twelfth time: the page unit's
+/// request and the deep unit's ten pages see 999, the deep unit's first page read again 1,001.
+struct GrowingAtTheEnd {
+    asked: AtomicUsize,
+}
+
+impl Respond for GrowingAtTheEnd {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let before = self.asked.fetch_add(1, Ordering::SeqCst);
+        let rows = if before >= 11 { 1_001 } else { 999 };
+        Paged { project: "Web", rows }.respond(request)
+    }
+}
+
+/// Regression: a walk that ended on a short page read the first page again, and rows that brought
+/// it past the limit were dropped without a cut. They are a cut.
+#[tokio::test]
+async fn rows_past_the_limit_from_the_first_page_again_are_a_cut() {
+    let server = MockServer::start().await;
+    organization_listing("north")
+        .respond_with(GrowingAtTheEnd { asked: AtomicUsize::new(0) })
+        .expect(12)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["north"], None);
+
+    let answers = load(&provider, &query(PullRequestScope::Visible)).await;
+    let deep = answers[1].outcome.as_ref().expect("the deep unit answers");
+    assert_eq!(deep.rows.first().map(|row| row.number), Some(1_001));
+    assert_eq!(deep.truncated, Some(Truncated { shown: 1_000, total: None }));
 }
 
 /// A list's pull requests newest first, and one more created once the walk asked past its first

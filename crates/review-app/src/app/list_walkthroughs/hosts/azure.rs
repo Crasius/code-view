@@ -23,8 +23,16 @@ use super::super::super::mock_host::MockHost;
 use super::script::{Ask, Row, Script, World, not_found, rfc3339};
 use cv_testkit::{ScratchDir, samples};
 
+/// The collection's name as a literal, so [`ORGANIZATION_LISTING`] is built from it at compile
+/// time and a rename moves both.
+macro_rules! organization_name {
+    () => {
+        "fabrikam"
+    };
+}
+
 /// The one collection the host serves.
-pub(crate) const ORGANIZATION: &str = "fabrikam";
+pub(crate) const ORGANIZATION: &str = organization_name!();
 
 /// Azure DevOps' page size of a pull request list when a request names none: our stand-in.
 const DEFAULT_TOP: usize = 100;
@@ -78,7 +86,8 @@ impl AzureListHost {
 }
 
 /// The path of the collection's pull request list, the organization route.
-pub(crate) const ORGANIZATION_LISTING: &str = "/fabrikam/_apis/git/pullrequests";
+pub(crate) const ORGANIZATION_LISTING: &str =
+    concat!("/", organization_name!(), "/_apis/git/pullrequests");
 
 /// The path of `repository`'s pull request list (`org-01/repo-01`).
 pub(crate) fn repository_listing(repository: &str) -> String {

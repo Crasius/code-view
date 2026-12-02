@@ -1,6 +1,6 @@
 //! A pull request list read page by page (module doc of `units`, Walks): pages of
-//! [`PAGE_ROWS`] by `$top` and `$skip` until a short page, a page that brings no new pull request,
-//! or the unit's row limit; after a walk of more than one page that ended there, the first page
+//! [`PAGE_ROWS`] by `$top` and `$skip` until a short or empty page, a page that brings no new pull
+//! request, or the unit's row limit; after a walk of more than one page that ended there, the first page
 //! once more. The rows are kept once each and sorted newest created first.
 
 use std::collections::HashSet;
@@ -14,7 +14,7 @@ use crate::dto::ValueList;
 use crate::dto::pull_request::PullRequest;
 
 /// What a walk read: its rows newest created first, and whether more may follow (its last page
-/// was full at the limit, or a page brought no new pull request).
+/// was full at the limit, a page brought no new pull request, or rows past the limit were left).
 pub(super) struct Read {
     pub(super) rows: Vec<PullRequestSummary>,
     pub(super) is_cut: bool,
@@ -58,6 +58,10 @@ pub(super) async fn walk(
     let is_cut = loop {
         let received = page(asked).await?.value;
         pages += 1;
+        if received.is_empty() {
+            // The list ended on the last full page (a count that is a multiple of a page).
+            break false;
+        }
         asked += received.len();
         let is_full = received.len() >= PAGE_ROWS;
         if !keep_new(received) && pages > 1 {
@@ -89,6 +93,8 @@ fn read(
         })
         .collect();
     summaries.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.number.cmp(&a.number)));
+    // The first page read again may bring rows past the limit: dropping them is a cut too.
+    let is_cut = is_cut || summaries.len() > limit;
     summaries.truncate(limit);
     Read { rows: summaries, is_cut }
 }

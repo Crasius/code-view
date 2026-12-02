@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use reqwest::RequestBuilder;
@@ -15,7 +16,8 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 
 use super::super::walkthrough::{
-    app_with, has, press, pump, saved_paths, wait_idle, wait_until, wait_until_unsettled,
+    app_with, has, hover_until, press, pump, saved_paths, set_focus, wait_idle, wait_until,
+    wait_until_unsettled,
 };
 use super::super::{ReviewApp, startup};
 use super::hosts::azure::{
@@ -289,6 +291,9 @@ fn a_role_switch_after_all_sends_nothing() {
     let scratch = ScratchDir::new("azure-units-switch");
     let mut harness = host.harness(&scratch);
     wait_until(&mut harness, "the overview's rows", |harness| has(harness, &mine));
+    // In the background the list's periodic refresh waits for the focus, so the settles below
+    // count only what the switch sends (rule `testing`, Writing a walkthrough).
+    set_focus(&mut harness, false);
     wait_idle(&mut harness);
     let log = host.script().log();
     log.enter("switch");
@@ -368,7 +373,9 @@ fn a_restart_on_created_by_me_shows_only_my_rows() {
         ReviewApp::new(creation, paths, cv_providers::create_provider)
     });
     let mine = label_of(&host, "org-01/repo-01", 1);
-    wait_until(&mut harness, "the user's rows", |harness| has(harness, &mine));
+    wait_until(&mut harness, "the user's rows and the role unit's request", |harness| {
+        has(harness, &mine) && log.count("restart", ORGANIZATION_LISTING) >= 1
+    });
     wait_idle(&mut harness);
     let others: Vec<String> = host.script().read(|world| {
         let rows = world.rows.iter().filter(|row| row.author() != world.me);
@@ -382,6 +389,7 @@ fn a_restart_on_created_by_me_shows_only_my_rows() {
         .into_iter()
         .filter(|entry| entry.path.ends_with("/pullrequests"))
         .collect();
+    assert!(!lists.is_empty(), "the role unit asked the host: {log}");
     assert!(
         lists.iter().all(|entry| entry.query.contains("creatorId")),
         "every list request asks by role: {log}"
@@ -435,6 +443,7 @@ fn a_quiet_all_sends_three_list_requests() {
     let scratch = ScratchDir::new("azure-units-quiet");
     let mut harness = host.harness(&scratch);
     wait_until(&mut harness, "the overview's rows", |harness| has(harness, &mine));
+    set_focus(&mut harness, false);
     wait_idle(&mut harness);
     let log = host.script().log();
     assert_eq!(log.count(START, ORGANIZATION_LISTING), 3, "{log}");
@@ -466,13 +475,11 @@ fn azure_projects_load_two_at_a_time_and_one_failure_stays_alone() {
     assert!(has(&harness, &format!("Retry {NAME}")), "the card's way out");
     assert!(has(&harness, &shown), "the other projects' rows stay: {shown}");
     assert!(has(&harness, "Newest created"), "the section names the newest creation");
-    let failure = format!("{ORGANIZATION}/org-03");
-    let before = harness.query_all_by_label_contains(&failure).count();
-    harness.hover_at(harness.get_by_label(&format!("{NAME}: Not updated")).rect().center());
-    harness.run_steps(60);
-    let after = harness.query_all_by_label_contains(&failure).count();
-    assert!(after > before, "the tooltip names the failed project ({before} -> {after})");
 
+    // In the background the list's periodic refresh waits for the focus, so the settle counts
+    // only the first load.
+    set_focus(&mut harness, false);
+    wait_idle(&mut harness);
     let log = host.script().log();
     // Each project once per part (all, created, review); the organization route never again
     // after its 404s.
@@ -480,6 +487,13 @@ fn azure_projects_load_two_at_a_time_and_one_failure_stays_alone() {
         assert_eq!(log.count(START, &project_listing(project)), 3, "{project}: {log}");
     }
     assert_eq!(log.count(START, ORGANIZATION_LISTING), 3, "{log}");
+
+    let failure = format!("{ORGANIZATION}/org-03");
+    let before = harness.query_all_by_label_contains(&failure).count();
+    let chip = format!("{NAME}: Not updated");
+    hover_until(&mut harness, Role::Status, &chip, "the failed project's name", |harness| {
+        harness.query_all_by_label_contains(&failure).count() > before
+    });
 }
 
 /// Item 12 of the acceptance (C5, C12): behind the 404 a project that is gone leaves the overview
@@ -519,6 +533,10 @@ fn a_project_that_is_gone_leaves_with_its_rows() {
         .map(|view| view.units.iter().map(|note| note.id.to_string()).collect())
         .unwrap_or_default();
     assert!(units.iter().all(|unit| !unit.contains("org-02")), "{units:?}");
+    // In the background the list's periodic refresh waits for the focus, so a slow settle cannot
+    // step into it (rule `testing`, Writing a walkthrough).
+    set_focus(&mut harness, false);
+    wait_idle(&mut harness);
     log.enter("after");
     pump(&mut harness, 3.0);
     harness.key_press(egui::Key::F5);
