@@ -40,7 +40,7 @@ pub(super) struct Measured {
 
 /// Where the context's temporary memory keeps the [`Measured`] width.
 pub(super) fn memory_id() -> Id {
-    Id::new("freshness_slot_width")
+    Id::unique("freshness_slot_width")
 }
 
 /// The slot's width in points for the fonts and scale of `ctx`: the chip, the page header's budget
