@@ -150,7 +150,8 @@ pub(in crate::pull_request_list) fn follow(
     }
     let interval = if result.has_token { LIST_INTERVAL } else { ANONYMOUS_LIST_INTERVAL };
     let ctx = services.background.ctx();
-    if services.refresh.due(&ctx, &refresh_key(result), interval, WhenInactive::Pause) {
+    let (connection_id, key) = (&result.connection_id, refresh_key(result));
+    if services.refresh.due(&ctx, connection_id, &key, interval, WhenInactive::Pause) {
         want(result, services, By::Schedule);
     }
 }
