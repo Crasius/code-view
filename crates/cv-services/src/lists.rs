@@ -215,12 +215,13 @@ impl Lists {
         self.store.units_of(key).iter().any(|unit| self.engine.is_in_flight(unit))
     }
 
-    /// The lists `keys` have nothing left to do: the saved units are in, and no unit of theirs
-    /// flies, waits for a want, or has neither an answer nor an error. What a page's test waits
-    /// for; `quiet` is true before the restore and before a wanted load started.
+    /// The lists `keys` have nothing left to do: the saved units are in, each list has its recipe,
+    /// and no unit of theirs flies, waits for a want, or has neither an answer nor an error. What a
+    /// page's test waits for; `quiet` is true before the restore and before a wanted load started.
     #[cfg(any(test, feature = "test-support"))]
     pub fn is_settled(&self, keys: &[ListKey]) -> bool {
-        if self.restore.is_some() {
+        // A list without a recipe has no units yet: nothing over nothing is not settled.
+        if self.restore.is_some() || keys.iter().any(|key| self.store.version(key) == 0) {
             return false;
         }
         let units: Vec<_> = keys.iter().flat_map(|key| self.store.units_of(key)).collect();

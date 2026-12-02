@@ -346,3 +346,7 @@ fn truncated(notes: &[UnitNote]) -> Option<Truncated> {
         total: sum.total.zip(unit.total).map(|(sum, unit)| sum + unit),
     })
 }
+
+#[cfg(test)]
+#[path = "entry_tests.rs"]
+mod tests;

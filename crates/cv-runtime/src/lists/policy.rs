@@ -29,10 +29,10 @@
 //!    undecodable one wait for the owner.
 //! 7. A lease that appears loads a unit whose answer arrived more than 20 s ago, and a copy saved
 //!    by an earlier run whatever its age; otherwise a unit is due once its interval passed since
-//!    its answer was asked for (since it arrived, for a saved copy), so the units of one request
-//!    come due together, stretched by the schedule's jitter (none today; a unit never loads more
-//!    often than its interval), or when its answer time lies in the future (the wall clock was set
-//!    back). A failure dated in the future is retried now; a limit dated so waits only for the
+//!    its answer was asked for (since it arrived when no ask time is known, as in an older saved
+//!    copy), so the units of one request come due together, stretched by the schedule's jitter
+//!    (none today; a unit never loads more often than its interval), or when its ask or answer
+//!    time lies in the future (the wall clock was set back). A failure dated in the future is retried now; a limit dated so waits only for the
 //!    gate's pause, which counts on the monotonic clock (D22).
 //!
 //! The policy reads the gate's pause only at a tick; the engine decides again at the tick after a
@@ -279,7 +279,8 @@ fn unit<'a>(
     let asked = facts.asked_at.unwrap_or(answered);
     let spread = fraction(inputs.seed, facts, answered.unix_millis());
     let due = asked.plus(interval.mul_f64(1.0 + schedule.interval_jitter * spread));
-    if answered > now.wall || due <= now.wall {
+    // An ask or an answer dated in the future means the wall clock was set back: due now (D22).
+    if asked > now.wall || answered > now.wall || due <= now.wall {
         return candidate(lease, Cause::Due, due.min(now.wall));
     }
     Err(Decision::Wait { until: due, reason: Reason::Fresh })

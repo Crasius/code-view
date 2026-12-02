@@ -705,6 +705,7 @@ fn a_list_is_settled_only_after_its_wanted_load_landed() {
     assert!(!rig.services.lists.is_settled(keys), "the saved units are not in");
     rig.idle();
     rig.frame();
+    assert!(!rig.services.lists.is_settled(keys), "not planned yet");
     let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
     rig.services.lists.set_recipe(&key, listed, None);
     assert!(!rig.services.lists.is_settled(keys), "neither an answer nor an error");

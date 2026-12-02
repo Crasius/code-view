@@ -397,6 +397,16 @@ fn an_answer_time_in_the_future_is_due() {
     assert_eq!(case.of(now(0), "repo:a"), load(Class::Visible, Cause::Due));
 }
 
+/// The clock set back while a load flew: the ask lies in the future, the answer in the past. The
+/// due time counts from the ask, so without the guard it would wait for the set-back hour.
+#[test]
+fn an_ask_time_in_the_future_is_due() {
+    let asked_ahead =
+        UnitFacts { asked_at: Some(at(200)), answered_at: Some(at(5)), ..facts("repo:a") };
+    let case = Case::new(vec![asked_ahead]);
+    assert_eq!(case.of(now(10), "repo:a"), load(Class::Visible, Cause::Due));
+}
+
 /// `id` failed with `error` an hour after the start: the wall clock was set back since.
 fn failed_in_the_future(id: &str, error: ProviderError) -> UnitFacts {
     let mut facts = failed(id, error, 1);
