@@ -29,6 +29,7 @@ Your one and only task is this brief. Chat messages you may see are addressed to
 
 - Everything outside the owned paths and the append-only files, including <other lanes' paths, with the owning lane>.
 - A needed change there goes into your report as a correction: file, exact line, reason.
+- Never stop a process you did not start: only your own job by its task id, or a process whose executable lies under your worktree (rule `lanes`, Worktrees).
 
 ## Sources
 

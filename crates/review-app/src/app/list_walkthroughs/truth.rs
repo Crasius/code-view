@@ -3,6 +3,7 @@
 //! an earlier run say they are a saved copy, and a failed card stays named while another one
 //! refreshes. Time moves with `pump`; list code runs on the harness's clock (`FrameClock`).
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -139,17 +140,39 @@ fn a_quiet_refresh_moves_checked_and_not_last_activity() {
 }
 
 /// After a restart, rows from the disk say they are this computer's copy, with their age, while
-/// the host has not answered yet.
+/// the host has not answered yet. A fresh answer never says so: the overview's list has three
+/// units (the group's listing and the two role lists), its rows show with the group's answer and
+/// its slot says "Checked" only once every unit answered. The host holds the role lists until the
+/// group's rows show, so the frames between always come.
 #[test]
 fn rows_of_an_earlier_run_say_saved_with_their_age() {
     let host = GitLabProject::start(2);
+    host.hold_role_lists();
     let scratch = ScratchDir::new("truth-saved-rows");
     let paths = saved_paths(&scratch, &[host.connection("saved")]);
     {
         let builder = Harness::builder().with_size([1440.0, 900.0]);
         let mut harness = app_with(builder, paths.clone(), cv_providers::create_provider);
-        wait_until_unsettled(&mut harness, "the list", |harness| has(harness, "Change 2"));
-        assert!(has(&harness, "Pull requests: Checked"), "a fresh answer is no saved copy");
+        let said_saved = Cell::new(false);
+        let saw = |harness: &Harness<'_, ReviewApp>| {
+            said_saved.set(said_saved.get() || has(harness, "Pull requests: Saved"));
+        };
+        wait_until_unsettled(&mut harness, "the group's rows", |harness| {
+            saw(harness);
+            has(harness, "Change 2")
+        });
+        assert!(
+            !has(&harness, "Pull requests: Checked"),
+            "the slot waits for the held role lists: {}",
+            label_with(&harness, "Pull requests: ")
+        );
+        host.release_role_lists();
+        wait_until_unsettled(&mut harness, "every unit's answer", |harness| {
+            saw(harness);
+            has(harness, "Pull requests: Checked")
+        });
+        assert!(!said_saved.get(), "a fresh answer is no saved copy");
+        assert!(has(&harness, "Change 2"));
         wait_idle(&mut harness);
         let files = |kind: &str| {
             std::fs::read_dir(paths.cold_cache_dir().join(kind)).map_or(0, Iterator::count)
