@@ -10,7 +10,8 @@ use cv_runtime::background::Background;
 use cv_runtime::cache::memory;
 use cv_testkit::ScratchDir;
 use egui::{ColorImage, Context, TextureOptions, vec2};
-use review_core::http::image::Validators;
+use review_core::http::image::{self as remote, Validators};
+use review_core::http::{self, Api, Class};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -589,4 +590,43 @@ fn images_read_ahead_wait_in_memory_and_show_without_a_request() {
     assert_eq!(super::ahead::waiting(&fixture.store), 1);
     fixture.store.release_unseen(super::AHEAD_SECONDS + 1.0);
     assert_eq!(super::ahead::waiting(&fixture.store), 0, "and leaves after its time");
+}
+
+/// Regression: images read ahead went to the host's gate untagged, as a click would, and took the
+/// slots kept for what the user waits for. They queue behind a full background room now, and go
+/// once a slot of it frees.
+#[test]
+fn images_read_ahead_wait_in_the_background_room() {
+    let fixture = Fixture::new(Duration::ZERO);
+    // Answers that never come in the test's time: two read-aheads hold the room until aborted.
+    fixture.runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/held.png"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(600)))
+            .with_priority(1)
+            .mount(&fixture.server),
+    );
+    let origin = fixture.server.uri();
+    let held_url = format!("{origin}/held.png");
+    let holders: Vec<_> = (0..2)
+        .map(|_| {
+            let url = held_url.clone();
+            fixture.runtime.spawn(http::in_class(Class::Background, async move {
+                let none = &Validators::NONE;
+                remote::fetch(&url, remote::IMAGE_ACCEPT, 1024, none, &remote::Anonymous).await
+            }))
+        })
+        .collect();
+    let slots = || http::slots(&origin, Api::Rest);
+    cv_testkit::poll_until("the background room full", || slots().held == [2, 0, 0, 0]);
+
+    let scratch = ScratchDir::new("images-ahead-room");
+    let ahead = fixture.kept_target("ahead.png", &scratch.path().join("ahead"));
+    fixture.store.fetch_ahead(0.0, vec![ahead]);
+    cv_testkit::poll_until("the read-ahead queued", || slots().queued == 1);
+    assert_eq!(fixture.requests_for("ahead.png"), 0, "four free slots, none of them its room's");
+
+    holders.into_iter().next().expect("a holder").abort();
+    cv_testkit::poll_until("the body read ahead", || super::ahead::waiting(&fixture.store) == 1);
+    assert_eq!(fixture.requests_for("ahead.png"), 1);
 }

@@ -17,6 +17,27 @@
 //! since GitHub warns that "Continuing to make requests while you are rate limited may result in
 //! the banning of your integration" \[docs\]. Another request's limit answer leaves the probe be.
 //!
+//! The pause is decided twice: before the queue ([`Gate::wait_open`], [`Gate::pass_without_waiting`])
+//! and again once the request holds its slot ([`Gate::still_open`]), since a pause may begin while
+//! it queues. A request granted a slot into a pause hands the slot back and waits out the pause
+//! (or fails, if it may not wait); only the probe it carries still goes. The sender records a
+//! limit before it lets go of the limited request's slot, so no queued request slips out between
+//! the answer and the pause.
+//!
+//! The probe's life, per pause (a new pause starts with none; `n` numbers every probe handed out):
+//!
+//! | State | Moved by | To |
+//! |---|---|---|
+//! | none | "Retry now" ([`Gate::probe`]) | armed |
+//! | armed | the next request through the gate takes it | out `n` |
+//! | out `n` | probe `n`'s success | (pause ends) |
+//! | out `n` | probe `n`'s limit, other answer or failure | none |
+//! | out `n` | probe `n` went away undecided (cancelled, an answer dropped unread) | armed |
+//!
+//! A verdict carries its number and moves only the probe out with that number: one that arrives
+//! after its pause ended, or after a later pause armed a probe of its own, changes nothing. A
+//! verdict that never comes leaves the probe out until its pause expires.
+//!
 //! Time is read through `tokio::time` only (no clock of our own), so the tests run on tokio's
 //! paused clock.
 
@@ -28,8 +49,8 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::quota::{Kept, QuotaReading};
-use super::signal::MAX_WAIT;
-use super::{Api, Class, Priority};
+use super::signal::MAX_RETRY_AFTER;
+use super::{Api, Class, Priority, ProbeState, Slots};
 
 /// Requests per host and [`Api`] that may wait for an answer at the same time; the rest queue (ours).
 pub(crate) const MAX_IN_FLIGHT: usize = 6;
@@ -93,6 +114,8 @@ struct State {
     granted: HashMap<u64, Class>,
     next_id: u64,
     hold: Option<Hold>,
+    /// The number the next probe handed out gets.
+    next_probe: u64,
     /// Requests waiting out the pause right now; a probe goes to one of them first.
     waiting_open: usize,
     quota: Option<Kept>,
@@ -113,13 +136,14 @@ struct Hold {
     probe: Probe,
 }
 
+/// The probe of a pause (module doc, the table).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Probe {
     None,
     /// The next request passes the pause.
     Armed,
-    /// A request passed as the probe and has not been answered.
-    Sent,
+    /// Request number `n` passed as the probe and its verdict is not in.
+    Sent(u64),
 }
 
 /// How a request passes the pause.
@@ -127,14 +151,14 @@ enum Probe {
 pub(super) enum Pass {
     /// No pause.
     Open,
-    /// As the probe of a paused gate: its answer decides the pause.
-    Probe,
+    /// As probe number `n` of a paused gate: its verdict decides the pause.
+    Probe(u64),
 }
 
 /// A paused gate's state, read for the page.
 pub(super) struct PauseReading {
     pub(super) resumes_in: Duration,
-    pub(super) is_probing: bool,
+    pub(super) probe: ProbeState,
     pub(super) connections: Vec<String>,
 }
 
@@ -145,6 +169,23 @@ impl State {
             self.hold = None;
         }
         self.hold.as_mut()
+    }
+
+    /// Hands the armed probe of the pause in force at `now` to the asking request: its number.
+    fn take_probe(&mut self, now: Instant) -> Option<u64> {
+        let number = self.next_probe;
+        let hold = self.hold(now)?;
+        if hold.probe != Probe::Armed {
+            return None;
+        }
+        hold.probe = Probe::Sent(number);
+        self.next_probe += 1;
+        Some(number)
+    }
+
+    /// The pause in force at `now` whose probe out is number `n`.
+    fn probe_out(&mut self, n: u64, now: Instant) -> Option<&mut Hold> {
+        self.hold(now).filter(|hold| hold.probe == Probe::Sent(n))
     }
 
     /// Whether one more slot for `class` keeps every room at or below its size.
@@ -238,13 +279,12 @@ impl Gate {
             let remaining = {
                 let mut state = self.lock();
                 let now = Instant::now();
+                if let Some(n) = state.take_probe(now) {
+                    return Pass::Probe(n);
+                }
                 let Some(hold) = state.hold(now) else {
                     return Pass::Open;
                 };
-                if hold.probe == Probe::Armed {
-                    hold.probe = Probe::Sent;
-                    return Pass::Probe;
-                }
                 let remaining = hold.until - now;
                 state.waiting_open += 1;
                 remaining
@@ -262,22 +302,36 @@ impl Gate {
     pub(super) fn pass_without_waiting(&self) -> Result<Pass, Duration> {
         let mut state = self.lock();
         let now = Instant::now();
-        let waiting_open = state.waiting_open;
-        let Some(hold) = state.hold(now) else {
-            return Ok(Pass::Open);
-        };
-        if hold.probe == Probe::Armed && waiting_open == 0 {
-            hold.probe = Probe::Sent;
-            return Ok(Pass::Probe);
+        if state.waiting_open == 0
+            && let Some(n) = state.take_probe(now)
+        {
+            return Ok(Pass::Probe(n));
         }
-        Err(hold.until - now)
+        match state.hold(now) {
+            Some(hold) => Err(hold.until - now),
+            None => Ok(Pass::Open),
+        }
     }
 
-    /// Pauses for `wait` (at most [`MAX_WAIT`]); a pause in force ends no sooner. A probe in
-    /// flight stays out: only its own answer decides it ([`Self::spend_probe`]).
+    /// For a request that holds its slot now: whether it may still go, or the time a pause that
+    /// began while it queued has left. Only the probe it carries passes that pause.
+    pub(super) fn still_open(&self, pass: Pass) -> Result<(), Duration> {
+        let mut state = self.lock();
+        let now = Instant::now();
+        let Some(hold) = state.hold(now) else {
+            return Ok(());
+        };
+        match pass {
+            Pass::Probe(n) if hold.probe == Probe::Sent(n) => Ok(()),
+            Pass::Open | Pass::Probe(_) => Err(hold.until - now),
+        }
+    }
+
+    /// Pauses for `wait` (at most [`MAX_RETRY_AFTER`], our guard); a pause in force ends no
+    /// sooner. A probe in flight stays out: only its own answer decides it ([`Self::spend_probe`]).
     pub(super) fn pause(&self, wait: Duration, connection: Option<&str>) {
         let now = Instant::now();
-        let until = now + wait.min(MAX_WAIT);
+        let until = now + wait.min(MAX_RETRY_AFTER);
         let mut state = self.lock();
         let hold = state.hold(now);
         let hold = match hold {
@@ -300,23 +354,21 @@ impl Gate {
         self.opened.notify_waiters();
     }
 
-    /// The probe was answered with success: ends the pause it was sent through. A pause that
-    /// expired meanwhile, or a new one with no probe out, stays as it is.
-    pub(super) fn probe_succeeded(&self) {
+    /// Probe `n` was answered with success: ends the pause it was sent through. A pause that
+    /// expired meanwhile, or a later one, stays as it is.
+    pub(super) fn probe_succeeded(&self, n: u64) {
         let mut state = self.lock();
-        if state.hold(Instant::now()).is_some_and(|hold| hold.probe == Probe::Sent) {
+        if state.probe_out(n, Instant::now()).is_some() {
             state.hold = None;
             drop(state);
             self.opened.notify_waiters();
         }
     }
 
-    /// The probe was answered with a limit: the pause (kept or renewed by that answer) stays, with
+    /// Probe `n` was answered with a limit: the pause (kept or renewed by that answer) stays, with
     /// no probe.
-    pub(super) fn spend_probe(&self) {
-        if let Some(hold) = self.lock().hold(Instant::now())
-            && hold.probe == Probe::Sent
-        {
+    pub(super) fn spend_probe(&self, n: u64) {
+        if let Some(hold) = self.lock().probe_out(n, Instant::now()) {
             hold.probe = Probe::None;
         }
     }
@@ -333,13 +385,11 @@ impl Gate {
         }
     }
 
-    /// The probe was answered with something other than a limit, or not answered: the pause stays,
-    /// with no probe. `is_cancelled`: its request went away, so the next one probes instead.
-    pub(super) fn end_probe(&self, is_cancelled: bool) {
+    /// Probe `n` was answered with something other than a limit, or not answered: the pause stays,
+    /// with no probe. `is_cancelled`: it went away undecided, so the next request probes instead.
+    pub(super) fn end_probe(&self, n: u64, is_cancelled: bool) {
         let mut state = self.lock();
-        if let Some(hold) = state.hold(Instant::now())
-            && hold.probe == Probe::Sent
-        {
+        if let Some(hold) = state.probe_out(n, Instant::now()) {
             hold.probe = if is_cancelled { Probe::Armed } else { Probe::None };
             drop(state);
             if is_cancelled {
@@ -352,9 +402,14 @@ impl Gate {
         let now = Instant::now();
         let mut state = self.lock();
         let hold = state.hold(now)?;
+        let probe = match hold.probe {
+            Probe::None => ProbeState::None,
+            Probe::Armed => ProbeState::Armed,
+            Probe::Sent(_) => ProbeState::Out,
+        };
         Some(PauseReading {
             resumes_in: hold.until - now,
-            is_probing: hold.probe != Probe::None,
+            probe,
             connections: hold.connections.iter().cloned().collect(),
         })
     }
@@ -367,15 +422,10 @@ impl Gate {
         self.lock().quota.and_then(|kept| kept.at(Instant::now()))
     }
 
-    #[cfg(test)]
-    pub(super) fn held(&self) -> [usize; Class::COUNT] {
-        self.lock().held
-    }
-
-    /// Requests waiting for a slot.
-    #[cfg(test)]
-    pub(super) fn queued(&self) -> usize {
-        self.lock().queue.len()
+    /// The slots held, by class from `Background` up, and the requests waiting for one.
+    pub(super) fn slots(&self) -> Slots {
+        let state = self.lock();
+        Slots { held: state.held, queued: state.queue.len() }
     }
 }
 
@@ -434,7 +484,8 @@ mod tests {
     use super::{Gate, Pass, Slot};
     use crate::error::ProviderError;
     use crate::http;
-    use crate::http::budget::{self, Api, Class, Priority};
+    use crate::http::budget::test_host::{TestHost, Then};
+    use crate::http::budget::{self, Api, Class, Priority, ProbeState};
 
     fn gate() -> Arc<Gate> {
         Arc::new(Gate::new("https://gate.test", Api::Rest))
@@ -586,30 +637,97 @@ mod tests {
         assert_eq!(gate.pass_without_waiting(), Err(Duration::from_mins(40)));
         gate.probe();
         settle().await;
+        let mut waiters = waiters;
         let passed: Vec<_> = waiters.iter().filter(|waiter| waiter.is_finished()).collect();
         assert_eq!(passed.len(), 1, "one probe");
-        assert!(gate.pause_reading().expect("still paused").is_probing);
+        let index = waiters.iter().position(JoinHandle::is_finished).expect("the probe");
+        let Pass::Probe(probe) = waiters.swap_remove(index).await.expect("ran") else {
+            panic!("the waiter passed as the probe");
+        };
+        assert_eq!(gate.pause_reading().expect("still paused").probe, ProbeState::Out);
         assert!(gate.pass_without_waiting().is_err(), "an optional request does not pass too");
         // The probe met the limit again: the host's new time holds, with no probe.
         gate.pause(Duration::from_mins(50), None);
-        gate.spend_probe();
+        gate.spend_probe(probe);
         let pause = gate.pause_reading().expect("still paused");
-        assert!(!pause.is_probing);
+        assert_eq!(pause.probe, ProbeState::None);
         assert_eq!(pause.resumes_in, Duration::from_mins(50));
         settle().await;
-        assert_eq!(waiters.iter().filter(|waiter| waiter.is_finished()).count(), 1);
+        assert!(!waiters.iter().any(JoinHandle::is_finished));
         // With no one waiting, the next optional request probes.
         for waiter in waiters {
             waiter.abort();
         }
         settle().await;
         gate.probe();
-        assert_eq!(gate.pass_without_waiting(), Ok(Pass::Probe));
+        let Ok(Pass::Probe(probe)) = gate.pass_without_waiting() else {
+            panic!("the optional request probes");
+        };
         assert!(gate.pass_without_waiting().is_err(), "one probe only");
         // A probe that failed without a limit keeps the pause too, with no probe left.
-        gate.end_probe(false);
-        assert!(gate.pause_reading().is_some_and(|pause| !pause.is_probing));
+        gate.end_probe(probe, false);
+        assert!(gate.pause_reading().is_some_and(|pause| pause.probe == ProbeState::None));
         assert!(gate.pass_without_waiting().is_err());
+    }
+
+    /// Regression: "trying one request now" showed as soon as "Retry now" armed the probe, also
+    /// when no request was there to carry it, so the banner claimed a request that never went out.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_reads_armed_until_a_request_carries_it() {
+        let gate = gate();
+        gate.pause(Duration::from_mins(40), None);
+        gate.probe();
+        assert_eq!(gate.pause_reading().expect("paused").probe, ProbeState::Armed);
+        assert!(matches!(gate.pass_without_waiting(), Ok(Pass::Probe(_))));
+        assert_eq!(gate.pause_reading().expect("paused").probe, ProbeState::Out);
+    }
+
+    /// Two pauses, each with a probe out: probe `a` through a 5 s pause that ran out, probe `b`
+    /// through a later 40 minute one.
+    async fn a_late_probe_and_a_current_one() -> (Arc<Gate>, u64, u64) {
+        let gate = gate();
+        let probe = || {
+            gate.probe();
+            match gate.pass_without_waiting() {
+                Ok(Pass::Probe(number)) => number,
+                other => panic!("a probe passes: {other:?}"),
+            }
+        };
+        gate.pause(Duration::from_secs(5), None);
+        let a = probe();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        gate.pause(Duration::from_mins(40), None);
+        let b = probe();
+        (gate, a, b)
+    }
+
+    /// Regression: a verdict did not name its probe, so a slow probe's answer, arriving after its
+    /// pause ran out, decided a later pause's probe: its success lifted that pause with its own
+    /// probe unanswered, its failure left the later probe's success without effect, and its drop
+    /// sent a second probe beside the later one.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_probe_verdict_leaves_a_later_pauses_probe_alone() {
+        let (gate, a, _) = a_late_probe_and_a_current_one().await;
+        gate.probe_succeeded(a);
+        let pause = gate.pause_reading().expect("the later pause holds");
+        assert_eq!(pause.probe, ProbeState::Out, "its own probe is still out");
+
+        let (gate, a, b) = a_late_probe_and_a_current_one().await;
+        gate.end_probe(a, false);
+        gate.probe_succeeded(b);
+        assert!(gate.pause_reading().is_none(), "the later probe's success ends its pause");
+
+        let (gate, a, _) = a_late_probe_and_a_current_one().await;
+        gate.end_probe(a, true);
+        assert!(gate.pass_without_waiting().is_err(), "no second probe beside the later one");
+    }
+
+    /// Regression: every wait was cut to an hour, also the `Retry-After` a host sent.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_keeps_a_wait_longer_than_an_hour() {
+        let gate = gate();
+        gate.pause(Duration::from_mins(90), None);
+        assert_eq!(gate.pass_without_waiting(), Err(Duration::from_mins(90)));
     }
 
     /// Regression: any limit answer cleared the probe in flight, so the probe read as answered
@@ -619,15 +737,16 @@ mod tests {
         let gate = gate();
         gate.pause(Duration::from_mins(40), None);
         gate.probe();
-        assert_eq!(gate.pass_without_waiting(), Ok(Pass::Probe));
+        let Ok(Pass::Probe(probe)) = gate.pass_without_waiting() else {
+            panic!("the request probes");
+        };
         gate.pause(Duration::from_mins(45), None);
         let pause = gate.pause_reading().expect("still paused");
-        assert!(pause.is_probing, "the probe is still out");
+        assert_eq!(pause.probe, ProbeState::Out, "the probe is still out");
         assert_eq!(pause.resumes_in, Duration::from_mins(45), "the host's new time holds");
-        gate.end_probe(true);
-        assert_eq!(
-            gate.pass_without_waiting(),
-            Ok(Pass::Probe),
+        gate.end_probe(probe, true);
+        assert!(
+            matches!(gate.pass_without_waiting(), Ok(Pass::Probe(_))),
             "its request went away: the next one probes"
         );
     }
@@ -714,7 +833,7 @@ mod tests {
         let query = Client::new().post(&url).body(r#"{"query":"query { viewer { id } }"}"#);
         http::read_checked(query, |_, body| {
             let pause = budget::pause_of(&origin, Api::GraphQl);
-            assert!(pause.is_some_and(|pause| pause.is_probing), "{pause:?}");
+            assert!(pause.is_some_and(|pause| pause.probe == ProbeState::Out), "{pause:?}");
             if String::from_utf8_lossy(body).contains("RATE_LIMITED") {
                 return Err(budget::report_limit(&url));
             }
@@ -758,10 +877,132 @@ mod tests {
         assert_eq!(gate.lock().waiting_open, 1);
         assert_eq!(server.received_requests().await.unwrap_or_default().len(), 1, "one probe");
         let pause = budget::pause_of(&origin, Api::GraphQl).expect("the pause holds");
-        assert!(!pause.is_probing, "the limit answered the probe");
+        assert_eq!(pause.probe, ProbeState::None, "the limit answered the probe");
         for waiter in waiters {
             waiter.abort();
         }
         budget::resume(&origin);
+    }
+
+    /// A GraphQL probe whose body says nothing of a limit ends the pause. Real time, as above.
+    #[tokio::test]
+    async fn a_graphql_probe_with_a_readable_body_lifts_the_pause() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"data":{}}"#))
+            .mount(&server)
+            .await;
+        let origin = server.uri();
+        let gate = super::of(&origin, Api::GraphQl);
+        gate.pause(Duration::from_mins(40), None);
+        budget::probe(&origin);
+        read_graphql(origin.clone()).await.expect("answered");
+        assert!(budget::pause_of(&origin, Api::GraphQl).is_none(), "the pause is over");
+    }
+
+    /// Waits in real time until `done` holds.
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// A GraphQL read through `origin`'s paused gate with its probe armed, as "Retry now" leaves
+    /// it; the reader decodes the body as JSON.
+    fn probe_graphql(origin: &str) -> JoinHandle<crate::error::Result<serde_json::Value>> {
+        super::of(origin, Api::GraphQl).pause(Duration::from_mins(40), None);
+        budget::probe(origin);
+        let query = Client::new().post(format!("{origin}/api/graphql")).body("{}");
+        tokio::spawn(http::read_checked(query, |_, body| Ok(serde_json::from_slice(body)?)))
+    }
+
+    fn probe_of(origin: &str) -> Option<ProbeState> {
+        budget::pause_of(origin, Api::GraphQl).map(|pause| pause.probe)
+    }
+
+    /// Regression: a GraphQL probe whose body never arrived whole, or did not decode, counted as a
+    /// success: the pause ended although only the body tells whether GitHub still limits, and
+    /// every request waiting the pause out went to the host.
+    #[tokio::test]
+    async fn a_graphql_probe_without_a_readable_body_keeps_the_pause() {
+        let cut = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"data\":";
+        let host = TestHost::start(cut, Then::Close);
+        host.release();
+        let answer = probe_graphql(&host.origin).await.expect("ran");
+        assert!(answer.is_err(), "the body broke off: {answer:?}");
+        assert_eq!(probe_of(&host.origin), Some(ProbeState::Armed), "paused, probe armed again");
+
+        let proxy =
+            "HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n<html>proxy</html>";
+        let host = TestHost::start(proxy, Then::Close);
+        host.release();
+        let answer = probe_graphql(&host.origin).await.expect("ran");
+        assert!(matches!(answer, Err(ProviderError::Decode(_))), "{answer:?}");
+        assert_eq!(probe_of(&host.origin), Some(ProbeState::Armed), "paused, probe armed again");
+    }
+
+    /// Regression: a GraphQL probe whose read went away during the body (its screen closed)
+    /// counted as a success and ended the pause.
+    #[tokio::test]
+    async fn a_graphql_probe_cancelled_during_its_body_is_armed_again() {
+        let half = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"data\":";
+        let host = TestHost::start(half, Then::Hold);
+        let read = probe_graphql(&host.origin);
+        until("the probe reaches the host", || host.received() == 1).await;
+        host.release();
+        // The slot is let go once the headers are in: the read is in the body now.
+        until("the headers arrive", || budget::slots(&host.origin, Api::GraphQl).held == [0; 4])
+            .await;
+        read.abort();
+        assert!(read.await.is_err_and(|error| error.is_cancelled()));
+        assert_eq!(probe_of(&host.origin), Some(ProbeState::Armed), "paused, probe armed again");
+    }
+
+    /// Regression: the pause was read only before a request queued for its slot, so the requests
+    /// queued behind six limited ones went out into the pause their answers began, one per freed
+    /// slot: twice the backlog against a host that said "limited".
+    #[tokio::test]
+    async fn queued_requests_are_not_sent_into_a_pause() {
+        let limited = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2400\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        for may_wait in [false, true] {
+            let host = TestHost::start(limited, Then::Close);
+            let origin = host.origin.clone();
+            let client = Client::new();
+            let requests: Vec<_> = (0..9)
+                .map(|number| {
+                    let request =
+                        client.get(format!("{origin}/{number}")).build().expect("request");
+                    let client = client.clone();
+                    let send = async move { budget::execute(&client, request).await.map(drop) };
+                    if may_wait {
+                        tokio::spawn(send)
+                    } else {
+                        tokio::spawn(budget::without_waiting(send))
+                    }
+                })
+                .collect();
+            until("six at the host, three queued", || {
+                host.received() == 6 && budget::slots(&origin, Api::Rest).queued == 3
+            })
+            .await;
+            host.release();
+            if may_wait {
+                let gate = super::of(&origin, Api::Rest);
+                until("all nine wait out the pause", || gate.lock().waiting_open == 9).await;
+                for request in requests {
+                    request.abort();
+                }
+            } else {
+                for request in requests {
+                    let answer = request.await.expect("ran");
+                    assert!(matches!(answer, Err(ProviderError::RateLimited { .. })), "{answer:?}");
+                }
+            }
+            assert_eq!(host.received(), 6, "nothing more went out into the pause");
+            assert!(budget::pause_of(&origin, Api::Rest).is_some());
+            budget::resume(&origin);
+        }
     }
 }

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::PoisonError;
 
 use review_core::http::image::{self as remote, Body, Validators};
+use review_core::http::{self, Class};
 
 use super::{Fetch, ImageStore, MAX_BYTES, Phase, Target};
 
@@ -49,7 +50,8 @@ pub(super) fn fetch(store: &ImageStore, now: f64, targets: Vec<Target>) {
         return;
     }
     let inner = store.inner.clone();
-    store.spawner.spawn(async move {
+    // Nobody waits for these yet: they go in the gate's background room, behind what is shown.
+    store.spawner.spawn(http::in_class(Class::Background, async move {
         for target in wanted {
             let image = read_ahead(&target).await;
             let mut inner = inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -59,7 +61,7 @@ pub(super) fn fetch(store: &ImageStore, now: f64, targets: Vec<Target>) {
                 keep_ahead_within_budget(&mut inner.ahead);
             }
         }
-    });
+    }));
 }
 
 /// Bodies read ahead that wait for a load.

@@ -13,7 +13,7 @@ use cv_services::Services;
 use cv_widgets::freshness::{self, Freshness, Next};
 use cv_widgets::time_text;
 use review_core::WallTime;
-use review_core::http::{self, Api};
+use review_core::http::{self, Api, ProbeState};
 
 use super::super::pauses::Pauses;
 use super::ConnectionResult;
@@ -39,7 +39,7 @@ impl Moment {
     /// nothing here: the cards and rows show the load that tries instead of the countdown.
     pub(crate) fn of(services: &Services) -> Self {
         let is_probing = |origin: &str, api: Api| {
-            http::pause_of(origin, api).is_some_and(|pause| pause.is_probing)
+            http::pause_of(origin, api).is_some_and(|pause| pause.probe == ProbeState::Out)
         };
         let limited = services.rate_limited().into_iter();
         let holds =

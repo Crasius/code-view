@@ -29,11 +29,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::error::{ProviderError, Result};
+use crate::error::Result;
 
 pub use budget::{
-    Api, Class, Pause, QuotaReading, RateLimitNotice, in_class, pause_of, probe, quota,
-    rate_limits, report_limit, resume, without_waiting,
+    Api, Class, Pause, ProbeState, QuotaReading, RateLimitNotice, Slots, in_class, pause_of, probe,
+    quota, rate_limits, report_limit, resume, slots, without_waiting,
 };
 pub use cache::{cached_bytes, write_epoch};
 pub use traffic::{ConnectionTraffic, for_connection};
@@ -57,8 +57,8 @@ pub fn client_builder() -> ClientBuilder {
         .pool_max_idle_per_host(8)
 }
 
-/// Sends and turns non-success statuses into [`ProviderError::Status`] with a trimmed body.
-/// The body stays a stream (job logs); use [`fetch`] for bodies read at once.
+/// Sends and turns non-success statuses into [`crate::ProviderError::Status`] with a trimmed
+/// body. The body stays a stream (job logs); use [`fetch`] for bodies read at once.
 pub async fn send(request: RequestBuilder) -> Result<Response> {
     let (client, request) = request.build_split();
     let request = request?;
@@ -107,10 +107,16 @@ pub struct Fetched {
 }
 
 impl Fetched {
-    async fn read(response: Response) -> Result<Self> {
+    /// Reads the whole body. A GraphQL probe answered here (GitLab's, whose limits come as
+    /// statuses) succeeds once the body is in; a read that fails or goes away leaves it undecided.
+    async fn read(mut response: Response) -> Result<Self> {
+        let probe = budget::ProbeAnswer::take(&mut response);
         let next_link = next_link(&response);
         let url = response.url().clone();
         let bytes = response.bytes().await?;
+        if let Some(probe) = probe {
+            probe.settle(&Ok(()));
+        }
         Ok(Self { bytes, next_link, url })
     }
 
@@ -138,8 +144,9 @@ pub async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
 
 /// Sends, checks the status and hands the answer's headers and body to `read`: for answers whose
 /// body can say the quota is spent although the status did not (GitHub GraphQL's `RATE_LIMITED`).
-/// `read` reports such a body with [`report_limit`] and fails with its error; a [`probe`] that got
-/// the answer then keeps the pause instead of ending it.
+/// `read` reports such a body with [`report_limit`] and fails with its error. A [`probe`] that got
+/// the answer ends the pause only when `read` found no limit in a body it could decode; a limit
+/// keeps the pause, and a body that failed to arrive or to decode arms the probe again.
 pub async fn read_checked<T>(
     request: RequestBuilder,
     read: impl FnOnce(&HeaderMap, &[u8]) -> Result<T>,
@@ -152,8 +159,8 @@ pub async fn read_checked<T>(
     let headers = response.headers().clone();
     let bytes = response.bytes().await?;
     let answer = read(&headers, &bytes);
-    if let (Some(probe), Err(ProviderError::RateLimited { .. })) = (&probe, &answer) {
-        probe.limited();
+    if let Some(probe) = probe {
+        probe.settle(&answer);
     }
     answer
 }

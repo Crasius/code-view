@@ -7,9 +7,9 @@
 //!
 //! A limited answer pauses the host's [`Api`] it came from: every request of that kind waits until
 //! the reset, then the limited request is sent once more. "Retry now" sends one probe through the
-//! pause ([`probe`]), and only the probe's success ends it; a GraphQL probe succeeds only once its
+//! pause ([`probe()`]), and only the probe's success ends it; a GraphQL probe succeeds only once its
 //! body was read without a limit ([`ProbeAnswer`]). Requests inside [`without_waiting`] fail at
-//! once instead of waiting.
+//! once instead of waiting. [`pause_of`], [`quota()`] and [`slots`] read a gate for the screens.
 //!
 //! GraphQL is metered apart from REST: GitHub keeps a separate `graphql` quota, and gitlab.com
 //! answered anonymous GraphQL with 429 (`RateLimit-Name: unauthenticated_traffic_per_ip`, a
@@ -17,20 +17,25 @@
 //! `throttle_unauthenticated_api`. A GraphQL limit therefore never holds back REST requests.
 
 mod gate;
+mod probe;
 mod quota;
 mod signal;
+#[cfg(test)]
+mod test_host;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use reqwest::{Client, Request, Response, StatusCode, Url};
 
-use self::gate::{Gate, Pass};
+use self::gate::Pass;
+use self::probe::{Probing, Ticket};
 use self::signal::{DEFAULT_LIMITED_WAIT, RateSignal};
 use super::traffic::{self, Endpoint};
 use crate::error::{ProviderError, Result};
 
+pub(crate) use self::probe::ProbeAnswer;
 pub use self::quota::QuotaReading;
 
 tokio::task_local! {
@@ -177,19 +182,44 @@ pub fn rate_limits() -> Vec<RateLimitNotice> {
 pub struct Pause {
     /// Until the host's time is up.
     pub resumes_in: Duration,
-    /// "Retry now" armed a probe that has not been answered yet.
-    pub is_probing: bool,
+    /// Where "Retry now"'s probe stands.
+    pub probe: ProbeState,
+}
+
+/// The probe of a pause: what "Retry now" set going (`gate.rs`, the probe's life).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeState {
+    /// None asked for, or the last one was answered without ending the pause.
+    None,
+    /// Armed: the next request to the host goes out as the probe; none has yet.
+    Armed,
+    /// A request went out as the probe and its answer is not in.
+    Out,
 }
 
 /// The pause of `origin`'s `api`, if one is in force.
 pub fn pause_of(origin: &str, api: Api) -> Option<Pause> {
     let pause = gate::existing(origin, api)?.pause_reading()?;
-    Some(Pause { resumes_in: pause.resumes_in, is_probing: pause.is_probing })
+    Some(Pause { resumes_in: pause.resumes_in, probe: pause.probe })
 }
 
 /// What the last answer of `origin`'s `api` said about its quota, counted down to now.
 pub fn quota(origin: &str, api: Api) -> Option<QuotaReading> {
     gate::existing(origin, api)?.quota()
+}
+
+/// The slots of a host's [`Api`] right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Slots {
+    /// Slots held by requests waiting for an answer, by [`Class`] from `Background` up.
+    pub held: [usize; 4],
+    /// Requests waiting for a slot.
+    pub queued: usize,
+}
+
+/// The slots of `origin`'s `api`; none held before its first request.
+pub fn slots(origin: &str, api: Api) -> Slots {
+    gate::existing(origin, api).map(|gate| gate.slots()).unwrap_or_default()
 }
 
 /// "Retry now": arms one probe through each paused [`Api`] of `origin`. The next request there
@@ -203,7 +233,7 @@ pub fn probe(origin: &str) {
 
 /// Ends a host's pauses now; waiting requests go out immediately. A probe's success ends a pause
 /// through the gate itself, and tests reset an origin with it. No screen calls it: "Retry now" is
-/// [`probe`].
+/// [`probe()`].
 pub fn resume(origin: &str) {
     for gate in gate::all().iter().filter(|gate| gate.origin == origin) {
         gate.resume();
@@ -262,12 +292,21 @@ pub(crate) async fn execute_with(
         } else {
             gate.pass_without_waiting().map_err(|remaining| rate_limited(&host, remaining))?
         };
-        let mut probing = Probing { gate: (pass == Pass::Probe).then(|| gate.clone()) };
-        let sent = {
-            let _slot = gate.slot(&priority).await;
-            traffic::record_sent(&label, &endpoint);
-            client.execute(current).await
-        };
+        let mut probing = Probing(match pass {
+            Pass::Probe(number) => Some(Ticket { gate: gate.clone(), number }),
+            Pass::Open => None,
+        });
+        // Held until a limit in the answer is recorded (`gate.rs`, the pause decided twice).
+        let slot = gate.slot(&priority).await;
+        if let Err(remaining) = gate.still_open(pass) {
+            drop(slot);
+            if may_wait {
+                continue;
+            }
+            return Err(rate_limited(&host, remaining));
+        }
+        traffic::record_sent(&label, &endpoint);
+        let sent = client.execute(current).await;
         let mut response = match sent {
             Ok(response) => response,
             Err(error) => {
@@ -306,101 +345,8 @@ pub(crate) async fn execute_with(
     }
 }
 
-/// The probe a request carries through a paused gate, until its answer decides the pause. Dropped
-/// undecided (the request went away), it is armed again for the next request.
-struct Probing {
-    gate: Option<Arc<Gate>>,
-}
-
-impl Probing {
-    /// Answered with a success status. GraphQL reports a spent quota in the body of such an
-    /// answer (GitHub's `RATE_LIMITED` \[docs\]), so there the response carries the decision to
-    /// whoever reads the body ([`ProbeAnswer`]); elsewhere the success ends the pause now.
-    fn succeeded(&mut self, response: &mut Response, api: Api) {
-        let Some(gate) = self.gate.take() else {
-            return;
-        };
-        match api {
-            Api::GraphQl => {
-                response
-                    .extensions_mut()
-                    .insert(ProbeAnswer(Arc::new(Verdict(Mutex::new(Some(gate))))));
-            }
-            Api::Rest => gate.probe_succeeded(),
-        }
-    }
-
-    /// Answered with a limit: the pause stays, with no probe.
-    fn limited(&mut self) {
-        if let Some(gate) = self.gate.take() {
-            gate.spend_probe();
-        }
-    }
-
-    /// Answered with no limit and no success, or not at all: the pause stays, without a probe.
-    fn unanswered(&mut self) {
-        if let Some(gate) = self.gate.take() {
-            gate.end_probe(false);
-        }
-    }
-}
-
-impl Drop for Probing {
-    fn drop(&mut self) {
-        if let Some(gate) = self.gate.take() {
-            gate.end_probe(true);
-        }
-    }
-}
-
-/// A GraphQL probe answered with a success status, kept in the response's extensions until its
-/// body is read: [`super::read_checked`] takes it out first and spends the probe when the body
-/// says the quota is spent. Dropped otherwise (the body read without a limit, or by a reader that
-/// does not look, such as GitLab's, whose limits come as statuses), it ends the pause.
-#[derive(Clone)]
-pub(crate) struct ProbeAnswer(Arc<Verdict>);
-
-/// The gate a [`ProbeAnswer`] still has to decide; shared by its clones.
-struct Verdict(Mutex<Option<Arc<Gate>>>);
-
-impl ProbeAnswer {
-    /// The probe answer `response` carries, if any.
-    pub(crate) fn take(response: &mut Response) -> Option<Self> {
-        response.extensions_mut().remove::<Self>()
-    }
-
-    /// The body said the quota is spent: the pause stays, with no probe.
-    pub(crate) fn limited(&self) {
-        let gate = self.0.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(gate) = gate {
-            gate.spend_probe();
-        }
-    }
-}
-
-impl Drop for Verdict {
-    fn drop(&mut self) {
-        let gate = self.0.get_mut().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(gate) = gate {
-            gate.probe_succeeded();
-        }
-    }
-}
-
 fn rate_limited(host: &str, wait: Duration) -> ProviderError {
     ProviderError::RateLimited { host: host.to_owned(), retry_after_secs: wait.as_secs().max(1) }
-}
-
-/// The slots held at `origin`'s `api` gate, by class from `Background` up.
-#[cfg(test)]
-pub(crate) fn held(origin: &str, api: Api) -> [usize; Class::COUNT] {
-    gate::of(origin, api).held()
-}
-
-/// The requests waiting for a slot at `origin`'s `api` gate.
-#[cfg(test)]
-pub(crate) fn queued(origin: &str, api: Api) -> usize {
-    gate::of(origin, api).queued()
 }
 
 /// Takes a slot of `class` at `origin`'s `api` gate until the returned value drops.
@@ -446,7 +392,7 @@ mod tests {
             .find(|notice| notice.origin == origin)
             .expect("still paused for the others");
         assert_eq!(notice.api, Api::GraphQl);
-        assert_eq!(pause_of(origin, Api::GraphQl).map(|pause| pause.is_probing), Some(false));
+        assert_eq!(pause_of(origin, Api::GraphQl).map(|pause| pause.probe), Some(ProbeState::None));
         resume(origin);
         assert!(
             rate_limits().iter().all(|notice| notice.origin != origin),
