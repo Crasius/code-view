@@ -8,7 +8,10 @@
 //! While a renewal runs, its own connection waits for it: the scheduled refreshes of that
 //! connection (`RefreshScheduler::hold`) and its list loads (`Lists::hold`). Every other
 //! connection goes on at its interval. The hold ends when the renewal left `running`, saved or
-//! lost, and the connection resumes on the next frame.
+//! lost, and the connection resumes on the next frame. The renewal on the first frame holds as
+//! well, so the first list load of such a connection waits for the Azure CLI: the stored sign-in
+//! is usually older than an hour by the next start, and loading with it would fail with 401.
+//! The renewal's own timer is never held: it names no connection and keeps running.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -154,6 +157,7 @@ fn apply(services: &mut Services, connection_id: &str, result: Result<String, St
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use cv_runtime::lists::policy::SHOWN;
@@ -169,7 +173,7 @@ mod tests {
     };
     use tokio::sync::watch;
 
-    use super::{CliRenewal, CliTools, apply};
+    use super::{CliRenewal, CliTools, RENEW_EVERY, apply};
 
     const SIGN_IN: &str = "eyJhead.payload.signature";
     const RENEWED: &str = "eyJrenewed.payload.signature";
@@ -238,8 +242,12 @@ mod tests {
         services: Services,
         renewal: CliRenewal,
         cli: Option<CliAnswer>,
+        /// How often the scripted Azure CLI was asked.
+        asks: Arc<AtomicUsize>,
         clock: ManualClock,
         ctx: egui::Context,
+        /// The window has the focus in the frames that follow.
+        focused: bool,
         keys: Vec<(&'static str, ListKey)>,
     }
 
@@ -271,15 +279,26 @@ mod tests {
             let clock = ManualClock::new(START);
             services.set_clock(Arc::new(clock.clone()));
             let (answer, asked) = watch::channel(None);
+            let asks = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&asks);
             let renewal = CliRenewal::asking(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
                 let mut asked = asked.clone();
                 Box::pin(async move {
                     let answer = asked.wait_for(Option::is_some).await.map(|answer| answer.clone());
                     answer.ok().flatten().expect("the scripted Azure CLI answered or was dropped")
                 })
             }));
-            let mut rig =
-                Self { services, renewal, cli: Some(answer), clock, ctx, keys: Vec::new() };
+            let mut rig = Self {
+                services,
+                renewal,
+                cli: Some(answer),
+                asks,
+                clock,
+                ctx,
+                focused: true,
+                keys: Vec::new(),
+            };
             // The saved units are read (none in a fresh folder), so the next frame decides.
             rig.idle();
             rig.services.end_frame(&rig.ctx);
@@ -310,7 +329,8 @@ mod tests {
                 self.services.lists.set_leases(&format!("page {id}"), vec![lease]);
             }
             let elapsed = self.clock.wall().since(START).as_secs_f64();
-            let input = egui::RawInput { time: Some(elapsed), ..Default::default() };
+            let mut input = egui::RawInput { time: Some(elapsed), ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(self.focused);
             let tools = CliTools { github: false, azure: true };
             let mut fired = Vec::new();
             let Self { services, renewal, keys, ctx, .. } = self;
@@ -361,7 +381,11 @@ mod tests {
 
         rig.frame();
         rig.settle();
-        assert_eq!((rig.answered("ado"), rig.answered("gh")), (None, Some(START)));
+        assert_eq!(
+            (rig.answered("ado"), rig.answered("gh")),
+            (None, Some(START)),
+            "the renewal on the first frame holds the first load of its connection only"
+        );
 
         rig.clock.advance(PAST_INTERVAL);
         let later = rig.clock.wall();
@@ -396,5 +420,27 @@ mod tests {
         rig.settle();
         assert_eq!(rig.answered("ado"), Some(rig.clock.wall()));
         assert_eq!(rig.token(), Some(SIGN_IN));
+    }
+
+    /// The renewal's own timer is never held or paused: with the window unfocused, where every
+    /// paused beat waits, the next renewal starts once its interval passed.
+    #[test]
+    fn the_renewal_keeps_its_timer_while_the_window_is_inactive() {
+        let dir = ScratchDir::new("renewal-keeps-its-timer");
+        let mut rig = Rig::new(&dir);
+        rig.frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "the first frame renews");
+        rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(RENEWED.into())));
+        rig.idle();
+        rig.frame();
+        assert_eq!(rig.token(), Some(RENEWED), "the first renewal landed");
+
+        rig.focused = false;
+        rig.clock.advance(RENEW_EVERY / 2);
+        assert_eq!(rig.frame(), Vec::<&str>::new(), "the paused beats wait while unfocused");
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "not due before its interval");
+        rig.clock.advance(RENEW_EVERY / 2 + Duration::from_secs(1));
+        assert_eq!(rig.frame(), Vec::<&str>::new(), "the paused beats still wait");
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 2, "the renewal starts while unfocused");
     }
 }
