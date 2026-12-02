@@ -36,17 +36,21 @@
 //!
 //! [`Keep`]: review_core::listing::Keep
 
+pub mod engine;
 mod entry;
 mod leases;
 mod persist;
+pub mod policy;
 mod rows;
 mod state;
 mod store;
 mod units;
 
+pub use engine::{Engine, Fetcher, Gates, JournalLine, Logged, Parts, Tick};
 pub use entry::{ConnectionStamp, ListKey, ListState, ListView, UnitKey, UnitNote};
 pub use leases::Lease;
 pub use persist::{Restored, restore};
+pub use policy::{Decision, Presence, Reason, Schedule};
 pub use rows::{Apply, Observation, Overlay, Source};
 pub use store::{ListStore, Merged, UnitFacts};
 pub use units::{Origin, Pending, UnitError, Want};

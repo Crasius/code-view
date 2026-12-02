@@ -1,0 +1,165 @@
+//! One load: a batch of units asked in one request, its answers merged into the store from the
+//! task itself, and a failed batch asked again unit by unit (module doc of [`super`]).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use review_core::http::{self, Api, Class};
+use review_core::listing::{ErrorKind, Mode, UnitAnswer, UnitId, UnitKind, UnitRequest, UnitRows};
+use review_core::{ProviderError, WallTime};
+
+use super::{JournalLine, Logged, Shared};
+use crate::lists::entry::{ConnectionStamp, UnitKey};
+use crate::lists::store::UnitFacts;
+
+/// Due units of one connection, kind and API, asked together.
+pub(super) struct Batch {
+    connection: ConnectionStamp,
+    kind: UnitKind,
+    api: Api,
+    /// The most urgent class of its units.
+    class: Class,
+    units: Vec<(UnitKey, UnitRequest)>,
+}
+
+impl Batch {
+    pub(super) fn keys(&self) -> impl Iterator<Item = UnitKey> + '_ {
+        self.units.iter().map(|(key, _)| key.clone())
+    }
+}
+
+/// The loads in start order, grouped into batches of at most `ListUnit.batch` units of one
+/// connection, kind and API. Each request carries the decided mode, the unit's window and its
+/// learned page size.
+pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
+    let mut batches: Vec<Batch> = Vec::new();
+    for (facts, class, mode) in loads {
+        let request = UnitRequest {
+            unit: facts.unit.clone(),
+            mode,
+            window: facts.window,
+            page_size: facts.page_size,
+        };
+        let (connection, kind, api) = (&facts.key.connection, facts.unit.kind, facts.unit.api);
+        let room = facts.unit.batch.max(1);
+        let open = batches.iter_mut().find(|batch| {
+            batch.connection == *connection
+                && batch.kind == kind
+                && batch.api == api
+                && batch.units.len() < room
+        });
+        match open {
+            Some(batch) => {
+                batch.class = batch.class.max(class);
+                batch.units.push((facts.key.clone(), request));
+            }
+            None => batches.push(Batch {
+                connection: connection.clone(),
+                kind,
+                api,
+                class,
+                units: vec![(facts.key.clone(), request)],
+            }),
+        }
+    }
+    batches
+}
+
+/// Runs one batch to its end; its units leave the flight however the task ends.
+pub(super) async fn run(batch: Batch, shared: Shared) {
+    let Batch { connection, class, units, .. } = batch;
+    let keys = units.iter().map(|(key, _)| key.clone()).collect();
+    let mut landing = Landing { shared: shared.clone(), keys, lines: Vec::new() };
+    let requests: Vec<UnitRequest> = units.iter().map(|(_, request)| request.clone()).collect();
+    let (asked, answers, took) = ask(&shared, &connection, class, &requests).await;
+    let mut outcomes = by_unit(answers);
+    let is_batch = units.len() > 1;
+    for (key, request) in &units {
+        let outcome = take(&mut outcomes, request);
+        let is_asked_again = is_batch
+            && outcome.as_ref().is_err_and(|error| ErrorKind::of(error) != ErrorKind::RateLimited);
+        if !is_asked_again {
+            landing.land(key, (asked, took), outcome, class);
+            continue;
+        }
+        let (asked, answers, took) =
+            ask(&shared, &connection, class, std::slice::from_ref(request)).await;
+        let outcome = take(&mut by_unit(answers), request);
+        landing.land(key, (asked, took), outcome, class);
+    }
+}
+
+/// Sends `requests` in `class`, failing at once at a paused host: when it was asked, the
+/// answers, and how long they took.
+async fn ask(
+    shared: &Shared,
+    connection: &ConnectionStamp,
+    class: Class,
+    requests: &[UnitRequest],
+) -> (WallTime, Vec<UnitAnswer>, Duration) {
+    let asked = shared.clock.wall();
+    let started = shared.clock.mono();
+    let answers = shared.fetcher.load(connection, requests);
+    let answers = http::in_class(class, http::without_waiting(answers)).await;
+    (asked, answers, shared.clock.mono().saturating_sub(started))
+}
+
+type Outcome = Result<UnitRows, ProviderError>;
+
+fn by_unit(answers: Vec<UnitAnswer>) -> HashMap<UnitId, Outcome> {
+    answers.into_iter().map(|answer| (answer.unit, answer.outcome)).collect()
+}
+
+/// The outcome of `request`'s unit; an answer that left the unit out failed it.
+fn take(outcomes: &mut HashMap<UnitId, Outcome>, request: &UnitRequest) -> Outcome {
+    outcomes.remove(&request.unit.id).unwrap_or_else(|| {
+        Err(ProviderError::Decode(format!("The answer left out {}.", request.unit.label)))
+    })
+}
+
+/// The units of a running batch and the journal lines their landings wrote. Its drop takes the
+/// units out of the flight, also when the task ends early (cancelled, or a panic).
+struct Landing {
+    shared: Shared,
+    keys: Vec<UnitKey>,
+    lines: Vec<JournalLine>,
+}
+
+impl Landing {
+    /// Merges `outcome` into the store as the answer to the fetch sent at `asked`.
+    fn land(
+        &mut self,
+        key: &UnitKey,
+        (asked, took): (WallTime, Duration),
+        outcome: Outcome,
+        class: Class,
+    ) {
+        let shared = &self.shared;
+        let logged = match outcome {
+            Ok(rows) => {
+                let count = rows.rows.len();
+                shared.store.merge_answer(key, asked, rows);
+                Logged::Loaded { rows: count, took }
+            }
+            Err(error) => {
+                let kind = ErrorKind::of(&error);
+                shared.store.fail_unit(key, asked, error);
+                Logged::Failed { kind, took }
+            }
+        };
+        self.lines.push(JournalLine {
+            at: shared.clock.wall(),
+            connection: key.connection.id.clone(),
+            unit: key.unit.clone(),
+            class: Some(class),
+            logged,
+        });
+    }
+}
+
+impl Drop for Landing {
+    fn drop(&mut self) {
+        let lines = std::mem::take(&mut self.lines);
+        self.shared.flight().end(&self.keys, lines);
+    }
+}
