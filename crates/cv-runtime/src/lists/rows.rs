@@ -4,7 +4,7 @@
 //! sent and where it came from, and the copy every list shows: the observation with the active
 //! write overlays applied. An observation takes over the record by the merge guard:
 //!
-//! 1. An unknown pull request is inserted.
+//! 1. An unknown pull request a listing brings is inserted.
 //! 2. Where both copies carry the host's update time and the incoming one is older, its source
 //!    lags (GitHub's search index trails its REST API): the held copy stays. The sighting still
 //!    counts for membership; that is the unit's business, not the row's.
@@ -28,9 +28,16 @@
 //!   it feeds the row (`learned_row` in `cv-pr-session`). The labels and reviewers it does carry
 //!   are kept from the listing by decision: one source per field, so a read never flips them. The
 //!   checks and line counts go only when the detail proves another commit: its head differs from
-//!   the held one. A held copy that names no head (a GitHub search row) keeps them; a comment or
-//!   review moves the update time without a commit, and the next listing brings the current ones.
-//!   A pull request the table does not hold yet takes the detail's whole row.
+//!   the held one and the held copy is older (its update time is earlier, or one of the two
+//!   carries none, as on Azure DevOps). A held copy that names no head (a GitHub search row) keeps
+//!   them; a comment or review moves the update time without a commit, and the next listing
+//!   brings the current ones. A held copy with the detail's update time keeps them too: a GitHub
+//!   search listing names no head, so the held head may be one an earlier detail left while the
+//!   listing already brought the current commit's checks and line counts for that time.
+//!   A detail changes only rows the table holds, which are the rows a unit names and the rows a
+//!   write of the user's still waits on (`Rows::retain`): the store does not take in a detail of
+//!   any other pull request (`ListStore::learn_row`), since the next answer of any unit would drop
+//!   it again (`state.rs`); the page keeps its own detail.
 //!
 //! An overlay is a write of the user's that succeeded: it is applied to every observation. No
 //! observation inside its window retires it, not even one that shows the write: lists come from
@@ -311,12 +318,18 @@ fn with_unreported(mut row: PullRequestSummary, held: &PullRequestSummary) -> Pu
 
 /// The held observed copy with what a `detail` owns (module doc): the shared fields
 /// ([`take_shared`]) and the commits it names. The checks and line counts go only when the detail
-/// proves another commit: both name a head and they differ.
+/// proves another commit: both name a head, they differ, and the held copy is older than the
+/// detail (its update time is earlier, or one of the two carries none).
 fn detail_over(detail: &PullRequestSummary, held: &PullRequestSummary) -> PullRequestSummary {
-    let is_other_commit = matches!(
+    let is_other_head = matches!(
         (&detail.head_sha, &held.head_sha),
         (Some(head), Some(held_head)) if head != held_head
     );
+    let is_held_older = match (detail.updated_at, held.updated_at) {
+        (Some(incoming), Some(kept)) => kept < incoming,
+        _ => true,
+    };
+    let is_other_commit = is_other_head && is_held_older;
     let mut row = held.clone();
     take_shared(&mut row, detail);
     if detail.head_sha.is_some() {

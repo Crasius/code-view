@@ -2,12 +2,14 @@
 //! lists' row table (`Services::lists`), whichever of them read it last.
 //!
 //! - **The page feeds the lists.** Every detail that answers reaches the row table with the wall
-//!   time it was asked for (`Lists::learn_detail`). Over a row the table holds, it changes only
+//!   time it was asked for (`Lists::learn_detail`). It changes only rows the table holds, which
+//!   are the rows a unit names and the rows a write of the user's still waits on, and of them only
 //!   what a detail owns: state, title, draft flag, update time, target branch and the commits;
 //!   author, labels, votes, checks and line counts stay the listing's, the checks and line counts
-//!   until the detail names another head than the held one (`cv_runtime::lists`, the module doc
-//!   of `rows.rs`). The table's
-//!   merge guard decides whether it wins, never this module, so a merge seen on the page leaves
+//!   until the detail names another head than the held one and the held copy is older
+//!   (`cv_runtime::lists`, the module doc of `rows.rs`). Any other pull request is not stored:
+//!   the page keeps its own detail. The table's merge guard decides whether it wins, never this
+//!   module, so a merge seen on the page leaves
 //!   the open lists without a request, and a listing that lags behind the page does not list the
 //!   pull request open again. The detail goes as the host answered it: the table lays the user's
 //!   own writes over every row itself.
@@ -96,9 +98,8 @@ fn is_newer(row: &PullRequestSummary, than: &PullRequestSummary) -> bool {
 
 /// The row the lists learn from `detail`: its summary as the host answered it, never the row the
 /// lists show (that one carries the user's overlays, which must not become an observation), with
-/// its head and target commits, without checks, reviewers and line counts. The table takes it
-/// whole only for a pull request it does not hold yet; over a held row it takes only what a
-/// detail owns and keeps the rest from its own observed copy (module doc).
+/// its head and target commits, without checks, reviewers and line counts. The table takes only
+/// what a detail owns of it and keeps the rest from its own observed copy (module doc).
 fn learned_row(detail: &PullRequestDetail) -> PullRequestSummary {
     PullRequestSummary {
         checks: None,
