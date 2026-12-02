@@ -107,19 +107,28 @@ pub(crate) struct HeaderLayout {
     pub repository_width: f32,
     /// The freshness chip shrinks to its mark before the filters leave the row.
     pub compact_status: bool,
+    /// The freshness chip's full width ([`freshness::width`]), as the plan budgeted it.
+    pub status_width: f32,
     /// Last resort: the filters move to a second row of the same height.
     pub filters_wrap: bool,
 }
 
 impl HeaderLayout {
     /// `fixed_filters` is the filters' width without the repository picker (or the pivot tabs'),
-    /// `is_overview` whether the picker is part of them and the overview's tools of the tools.
-    pub(crate) fn plan(available: f32, title: f32, fixed_filters: f32, is_overview: bool) -> Self {
+    /// `is_overview` whether the picker is part of them and the overview's tools of the tools,
+    /// `status_width` the freshness chip's full width ([`freshness::width`]).
+    pub(crate) fn plan(
+        available: f32,
+        title: f32,
+        fixed_filters: f32,
+        is_overview: bool,
+        status_width: f32,
+    ) -> Self {
         let title_width = title.min(TITLE_MAX);
         let own = if is_overview { OVERVIEW_TOOLS } else { 0.0 };
         let icons = (buttons::icon_width() + style::SPACE_XS) * (2.0 + own);
         let tools = |compact: bool| {
-            style::SPACE_M + icons + if compact { freshness::ICON_WIDTH } else { freshness::WIDTH }
+            style::SPACE_M + icons + if compact { freshness::ICON_WIDTH } else { status_width }
         };
         let room =
             |compact: bool| available - title_width - TITLE_GAP - tools(compact) - fixed_filters;
@@ -132,6 +141,7 @@ impl HeaderLayout {
                 title_width,
                 repository_width: repository(room(false)),
                 compact_status: false,
+                status_width,
                 filters_wrap: false,
             };
         }
@@ -140,6 +150,7 @@ impl HeaderLayout {
                 title_width,
                 repository_width: repository(room(true)),
                 compact_status: true,
+                status_width,
                 filters_wrap: false,
             };
         }
@@ -149,6 +160,7 @@ impl HeaderLayout {
             title_width,
             repository_width: repository(available - fixed_filters),
             compact_status: false,
+            status_width,
             filters_wrap: true,
         }
     }
@@ -212,7 +224,7 @@ pub(crate) fn header_tools(
                 .clicked();
         ui.add_space(style::SPACE_XS);
     }
-    let width = if layout.compact_status { freshness::ICON_WIDTH } else { freshness::WIDTH };
+    let width = if layout.compact_status { freshness::ICON_WIDTH } else { layout.status_width };
     let Some(slot) = slot else {
         // The slot keeps its room while no card has a state yet, so nothing moves when one comes.
         ui.add_space(width);
@@ -240,13 +252,21 @@ mod tests {
 
     use super::{HeaderLayout, MENU_MAX_WIDTH, REPOSITORY_MAX, REPOSITORY_MIN, choice, picker};
 
+    /// At every width of the chip's slot, as fonts make it narrower or wider.
     #[test]
     fn the_header_compacts_the_note_before_it_wraps_the_filters() {
+        for status in [240.0, 330.0] {
+            the_header_compacts_with(status);
+        }
+    }
+
+    fn the_header_compacts_with(status: f32) {
         let (title, filters) = (180.0, 360.0);
         let mut phases: Vec<&str> = Vec::new();
         let mut available = 1600.0;
         while available >= 300.0 {
-            let layout = HeaderLayout::plan(available, title, filters, true);
+            let layout = HeaderLayout::plan(available, title, filters, true, status);
+            assert_eq!(layout.status_width, status, "the plan keeps the slot it budgeted");
             assert!(
                 (REPOSITORY_MIN..=REPOSITORY_MAX).contains(&layout.repository_width),
                 "the repository picker keeps its bounds at {available}: {layout:?}"
@@ -265,10 +285,10 @@ mod tests {
         assert_eq!(
             phases,
             ["full note", "compact note", "filters wrapped"],
-            "as the window narrows"
+            "as the window narrows, with a slot of {status}"
         );
 
-        let repository = HeaderLayout::plan(300.0, title, filters, false);
+        let repository = HeaderLayout::plan(300.0, title, filters, false, status);
         assert!(repository.filters_wrap, "{repository:?}");
         assert_eq!(repository.repository_width, 0.0, "a repository's list has no picker");
     }

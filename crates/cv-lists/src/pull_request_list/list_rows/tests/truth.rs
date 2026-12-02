@@ -178,7 +178,13 @@ fn page_slot(
             |ui, state: &mut Tools| {
                 let layout = HeaderLayout {
                     compact_status: state.compact,
-                    ..HeaderLayout::plan(ui.available_width(), 120.0, 300.0, false)
+                    ..HeaderLayout::plan(
+                        ui.available_width(),
+                        120.0,
+                        300.0,
+                        false,
+                        cv_widgets::freshness::width(ui.ctx()),
+                    )
                 };
                 let mut asks = HeaderAsks::default();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

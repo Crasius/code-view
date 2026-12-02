@@ -90,7 +90,7 @@ fn freshness_chip(
     };
     let chip = state.chip();
     let is_open = group.opening > 0.5;
-    let width = if is_open { freshness::WIDTH } else { COMPACT_WIDTH };
+    let width = if is_open { freshness::width(ui.ctx()) } else { COMPACT_WIDTH };
     let slot = Rect::from_x_y_ranges(right - width..=right, rect.y_range());
     let mut child =
         ui.new_child(UiBuilder::new().max_rect(slot).layout(Layout::right_to_left(Align::Center)));
