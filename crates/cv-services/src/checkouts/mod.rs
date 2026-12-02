@@ -117,29 +117,34 @@ impl Checkouts {
     }
 
     /// The pull request's head moved to `head` (the page saw it): the checkout follows it silently
-    /// where that is safe. Once per head; never while its checkout or another update runs.
+    /// where that is safe. Once per head, unless the update ended without a verdict: then again
+    /// when its retry is due at `now` (egui's input time), a bounded number of times (`upkeep`).
+    /// The frame that lands the failed update asks for the wake at that time; each later frame
+    /// before it asks again. Never while its checkout or another update runs.
     pub fn follow_head(
         &mut self,
         key: &PullRequestKey,
         mirror: &Arc<GitMirror>,
         head: &str,
+        now: f64,
         background: &Background,
     ) {
         let Some(record) = self.record(key) else {
             return;
         };
-        if record.head == head
-            || self.jobs.contains_key(key)
-            || self.is_busy(key)
-            || !self.upkeep.wants_update(key, head)
-        {
+        if record.head == head || self.jobs.contains_key(key) || self.is_busy(key) {
+            return;
+        }
+        if !self.upkeep.wants_update(key, head, now) {
+            self.upkeep.wake_for_retry(key, head, now, &background.ctx());
             return;
         }
         let record = record.clone();
         self.upkeep.update(&record, key, mirror.clone(), head, background);
     }
 
-    /// "Update checkout" and "Update it": tries again for `head`, whatever was tried before.
+    /// "Update checkout" and "Update it": tries again for `head`, whatever was tried before, and
+    /// gives the timer its tries of the head again.
     pub fn update_now(
         &mut self,
         key: &PullRequestKey,
@@ -153,6 +158,7 @@ impl Checkouts {
         if self.jobs.get(key).is_some_and(Job::is_running) || self.is_busy(key) {
             return;
         }
+        self.upkeep.count_again(key);
         self.upkeep.update(&record, key, mirror.clone(), head, background);
     }
 
@@ -287,30 +293,15 @@ pub fn terminal_name(settings: &CheckoutSettings) -> String {
 }
 
 /// Moves finished checkouts, updates, removals, lookups and folder dialogs into the state; a
-/// finished checkout opens what it was asked to. Call once per frame.
+/// finished checkout opens what it was asked to. Call once per frame. An update that failed without
+/// a verdict wakes the app's context (the one `Background` holds) at its retry time.
 pub(crate) fn poll(services: &mut Services) {
     services.checkouts.clones.poll();
     poll_finished(services);
-    let changes = services.checkouts.upkeep.poll();
+    let ctx = services.background.ctx();
+    let changes = services.checkouts.upkeep.poll(&ctx);
     for change in changes {
-        let records = &mut services.checkouts.records;
-        let saved = match change {
-            upkeep::Change::Updated { key, head, log } => records
-                .change(&key.connection_id, &key.repository_key, key.number, |record| {
-                    record.head = head;
-                    record.append_log(log);
-                })
-                .map(drop),
-            upkeep::Change::Stayed { key, log } => records
-                .change(&key.connection_id, &key.repository_key, key.number, |record| {
-                    record.append_log(log);
-                })
-                .map(drop),
-            upkeep::Change::Removed(key) => {
-                records.remove(&key.connection_id, &key.repository_key, key.number)
-            }
-        };
-        if let Err(error) = saved {
+        if let Err(error) = change.apply(&mut services.checkouts.records) {
             save_failed(services, &error);
         }
     }

@@ -302,7 +302,7 @@ pub(super) fn blocked(
     status: Option<&Status>,
 ) -> Option<Act> {
     let palette = theme::palette(ui.ctx());
-    let Some(Status { blocked: Some(blocked), behind, .. }) = status else {
+    let Some(Status { blocked: Some(blocked), .. }) = status else {
         head(ui, "UP TO DATE", "The checkout has the pull request's head", palette.success);
         return two_buttons(ui, ("Close", Act::Close), ("Show log", Act::ShowLog));
     };
@@ -324,7 +324,7 @@ pub(super) fn blocked(
     }
     let title = format!("#{} was not updated", view.key.number);
     head(ui, "NOT UPDATED", &title, palette.warning);
-    body(ui, &reason(blocked, *behind));
+    body(ui, &reason(blocked));
     if let Blocked::Changed(files) = blocked {
         listing(ui, files);
     }

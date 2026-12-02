@@ -3,7 +3,8 @@
 //! popover's choices and its button text, the progress and the title bar's chip, the ready split
 //! button with its menu and the header chip, each card's way on (no clone, a clone with changes,
 //! the branch checked out already, a fork, a failure, local commits), Settings › Local checkouts,
-//! and that a new head of the pull request moves the checkout silently, or says why it did not.
+//! and that a new head of the pull request moves the checkout silently, or says why it did not
+//! (an update git failed is tried again by itself).
 //! Needs `git` on PATH, no network; terminals and agents open in the fake.
 //! `cargo test -p review-app --bin CodeView app::checkout_walkthrough`
 
@@ -17,9 +18,10 @@ use super::ReviewApp;
 use super::checkout_scenario::{Setup, click_last, open_form, start, wait_ready, worktree_of};
 use super::github_mock::NUMBER;
 use super::walkthrough::{has, press, saved_settings, settle_background, wait_until};
-use cv_runtime::route::Route;
+use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::Clicks;
 use cv_testkit::git;
+use review_store::checkouts::CheckoutRecord;
 
 const POPOVER_TITLE: &str = "Check out #7 locally";
 
@@ -33,6 +35,50 @@ fn has_value(harness: &Harness<'_, ReviewApp>, text: &str) -> bool {
 
 fn head_of(dir: &Path) -> String {
     git(dir, &["rev-parse", "HEAD"])
+}
+
+/// The checkout record of the pull request, once there is one.
+fn record_of<'h>(harness: &'h Harness<'_, ReviewApp>) -> Option<&'h CheckoutRecord> {
+    harness.state().services.checkouts.records().all().iter().find(|record| record.number == NUMBER)
+}
+
+/// The record names `head`: the update to it is done.
+fn has_head(harness: &Harness<'_, ReviewApp>, head: &str) -> bool {
+    record_of(harness).is_some_and(|record| record.head == head)
+}
+
+/// Where the checkout stands, for a wait's failure: its status and the record's log, which holds
+/// git's message of a failed update.
+fn describe(harness: &Harness<'_, ReviewApp>) -> String {
+    let Some(record) = record_of(harness) else {
+        return "no checkout record".to_owned();
+    };
+    let key = PullRequestKey {
+        connection_id: record.connection_id.clone(),
+        repository_key: record.repository_key.clone(),
+        number: record.number,
+    };
+    let status = harness.state().services.checkouts.status(&key);
+    format!("status {status:?}, head {}, log:\n{}", record.head, record.log.join("\n"))
+}
+
+/// [`wait_until`] that adds the checkout's status and log to its failure.
+fn wait_on_checkout(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
+    is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
+) {
+    let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_until(harness, what, is_done);
+    }));
+    if let Err(failure) = waited {
+        let message = failure
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| failure.downcast_ref::<&str>().copied())
+            .unwrap_or("the wait failed");
+        panic!("{message}\ncheckout: {}", describe(harness));
+    }
 }
 
 #[test]
@@ -120,15 +166,44 @@ fn follows_a_new_head_silently_and_says_why_when_it_cannot() {
     let pushed = host.push_lines_on_top("/// The greeting every caller shows.\n");
     // The record names the head once the update is done; asking git in every frame would spend
     // the frames (and the live probe's simulated time) on starting processes.
-    wait_until(&mut harness, "the followed head", |harness| {
-        let records = harness.state().services.checkouts.records().all();
-        records.iter().any(|record| record.number == NUMBER && record.head == pushed)
-    });
+    wait_on_checkout(&mut harness, "the followed head", |harness| has_head(harness, &pushed));
     assert_eq!(head_of(&worktree), pushed, "the worktree follows the new head");
     settle_background(&mut harness);
     assert_eq!(harness.state().services.toasts.texts(), Vec::<&str>::new(), "silent");
     assert!(!has(&harness, "behind"), "the chip has nothing behind");
     assert!(!has(&harness, POPOVER_TITLE), "no popover opened");
+
+    // A lock git left on the pull request's ref in the clone fails the next update: the fetch
+    // brought the commit before it could not write the ref, so the chip says how far behind, the
+    // menu offers the update with git's reason, and once the lock is gone the checkout follows
+    // the head by itself at the retry.
+    let lock = clone.join(".git").join("refs").join("codeview").join("pull").join("7");
+    std::fs::create_dir_all(&lock).expect("ref folder");
+    let lock = lock.join("head.lock");
+    std::fs::write(&lock, "").expect("ref lock");
+    let locked = host.push_lines_on_top("/// Waits for the lock.\n");
+    // The failed update lands after the page drew its frame, so the wait is on the chip itself:
+    // the frame after the record took the failure.
+    wait_on_checkout(&mut harness, "the chip of the failed update", |harness| {
+        has(harness, "Checked out · 1 commit behind")
+    });
+    assert!(
+        record_of(&harness)
+            .is_some_and(|record| record.log.iter().any(|line| line.contains("git refused"))),
+        "the log names git's refusal: {}",
+        describe(&harness)
+    );
+    press(&mut harness, "Checkout options");
+    assert!(has(&harness, "Update checkout"), "the menu offers the update by hand");
+    assert!(
+        has_value(&harness, "1 behind · git refused: error: cannot lock ref"),
+        "with git's reason"
+    );
+    press(&mut harness, "Checkout options");
+    std::fs::remove_file(&lock).expect("lock gone");
+    wait_on_checkout(&mut harness, "the retried head", |harness| has_head(harness, &locked));
+    assert_eq!(head_of(&worktree), locked, "the retry moved the worktree without a click");
+    assert!(!has(&harness, "behind"), "the chip is plain again");
 
     // A local commit blocks the next update: the chip says how far behind, the menu why.
     std::fs::write(worktree.join("NOTES.md"), "local\n").expect("local file");
@@ -136,7 +211,7 @@ fn follows_a_new_head_silently_and_says_why_when_it_cannot() {
     git(&worktree, &["commit", "-q", "-m", "Take notes"]);
     let local = head_of(&worktree);
     host.push_lines_on_top("/// Says hello.\n");
-    wait_until(&mut harness, "the behind chip", |harness| {
+    wait_on_checkout(&mut harness, "the behind chip", |harness| {
         has(harness, "Checked out · 1 commit behind")
     });
     assert_eq!(head_of(&worktree), local, "nothing of the local work moved");
