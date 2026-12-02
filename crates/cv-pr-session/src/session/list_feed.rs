@@ -2,13 +2,14 @@
 //! lists' row table (`Services::lists`), whichever of them read it last.
 //!
 //! - **The page feeds the lists.** Every detail that answers reaches the row table with the wall
-//!   time it was asked for (`Lists::learn_detail`). It changes only rows a unit holds, and of them
-//!   only what a detail owns: state, title, draft flag, update time, target branch and the
-//!   commits; author, labels, votes, checks and line counts stay the listing's, the checks and
-//!   line counts until the detail names another head than the held one and the held copy is
-//!   older (`cv_runtime::lists`, the module doc of `rows.rs`). A pull request no unit names is not
-//!   stored: the page keeps its own detail. The table's
-//!   merge guard decides whether it wins, never this module, so a merge seen on the page leaves
+//!   time it was asked for (`Lists::learn_detail`). It changes only rows the table holds, which
+//!   are the rows a unit names and the rows a write of the user's still waits on, and of them only
+//!   what a detail owns: state, title, draft flag, update time, target branch and the commits;
+//!   author, labels, votes, checks and line counts stay the listing's, the checks and line counts
+//!   until the detail names another head than the held one and the held copy is older
+//!   (`cv_runtime::lists`, the module doc of `rows.rs`). Any other pull request is not stored:
+//!   the page keeps its own detail. The table's merge guard decides whether it wins, never this
+//!   module, so a merge seen on the page leaves
 //!   the open lists without a request, and a listing that lags behind the page does not list the
 //!   pull request open again. The detail goes as the host answered it: the table lays the user's
 //!   own writes over every row itself.

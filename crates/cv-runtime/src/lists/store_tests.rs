@@ -680,6 +680,28 @@ fn an_overlay_ends_at_its_bound_without_an_answer() {
     assert_eq!(shown(&store, &open), [1, 2], "past the bound the host's word shows");
 }
 
+/// Regression (prl-feeds fix round 3 review, finding 1): a detail was refused for a row no unit
+/// listed any more but a write's overlay still kept, so the open copy came back in the search once
+/// the overlay ended. The row table holds that row, and a detail changes every row it holds.
+#[test]
+fn a_detail_reaches_a_row_only_an_overlay_keeps() {
+    let (store, clock) = store();
+    planned(&store, &key(StateFilter::Open), &["overview"]);
+    store.merge_answer(&unit_key("overview"), at(0), full(vec![row(1)]));
+    clock.advance(Duration::from_secs(15));
+    store.overlay(merge_of_row_1(), Want { by_user: false, class: 1 });
+    clock.advance(Duration::from_secs(1));
+    // Asked right after the write, before the overlay's expiry: the merged row left the open list.
+    store.merge_answer(&unit_key("overview"), at(16), full(Vec::new()));
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
+    store.learn_row(&pr(1), merged, at(17));
+
+    clock.advance(Duration::from_secs(120) + crate::lists::rows::OVERLAY_BOUND);
+    let found: Vec<(u64, PullRequestState)> =
+        store.search("#1", 10).iter().map(|(key, row)| (key.number, row.state)).collect();
+    assert_eq!(found, [(1, PullRequestState::Merged)], "the detail's state, not the open copy");
+}
+
 /// Regression (switch plan S12): a unit note did not name its unit's API, so a card could not tell
 /// that a unit an answer found later is held by a paused gate.
 #[test]

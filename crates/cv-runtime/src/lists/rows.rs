@@ -34,8 +34,9 @@
 //!   brings the current ones. A held copy with the detail's update time keeps them too: a GitHub
 //!   search listing names no head, so the held head may be one an earlier detail left while the
 //!   listing already brought the current commit's checks and line counts for that time.
-//!   A detail changes only rows a unit holds: the store does not take in a detail of a pull
-//!   request no unit names (`ListStore::learn_row`), since the next answer of any unit would drop
+//!   A detail changes only rows the table holds, which are the rows a unit names and the rows a
+//!   write of the user's still waits on (`Rows::retain`): the store does not take in a detail of
+//!   any other pull request (`ListStore::learn_row`), since the next answer of any unit would drop
 //!   it again (`state.rs`); the page keeps its own detail.
 //!
 //! An overlay is a write of the user's that succeeded: it is applied to every observation. No
