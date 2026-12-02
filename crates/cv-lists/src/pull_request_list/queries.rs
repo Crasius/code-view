@@ -9,11 +9,11 @@
 //!
 //! A card's key names its connection by the stamp the lists hold (`Lists::stamp`): an edited host,
 //! organisation or token presence lists under a key of its own. [`cache_stamp`] is the same idea for
-//! the page cache keys of the repository picker.
+//! the page cache keys of the repository picker. A card's key and recipe come from one place
+//! ([`listing`]), which also gives the overview's repository filter its own list.
 
 use std::collections::{BTreeSet, HashSet};
 
-use cv_runtime::lists::policy::Schedule;
 use cv_runtime::lists::{ConnectionStamp, ListKey};
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
@@ -21,11 +21,16 @@ use review_core::http::Api;
 use review_core::listing::ListAsk;
 use review_core::{Connection, ProviderKind, PullRequestScope, PullRequestSummary, StateFilter};
 
+pub(super) use self::card::{failed_keys, is_due, seen};
 pub(crate) use self::card_freshness::{CardFreshness, Moment};
 pub(crate) use self::connections::cache_stamp;
 use self::connections::takes_part;
 pub(super) use self::connections::{knows_me, signature};
-use self::leases::Leasing;
+use self::leases::{Leasing, Names};
+#[cfg(test)]
+pub(super) use self::listing::ask;
+use self::listing::{Asked, Filtered};
+pub(super) use self::listing::{Listing, set_recipes};
 use super::ListSource;
 use super::changes::RowChanges;
 
@@ -33,6 +38,7 @@ mod card;
 pub(crate) mod card_freshness;
 mod connections;
 pub(crate) mod leases;
+mod listing;
 pub(crate) mod sources;
 pub(crate) mod view;
 
@@ -50,6 +56,8 @@ pub(crate) struct ConnectionResult {
     key: Option<ListKey>,
     /// What the card lists.
     ask: ListAsk,
+    /// The Favorites lane's card of a starred repository (`Self::star`).
+    is_star: bool,
     /// The APIs its units go through ([`Self::is_held`]).
     apis: Vec<Api>,
     shown: view::Shown,
@@ -95,10 +103,13 @@ pub(crate) struct ConnectionQueries {
     /// The lease holder: the overview's or the repository page's.
     holder: &'static str,
     leasing: Leasing,
+    /// The overview's repository filter (`listing`).
+    filtered: Filtered,
 }
 
 impl ConnectionQueries {
-    /// Builds the cards when the filter or the connections changed; each sets its list's recipe.
+    /// Builds the cards when the role or state filter or the connections changed; each sets its
+    /// list's recipe. The overview's repository filter swaps one card (`listing::Filtered`).
     pub(crate) fn ensure(
         &mut self,
         services: &mut Services,
@@ -110,7 +121,11 @@ impl ConnectionQueries {
         let stamped = connections.map(|it| (signature(it), services.lists.stamp(&it.id)));
         let epoch = services.lists.epoch();
         let key = QueryKey { scope, state, connections: stamped.collect(), epoch };
+        let filter = services.settings.list_filters.repository.clone();
+        let filter = filter.filter(|_| source.is_overview());
         if self.key.as_ref() == Some(&key) {
+            let cards = (&mut self.results[..], &mut self.leasing);
+            self.filtered.follow(services, cards, (scope, state), filter.as_ref(), Asked::ByOwner);
             return;
         }
         if self.key.as_ref().is_some_and(|old| old.state != key.state) {
@@ -120,22 +135,27 @@ impl ConnectionQueries {
         self.results.clear();
         self.collapsible = source.is_overview();
         self.holder = if source.is_overview() { "overview" } else { "repository" };
-        let (connections, repository): (Vec<Connection>, Option<String>) = match source {
+        let (connections, repository): (Vec<Connection>, Option<&String>) = match source {
             ListSource::Overview => {
                 let all = services.connections.all().iter();
                 (all.filter(|it| takes_part(it, scope)).cloned().collect(), None)
             }
             ListSource::Repository { connection_id, repository_key } => (
                 services.connection(connection_id).cloned().into_iter().collect(),
-                Some(repository_key.clone()),
+                Some(repository_key),
             ),
         };
         for connection in connections {
-            let ask = ask(scope, state, repository.clone());
-            let result = ConnectionResult::new(services, &connection, ask, repository.clone());
-            self.results.push(result);
+            let listing = repository.map_or_else(
+                || Listing::connection(scope, state),
+                |repository| Listing::repository(scope, state, repository),
+            );
+            self.results.push(ConnectionResult::new(services, &connection, listing));
         }
-        let keys: HashSet<&ListKey> = self.results.iter().filter_map(|it| it.key()).collect();
+        let cards = (&mut self.results[..], &mut self.leasing);
+        self.filtered.rebuilt(services, cards, (scope, state), filter.as_ref());
+        let cards = self.results.iter().chain(self.filtered.own());
+        let keys: HashSet<&ListKey> = cards.filter_map(|it| it.key()).collect();
         self.leasing.keep_owed(&keys);
     }
 
@@ -146,9 +166,10 @@ impl ConnectionQueries {
         self.leasing.refresh(services, due);
     }
 
-    /// Brings every card up to date with its view, as `reader` reads it.
+    /// Brings every card up to date with its view, as `reader` reads it, the filtered
+    /// connection's own card too.
     pub(crate) fn sync(&mut self, services: &Services, reader: view::Reader) {
-        for result in &mut self.results {
+        for result in self.results.iter_mut().chain(self.filtered.own_mut()) {
             let is_leased = result.key().is_some_and(|key| self.leasing.is_leased(key));
             view::sync(result, services, is_leased, reader);
         }
@@ -159,7 +180,7 @@ impl ConnectionQueries {
     /// open.
     pub(crate) fn revalidate(&mut self, services: &Services) {
         self.leasing.retry(failed_keys(&self.results));
-        let keys = self.results.iter().filter_map(|result| result.key().cloned());
+        let keys = self.cards_and_own().filter_map(|result| result.key().cloned());
         self.leasing.refresh(services, keys.collect::<Vec<_>>());
     }
 
@@ -170,14 +191,26 @@ impl ConnectionQueries {
     }
 
     /// After the frame's cards were painted: leases the open cards in `on_screen` (connection ids)
-    /// for this frame.
+    /// for this frame, beside the filter's card its connection's own; a lease of a repository's
+    /// list (the filter's, the repository page's) names the repository.
     pub(crate) fn lease(&mut self, services: &mut Services, on_screen: &BTreeSet<String>) {
-        let shown = self.results.iter().filter(|result| {
+        let shown = self.cards_and_own().filter(|result| {
             !self.is_collapsed(services, &result.connection_id)
                 && on_screen.contains(&result.connection_id)
         });
         let keys = shown.filter_map(|result| result.key().cloned()).collect();
-        self.leasing.set(services, self.holder, keys);
+        self.leasing.set(services, self.holder, keys, Names::Repository);
+    }
+
+    /// Every card, and the filtered connection's own one aside: all the page loaded.
+    pub(crate) fn cards_and_own(&self) -> impl Iterator<Item = &ConnectionResult> {
+        self.results.iter().chain(self.filtered.own())
+    }
+
+    /// The user saw the row of `pull_request`: no card marks it any more, the own one aside too.
+    pub(in crate::pull_request_list) fn seen(&mut self, pull_request: &PullRequestKey) {
+        seen(&mut self.results, pull_request);
+        seen(self.filtered.own_mut().map(std::slice::from_mut).unwrap_or_default(), pull_request);
     }
 
     /// The cards' leases and what they keep (`leases`).
@@ -199,7 +232,8 @@ impl ConnectionQueries {
         &self.results
     }
 
-    /// Every card, for what the page changes on them (the rows a user saw).
+    /// Every card, for tests that change one.
+    #[cfg(test)]
     pub(in crate::pull_request_list) fn cards_mut(&mut self) -> &mut [ConnectionResult] {
         &mut self.results
     }
@@ -220,40 +254,6 @@ impl ConnectionQueries {
         let results = vec![ConnectionResult::loaded_for_test(connection_id, kind, rows)];
         Self { results, ..Self::default() }
     }
-}
-
-/// The keys of the cards among `results` whose last load failed: what the page's Retry speaks of.
-pub(super) fn failed_keys(results: &[ConnectionResult]) -> Vec<ListKey> {
-    let failed =
-        results.iter().filter(|card| card.error().is_some() || card.refresh_error().is_some());
-    failed.filter_map(|card| card.key().cloned()).collect()
-}
-
-/// A card shows no answer, a saved copy, or one older than a lease that appears loads: the owner
-/// expanding it asks for a load.
-pub(super) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
-    let on_lease = Schedule::unseen().on_lease;
-    card.is_saved()
-        || card.answered_wall().is_none_or(|at| services.wall_now().since(at) > on_lease)
-}
-
-/// The user saw the row of `pull_request` (the pointer rested on it, or it was opened): wherever
-/// `results` list it, it is no longer marked as changed.
-pub(super) fn seen(results: &mut [ConnectionResult], pull_request: &PullRequestKey) {
-    let lists =
-        results.iter_mut().filter(|result| result.connection_id == pull_request.connection_id);
-    for result in lists {
-        result.changes.seen(&pull_request.repository_key, pull_request.number);
-    }
-}
-
-/// The ask of a list of `scope` and `state`, in `repository` where it names one.
-pub(super) fn ask(
-    scope: PullRequestScope,
-    state: StateFilter,
-    repository: Option<String>,
-) -> ListAsk {
-    ListAsk { scope, state, repository, repositories: Vec::new(), window: None }
 }
 
 /// The key of `summary`, listed by the connection `connection_id`.

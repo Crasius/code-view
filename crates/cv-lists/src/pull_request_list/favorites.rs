@@ -8,7 +8,9 @@
 //! Lists: one per starred repository on every host, each a card of its own to the rest of the page,
 //! so one failing repository fails alone and keeps its rows, each shows as it answers, and a new
 //! star builds one card: the others keep theirs. Its key names the repository; its ask names it
-//! among `repositories`, so every provider plans one starred-repository unit for it, and the lists
+//! among `repositories` (`queries::Listing::repository`, the one place a repository's key and
+//! recipe are made: the overview's repository filter shows the same list in every role), so every
+//! provider plans one starred-repository unit for it, and the lists
 //! service answers units that share a request together (GitHub's search with a token, whose rows
 //! bring their line counts along). The lane leases nothing as shown while it is collapsed or
 //! scrolled off screen; while another page shows, the overview keeps the cards it leased last
@@ -18,11 +20,10 @@ use std::collections::HashSet;
 
 use cv_runtime::lists::{ConnectionStamp, ListKey};
 use cv_services::Services;
-use review_core::listing::ListAsk;
 use review_core::{PullRequestScope, PullRequestSummary, StateFilter};
 
-use super::queries::leases::Leasing;
-use super::queries::{self, ConnectionResult, view};
+use super::queries::leases::{Leasing, Names};
+use super::queries::{self, ConnectionResult, Listing, view};
 
 /// What the cards were built for; a change rebuilds the cards whose key changed.
 #[derive(Clone, PartialEq, Eq)]
@@ -122,12 +123,8 @@ impl FavoriteQueries {
             let Some(connection) = services.connection(connection_id).cloned() else {
                 continue;
             };
-            let list = services.lists.stamp(connection_id).map(|stamp| ListKey {
-                connection: stamp,
-                scope: role,
-                state,
-                repository: Some(repository.clone()),
-            });
+            let listing = Listing::repository(role, state, repository);
+            let list = services.lists.stamp(connection_id).map(|stamp| listing.key(stamp));
             // A card is kept while its list is: a list the connections dropped needs its recipe.
             let kept = list
                 .as_ref()
@@ -137,12 +134,7 @@ impl FavoriteQueries {
                 self.results.push(before.swap_remove(index));
                 continue;
             }
-            let ask = ListAsk {
-                repositories: vec![repository.clone()],
-                ..queries::ask(role, state, None)
-            };
-            let card = ConnectionResult::new(services, &connection, ask, Some(repository.clone()));
-            self.results.push(card);
+            self.results.push(ConnectionResult::new(services, &connection, listing).starred());
         }
         let keys: HashSet<&ListKey> = self.results.iter().filter_map(|card| card.key()).collect();
         self.leasing.keep_owed(&keys);
@@ -154,7 +146,7 @@ impl FavoriteQueries {
     pub(crate) fn lease(&mut self, services: &mut Services, is_on_screen: bool) {
         let is_shown = is_on_screen && !services.settings.favorites.is_collapsed;
         let keys = self.results.iter().filter(|_| is_shown).filter_map(|card| card.key().cloned());
-        self.leasing.set(services, HOLDER, keys.collect());
+        self.leasing.set(services, HOLDER, keys.collect(), Names::Nothing);
     }
 
     /// The lane was expanded (a user action): the owner asks for every card without a fresh answer.

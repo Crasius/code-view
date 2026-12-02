@@ -12,18 +12,61 @@
 //!   source's Retry and "Retry all" ask those units alone, by the owner.
 //! - **Expanding a card or the lane**: the owner asks for what has no fresh answer.
 //! - **A click on the navigation entry of the list shown**: as Refresh (F5).
+//! - **A filter the header changed**: the cards follow it in the same frame, before the list is
+//!   drawn, so no frame draws the old cards through the new filter. A repository picked on a
+//!   collapsed connection opens that connection's card as the owner's toggle does, so its list is
+//!   leased and asked at once; a filter the page starts with or keeps over a switch leaves the
+//!   collapse alone.
 
 use cv_runtime::intents;
 use cv_runtime::route::{Navigator, Route};
 use cv_services::Services;
 use cv_services::diff_stats;
-use review_core::StateFilter;
+use review_core::{PullRequestScope, StateFilter};
 use review_store::ListFilters;
 
 use super::list_rows::{self, ListAction};
 use super::queries::leases::BY_USER;
 use super::queries::sources::WayOut;
-use super::{PullRequestListPage, loaded, show_lane, toggle_favorite};
+use super::toolbar::HeaderAsks;
+use super::{PullRequestListPage, loaded};
+
+/// Stars or unstars a repository and saves the choice; the Favorites card follows on its next frame.
+pub(crate) fn toggle_favorite(services: &mut Services, connection_id: &str, repository_key: &str) {
+    let is_favorite = services.settings.favorites.toggle(connection_id, repository_key);
+    services.save_settings();
+    let text = if is_favorite {
+        format!("{repository_key} added to favorites.")
+    } else {
+        format!("{repository_key} removed from favorites.")
+    };
+    services.toasts.success(text);
+}
+
+/// Shows or hides the overview's Favorites lane and saves the choice; the page follows on its next
+/// frame.
+pub(super) fn show_lane(services: &mut Services, is_shown: bool) {
+    services.settings.favorites.is_lane_shown = is_shown;
+    services.save_settings();
+}
+
+/// The header changed the filters (`asks`): the cards follow them now, and a repository picked on
+/// a collapsed connection opens its card (module doc). Returns the role they follow.
+pub(super) fn follow_filters(
+    page: &mut PullRequestListPage,
+    services: &mut Services,
+    asks: &HeaderAsks,
+) -> PullRequestScope {
+    let scope = page.follow(services);
+    let collapsed =
+        asks.picked.as_ref().map(|(connection_id, _)| connection_id).filter(|connection_id| {
+            services.settings.collapsed_connections.contains(connection_id.as_str())
+        });
+    if let Some(connection_id) = collapsed.cloned() {
+        apply(page, services, ListAction::ToggleConnectionCard(connection_id));
+    }
+    scope
+}
 
 /// "Retry now" on a waiting chip: arms one probe through `origin`'s pauses and loads the page
 /// again, so a request goes out to take it even where none waited.

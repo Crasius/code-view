@@ -6,19 +6,22 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use cv_runtime::lists::ListKey;
 use cv_runtime::lists::policy::Schedule;
 use cv_runtime::route::{Navigator, PullRequestKey};
 use cv_services::Services;
 use cv_services::writes::{self, Effect};
 use cv_testkit::clock::ManualClock;
-use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, ask_unit, unit};
+use cv_testkit::provider::{
+    Hold, Script, Scripted, UnitAnswers, ask_unit, repository_unit as ranked_unit, unit,
+};
 use cv_testkit::{ScratchDir, samples};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use review_core::listing::{Keep, ListAsk, Listed, UnitRequest, UnitRows};
+use review_core::listing::{Keep, ListAsk, Listed, Rank, UnitRequest, UnitRows};
 use review_core::{
     Clock, Connection, ProviderError, ProviderKind, PullRequestDetail, PullRequestScope,
-    PullRequestState, PullRequestSummary, StateFilter, WallTime,
+    PullRequestState, PullRequestSummary, RepositoryInfo, StateFilter, WallTime,
 };
 use review_store::ListFilters;
 
@@ -33,13 +36,26 @@ const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
 /// depend on the macro).
 type Answer<'a> = Pin<Box<dyn Future<Output = review_core::Result<UnitRows>> + Send + 'a>>;
 
-/// A scripted host: answers per unit that a test may swap, every unit it was asked noted. Its
-/// overview lists one unit per ask, or two (`mine:a`, `mine:b`) when `is_split`.
+/// A scripted host: answers per unit that a test may swap, every unit and every repository listing
+/// it was asked noted. Its overview lists one unit per ask, or two (`mine:a`, `mine:b`) when
+/// `is_split`; with `ranks_stars` a repository's unit is planned as the providers plan it
+/// ([`shared_unit`]): one id per repository, role and state, ranked `Favorite` where the ask names
+/// it among the starred repositories and `Named` where it is the repository page's.
 #[derive(Clone, Default)]
 struct Host {
     answers: Arc<Mutex<UnitAnswers>>,
     asked: Arc<Mutex<Vec<String>>>,
     is_split: bool,
+    ranks_stars: bool,
+}
+
+/// What [`Host`] notes for a listing of the connection's repositories.
+const REPOSITORY_LISTING: &str = "repositories";
+
+/// The id of `repository`'s unit under `role` in `state` on a host that `ranks_stars`: the starred
+/// repository's and the repository page's alike, as every provider names it.
+fn shared_unit(repository: &str, role: PullRequestScope, state: StateFilter) -> String {
+    format!("repo:{repository}:{}:{}", role.in_repository().name(), state.name())
 }
 
 impl Host {
@@ -59,12 +75,30 @@ impl Host {
 impl Script for Host {
     fn list_units(&self, ask: &ListAsk) -> Listed {
         let is_overview = ask.repository.is_none() && ask.repositories.is_empty();
-        let units = if self.is_split && is_overview {
-            vec![unit("mine:a"), unit("mine:b")]
-        } else {
-            vec![ask_unit(ask)]
+        let shared = |repository: &str, rank| {
+            let id = shared_unit(repository, ask.scope, ask.state);
+            vec![ranked_unit(&id, repository, rank)]
+        };
+        let units = match (ask.repositories.as_slice(), &ask.repository) {
+            _ if self.is_split && is_overview => vec![unit("mine:a"), unit("mine:b")],
+            ([starred], _) if self.ranks_stars => shared(starred, Rank::Favorite),
+            ([], Some(repository)) if self.ranks_stars => shared(repository, Rank::Named),
+            _ => vec![ask_unit(ask)],
         };
         Listed { units, keep: Keep::All }
+    }
+
+    fn list_repositories<'host, 'search, 'async_trait>(
+        &'host self,
+        _search: Option<&'search str>,
+    ) -> Pin<Box<dyn Future<Output = review_core::Result<Vec<RepositoryInfo>>> + Send + 'async_trait>>
+    where
+        'host: 'async_trait,
+        'search: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(REPOSITORY_LISTING.into());
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     fn load_unit<'host, 'request, 'async_trait>(
@@ -88,11 +122,18 @@ fn overview_unit(state: StateFilter) -> String {
     ask_unit(&ask).id.to_string()
 }
 
-/// The unit id of the starred `repository`'s list in the overview's default filters.
+/// The unit id of the starred `repository`'s list in the overview's default filters, which is also
+/// the list of the overview's repository filter on it.
 fn favorite_unit(repository: &str) -> String {
+    favorite_unit_of(repository, PullRequestScope::Visible, StateFilter::Open)
+}
+
+/// The unit id of the starred `repository`'s list under `role` in `state`: under every role also
+/// the list of the overview's repository filter on it.
+fn favorite_unit_of(repository: &str, role: PullRequestScope, state: StateFilter) -> String {
     let ask = ListAsk {
         repositories: vec![repository.to_owned()],
-        ..super::queries::ask(PullRequestScope::Visible, StateFilter::Open, None)
+        ..super::queries::ask(role, state, None)
     };
     ask_unit(&ask).id.to_string()
 }
@@ -112,12 +153,14 @@ struct Setup {
     /// (connection id, repository) of every star.
     stars: Vec<(String, String)>,
     collapsed: Vec<String>,
+    /// The overview's saved filters, as a start restores them.
+    filters: ListFilters,
 }
 
 impl Setup {
     fn new(hosts: &[(&str, &Host)]) -> Self {
         let hosts = hosts.iter().map(|(id, host)| ((*id).to_owned(), (*host).clone())).collect();
-        Self { hosts, stars: Vec::new(), collapsed: Vec::new() }
+        Self { hosts, stars: Vec::new(), collapsed: Vec::new(), filters: ListFilters::default() }
     }
 
     fn starring(mut self, connection_id: &str, repositories: &[&str]) -> Self {
@@ -148,6 +191,7 @@ impl Setup {
             services.settings.favorites.toggle(connection_id, repository);
         }
         services.settings.collapsed_connections.extend(self.collapsed.iter().cloned());
+        services.settings.list_filters = self.filters.clone();
         services.set_clock(Arc::new(clock.clone()));
         services
     }
@@ -273,7 +317,10 @@ fn the_repository_picker_lists_each_repository_of_a_connection_once() {
         favorites,
         ..PullRequestListPage::new(ListSource::Overview)
     };
-    let listed: Vec<(String, String, String)> = super::loaded::known_repositories(&page);
+    let mut cache = cv_runtime::cache::page_cache::PageCache::default();
+    let mut cached = super::loaded::Cached { cache: &mut cache, connections: &[] };
+    let known = super::loaded::known(&page, None, &mut cached);
+    let listed: Vec<(String, String, String)> = (known.repositories)();
     let ids: Vec<&str> = listed.iter().map(|(id, _, _)| id.as_str()).collect();
     assert_eq!(ids, ["gh-1", "gh-2"], "{listed:?}");
 }
@@ -1944,4 +1991,640 @@ fn kept_frames_do_not_move_the_clock_while_a_load_flies() {
     release.join().expect("the release thread");
     assert_eq!(clock.wall().since(before), Duration::from_secs(2), "only the fixed frames move it");
     assert_eq!((asked(&host, &open), asked(&host, &merged)), (2, 2), "one load each");
+}
+
+/// Sets the overview's repository filter to `repository` of connection `gl`, or clears it, as the
+/// picker does between two frames.
+fn filter(harness: &mut Harness<'_, Scene>, repository: Option<&str>) {
+    let filters = &mut harness.state_mut().services().settings.list_filters;
+    filters.repository = repository.map(|key| ("gl".to_owned(), key.to_owned()));
+}
+
+/// The numbers of the rows the card of `gl` shows.
+fn numbers(harness: &Harness<'_, Scene>) -> Option<Vec<u64>> {
+    let rows = harness.state().card("gl").rows()?;
+    Some(rows.iter().map(|row| row.number).collect())
+}
+
+/// A repository no row of the overview names is filtered on: its own list is asked at once, by
+/// the user, and its rows show in the connection's card.
+#[test]
+fn a_repository_filter_lists_a_repository_outside_the_loaded_rows() {
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-outside-rows", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    assert_eq!(asked(&host, &web), 0, "no list names the repository yet");
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    settle(&mut harness);
+    assert_eq!(asked(&host, &web), 1);
+    assert_eq!(numbers(&harness), Some(vec![7]));
+    let services = harness.state().services.as_ref().expect("made");
+    let lines = loads(services, &web);
+    assert!(lines.len() == 1 && lines[0].contains(" user loaded"), "by the user: {lines:?}");
+}
+
+/// The overview's two units come due by age: the first one's load is held, the second waits for
+/// the stagger on the stopped clock. The filter set then loads its repository at once, by the
+/// user, before the due unit starts and while the other load still flies.
+#[test]
+fn a_filter_set_during_a_load_loads_that_repository_next() {
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows("mine:a", vec![row("acme/a", 1)])
+        .rows("mine:b", vec![row("acme/b", 2)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host { is_split: true, ..Host::new(answers.clone()) };
+    let mut harness = page("lists-filter-during-load", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let hold = Hold::default();
+    host.answer(answers.held("mine:a", &hold).held("mine:b", &hold));
+    let overview = |host: &Host| asked(host, "mine:a") + asked(host, "mine:b");
+    harness.state().clock.advance(longest_interval());
+    step_until(&mut harness, "the first due load", |_| overview(&host) == 3);
+    harness.run_steps(3);
+    assert_eq!(overview(&host), 3, "the second due unit waits for the stagger");
+
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    // The stopped clock holds the due unit; the journal says the filter's list was the user's.
+    assert_eq!(overview(&host), 3, "the due unit still waits for the stagger");
+    let services = harness.state().services.as_ref().expect("made");
+    let lines = loads(services, &web);
+    assert!(lines.len() == 1 && lines[0].contains(" user loaded"), "by the user: {lines:?}");
+
+    hold.release();
+    harness.state().clock.advance(Duration::from_secs(1));
+    step_until(&mut harness, "the due unit's load", |_| overview(&host) == 4);
+    settle(&mut harness);
+    assert_eq!(asked(&host, &web), 1);
+}
+
+/// Regression (review of prl-interest-a): the filter's list answers no rows. The card says so and
+/// offers to clear the filters, which brings the overview's rows back.
+#[test]
+fn an_empty_filter_list_offers_to_clear_the_filters() {
+    use cv_testkit::Clicks;
+    use egui::accesskit::Role;
+
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&web, Vec::new());
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-empty", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the empty note", |harness| {
+        has(harness, "No pull requests in this view.")
+    });
+    assert!(!has(&harness, "Change 1"), "the filter's card, not the overview's");
+
+    harness.click_at(harness.get_by_role_and_label(Role::Button, "Clear filters").rect());
+    step_until(&mut harness, "the overview's rows", |harness| has(harness, "Change 1"));
+    let filters = &harness.state().services.as_ref().expect("made").settings.list_filters;
+    assert_eq!(filters.repository, None);
+    assert_eq!(numbers(&harness), Some(vec![1]));
+}
+
+/// Regression (review of prl-interest-a): while the filter showed, the picker offered only the
+/// filtered repository, the connection's loaded rows being on its own card aside. They stay offered.
+#[test]
+fn the_picker_keeps_the_loaded_repositories_while_a_filter_is_set() {
+    use cv_testkit::Clicks;
+
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1), row("acme/other", 2)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-picker-rows", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    settle(&mut harness);
+
+    harness.click_at(harness.get_by_label("Repository: acme/web").rect());
+    harness.run_steps(2);
+    let count = |label: &str| harness.query_all_by_label(label).count();
+    assert_eq!((count("acme/app  ·  gl"), count("acme/other  ·  gl")), (1, 1));
+}
+
+/// Regression (review of prl-interest-a): a state switch moved the filter's list into the other
+/// state's background set, and clearing the filter left it there: it was kept current until the
+/// next switch. A filter that goes leaves no list kept in any state.
+#[test]
+fn a_filter_cleared_after_a_state_switch_keeps_no_list() {
+    let (web_open, web_merged) = (
+        favorite_unit("acme/web"),
+        favorite_unit_of("acme/web", PullRequestScope::Visible, StateFilter::Merged),
+    );
+    let open = overview_unit(StateFilter::Open);
+    let answers = UnitAnswers::default()
+        .rows(&open, vec![row("acme/app", 1)])
+        .rows(&overview_unit(StateFilter::Merged), Vec::new())
+        .rows(&web_open, vec![row("acme/web", 7)])
+        .rows(&web_merged, Vec::new());
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-cleared-after-switch", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    settle(&mut harness);
+    harness.state_mut().services().settings.list_filters.state = StateFilter::Merged;
+    settle(&mut harness);
+    filter(&mut harness, None);
+    settle(&mut harness);
+    let other = harness.state().page.queries.leasing().other();
+    assert!(other.iter().all(|key| key.repository.is_none()), "no filter's list in the background");
+
+    let ctx = harness.ctx.clone();
+    let Scene { services, page, clock, .. } = harness.state_mut();
+    let services = services.as_mut().expect("made in the first frame");
+    hidden_frame(page, services, &ctx);
+    clock.advance(longest_interval());
+    kept_frames(clock, page, services, &ctx);
+    assert_eq!(asked(&host, &open), 2, "the other state's card stays current");
+    assert_eq!((asked(&host, &web_open), asked(&host, &web_merged)), (1, 1), "the filter's do not");
+}
+
+/// Regression (review of prl-interest-a): a row the user saw in the filter's card stayed marked
+/// on the connection's own card, which syncs aside, and showed marked once the filter went.
+#[test]
+fn a_row_seen_under_the_filter_is_not_marked_once_it_is_cleared() {
+    let (open, web) = (overview_unit(StateFilter::Open), favorite_unit("acme/web"));
+    let rows = |listed: PullRequestSummary| {
+        let overview = vec![listed.clone(), row("acme/app", 1)];
+        UnitAnswers::default().rows(&open, overview).rows(&web, vec![listed])
+    };
+    let host = Host::new(rows(row("acme/web", 7)));
+    let mut harness = page("lists-filter-seen", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    settle(&mut harness);
+
+    host.answer(rows(pushed(row("acme/web", 7))));
+    harness.state().clock.advance(Duration::from_secs(5));
+    harness.state_mut().apply(ListAction::RefreshCard("gl".into()));
+    step_until(&mut harness, "the push", |harness| {
+        harness.state().card("gl").changes().is_changed("acme/web", 7)
+    });
+    harness.run_steps(2);
+    let own = |harness: &Harness<'_, Scene>| {
+        let mut cards = harness.state().page.queries.cards_and_own();
+        let own = cards.find(|card| card.key().is_some_and(|key| key.repository.is_none()));
+        own.expect("the connection's own card").changes().is_changed("acme/web", 7)
+    };
+    assert!(own(&harness), "the own card marks the push too");
+
+    let at = harness.query_all_by_label_contains("Change 7").next().expect("the row").rect();
+    harness.hover_at(at.center());
+    step_until(&mut harness, "the row seen", |harness| {
+        !harness.state().card("gl").changes().is_changed("acme/web", 7)
+    });
+    assert!(!own(&harness), "seen on the own card too");
+    filter(&mut harness, None);
+    step_until(&mut harness, "the overview's rows", |harness| has(harness, "Change 1"));
+    assert!(!harness.state().card("gl").changes().is_changed("acme/web", 7));
+}
+
+/// Removing the filter drops its list's lease and shows the connection's own list again; the
+/// rows the filter's list brought stay in the lists' table.
+#[test]
+fn removing_the_filter_drops_its_list_and_keeps_the_rows() {
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-removed", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    settle(&mut harness);
+    let filtered = harness.state().card("gl").key().cloned().expect("the filter's list");
+    assert_eq!(filtered.repository.as_deref(), Some("acme/web"));
+
+    filter(&mut harness, None);
+    step_until(&mut harness, "the overview's rows", |harness| has(harness, "Change 1"));
+    settle(&mut harness);
+    assert_eq!(numbers(&harness), Some(vec![1]));
+    let leasing = harness.state().page.queries.leasing();
+    assert!(!leasing.is_leased(&filtered), "the filter's list lost its lease");
+    let services = harness.state().services.as_ref().expect("made");
+    let web_row =
+        PullRequestKey { connection_id: "gl".into(), repository_key: "acme/web".into(), number: 7 };
+    assert!(services.lists.row(&web_row).is_some(), "its rows stay in the table");
+    assert_eq!(asked(&host, &web), 1);
+}
+
+/// Under a role, the filter on a starred repository names the Favorites lane's list of it: one
+/// key, one recipe. The store's content does not move when the overview's card joins the lane: the
+/// list keeps its one unit and its rows, and only that unit is asked again, by the user.
+#[test]
+fn a_starred_repository_under_a_role_filter_keeps_one_recipe() {
+    let role = PullRequestScope::CreatedByMe;
+    let lane = shared_unit("acme/app", role, StateFilter::Open);
+    let mine = ask_unit(&super::queries::ask(role, StateFilter::Open, None)).id.to_string();
+    let answers =
+        || UnitAnswers::default().rows(&mine, Vec::new()).rows(&lane, vec![row("acme/app", 3)]);
+    let host = Host { ranks_stars: true, ..Host::new(answers()) };
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/app"]);
+    let mut harness = page("lists-filter-starred-role", setup);
+    harness.step();
+    harness.state_mut().services().settings.list_filters.scope = role;
+    settle(&mut harness);
+    let lane_key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    let content = |harness: &Harness<'_, Scene>| {
+        let services = harness.state().services.as_ref().expect("made");
+        let view = services.lists.view(&lane_key).expect("the lane's list");
+        let units: Vec<String> = view.units.iter().map(|note| note.id.to_string()).collect();
+        let rows: Vec<u64> = view.rows.iter().map(|row| row.number).collect();
+        (units, rows)
+    };
+    assert_eq!(content(&harness), (vec![lane.clone()], vec![3]));
+    let asked_before = host.asked().len();
+
+    let hold = Hold::default();
+    host.answer(answers().held(&lane, &hold));
+    filter(&mut harness, Some("acme/app"));
+    step_until(&mut harness, "the user's load of the shared list", |_| asked(&host, &lane) == 2);
+    assert_eq!(harness.state().card("gl").key(), Some(&lane_key), "the lane's list");
+    assert_eq!(content(&harness), (vec![lane.clone()], vec![3]), "one recipe, the same rows");
+    hold.release();
+    settle(&mut harness);
+    // Read once every leased list settled: an ask of another unit started by the same frames is
+    // on record by then.
+    assert_eq!(host.asked()[asked_before..], *std::slice::from_ref(&lane), "only the shared unit");
+    assert_eq!(numbers(&harness), Some(vec![3]));
+}
+
+/// The Repositories page's cached list feeds the picker: each repository once, beside those of
+/// the loaded rows, and its last entry opens the Repositories page. Opening it sends nothing; a
+/// repository no row names can be picked and loads.
+#[test]
+fn a_repository_without_loaded_rows_can_be_picked() {
+    use cv_testkit::Clicks;
+    use egui::accesskit::Role;
+
+    use super::filters::BROWSE_REPOSITORIES;
+
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-picked", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    cache_repositories(&mut harness, &["acme/web", "acme/app"]);
+    let before = host.asked().len();
+
+    harness.click_at(harness.get_by_label("Repository: All repositories").rect());
+    harness.run_steps(2);
+    let count = |label: &str| harness.query_all_by_label(label).count();
+    assert_eq!((count("acme/app  ·  gl"), count("acme/web  ·  gl")), (1, 1));
+    let browse = harness.get_by_role_and_label(Role::MenuItem, BROWSE_REPOSITORIES).rect();
+    assert!(browse.top() >= harness.get_by_label("acme/web  ·  gl").rect().bottom());
+    assert!(browse.top() >= harness.get_by_label("acme/app  ·  gl").rect().bottom());
+    step_until(&mut harness, "no background work", |harness| {
+        harness.state().services.as_ref().is_some_and(|it| it.background.running() == 0)
+    });
+    assert_eq!(host.asked().len(), before, "the picker sends no request, a listing neither");
+
+    harness.click_at(harness.get_by_label("acme/web  ·  gl").rect());
+    step_until(&mut harness, "the picked repository's rows", |harness| has(harness, "Change 7"));
+    assert_eq!(asked(&host, &web), 1);
+
+    harness.click_at(harness.get_by_label("Repository: acme/web").rect());
+    harness.run_steps(2);
+    harness.click_at(harness.get_by_role_and_label(Role::MenuItem, BROWSE_REPOSITORIES).rect());
+    harness.run_steps(2);
+    let route = harness.state_mut().navigator.take().0.map(|request| request.route);
+    assert_eq!(route, Some(cv_runtime::route::Route::Repositories));
+}
+
+/// Puts `repositories` into the Repositories page's cached answer for connection `gl`, which the
+/// repository picker offers.
+fn cache_repositories(harness: &mut Harness<'_, Scene>, repositories: &[&str]) {
+    let repository = |key: &str| RepositoryInfo {
+        key: key.to_owned(),
+        name: key.rsplit('/').next().unwrap_or(key).to_owned(),
+        description: None,
+        web_url: String::new(),
+        default_branch: None,
+    };
+    let services = harness.state_mut().services();
+    let connection = services.connection("gl").expect("a connection").clone();
+    let cached: Vec<RepositoryInfo> = repositories.iter().map(|key| repository(key)).collect();
+    let now = services.now();
+    services.cache.put(&crate::repositories::unsearched_key(&connection), cached, now);
+}
+
+/// Opens the repository picker and picks `repository` of connection `gl`, frame by frame until
+/// the frame the pick took effect in.
+fn pick(harness: &mut Harness<'_, Scene>, repository: &str) {
+    use cv_testkit::Clicks;
+
+    harness.click_at(harness.get_by_label_contains("Repository: ").rect());
+    harness.run_steps(2);
+    harness.click_at(harness.get_by_label(&format!("{repository}  ·  gl")).rect());
+    step_until(harness, "the pick", |harness| {
+        let services = harness.state().services.as_ref().expect("made");
+        services.settings.list_filters.repository.as_ref().is_some_and(|(_, key)| key == repository)
+    });
+}
+
+/// The ranks the store's facts give the units of the list of `key`.
+fn ranks(harness: &Harness<'_, Scene>, key: &ListKey) -> Vec<Rank> {
+    harness.state().services.as_ref().expect("made").lists.ranks_for_test(key)
+}
+
+fn not_found() -> ProviderError {
+    ProviderError::Status { status: 404, path: "/list".into(), body: String::new() }
+}
+
+/// Regression (second review of prl-interest-a, entries 1, 5 and 13): under a role the filter's
+/// card on a repository the host answers 404 for said a failed load with "Retry" and "Check
+/// connection", neither of which can help. It says "Repository not found" with "Open
+/// repositories" under every role ("All" among them), and offers no star to remove.
+#[test]
+fn a_gone_repository_under_a_role_filter_says_so() {
+    let roles = [
+        PullRequestScope::Visible,
+        PullRequestScope::CreatedByMe,
+        PullRequestScope::ReviewRequested,
+    ];
+    for role in roles {
+        let gone = favorite_unit_of("acme/gone", role, StateFilter::Open);
+        let mine = ask_unit(&super::queries::ask(role, StateFilter::Open, None)).id.to_string();
+        let answers = UnitAnswers::default()
+            .rows(&mine, vec![row("acme/app", 1)])
+            .failing(&gone, not_found());
+        let host = Host::new(answers);
+        let repository = Some(("gl".to_owned(), "acme/gone".to_owned()));
+        let filters = ListFilters { scope: role, repository, ..ListFilters::default() };
+        let setup = Setup { filters, ..Setup::new(&[("gl", &host)]) };
+        let mut harness = page(&format!("lists-filter-gone-{}", role.name()), setup);
+        settle(&mut harness);
+        let state = freshness(harness.state().card("gl"));
+        assert!(
+            matches!(state, Some(card_freshness::CardFreshness::NotFound { star: None, .. })),
+            "{role:?}: {state:?}"
+        );
+        // The card's chip and its note say it alike.
+        let any = |label: &str| harness.query_all_by_label_contains(label).next().is_some();
+        assert!(any("Repository not found"), "{role:?}");
+        assert!(any("Open repositories"), "{role:?}");
+        for offer in ["Retry", "Check connection", "Remove star"] {
+            assert!(!any(offer), "{role:?} offers {offer}");
+        }
+    }
+}
+
+/// Regression (review of prl-interest-a-fix2): beside another connection's 5xx the header said
+/// "Partly failed", and the gone filtered repository's line behind "Show" offered "Retry", which
+/// cannot bring it back. Its line offers no Retry and leads to the repositories; "Retry all"
+/// leaves it out and still retries the other connection.
+#[test]
+fn a_gone_filtered_repository_beside_another_failure_offers_no_retry() {
+    use cv_widgets::freshness::{ChipAction, SourceAction};
+
+    use super::queries::sources::WayOut;
+
+    let open = overview_unit(StateFilter::Open);
+    let gone = favorite_unit("acme/gone");
+    let gl = Host::new(
+        UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]).failing(&gone, not_found()),
+    );
+    let unavailable =
+        ProviderError::Status { status: 503, path: "/list".into(), body: String::new() };
+    let gh = Host::new(UnitAnswers::default().failing(&open, unavailable));
+    let repository = Some(("gl".to_owned(), "acme/gone".to_owned()));
+    let filters = ListFilters { repository, ..ListFilters::default() };
+    let setup = Setup { filters, ..Setup::new(&[("gl", &gl), ("gh", &gh)]) };
+    let mut harness = page("lists-filter-gone-beside-failure", setup);
+    settle(&mut harness);
+
+    let cards = harness.state().page.queries.cards();
+    let state = card_freshness::page_slot(cards.iter(), &Moment::at(START));
+    let Some(card_freshness::CardFreshness::PartlyFailed { lines, .. }) = &state else {
+        panic!("partly failed: {state:?}");
+    };
+    let line = |name: &str| lines.iter().find(|line| line.name == name).expect("a line");
+    let gone_line = line(&gone);
+    assert_eq!(gone_line.action, SourceAction::None, "no Retry for a gone repository");
+    assert_eq!(gone_line.way, Some(WayOut::OpenRepositories));
+    assert_eq!(line(&open).action, SourceAction::Retry, "the other connection's");
+    let state = state.as_ref().expect("a state");
+    let Some(WayOut::Retry(units)) = state.way_out(ChipAction::RetryAll) else {
+        panic!("Retry all retries");
+    };
+    let retried: Vec<&str> = units.iter().map(|unit| unit.connection.id.as_str()).collect();
+    assert_eq!(retried, ["gh"], "only the other connection's unit");
+}
+
+/// Regression (second review of prl-interest-a, entry 14): under "All" the filter on a starred
+/// repository showed the repository page's list, whose recipe plans the lane's unit as `Named`: a
+/// second entry for one repository's rows, the unit rewritten by each such pick, and a starred
+/// repository still `Named` once the filter went. Under every role the filter shows the lane's
+/// list: one key, one recipe, the unit ranked as its recipe ranks it once the filter is gone.
+#[test]
+fn a_filter_on_a_starred_repository_shares_the_lanes_list_under_all() {
+    let app = shared_unit("acme/app", PullRequestScope::Visible, StateFilter::Open);
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&app, vec![row("acme/app", 3)]);
+    let host = Host { ranks_stars: true, ..Host::new(answers) };
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/app"]);
+    let mut harness = page("lists-filter-starred-all", setup);
+    settle(&mut harness);
+    let lane_key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+
+    filter(&mut harness, Some("acme/app"));
+    settle(&mut harness);
+    assert_eq!(harness.state().card("gl").key(), Some(&lane_key), "the lane's list");
+    let services = harness.state().services.as_ref().expect("made");
+    let page_key = ListKey { scope: PullRequestScope::Repository, ..lane_key.clone() };
+    assert!(!services.lists.has_recipe(&page_key), "no second recipe");
+    let view = services.lists.view(&lane_key).expect("the lane's list");
+    let stored: Vec<Rank> = view.units.iter().map(|note| note.rank).collect();
+    assert_eq!(stored, [Rank::Favorite], "no unit rewritten");
+    assert_eq!(asked(&host, &app), 2, "the lane's load and the user's");
+
+    filter(&mut harness, None);
+    settle(&mut harness);
+    assert_eq!(ranks(&harness, &lane_key), [Rank::Favorite], "the rank of the recipe");
+}
+
+/// Regression (second review of prl-interest-a, entries 2 and 8): no test pinned that the
+/// overview's lease names the filtered repository and that the Favorites lane's names none. Two
+/// starred repositories on screen: with the lane alone both units are `Favorite`; while the
+/// filter holds one of them, that one is `Named` and the other stays `Favorite`; the filter gone,
+/// both are `Favorite` again.
+#[test]
+fn only_the_filters_lease_names_its_repository() {
+    let unit = |repository| shared_unit(repository, PullRequestScope::Visible, StateFilter::Open);
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&unit("acme/app"), vec![row("acme/app", 3)])
+        .rows(&unit("acme/lib"), vec![row("acme/lib", 4)]);
+    let host = Host { ranks_stars: true, ..Host::new(answers) };
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/app", "acme/lib"]);
+    let mut harness = page("lists-filter-names", setup);
+    settle(&mut harness);
+    let key = |harness: &Harness<'_, Scene>, repository| {
+        harness.state().favorite(repository).key().cloned().expect("a lane's list")
+    };
+    let (app, lib) = (key(&harness, "acme/app"), key(&harness, "acme/lib"));
+    let both = |harness: &Harness<'_, Scene>| (ranks(harness, &app), ranks(harness, &lib));
+    assert_eq!(both(&harness), (vec![Rank::Favorite], vec![Rank::Favorite]), "the lane names none");
+
+    filter(&mut harness, Some("acme/app"));
+    settle(&mut harness);
+    assert_eq!(both(&harness), (vec![Rank::Named], vec![Rank::Favorite]), "the filter names one");
+
+    filter(&mut harness, None);
+    settle(&mut harness);
+    assert_eq!(both(&harness), (vec![Rank::Favorite], vec![Rank::Favorite]), "with the filter");
+}
+
+/// Regression (second review of prl-interest-a, entry 4): in the frame of a pick the cards still
+/// showed the connection's own list, drawn through the new filter: "No pull requests in the
+/// chosen repository." over rows of the old card. The cards follow the pick before the list is
+/// drawn: that frame shows the filter's card, leased, loading.
+#[test]
+fn the_frame_of_a_pick_shows_the_picked_repositorys_card() {
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-pick-frame", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    cache_repositories(&mut harness, &["acme/web"]);
+
+    pick(&mut harness, "acme/web");
+    assert!(!has(&harness, "No pull requests in the chosen repository."));
+    assert!(!has(&harness, "Change 1"), "no row of the old card");
+    let card = harness.state().card("gl");
+    let key = card.key().cloned().expect("the filter's list");
+    assert_eq!(key.repository.as_deref(), Some("acme/web"));
+    // Neither rows nor a failure: the card draws its skeleton.
+    assert_eq!((card.rows(), card.error()), (None, None), "the filter's card loads");
+    assert!(harness.state().page.queries.leasing().is_leased(&key), "leased in the pick's frame");
+    step_until(&mut harness, "the picked repository's rows", |harness| has(harness, "Change 7"));
+}
+
+/// The other half of entry 4: where the store already holds the picked repository's rows (the
+/// Favorites lane loaded them), the pick's own frame shows them on the connection's card.
+#[test]
+fn the_frame_of_a_pick_shows_the_rows_the_store_holds() {
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host::new(answers);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/web"]);
+    let mut harness = page("lists-filter-pick-frame-loaded", setup);
+    settle(&mut harness);
+    assert_eq!(asked(&host, &web), 1, "the lane loaded the repository");
+    cache_repositories(&mut harness, &["acme/web"]);
+
+    pick(&mut harness, "acme/web");
+    assert!(!has(&harness, "No pull requests in the chosen repository."));
+    assert_eq!(numbers(&harness), Some(vec![7]), "the stored rows in the pick's frame");
+}
+
+/// Regression (second review of prl-interest-a, entry 6): a repository picked on a collapsed
+/// connection was never leased, so nothing loaded and the pick seemed to do nothing. The pick
+/// opens the connection's card as the owner's toggle does, and its list loads.
+#[test]
+fn picking_a_repository_of_a_collapsed_connection_opens_its_card() {
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host::new(answers);
+    let setup = Setup { collapsed: vec!["gl".into()], ..Setup::new(&[("gl", &host)]) };
+    let mut harness = page("lists-filter-pick-collapsed", setup);
+    harness.run_steps(3);
+    cache_repositories(&mut harness, &["acme/web"]);
+
+    pick(&mut harness, "acme/web");
+    let collapsed = |harness: &Harness<'_, Scene>| {
+        let services = harness.state().services.as_ref().expect("made");
+        services.settings.collapsed_connections.contains("gl")
+    };
+    assert!(!collapsed(&harness), "the pick opens the card");
+    step_until(&mut harness, "the picked repository's rows", |harness| has(harness, "Change 7"));
+    settle(&mut harness);
+    assert_eq!(asked(&host, &web), 1);
+}
+
+/// The other half of entry 6: a filter the page starts with, and one a state switch carries over,
+/// leave the owner's collapse alone and load nothing.
+#[test]
+fn a_restored_filter_leaves_a_collapsed_card_collapsed() {
+    use cv_testkit::Clicks;
+
+    let host = Host::new(UnitAnswers::default());
+    let repository = Some(("gl".to_owned(), "acme/web".to_owned()));
+    let filters = ListFilters { repository, ..ListFilters::default() };
+    let setup = Setup { collapsed: vec!["gl".into()], filters, ..Setup::new(&[("gl", &host)]) };
+    let mut harness = page("lists-filter-restored-collapsed", setup);
+    harness.run_steps(3);
+    let collapsed = |harness: &Harness<'_, Scene>| {
+        let services = harness.state().services.as_ref().expect("made");
+        services.settings.collapsed_connections.contains("gl")
+    };
+    assert!(collapsed(&harness), "a restored filter");
+
+    harness.click_at(harness.get_by_label("State: Active").rect());
+    harness.run_steps(2);
+    harness.click_at(harness.get_by_label("Merged").rect());
+    step_until(&mut harness, "the state switch", |harness| {
+        let services = harness.state().services.as_ref().expect("made");
+        services.settings.list_filters.state == StateFilter::Merged
+    });
+    harness.run_steps(3);
+    assert!(collapsed(&harness), "a filter the switch carried over");
+    assert_eq!(host.asked(), Vec::<String>::new(), "nothing loads");
+}
+
+/// Regression (second review of prl-interest-a, entry 9): the note the other connections' cards
+/// show under a repository filter lost its only test. With the filter on one connection the
+/// other's card says "No pull requests in the chosen repository." instead of its rows; its "Clear
+/// filters" brings every card's rows back.
+#[test]
+fn a_repository_filter_empties_the_other_cards_with_the_way_back() {
+    use cv_testkit::Clicks;
+    use egui::accesskit::Role;
+
+    let open = overview_unit(StateFilter::Open);
+    let gl = Host::new(
+        UnitAnswers::default()
+            .rows(&open, vec![row("acme/app", 1)])
+            .rows(&favorite_unit("acme/web"), vec![row("acme/web", 7)]),
+    );
+    let gh = Host::new(UnitAnswers::default().rows(&open, vec![row("other/repo", 9)]));
+    let mut harness = page("lists-filter-other-cards", Setup::new(&[("gl", &gl), ("gh", &gh)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    assert!(has(&harness, "No pull requests in the chosen repository."));
+    assert!(!has(&harness, "Change 9"), "the other card's rows are hidden");
+
+    harness.click_at(harness.get_by_role_and_label(Role::Button, "Clear filters").rect());
+    step_until(&mut harness, "every card's rows", |harness| {
+        has(harness, "Change 1") && has(harness, "Change 9")
+    });
+    let filters = &harness.state().services.as_ref().expect("made").settings.list_filters;
+    assert_eq!(filters.repository, None);
 }
