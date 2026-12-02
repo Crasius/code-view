@@ -156,13 +156,16 @@ fn unit_ids_name_their_listing() {
 }
 
 /// What every kind of unit says its rows report is what the listing's mapping fills: a row the
-/// host lists with an approving and an asked reviewer names both with their votes and carries no
-/// checks and no line counts.
+/// host lists with an approving and an asked reviewer names both with their votes, names its
+/// author by the display name, and carries no checks and no line counts. Every kind maps its rows
+/// with this one function (`walk::read`), so one pull request is one row whichever kind lists it:
+/// the kinds report alike.
 #[test]
 fn each_unit_says_what_its_rows_report() {
     let listed = serde_json::json!({
         "pullRequestId": 7, "status": "active", "creationDate": "2026-10-16T01:53:46Z",
         "title": "Change", "repository": { "name": "site", "project": { "name": "Web" } },
+        "createdBy": { "id": "ann-id", "displayName": "Ann Lee", "uniqueName": "ann@example.com" },
         "reviewers": [
             { "id": "ann", "displayName": "Ann", "vote": 10 },
             { "id": "cy", "displayName": "Cy", "vote": 0 }
@@ -172,6 +175,8 @@ fn each_unit_says_what_its_rows_report() {
     let row = dto.to_summary("north", |_, _| String::new());
     let votes: Vec<ReviewVote> = row.reviewers.iter().map(|reviewer| reviewer.vote).collect();
     assert_eq!(votes, [ReviewVote::Approved, ReviewVote::None]);
+    assert_eq!(row.author.display_name, "Ann Lee", "the author by name");
+    let mut claims = Vec::new();
     // The host's reviewers field lists every reviewer with their vote.
     for (id, expected) in [
         ("org:north:all:open", ReviewerReport::WithVotes),
@@ -186,5 +191,9 @@ fn each_unit_says_what_its_rows_report() {
         assert_eq!(row.checks.is_some(), reports.checks, "{id}");
         assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{id}");
         assert_eq!(reports.reviewers, expected, "{id}");
+        assert!(reports.author_name, "{id}: the author by name");
+        claims.push(reports);
     }
+    claims.dedup();
+    assert_eq!(claims.len(), 1, "one mapping, one report: {claims:?}");
 }

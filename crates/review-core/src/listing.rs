@@ -13,9 +13,12 @@
 //!   further units the answer found (the owners a reach lookup names; a full answer names all of
 //!   them, a delta only adds) and an access problem that hid part of it (an organisation blocked
 //!   by single sign-on).
-//! - A unit says what its rows report ([`Reports`]): checks, line counts, and the reviewers with
-//!   or without their votes. The list store merges a row by it, so an empty value a source
-//!   reports clears what another source brought, and one it leaves out does not.
+//! - A unit says what its rows report ([`Reports`]): checks, line counts, the reviewers with or
+//!   without their votes, and the author's profile name. The list store merges a row by it, so an
+//!   empty value a source reports clears what another source brought, and one it leaves out does
+//!   not. One pull request in one state is one row whichever unit lists it: a field two kinds of
+//!   unit fill in two forms is either mapped alike by the provider or left out of one kind's
+//!   report.
 //! - [`ErrorKind::of`] sorts a failure by what happens next: a limit waits for the host's time, a
 //!   refused token or a missing repository waits for the owner, a network or server failure is
 //!   retried.
@@ -138,12 +141,22 @@ pub struct Reports {
     pub line_counts: bool,
     /// What a row's reviewer list means, an empty one included ([`ReviewerReport`]).
     pub reviewers: ReviewerReport,
+    /// True: a row names its author by the profile name where the account has one (GitHub's
+    /// searches, GitLab, Azure DevOps). False: a row's author is the account alone, named by its
+    /// id and login, with the login as its display name and the listing's own avatar address
+    /// (GitHub's REST repository listing, whose user objects carry no profile name): the list
+    /// store keeps the author it held while the row names the same account.
+    pub author_name: bool,
 }
 
 impl Reports {
     /// A unit whose rows report none of it (no rows at all, or a source that leaves all out).
-    pub const NOTHING: Self =
-        Self { checks: false, line_counts: false, reviewers: ReviewerReport::Unreported };
+    pub const NOTHING: Self = Self {
+        checks: false,
+        line_counts: false,
+        reviewers: ReviewerReport::Unreported,
+        author_name: false,
+    };
 }
 
 /// What a unit's rows say about the reviewers.

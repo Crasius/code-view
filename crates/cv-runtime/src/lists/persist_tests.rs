@@ -335,7 +335,15 @@ fn what_a_unit_reports_survives_a_restart() {
         ("votes", Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING }),
         ("checks", Reports { checks: true, ..Reports::NOTHING }),
         ("lines", Reports { line_counts: true, ..Reports::NOTHING }),
-        ("full", Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes }),
+        (
+            "full",
+            Reports {
+                checks: true,
+                line_counts: true,
+                reviewers: ReviewerReport::WithVotes,
+                author_name: true,
+            },
+        ),
     ];
     planned_reporting(&store, &open, &units);
     for (number, (id, _)) in (1..).zip(units) {
@@ -460,7 +468,12 @@ fn reviewed_by_ann_and_cy() -> PullRequestSummary {
 /// orders of the recipe, before any answer of this run.
 #[test]
 fn a_stale_rest_copy_on_disk_keeps_the_full_rows_reviewers() {
-    let votes = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+    let votes = Reports {
+        checks: true,
+        line_counts: true,
+        reviewers: ReviewerReport::WithVotes,
+        author_name: true,
+    };
     let rest = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
     let orders: [(&str, [(&str, Reports); 2]); 2] = [
         ("search adopted first", [("search", votes), ("rest", rest)]),
@@ -499,7 +512,12 @@ fn a_stale_rest_copy_on_disk_keeps_the_full_rows_reviewers() {
 /// every adoption order and whichever unit was asked last.
 #[test]
 fn a_full_rows_reviewers_survive_a_restart() {
-    let full = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+    let full = Reports {
+        checks: true,
+        line_counts: true,
+        reviewers: ReviewerReport::WithVotes,
+        author_name: true,
+    };
     let rest = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
     let orders: [(&str, [(&str, Reports); 2]); 2] = [
         ("search adopted first", [("search", full), ("rest", rest)]),
@@ -547,8 +565,12 @@ fn full_of(unit: &str) -> UnitRows {
 /// or a newer one (minute 2), both adoption orders give the row the live run showed.
 #[test]
 fn a_restart_gives_the_reviewers_the_live_answers_gave() {
-    let full_reports =
-        Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+    let full_reports = Reports {
+        checks: true,
+        line_counts: true,
+        reviewers: ReviewerReport::WithVotes,
+        author_name: true,
+    };
     let rest = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
     let dee = |minutes| {
         let requested = vec![reviewer("dee", ReviewVote::None)];
@@ -669,7 +691,12 @@ fn a_unit_is_written_when_it_changed_or_five_minutes_on() {
 /// GitHub's three kinds of unit for one row: the full search, the slim owner search and the REST
 /// repository listing.
 fn github_units() -> [(&'static str, Reports); 3] {
-    let full = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+    let full = Reports {
+        checks: true,
+        line_counts: true,
+        reviewers: ReviewerReport::WithVotes,
+        author_name: true,
+    };
     let slim = Reports { reviewers: ReviewerReport::Unreported, ..full };
     let rest = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
     [("search", full), ("owner", slim), ("rest", rest)]

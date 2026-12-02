@@ -47,11 +47,16 @@
 //!       it and keep the reviewers, and a slim answer can bring a row first, with none.
 //!     - No reviewer report: when the row names none, the held reviewers and their time stay;
 //!       reviewers it does name stand, with no time.
+//!   - The author: a unit that does not report the author's profile name (GitHub's REST
+//!     repository listing names the account by login only) keeps the held author while the row
+//!     names the same account (the same id), so a row both a search and the REST listing list does
+//!     not swap its author's name at every other answer; an author of another id stands. A first
+//!     copy is taken as it is.
 //!   - The head and target commits a row does not name stay.
 //!
 //!   A unit that reports nothing ([`Reports::NOTHING`]) keeps the held reviewers when it names
-//!   none and the held checks and line counts unless the row proves another commit, and takes
-//!   what it does name.
+//!   none, the held author of the same account, and the held checks and line counts unless the
+//!   row proves another commit, and takes what it does name.
 //!
 //!   Known and not built:
 //!   - A row that only a unit without a reviewer report lists keeps the reviewers it held.
@@ -76,6 +81,12 @@
 //!     answers again or the time moves \[untested on the host\].
 //!   - A GitHub row without an update time (the field is optional, the host sends it) takes each
 //!     full and each REST answer as it comes.
+//!   - GitHub's searches ask a pull request's first 20 labels, its REST listing names all of them,
+//!     each in the order its API gives \[untested\]: a pull request with more than 20 labels, or one
+//!     whose two APIs order them apart, changes its labels at every other answer of the two kinds.
+//!     An author the search's actor fragment names without a database id (a mannequin) carries
+//!     its login as its id there and the account's number in the REST listing, so the REST
+//!     listing's copy of that author stands.
 //! - **A saved copy** (a unit file's, at adoption) stands whole when it takes over: the row as
 //!   saved and its `named_for`, nothing kept from the held copy, neither reviewers nor checks, line
 //!   counts or commits. A unit file holds the table's merged copy of its time, not the unit's own

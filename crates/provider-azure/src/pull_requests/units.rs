@@ -221,9 +221,10 @@ impl Spec {
             Place::Repository(key) => (key.clone(), UnitKind::Repository, Some(key.clone())),
         };
         let label = format!("{name}{role}");
-        // Every listing names each reviewer with their vote and carries no checks and no line
-        // counts (`PullRequestDto::summary`).
-        let reports = Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING };
+        // Every listing names each reviewer with their vote and its author by name and carries no
+        // checks and no line counts (`PullRequestDto::summary`).
+        let reports =
+            Reports { reviewers: ReviewerReport::WithVotes, author_name: true, ..Reports::NOTHING };
         ListUnit { id: self.id(), label, rank, api: Api::Rest, kind, repository, batch: 1, reports }
     }
 }

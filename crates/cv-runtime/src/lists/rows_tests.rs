@@ -19,8 +19,12 @@ use crate::lists::{Observation, Overlay, Source, Want};
 const AFTER_WRITE: Want = Want { by_user: false, class: 1 };
 
 /// A source that reports everything (GitHub's full search node).
-const FULL: Reports =
-    Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+const FULL: Reports = Reports {
+    checks: true,
+    line_counts: true,
+    reviewers: ReviewerReport::WithVotes,
+    author_name: true,
+};
 
 /// A source that names every reviewer without votes and nothing else (GitLab's listings).
 const ASKED: Reports = Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING };
@@ -674,6 +678,101 @@ fn a_source_that_reports_no_reviewers_keeps_them() {
 
     store.merge_answer(&unit_key("owner"), at(20), full(vec![updated(row(1), 2)]));
     assert_eq!(reviewers_of(&store, 1), [("ann".to_owned(), ReviewVote::Approved)]);
+}
+
+/// Regression (review of the built lane, entry 2): the second half of the arm without a reviewer
+/// report had no test. Such a unit (a scripted test unit reports nothing) takes the reviewers its
+/// row does name, with no time: they replace the ones a full source named, and the requests of a
+/// REST answer at that update time then stand, since no full source named the reviewers for it.
+#[test]
+fn a_source_that_reports_no_reviewers_takes_the_reviewers_it_names() {
+    let (store, _clock) = store();
+    let units = [("search", FULL), ("login", Reports::NOTHING), ("rest", REST)];
+    planned_reporting(&store, &key(StateFilter::Open), &units);
+    let ann = reviewer("ann", ReviewVote::Approved);
+    store.merge_answer(&unit_key("search"), at(10), full(vec![naming(1, &[ann])]));
+    assert_eq!(store.named_for(&pr(1)), minute(1));
+
+    store.merge_answer(&unit_key("login"), at(20), full(vec![naming(1, &[requested("bob")])]));
+    assert_eq!(reviewers_of(&store, 1), requested_read(&["bob"]), "the names it brings");
+    assert_eq!(store.named_for(&pr(1)), None, "named for no update time");
+    store.merge_answer(&unit_key("rest"), at(30), full(vec![naming(1, &[requested("dee")])]));
+    assert_eq!(reviewers_of(&store, 1), requested_read(&["dee"]), "no full source named bob");
+
+    store.merge_answer(&unit_key("login"), at(40), full(vec![naming(2, &[])]));
+    assert_eq!(reviewers_of(&store, 1), requested_read(&["dee"]), "naming none keeps them");
+    store.merge_answer(&unit_key("login"), at(50), full(vec![naming(2, &[requested("ann")])]));
+    assert_eq!(reviewers_of(&store, 1), requested_read(&["ann"]), "naming one takes it");
+}
+
+/// The full search row of pull request 1 at minute 1: the author by profile name, checks, line
+/// counts and the reviewers.
+fn searched_by_name() -> PullRequestSummary {
+    let author = UserIdentity {
+        id: "1".into(),
+        display_name: "Ann Lee".into(),
+        login: Some("ann".into()),
+        avatar_url: Some("https://avatars.example/u/1?s=40".into()),
+    };
+    PullRequestSummary { author, ..full_row() }
+}
+
+/// The REST listing's row of the same state: the author by login with the listing's avatar
+/// address, the pending request of cy, no checks, no line counts, both commits.
+fn listed_by_login() -> PullRequestSummary {
+    let author = UserIdentity {
+        display_name: "ann".into(),
+        avatar_url: Some("https://avatars.example/u/1?v=4".into()),
+        ..searched_by_name().author
+    };
+    PullRequestSummary {
+        author,
+        reviewers: vec![requested("cy")],
+        checks: None,
+        diff_stat: DiffStat::default(),
+        head_sha: Some("a".into()),
+        target_sha: Some("base".into()),
+        ..updated(row(1), 1)
+    }
+}
+
+/// Regression (review of the built lane, entry 5): one pull request in one state was two rows.
+/// GitHub's REST listing names the author by login and the searches by profile name, and the
+/// listing merge took the author as answered, so a row both list swapped its author's name, its
+/// shown copy and its unit file at every other answer. After the first copies (the REST answer
+/// brings the commits the search names none of), the full, slim and REST answers at one update
+/// time change nothing and save nothing; an author of another account stands.
+#[test]
+fn the_rest_listing_keeps_the_searches_author_of_the_same_account() {
+    let mut rows = Rows::default();
+    let take = |rows: &mut Rows, row: PullRequestSummary, reports: Reports, asked: u64| {
+        rows.observe(&pr(1), Incoming::Listed(row, reports), at(asked), 100, at(1_000))
+    };
+    take(&mut rows, searched_by_name(), FULL, 10);
+    assert!(take(&mut rows, listed_by_login(), REST, 20).is_saved, "the commits come in");
+    let first = Arc::clone(rows.shown(&pr(1)).expect("the row"));
+    assert_eq!(first.author.display_name, "Ann Lee");
+
+    let slim = PullRequestSummary { reviewers: Vec::new(), ..searched_by_name() };
+    let turns = [
+        ("the full answer", searched_by_name(), FULL),
+        ("the REST answer", listed_by_login(), REST),
+        ("the slim answer", slim.clone(), SLIM),
+        ("the REST answer after the slim one", listed_by_login(), REST),
+        ("the slim answer after the REST one", slim, SLIM),
+        ("the full answer again", searched_by_name(), FULL),
+    ];
+    for (asked, (step, row, reports)) in (30..).step_by(10).zip(turns) {
+        let taken = take(&mut rows, row, reports, asked);
+        assert_eq!(taken, super::Taken::default(), "{step}: no change shown or saved");
+        let shown = rows.shown(&pr(1)).expect("the row");
+        assert!(Arc::ptr_eq(&first, shown), "{step}: the same row: {shown:?}");
+    }
+
+    let other = UserIdentity { id: "2".into(), ..listed_by_login().author };
+    let handed = PullRequestSummary { author: other.clone(), ..listed_by_login() };
+    assert!(take(&mut rows, handed, REST, 200).is_shown, "another account");
+    assert_eq!(rows.shown(&pr(1)).expect("the row").author, other);
 }
 
 /// The row a GitHub search lists: checks and line counts, the author's name, a label, no commits.

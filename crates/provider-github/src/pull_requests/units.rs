@@ -99,7 +99,10 @@
 //!   lists). The slim node (an owner unit) reports the rollup and the line counts and no reviewer.
 //!   A REST row (a `repo:{key}` unit) names only the pending requests (`requested_reviewers`,
 //!   `requested_teams`, no reviews: `ReviewerReport::Requested`) and carries neither a rollup nor line
-//!   counts (the listing has no `additions`). `login` and `reach` list no rows.
+//!   counts (the listing has no `additions`). Both nodes name the author by the profile name
+//!   (`identity::actor` reads `name`); a REST row names the account by login only (its user object
+//!   has no `name`, `dto::user`), so it does not report the author's name (`author_name`) and a
+//!   row both kinds list keeps the searches' author. `login` and `reach` list no rows.
 //! - Whether a unit says `Truncated` is decided by whether the host named a further page when the
 //!   walk stopped (a search also by `issueCount` at its limit), never by the row count alone.
 //!
@@ -307,12 +310,18 @@ impl Spec {
     /// What the unit's rows report (module doc, Rows).
     fn reports(&self) -> Reports {
         match self {
-            Self::Mine { .. } | Self::RepositoryRole { .. } => {
-                Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes }
-            }
-            Self::Owner { .. } => {
-                Reports { checks: true, line_counts: true, reviewers: ReviewerReport::Unreported }
-            }
+            Self::Mine { .. } | Self::RepositoryRole { .. } => Reports {
+                checks: true,
+                line_counts: true,
+                reviewers: ReviewerReport::WithVotes,
+                author_name: true,
+            },
+            Self::Owner { .. } => Reports {
+                checks: true,
+                line_counts: true,
+                reviewers: ReviewerReport::Unreported,
+                author_name: true,
+            },
             Self::Repository { .. } => {
                 Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING }
             }

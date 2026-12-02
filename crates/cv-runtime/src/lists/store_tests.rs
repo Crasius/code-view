@@ -1066,7 +1066,12 @@ fn only_a_shown_lease_counts_as_showing_its_list() {
 fn a_unit_no_lease_reaches_does_not_hold_a_rows_reviewers() {
     let (store, clock) = store();
     let (overview, site) = (key(StateFilter::All), repository("acme/app"));
-    let votes = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+    let votes = Reports {
+        checks: true,
+        line_counts: true,
+        reviewers: ReviewerReport::WithVotes,
+        author_name: true,
+    };
     let requests = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
     planned_reporting(&store, &overview, &[("mine:review:all", votes)]);
     planned_reporting(&store, &site, &[("repo:acme/app:open", requests)]);

@@ -23,8 +23,9 @@ pub(super) fn takes_over(
 /// A live listing's `row`, whose reviewers were named for `named_for`, over the `held` copy, whose
 /// reviewers were named for `held_named_for`, by what its unit `reports` (module doc): what it
 /// reports stands, what it does not keeps the held value (the reviewers by [`reviewers_over`], the
-/// checks and line counts unless the row proves another commit), and the commits it does not name
-/// stay. Returns the row and the time its reviewers were named for.
+/// author of the same account, the checks and line counts unless the row proves another commit),
+/// and the commits it does not name stay. Returns the row and the time its reviewers were named
+/// for.
 pub(super) fn listing_over(
     mut row: PullRequestSummary,
     named_for: Option<Timestamp>,
@@ -37,6 +38,9 @@ pub(super) fn listing_over(
     let (reviewers, named_for) =
         reviewers_over(incoming, &held.reviewers, held_named_for, reports.reviewers);
     row.reviewers = reviewers;
+    if !reports.author_name && row.author.id == held.author.id {
+        row.author.clone_from(&held.author);
+    }
     if !is_other_commit(&row, held) {
         if !reports.checks {
             row.checks = row.checks.or(held.checks);

@@ -2,7 +2,7 @@
 //! reviewer and forgets the statuses a full search kept, the reach says when it cannot list the
 //! organizations, and the cases of the old overview tests, restored as loads.
 
-use review_core::listing::{AnswerKind, ListAsk, ListUnit, ReviewerReport, UnitRequest};
+use review_core::listing::{AnswerKind, ListAsk, ListUnit, Reports, ReviewerReport, UnitRequest};
 use review_core::{CheckState, Provider, PullRequestScope, PullRequestSummary, ReviewVote};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path};
@@ -146,6 +146,155 @@ async fn each_unit_says_what_its_rows_report() {
         assert_eq!(rows.len(), 1, "{}", unit.id);
         assert_reports(&unit, &rows[0]);
     }
+}
+
+/// The fields of `row` that differ from `fullest`'s, among those its unit `reports`: the author
+/// by its account alone where the unit does not report the name, the reviewers only where it
+/// reports every one; the commits only where both name them (the list store keeps the commits a row
+/// does not name).
+fn differences(
+    row: &PullRequestSummary,
+    fullest: &PullRequestSummary,
+    reports: Reports,
+) -> Vec<&'static str> {
+    let author = if reports.author_name {
+        row.author == fullest.author
+    } else {
+        row.author.id == fullest.author.id
+    };
+    let asked = |row: &PullRequestSummary| -> Vec<String> {
+        row.reviewers.iter().map(|reviewer| reviewer.identity.id.clone()).collect()
+    };
+    let reviewers = match reports.reviewers {
+        ReviewerReport::WithVotes => row.reviewers == fullest.reviewers,
+        ReviewerReport::Asked => asked(row) == asked(fullest),
+        ReviewerReport::Requested | ReviewerReport::Unreported => true,
+    };
+    let commit = |one: &Option<String>, other: &Option<String>| {
+        one.is_none() || other.is_none() || one == other
+    };
+    [
+        (
+            "repository",
+            (&row.repository_key, &row.repository_name)
+                == (&fullest.repository_key, &fullest.repository_name),
+        ),
+        ("number and title", (row.number, &row.title) == (fullest.number, &fullest.title)),
+        ("author", author),
+        ("state", (row.state, row.is_draft) == (fullest.state, fullest.is_draft)),
+        (
+            "branches",
+            (&row.source_branch, &row.target_branch)
+                == (&fullest.source_branch, &fullest.target_branch),
+        ),
+        ("times", (row.created_at, row.updated_at) == (fullest.created_at, fullest.updated_at)),
+        ("address", row.web_url == fullest.web_url),
+        ("labels", row.labels == fullest.labels),
+        ("reviewers", reviewers),
+        ("checks", !reports.checks || row.checks == fullest.checks),
+        ("line counts", !reports.line_counts || row.diff_stat == fullest.diff_stat),
+        (
+            "commits",
+            commit(&row.head_sha, &fullest.head_sha)
+                && commit(&row.target_sha, &fullest.target_sha),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, is_same)| (!is_same).then_some(field))
+    .collect()
+}
+
+/// Pull request acme/app#7 as the REST listing names it: the author `ann` by login with `avatar`,
+/// the pending request of cy, both commits, no line counts (the listing has none).
+fn listed_as_rest(avatar: &str) -> Value {
+    let repo = json!({ "full_name": "acme/app", "name": "app" });
+    let mut listed = fixture("pull_request");
+    for (field, value) in [
+        ("number", json!(7)),
+        ("title", json!("Change 7")),
+        ("draft", json!(false)),
+        ("user", json!({ "id": 1, "login": "ann", "avatar_url": avatar })),
+        ("html_url", json!("https://ghe.example/acme/app/pull/7")),
+        ("created_at", json!("2026-10-01T10:00:00Z")),
+        ("updated_at", json!("2026-10-01T10:00:00Z")),
+        ("requested_reviewers", json!([{ "id": 3, "login": "cy" }])),
+        ("requested_teams", json!([])),
+        ("head", json!({ "ref": "feature/7", "sha": "h7", "repo": repo })),
+        ("base", json!({ "ref": "main", "sha": "b7", "repo": repo })),
+    ] {
+        listed[field] = value;
+    }
+    if let Some(row) = listed.as_object_mut() {
+        for field in ["additions", "deletions", "changed_files"] {
+            row.remove(field);
+        }
+    }
+    listed
+}
+
+/// Regression (review of the built row reports, entry 5): one pull request in one state, as the
+/// full search node, the repository role search, the slim owner node and the REST repository
+/// listing name it in their APIs' shapes, maps to rows that agree with the full node's in every
+/// field each unit says it reports. The REST listing's user object has no profile name, so its
+/// unit leaves the author's name out of its report.
+#[tokio::test]
+async fn one_pull_request_maps_alike_through_every_unit_kind() {
+    let server = MockServer::start().await;
+    mount_organization(&server, "acme").await;
+    let avatar = "https://avatars.example/u/1?v=4";
+    let mut searched = node("acme/app", 7, "2026-10-01T10:00:00Z", Some("SUCCESS"));
+    searched["author"] =
+        json!({ "login": "ann", "databaseId": 1, "name": "Ann Lee", "avatarUrl": avatar });
+    searched["labels"] = json!({ "nodes": [
+        { "name": "bug", "color": "d73a4a", "description": "Something is broken" } ] });
+    searched["reviewRequests"] = json!({ "nodes": [{ "requestedReviewer": {
+        "__typename": "User", "login": "cy", "databaseId": 3 } }] });
+    searched["latestOpinionatedReviews"] = json!({ "nodes": [
+        { "state": "APPROVED", "author": { "login": "bob", "databaseId": 2 } } ] });
+    searched["additions"] = json!(5);
+    searched["deletions"] = json!(2);
+    searched["changedFiles"] = json!(1);
+    graphql("is:pr").respond_with(results(&[searched])).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/acme/app/pulls"))
+        .respond_with(ok_json(json!([listed_as_rest(avatar)])))
+        .mount(&server)
+        .await;
+    let mine = provider_with_token(&server);
+    let owners = provider(&server, &["acme"], Some(TOKEN));
+    let visible = PullRequestScope::Visible;
+    let in_app = |role| in_repository("acme/app", role);
+    let kinds = [
+        (&mine, query(visible), "mine:involved:open"),
+        (&mine, in_app(PullRequestScope::ReviewRequested), ""),
+        (&owners, query(visible), "owner:acme:open"),
+        (&mine, in_app(PullRequestScope::Repository), "repo:acme/app:open"),
+    ];
+    let mut mapped = Vec::new();
+    for (provider, ask, id) in kinds {
+        let units = provider.list_units(&ask).units;
+        let unit = if id.is_empty() { units[0].clone() } else { unit(provider, &ask, id) };
+        let rows = answer(provider, UnitRequest::full(unit.clone())).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "{}", unit.id);
+        mapped.push((unit, rows[0].clone()));
+    }
+
+    let (full, fullest) = &mapped[0];
+    let everything = Reports {
+        checks: true,
+        line_counts: true,
+        reviewers: ReviewerReport::WithVotes,
+        author_name: true,
+    };
+    assert_eq!(full.reports, everything, "the full node reports every field");
+    for (unit, row) in &mapped {
+        assert_eq!(differences(row, fullest, unit.reports), Vec::<&str>::new(), "{}", unit.id);
+    }
+    let rest = &mapped[3].1;
+    assert_eq!(
+        (rest.author.display_name.as_str(), fullest.author.display_name.as_str()),
+        ("ann", "Ann Lee")
+    );
 }
 
 /// Regression (entry 17 of the second review): a row that left a full-node search but stayed in a

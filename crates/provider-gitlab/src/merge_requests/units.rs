@@ -196,9 +196,10 @@ impl Spec {
             Place::Group(name) => (format!("Group {name}"), UnitKind::Group, None),
             Place::Mine { .. } => (mine_label(self.what).to_owned(), UnitKind::Role, None),
         };
-        // Every listing names its reviewers without a vote and carries no pipeline and no line
-        // counts (`to_summary`).
-        let reports = Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING };
+        // Every listing names its reviewers without a vote and its author by name and carries no
+        // pipeline and no line counts (`to_summary`).
+        let reports =
+            Reports { reviewers: ReviewerReport::Asked, author_name: true, ..Reports::NOTHING };
         ListUnit { id: self.id(), label, rank, api: Api::Rest, kind, repository, batch: 1, reports }
     }
 
@@ -491,8 +492,10 @@ mod tests {
     }
 
     /// What every kind of unit says its rows report is what the listing's mapping fills: a row the
-    /// host lists with a reviewer and a head commit names the reviewer without a vote and carries
-    /// no pipeline and no line counts.
+    /// host lists with a reviewer and a head commit names the reviewer without a vote and its
+    /// author by name, and carries no pipeline and no line counts. Every kind maps its rows with
+    /// this one function (`rows`), so one merge request is one row whichever kind lists it: the
+    /// kinds report alike.
     #[test]
     fn each_unit_says_what_its_rows_report() {
         let listed = serde_json::json!({
@@ -509,6 +512,8 @@ mod tests {
         // The host's reviewers field lists every reviewer, named without a vote.
         let named: Vec<_> = row.reviewers.iter().map(|it| it.vote).collect();
         assert_eq!(named, [ReviewVote::None], "{:?}", row.reviewers);
+        assert_eq!(row.author.display_name, "Ann", "the author by name");
+        let mut claims = Vec::new();
         let places = [
             (Place::Project("acme/cli".into()), ReviewerReport::Asked),
             (Place::Group("acme".into()), ReviewerReport::Asked),
@@ -521,7 +526,11 @@ mod tests {
             assert_eq!(row.checks.is_some(), reports.checks, "{}", unit.id);
             assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{}", unit.id);
             assert_eq!(reports.reviewers, expected, "{}", unit.id);
+            assert!(reports.author_name, "{}: the author by name", unit.id);
+            claims.push(reports);
         }
+        claims.dedup();
+        assert_eq!(claims.len(), 1, "one mapping, one report: {claims:?}");
     }
 
     #[test]
