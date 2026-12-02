@@ -7,9 +7,10 @@
 //!   reached), the changed marks and the leaving rows, and the retention of the merged and closed
 //!   rows a new answer lists.
 //! - **Every frame, outside that check**: whether a load of the list runs, whether the page's last
-//!   lease set holds the card, and when the engine retries a failed unit. None of them moves a
-//!   view's version: a load that starts touches only the engine's flight, a planned retry only the
-//!   engine.
+//!   lease set holds the card, when the engine retries a failed unit, and which marked rows the
+//!   pull request page read. None of them moves a view's version: a load that starts touches only
+//!   the engine's flight, a planned retry only the engine, a read on the page that left the row as
+//!   it was nothing.
 //!
 //! Changed marks: every move of the view's rows that no own write explains marks the rows it
 //! changed, whichever list's answer brought it (a push another list's unit answered first is a
@@ -17,13 +18,13 @@
 //! ([`cv_services::writes::Writes::keys_since`]) are followed, not marked, also when a write and a
 //! host answer meet in one sync, and a row a write moved out of the card's filter leaves eased
 //! ([`Leaving`]). A row whose last copy the pull request page read (`Lists::is_from_page`) was
-//! seen there: a head, update or state the page read marks nothing. A unit whose rows the store
-//! evicted, one that comes back after that and a unit's first rows (another unit of the list
-//! answered before it) are followed: a reload of unchanged
-//! rows marks nothing, and first rows are the baseline. A page syncs its cards every frame, also
-//! while it is hidden (`PullRequestListPage::catch_up`, a read that does not count as showing the
-//! lists: [`Reader::Kept`]), so a write is followed in its own frame;
-//! a card not synced for longer than a row takes to leave lets no row leave.
+//! seen there: a head, update or state the page read marks nothing, and a mark it carried goes in
+//! the next sync, whether or not the read moved the view. A unit whose rows the store evicted, one
+//! that comes back after that and a unit's first rows (another unit of the list answered before
+//! it) are followed: a reload of unchanged rows marks nothing, and first rows are the baseline. A
+//! page syncs its cards every frame, also while it is hidden (`PullRequestListPage::catch_up`, a
+//! read that does not count as showing the lists: [`Reader::Kept`]), so a write is followed in its
+//! own frame; a card not synced for longer than a row takes to leave lets no row leave.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -160,6 +161,8 @@ pub(in crate::pull_request_list) fn sync(
     let Some(view) = view else {
         return;
     };
+    // Every sync too: a read on the page that left the row as the lists held it moves no view.
+    seen_on_page(card, services);
     if view.version == card.shown.version {
         return;
     }
@@ -180,15 +183,7 @@ pub(in crate::pull_request_list) fn sync(
             for (repository, number) in &written {
                 card.changes.seen(repository, *number);
             }
-            let connection = &card.connection_id;
-            card.changes.seen_where(|repository, number| {
-                let key = PullRequestKey {
-                    connection_id: connection.clone(),
-                    repository_key: repository.to_owned(),
-                    number,
-                };
-                services.lists.is_from_page(&key)
-            });
+            seen_on_page(card, services);
         }
         if is_own_write && was_shown {
             leave(card, services, rows, now);
@@ -201,6 +196,20 @@ pub(in crate::pull_request_list) fn sync(
     card.shown.rows = rows;
     card.shown.answers = answers;
     card.shown.version = view.version;
+}
+
+/// The marked rows of `card` whose last copy the pull request page read were seen there (module
+/// doc). Few rows are marked at a time: one look at the lists per marked row.
+fn seen_on_page(card: &mut ConnectionResult, services: &Services) {
+    let connection = &card.connection_id;
+    card.changes.seen_where(|repository, number| {
+        let key = PullRequestKey {
+            connection_id: connection.clone(),
+            repository_key: repository.to_owned(),
+            number,
+        };
+        services.lists.is_from_page(&key)
+    });
 }
 
 /// Each unit of `view` with its answer time, in recipe order.

@@ -1,12 +1,18 @@
 //! The title bar's search box (Ctrl+K, or the search button of a list's header): jumps to a pull
 //! request from the rows the lists hold (`Lists::search`: one row per pull request, as current as
-//! any list or page read it), by number, title, author, repository or label. The newest
-//! [`JUMP_ROWS`] matches are listed (the results scroll; the search runs every frame the box is
-//! open, so it stays bounded), a pull request URL opens that pull request, a number in a repository
-//! opens it there, and a search that finds nothing offers the full list, so it never ends without
-//! a way forward. The page that opens reads its row from the lists too.
+//! any list or page read it), by number, title, author, repository or label. The pull requests of
+//! the typed number lead, then titles that start with the text, then the newest, up to
+//! [`JUMP_ROWS`] (the results scroll); a pull request URL opens that pull request, a number in a
+//! repository opens it there, and a search that finds nothing offers the full list, so it never
+//! ends without a way forward. The page that opens reads its row from the lists too.
+//!
+//! What is bounded: the results the box lists and clones ([`JUMP_ROWS`]). A search still looks at
+//! every row the lists hold, so the box searches only when the text, the lists' rows (their change
+//! count), the page or the focus command changed, not in every frame it is open
+//! ([`JumpBox::results`]).
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, Palette, icons, style};
@@ -50,8 +56,8 @@ const SHORT_HINT: &str = "Search…";
 const SHORTCUT_CAPS: [&str; 2] = [shortcut!(command), "K"];
 const SHORTCUT: &str = shortcut!(command "K");
 const FOCUS_COMMAND: &str = "Toggle focus mode";
-/// The matches the results list at most, the newest first: our own number. Far more than anyone
-/// scrolls through, and few enough that the per-frame search copies and ranks little.
+/// The matches the results list at most (the typed number's never cut): our own number. Far more
+/// than anyone scrolls through, and few enough that a search clones and lays out little.
 const JUMP_ROWS: usize = 200;
 
 /// What picking a result asks the app to do.
@@ -78,6 +84,24 @@ pub(super) struct JumpBox {
     popup_rect: Option<Rect>,
     /// The box had focus last frame.
     had_focus: bool,
+    /// The results listed last, kept while what they were listed for stays the same.
+    results: Option<Results>,
+}
+
+/// The results listed for a [`Stamp`].
+struct Results {
+    stamp: Stamp,
+    entries: Arc<[Entry]>,
+}
+
+/// What the results depend on: the text, the lists' rows (their change count), the page the box
+/// is on (a number opens in its repository) and whether a view can take over the window.
+#[derive(PartialEq)]
+struct Stamp {
+    query: String,
+    changes: u64,
+    route: Route,
+    can_focus: bool,
 }
 
 /// One result row.
@@ -157,9 +181,10 @@ impl JumpBox {
         });
         if !(has_focus || is_held) {
             self.popup_rect = None;
+            self.results = None;
             return None;
         }
-        let entries = entries(&self.query, route, services, focus_mode::is_available(&ctx));
+        let entries = self.results(route, services, focus_mode::is_available(&ctx));
         // Every opening starts at the first result, scrolled to the top, whatever was highlighted
         // or scrolled to when the results closed.
         let is_opening = self.popup_rect.is_none();
@@ -182,6 +207,26 @@ impl JumpBox {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
         picked
+    }
+
+    /// The results for this frame: those listed last while their [`Stamp`] holds, else listed
+    /// anew. An open box that nothing changes under costs one look at the lists' change count per
+    /// frame, however many rows the lists hold.
+    fn results(&mut self, route: &Route, services: &Services, can_focus: bool) -> Arc<[Entry]> {
+        let stamp = Stamp {
+            query: self.query.clone(),
+            changes: services.lists.changes(),
+            route: route.clone(),
+            can_focus,
+        };
+        match &self.results {
+            Some(results) if results.stamp == stamp => results.entries.clone(),
+            _ => {
+                let entries: Arc<[Entry]> = entries(&self.query, route, services, can_focus).into();
+                self.results = Some(Results { stamp, entries: entries.clone() });
+                entries
+            }
+        }
     }
 
     /// The box itself: frame, magnifier, the text field and, at rest, the shortcut's key caps.
@@ -443,27 +488,18 @@ fn result_row(ui: &mut Ui, entry: &Entry, is_selected: bool) -> egui::Response {
     response
 }
 
-/// The results for `query`: the lists' rows that match (exact number first, then titles that
-/// start with the text), then what can still be done with the text. "Toggle focus mode"
-/// leads while `can_focus` (a view that can take over the window is on screen) and the text names it.
+/// The results for `query`: the lists' rows that match, in the lists' order (exact number first,
+/// then titles that start with the text, then the newest), then what can still be done with the
+/// text. "Toggle focus mode" leads while `can_focus` (a view that can take over the window is on
+/// screen) and the text names it.
 fn entries(query: &str, route: &Route, services: &Services, can_focus: bool) -> Vec<Entry> {
     let query = query.trim();
     if query.starts_with("https://") || query.starts_with("http://") {
         return vec![action("Open this link", JumpAction::Link(query.to_owned()))];
     }
-    let mut found = services.lists.search(query, JUMP_ROWS);
+    let found = services.lists.search(query, JUMP_ROWS);
     let number = query.trim_start_matches(['#', '!']).parse::<u64>().ok();
     let lower = query.to_lowercase();
-    // Stable sort: the lists' order (newest first) within each rank.
-    found.sort_by_key(|(_, row)| {
-        if Some(row.number) == number {
-            0
-        } else if row.title.to_lowercase().starts_with(&lower) {
-            1
-        } else {
-            2
-        }
-    });
     let mut entries: Vec<Entry> =
         found.iter().map(|(key, row)| row_entry(services, key, row)).collect();
     if let (Some(number), Some((connection_id, repository_key))) = (number, repository_of(route)) {
@@ -538,6 +574,7 @@ mod tests {
     use egui::{Key, Rect, Role, pos2, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use review_core::{PullRequestSummary, UserIdentity, WallTime};
@@ -748,6 +785,30 @@ mod tests {
         let labels: Vec<String> = rows(&harness).into_iter().map(|(label, ..)| label).collect();
         assert_eq!(labels, ["#499 Current title", "#42 Change 42"], "one current row each");
         assert_height(&harness, 2);
+    }
+
+    /// The results the box listed last.
+    fn results(harness: &Harness<'_, Scene>) -> Arc<[super::Entry]> {
+        let results = harness.state().jump.results.as_ref().expect("the results are open");
+        results.entries.clone()
+    }
+
+    /// Regression (prl-feeds re-check, entry 5): the open box searched every stored row in every
+    /// frame. It lists again only when the text, the lists or the page changed.
+    #[test]
+    fn an_open_box_searches_again_only_when_something_changed() {
+        let mut harness = scene("searched-once", 500, 900.0);
+        open_box(&mut harness);
+        let listed = results(&harness);
+        harness.step();
+        harness.step();
+        assert!(Arc::ptr_eq(&listed, &results(&harness)), "nothing changed, nothing searched");
+
+        hold_count(&harness.state().services, 501);
+        harness.step();
+        let relisted = results(&harness);
+        assert!(!Arc::ptr_eq(&listed, &relisted), "the lists changed");
+        assert_eq!(relisted.len(), super::JUMP_ROWS, "the newest {} rows", super::JUMP_ROWS);
     }
 
     #[test]

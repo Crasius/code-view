@@ -6,14 +6,17 @@ use std::time::Duration;
 use review_core::http::Api;
 use review_core::listing::{AnswerKind, ErrorKind, Keep, ListUnit, Listed, Rank, UnitId, UnitRows};
 use review_core::{
-    AccessProblem, Label, ProviderError, PullRequestScope, PullRequestState, PullRequestSummary,
-    ReviewVote, Reviewer, StateFilter, UserIdentity,
+    AccessProblem, Clock, Label, ProviderError, PullRequestScope, PullRequestState,
+    PullRequestSummary, ReviewVote, Reviewer, StateFilter, UserIdentity,
 };
 
+use crate::cache::cold::ColdTier;
 use crate::lists::fixture::{
-    at, full, key, planned, planned_keeping, pr, row, shown, stamp, store, unit, unit_key,
+    at, full, key, planned, planned_keeping, pr, row, shown, stamp, store, unit, unit_key, updated,
 };
-use crate::lists::{ConnectionStamp, Lease, ListKey, ListState, Merged, Overlay, UnitKey, Want};
+use crate::lists::{
+    ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Overlay, UnitKey, Want, restore,
+};
 
 fn repository(name: &str) -> ListKey {
     ListKey {
@@ -384,6 +387,77 @@ fn search_finds_one_row_per_pull_request() {
     assert_eq!(numbers("acme/web"), [4], "by repository");
     assert_eq!(numbers("urgent"), [4], "by label");
     assert_eq!(store.search("change", 1).len(), 1);
+}
+
+/// Pull request `number` of `acme/app` titled `title`, created `number` seconds after the sample.
+fn created(number: u64, title: &str) -> PullRequestSummary {
+    let row = row(number);
+    PullRequestSummary {
+        title: title.into(),
+        created_at: row.created_at + Duration::from_secs(number),
+        ..row
+    }
+}
+
+/// Regression (prl-feeds re-check, entry 9): the search cut to its limit by creation time before
+/// the title bar ranked, so the pull request whose number was typed fell out behind newer rows
+/// that matched the text. The number leads and is never cut.
+#[test]
+fn search_ranks_the_typed_number_first_before_it_cuts() {
+    let (store, _clock) = store();
+    store.learn_row(&pr(12), created(12, "Older work"), at(0));
+    for number in 1000..1201 {
+        store.learn_row(&pr(number), created(number, &format!("Release {number}.12")), at(0));
+    }
+    let release = created(2000, "12 parts");
+    store.learn_row(&pr(2000), release, at(0));
+
+    let found: Vec<u64> = store.search("12", 200).iter().map(|(key, _)| key.number).collect();
+    assert_eq!(found.len(), 200);
+    assert_eq!(found[..2], [12, 2000], "the number, then a title that starts with the text");
+    assert_eq!(found[2..5], [1200, 1199, 1198], "then the newest");
+}
+
+/// The rows the search keeps are the first `limit` of the whole order, in that order.
+#[test]
+fn search_keeps_the_newest_up_to_its_limit() {
+    let (store, _clock) = store();
+    for number in (1..=500).rev() {
+        store.learn_row(&pr(number), created(number, "Change"), at(0));
+    }
+    let found: Vec<u64> = store.search("", 200).iter().map(|(key, _)| key.number).collect();
+    let newest: Vec<u64> = (301..=500).rev().collect();
+    assert_eq!(found, newest);
+}
+
+/// Regression (prl-feeds re-check, entry 8): what the page read changed the row in memory but no
+/// unit's saved form, so a restart brought a merged pull request back open. The units that list
+/// it are written again; their ask and answer times stay.
+#[test]
+fn a_row_the_page_read_is_saved_with_the_units_that_list_it() {
+    let dir = cv_testkit::ScratchDir::new("lists-learned-saved");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![updated(row(1), 1)]));
+    assert_eq!(shown(&store, &open), [1], "shown, so its entry is saved");
+    store.save(&cold);
+    cold.flush();
+
+    clock.advance(Duration::from_secs(10));
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..updated(row(1), 2) };
+    store.learn_row(&pr(1), merged, at(10));
+    store.save(&cold);
+    cold.flush();
+
+    let restarted = ListStore::new(Arc::new(clock.clone()));
+    restarted.adopt(restore(&cold, clock.wall()));
+    let state = restarted.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Merged), "the page's read was saved");
+    let facts = restarted.facts().into_iter().find(|facts| facts.key == unit_key("search"));
+    let times = facts.map(|facts| (facts.asked_at, facts.answered_at));
+    assert_eq!(times, Some((Some(at(0)), Some(at(0)))), "the unit's times stay");
 }
 
 /// A connection that left (removed, or its token changed) takes its lists, units and rows along.

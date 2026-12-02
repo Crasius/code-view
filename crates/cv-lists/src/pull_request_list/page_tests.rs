@@ -938,6 +938,84 @@ fn a_detail_read_on_the_open_pull_request_marks_nothing() {
     assert_eq!(asked(&host, &open), 1, "and no request");
 }
 
+/// Frames until the overview's list was asked `count` times and settled; the clock moves on by
+/// the list's interval first, so the next scheduled load is due.
+fn next_listing(harness: &mut Harness<'_, Scene>, host: &Host, count: usize) {
+    let open = overview_unit(StateFilter::Open);
+    harness.state().clock.advance(super::LIST_INTERVAL);
+    step_until(harness, "the next listing", |_| asked(host, &open) >= count);
+    settle(harness);
+}
+
+/// Regression (prl-feeds re-check, entry 10): a listing marked a push, the user read the pull
+/// request on its page, and the detail matched the row, so the view did not move, the card's sync
+/// returned before it looked at the page's reads, and the next listing took the row back: the mark
+/// stayed. A mark the page read is cleared whether or not the read moved the row.
+#[test]
+fn a_detail_read_that_moves_nothing_clears_the_mark() {
+    let open = overview_unit(StateFilter::Open);
+    let host =
+        Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1), row("acme/app", 2)]));
+    let mut harness = page("lists-detail-read-clears", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let rows = vec![pushed(row("acme/app", 1)), row("acme/app", 2)];
+    host.answer(UnitAnswers::default().rows(&open, rows));
+    next_listing(&mut harness, &host, 2);
+    assert!(harness.state().card("gl").changes().is_changed("acme/app", 1), "the push");
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    {
+        let services = harness.state_mut().services();
+        let before = services.lists.row(&pr("gl", 1)).expect("listed");
+        let asked = services.wall_now();
+        services.lists.learn_detail(&pr("gl", 1), pushed(row("acme/app", 1)), asked);
+        let after = services.lists.row(&pr("gl", 1)).expect("listed");
+        assert!(Arc::ptr_eq(&before, &after), "the read moved nothing");
+    }
+    harness.step();
+    next_listing(&mut harness, &host, 3);
+    let card = harness.state().card("gl");
+    assert!(!card.changes().is_changed("acme/app", 1), "read on the page");
+}
+
+/// Regression (prl-feeds re-check, entry 6): a GitHub search row carries checks and line counts
+/// but no head; the page's detail dropped them, and the next listing brought them back and marked
+/// the row although nothing changed on the host.
+#[test]
+fn a_detail_read_leaves_no_mark_for_the_next_listing() {
+    let open = overview_unit(StateFilter::Open);
+    let searched = PullRequestSummary {
+        updated_at: Some(row("acme/app", 1).created_at),
+        checks: Some(review_core::RunStatus::Succeeded),
+        diff_stat: review_core::DiffStat::new(3, 1, 2),
+        ..row("acme/app", 1)
+    };
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![searched.clone()]));
+    let mut harness = page("lists-detail-read-no-mark", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    {
+        let services = harness.state_mut().services();
+        let detail = PullRequestSummary {
+            checks: None,
+            diff_stat: review_core::DiffStat::default(),
+            head_sha: Some("a".into()),
+            ..searched
+        };
+        let asked = services.wall_now();
+        services.lists.learn_detail(&pr("gl", 1), detail, asked);
+    }
+    harness.step();
+    next_listing(&mut harness, &host, 2);
+    let card = harness.state().card("gl");
+    assert!(!card.changes().is_changed("acme/app", 1), "nothing changed on the host");
+    let row = harness.state().services.as_ref().and_then(|services| {
+        services.lists.row(&pr("gl", 1)).map(|row| (row.checks, row.head_sha.clone()))
+    });
+    assert_eq!(row, Some((Some(review_core::RunStatus::Succeeded), Some("a".to_owned()))));
+}
+
 /// Regression (review of prl-switch, finding 4): a push reached the overview's card through the
 /// Favorites card's answer; the overview's own answer time did not move, so it took the push as
 /// its baseline and never marked it. A change no own write explains is marked on both.

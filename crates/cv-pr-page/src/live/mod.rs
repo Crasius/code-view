@@ -22,6 +22,8 @@ mod hold;
 mod range_bar;
 mod stage;
 mod summary;
+#[cfg(test)]
+mod tests;
 
 use std::time::Duration;
 

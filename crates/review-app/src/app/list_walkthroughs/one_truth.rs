@@ -18,6 +18,7 @@ use super::super::walkthrough::{app_with, has, pump, saved_paths, wait_idle, wai
 use super::super::{ReviewApp, startup};
 use super::hosts::{GitLabListHost, LimitAnswer, START, World};
 use cv_lists::pull_request_list::LIST_INTERVAL;
+use cv_runtime::lists::policy::Schedule;
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::ScratchDir;
 
@@ -152,15 +153,19 @@ fn a_failed_listing_recovers_without_a_click() {
     let mut harness = host.harness(&scratch);
     let row = row_label(&host, "org-01/repo-01", 2);
     wait_until(&mut harness, "the first rows", |harness| has(harness, &row));
+    let shown = time(&harness);
     let log = host.script().log();
     assert_eq!(log.count(START, LISTING), 1, "{log}");
 
-    // The first listing was asked at egui time zero or later: its refresh is due no sooner than
-    // the interval on egui's clock.
+    // The first listing was asked at egui time zero or later, and by the time its rows showed:
+    // its refresh is due no sooner than the interval after zero, and no later than the longest
+    // interval after the rows showed.
     host.script().fail(LISTING, 500, 2);
     let failed = frames_until(&mut harness, "the refresh", |_| log.count(START, LISTING) >= 2);
     let interval = LIST_INTERVAL.as_secs_f64();
     assert!(failed >= interval, "nothing within the interval, refreshed at {failed} s: {log}");
+    let longest = interval * (1.0 + Schedule::today().interval_jitter);
+    assert!(failed < shown + longest + STEP, "refreshed {failed} s after rows at {shown} s: {log}");
     assert_eq!(log.count(START, LISTING), 2, "{log}");
     frames_until(&mut harness, "the failed refresh", |harness| has(harness, NOT_UPDATED));
     assert!(has(&harness, &row), "the rows stay");

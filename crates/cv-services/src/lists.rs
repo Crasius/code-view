@@ -208,8 +208,14 @@ impl Lists {
         self.store.row(key)
     }
 
+    /// A count that moves with every change of the lists' store: what was read from it needs
+    /// reading again only when it moved.
+    pub fn changes(&self) -> u64 {
+        self.store.changes()
+    }
+
     /// Up to `limit` rows, one per pull request, that match `text` by title, author, repository,
-    /// label or number (`ListStore::search`).
+    /// label or number, the typed number first (`ListStore::search`).
     pub fn search(
         &self,
         text: &str,
@@ -257,9 +263,11 @@ impl Lists {
         self.store.overlay(overlay, overlay::AFTER_A_WRITE);
     }
 
-    /// A row the pull request page read, asked for at `asked`. Only the page the user has open
-    /// calls this: a row learned here counts as seen ([`Self::is_from_page`]), so a read the user
-    /// did not see (a warm-up ahead of a click) must not come through here.
+    /// A row the pull request page read, asked for at `asked`: over a held row it changes only what
+    /// a detail owns, and the units that list the row are saved again (`ListStore::learn_row`).
+    /// Only the page the user has open calls this: a row learned here counts as seen
+    /// ([`Self::is_from_page`]), so a read the user did not see (a warm-up ahead of a click) must
+    /// not come through here.
     pub fn learn_detail(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
         self.store.learn_row(key, row, asked);
     }

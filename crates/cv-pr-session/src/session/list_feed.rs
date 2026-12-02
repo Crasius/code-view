@@ -2,19 +2,23 @@
 //! lists' row table (`Services::lists`), whichever of them read it last.
 //!
 //! - **The page feeds the lists.** Every detail that answers reaches the row table with the wall
-//!   time it was asked for (`Lists::learn_detail`): its state, title, draft flag, head commit,
-//!   update time and target branch. The table's merge guard decides whether it wins, never this
-//!   module, so a merge seen on the page leaves the open lists without a request, and a listing
-//!   that lags behind the page does not list the pull request open again. The detail goes as the
-//!   host answered it: the table lays the user's own writes over every row itself. Checks and
-//!   votes stay the listing's; the page feeds them in a later step.
+//!   time it was asked for (`Lists::learn_detail`). Over a row the table holds, it changes only
+//!   what a detail owns: state, title, draft flag, update time, target branch and the commits;
+//!   author, labels, votes, checks and line counts stay the listing's, the checks and line counts
+//!   while the commit is the same (`cv_runtime::lists`, the module doc of `rows.rs`). The table's
+//!   merge guard decides whether it wins, never this module, so a merge seen on the page leaves
+//!   the open lists without a request, and a listing that lags behind the page does not list the
+//!   pull request open again. The detail goes as the host answered it: the table lays the user's
+//!   own writes over every row itself.
 //! - **The lists feed the page.** A page opens over the row the table holds. Without a cached
 //!   detail its header paints that row until the detail answers. Over a cached detail the host
-//!   updated since (both carry the host's update time), the row's fields above paint the header
+//!   updated since (both carry the host's update time), the fields a listing and a detail share
+//!   (`take_shared`: state, title, draft flag, update time, target branch) paint the header
 //!   until the detail answers, and the detail is asked for again however young it is. The row
 //!   is read from the table, not handed over by the list that opened the page: every list, the
 //!   title bar's search and a link show the same row.
 
+use cv_runtime::lists::take_shared;
 use cv_runtime::load::Live;
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
@@ -91,9 +95,9 @@ fn is_newer(row: &PullRequestSummary, than: &PullRequestSummary) -> bool {
 
 /// The row the lists learn from `detail`: its summary as the host answered it, never the row the
 /// lists show (that one carries the user's overlays, which must not become an observation), with
-/// its head and target commits. Checks, reviewers and line counts go unreported: the table keeps
-/// the reviewers, and the checks and line counts of the same head, from its own observed copy
-/// (`rows.rs`, `with_unreported`).
+/// its head and target commits, without checks, reviewers and line counts. The table takes it
+/// whole only for a pull request it does not hold yet; over a held row it takes only what a
+/// detail owns and keeps the rest from its own observed copy (module doc).
 fn learned_row(detail: &PullRequestDetail) -> PullRequestSummary {
     PullRequestSummary {
         checks: None,
@@ -103,16 +107,6 @@ fn learned_row(detail: &PullRequestDetail) -> PullRequestSummary {
         target_sha: Some(detail.target_sha.clone()),
         ..detail.summary.clone()
     }
-}
-
-/// `from`'s fields a listing and a detail both read, and that the page's header shows: state,
-/// title, draft flag, update time and target branch.
-fn take_shared(to: &mut PullRequestSummary, from: &PullRequestSummary) {
-    to.state = from.state;
-    to.title.clone_from(&from.title);
-    to.is_draft = from.is_draft;
-    to.updated_at = from.updated_at;
-    to.target_branch.clone_from(&from.target_branch);
 }
 
 #[cfg(test)]

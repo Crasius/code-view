@@ -51,7 +51,7 @@ pub use entry::{ConnectionStamp, ListKey, ListState, ListView, UnitKey, UnitNote
 pub use leases::Lease;
 pub use persist::{Restored, restore};
 pub use policy::{Cause, ConnectionFacts, Decision, Presence, Reason, Refusal, Schedule};
-pub use rows::{Apply, Observation, Overlay, Source};
+pub use rows::{Apply, Observation, Overlay, Source, take_shared};
 pub use store::{ListStore, Merged, UnitFacts};
 pub use units::{Origin, Pending, UnitError, Want};
 
