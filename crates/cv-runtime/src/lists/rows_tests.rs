@@ -155,12 +155,14 @@ fn searched() -> PullRequestSummary {
     }
 }
 
-/// The row the page learns from GitHub's REST detail of `searched`: the login for the name, no
-/// labels, no checks or line counts, both commits.
+/// The row the page learns from GitHub's REST detail of `searched`: the login for the name, its
+/// own reading of the labels (here with a description the search row lacks, so the test tells
+/// the two apart), no checks, no line counts (`learned_row` strips them), both commits.
 fn detail_of(row: PullRequestSummary) -> PullRequestSummary {
+    let label = Label { name: "Urgent".into(), color: None, description: Some("detail".into()) };
     PullRequestSummary {
         author: UserIdentity { display_name: "jdoe".into(), ..row.author.clone() },
-        labels: Vec::new(),
+        labels: vec![label],
         checks: None,
         diff_stat: DiffStat::default(),
         head_sha: Some("a".into()),
@@ -185,19 +187,32 @@ fn a_detail_changes_only_what_a_detail_owns() {
     assert_eq!((held.head_sha.as_deref(), held.target_sha.as_deref()), (Some("a"), Some("base")));
     assert_eq!((held.checks, held.diff_stat), (Some(RunStatus::Succeeded), DiffStat::new(3, 1, 2)));
     assert_eq!(held.author.display_name, "Jane Doe", "the listing's author");
-    assert_eq!(held.labels.len(), 1, "the listing's labels");
+    assert_eq!(held.labels, searched().labels, "the listing's labels");
     assert_eq!(store.search("jane", 5).len(), 1, "found by the author's name");
 
     let listed = PullRequestSummary { title: "Renamed".into(), ..searched() };
     store.merge_answer(&unit_key("search"), at(30), full(vec![listed]));
     let after = store.row(&pr(1)).unwrap();
     assert!(Arc::ptr_eq(&held, &after), "the next listing changes nothing: {after:?}");
+
+    // The record's weight: a detail over a held row keeps the held copy's, a row it inserts weighs
+    // what the caller weighed.
+    let mut rows = super::Rows::default();
+    let listing = Observation { asked: at(10), source: Source::Listing };
+    let read = Observation { asked: at(20), source: Source::Detail };
+    rows.observe(&pr(1), searched(), listing, 500, at(10));
+    rows.observe(&pr(1), detail_of(updated(searched(), 6)), read, 100, at(20));
+    assert_eq!(rows.weight(&pr(1)), Some(500), "the held copy's, not the stripped detail's");
+    rows.observe(&pr(2), detail_of(row(2)), read, 100, at(20));
+    assert_eq!(rows.weight(&pr(2)), Some(100), "an inserted row");
 }
 
-/// A detail with another head, or one whose update time moved over a held copy without a head,
-/// drops the listing's checks and line counts; the same head keeps them.
+/// Regression (prl-feeds fix round 2, review blocking 1): a detail whose update time moved (a
+/// comment, a review) over a GitHub search row, which names no head, dropped the checks and line
+/// counts; the next listing brought them back and the card marked the row the user had just read.
+/// Only a detail that names another head than the held one drops them.
 #[test]
-fn a_detail_of_another_commit_drops_the_checks_and_line_counts() {
+fn only_a_detail_of_another_head_drops_the_checks_and_line_counts() {
     let (store, _clock) = store();
     planned(&store, &key(StateFilter::Open), &["search"]);
     let counted = |row: &PullRequestSummary| (row.checks, row.diff_stat);
@@ -205,11 +220,12 @@ fn a_detail_of_another_commit_drops_the_checks_and_line_counts() {
 
     store.merge_answer(&unit_key("search"), at(10), full(vec![searched()]));
     store.learn_row(&pr(1), detail_of(updated(searched(), 6)), at(20));
-    let pushed = store.row(&pr(1)).unwrap();
-    assert_eq!(counted(&pushed), (None, DiffStat::default()), "no head held, the update moved");
+    let read = store.row(&pr(1)).unwrap();
+    assert_eq!(counted(&read), known, "no head held: the detail proves no other commit");
 
     store.merge_answer(&unit_key("search"), at(30), full(vec![updated(searched(), 6)]));
-    assert_eq!(counted(&store.row(&pr(1)).unwrap()), known, "the listing brings them again");
+    let after = store.row(&pr(1)).unwrap();
+    assert!(Arc::ptr_eq(&read, &after), "the next listing changes nothing: {after:?}");
     store.learn_row(&pr(1), detail_of(updated(searched(), 6)), at(40));
     assert_eq!(counted(&store.row(&pr(1)).unwrap()), known, "the same head");
     let other = PullRequestSummary { head_sha: Some("b".into()), ..detail_of(searched()) };

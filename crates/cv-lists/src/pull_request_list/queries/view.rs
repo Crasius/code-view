@@ -199,10 +199,11 @@ pub(in crate::pull_request_list) fn sync(
 }
 
 /// The marked rows of `card` whose last copy the pull request page read were seen there (module
-/// doc). Few rows are marked at a time: one look at the lists per marked row.
+/// doc). Looked up only when the card has marks and the lists changed since its last look
+/// (`RowChanges::seen_on_page`); then one look per marked row.
 fn seen_on_page(card: &mut ConnectionResult, services: &Services) {
     let connection = &card.connection_id;
-    card.changes.seen_where(|repository, number| {
+    card.changes.seen_on_page(services.lists.changes(), |repository, number| {
         let key = PullRequestKey {
             connection_id: connection.clone(),
             repository_key: repository.to_owned(),

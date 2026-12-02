@@ -983,6 +983,22 @@ fn a_detail_read_that_moves_nothing_clears_the_mark() {
 /// the row although nothing changed on the host.
 #[test]
 fn a_detail_read_leaves_no_mark_for_the_next_listing() {
+    detail_read_then_listing("lists-detail-read-no-mark", Duration::ZERO);
+}
+
+/// Regression (prl-feeds fix round 2, review blocking 1): as above, but a comment moved the update
+/// time one step without a commit; the detail dropped the checks and line counts over the
+/// head-less search row, and the next listing, which carries the moved time, brought them back
+/// and marked the row the user had just read.
+#[test]
+fn a_detail_read_after_a_comment_leaves_no_mark_for_the_next_listing() {
+    detail_read_then_listing("lists-detail-read-comment-no-mark", Duration::from_secs(1));
+}
+
+/// A search row (checks and line counts, no head) is listed, the page reads its detail (a head,
+/// no checks or line counts, the update time `moved` on), and the next listing shows the row as
+/// the detail found it: the row is not marked, and it keeps its checks and the detail's head.
+fn detail_read_then_listing(name: &str, moved: Duration) {
     let open = overview_unit(StateFilter::Open);
     let searched = PullRequestSummary {
         updated_at: Some(row("acme/app", 1).created_at),
@@ -991,9 +1007,12 @@ fn a_detail_read_leaves_no_mark_for_the_next_listing() {
         ..row("acme/app", 1)
     };
     let host = Host::new(UnitAnswers::default().rows(&open, vec![searched.clone()]));
-    let mut harness = page("lists-detail-read-no-mark", Setup::new(&[("gl", &host)]));
+    let mut harness = page(name, Setup::new(&[("gl", &host)]));
     settle(&mut harness);
 
+    let commented =
+        PullRequestSummary { updated_at: searched.updated_at.map(|at| at + moved), ..searched };
+    host.answer(UnitAnswers::default().rows(&open, vec![commented.clone()]));
     harness.state().clock.advance(Duration::from_secs(5));
     {
         let services = harness.state_mut().services();
@@ -1001,7 +1020,7 @@ fn a_detail_read_leaves_no_mark_for_the_next_listing() {
             checks: None,
             diff_stat: review_core::DiffStat::default(),
             head_sha: Some("a".into()),
-            ..searched
+            ..commented
         };
         let asked = services.wall_now();
         services.lists.learn_detail(&pr("gl", 1), detail, asked);

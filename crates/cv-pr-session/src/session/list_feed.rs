@@ -5,7 +5,8 @@
 //!   time it was asked for (`Lists::learn_detail`). Over a row the table holds, it changes only
 //!   what a detail owns: state, title, draft flag, update time, target branch and the commits;
 //!   author, labels, votes, checks and line counts stay the listing's, the checks and line counts
-//!   while the commit is the same (`cv_runtime::lists`, the module doc of `rows.rs`). The table's
+//!   until the detail names another head than the held one (`cv_runtime::lists`, the module doc
+//!   of `rows.rs`). The table's
 //!   merge guard decides whether it wins, never this module, so a merge seen on the page leaves
 //!   the open lists without a request, and a listing that lags behind the page does not list the
 //!   pull request open again. The detail goes as the host answered it: the table lays the user's

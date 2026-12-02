@@ -219,7 +219,7 @@ impl ListStore {
     /// Up to `limit` rows, one per pull request, where `text` (any case) is in the title, author,
     /// repository or a label, or is the number (with or without `#`/`!`). The rows of that number
     /// lead and are never cut, then titles that start with the text, then the newest created
-    /// (`Rank`); the ranking runs before the cut, and only the rows kept are cloned. Every row is
+    /// (`SearchRank`); the ranking runs before the cut, and only the rows kept are cloned. Every row is
     /// still looked at: a caller that asks every frame keeps its results while [`Self::changes`]
     /// stands still.
     pub fn search(
@@ -235,7 +235,7 @@ impl ListStore {
             .iter()
             .filter_map(|(key, row)| Some((rank(row, &needle, number)?, key, row)))
             .collect();
-        let numbers = found.iter().filter(|(rank, ..)| *rank == Rank::Number).count();
+        let numbers = found.iter().filter(|(rank, ..)| *rank == SearchRank::Number).count();
         let kept = limit.max(numbers);
         if found.len() > kept {
             found.select_nth_unstable_by(kept, in_search_order);
@@ -499,7 +499,7 @@ impl ListStore {
 
 /// How a row matches the search's text, the best first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Rank {
+enum SearchRank {
     /// Its number is the text.
     Number,
     /// Its title starts with the text.
@@ -509,27 +509,27 @@ enum Rank {
 }
 
 /// A row the search found, by reference into the store.
-type Found<'a> = (Rank, &'a PullRequestKey, &'a Arc<PullRequestSummary>);
+type Found<'a> = (SearchRank, &'a PullRequestKey, &'a Arc<PullRequestSummary>);
 
 /// How `row` matches `needle` (trimmed and lowercased; `number`: the number it names, without
 /// `#`/`!`); `None` when it does not. Every row matches an empty needle.
-fn rank(row: &PullRequestSummary, needle: &str, number: Option<u64>) -> Option<Rank> {
+fn rank(row: &PullRequestSummary, needle: &str, number: Option<u64>) -> Option<SearchRank> {
     if number == Some(row.number) {
-        return Some(Rank::Number);
+        return Some(SearchRank::Number);
     }
     let title = row.title.to_lowercase();
     if title.starts_with(needle) {
-        return Some(Rank::TitleStart);
+        return Some(SearchRank::TitleStart);
     }
     let contains = |text: &str| text.to_lowercase().contains(needle);
     let is_match = title.contains(needle)
         || contains(&row.author.display_name)
         || contains(&row.repository_key)
         || row.labels.iter().any(|label| contains(&label.name));
-    is_match.then_some(Rank::Other)
+    is_match.then_some(SearchRank::Other)
 }
 
-/// The search's order: by [`Rank`], then the newest created, then by repository and number.
+/// The search's order: by [`SearchRank`], then the newest created, then by repository and number.
 fn in_search_order(a: &Found<'_>, b: &Found<'_>) -> cmp::Ordering {
     let (a_rank, a_key, a_row) = a;
     let (b_rank, b_key, b_row) = b;

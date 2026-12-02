@@ -21,13 +21,16 @@
 //! - **A detail** (the pull request page's read) changes only what a detail owns
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
-//!   a host's detail reads some of them otherwise than its listing (GitHub's REST detail names
-//!   the author by login where its search names them, and carries neither checks nor labels as
-//!   the search does), so a detail would swap them back and forth with every read, and the next
-//!   listing would mark the row changed. The checks and line counts stay while the commit is the
-//!   same: the head equals the held one, or the held copy names none (a GitHub search row) and
-//!   the update time did not move. A pull request the table does not hold yet takes the detail's
-//!   whole row.
+//!   a host's detail reads some of them otherwise than its listing, so a detail would swap them
+//!   back and forth with every read, and the next listing would mark the row changed. [observed]
+//!   in GitHub's mappings: the REST detail names the author by login where the search names them
+//!   (`identity::optional_user`), and carries no checks; the page strips its line counts before
+//!   it feeds the row (`learned_row` in `cv-pr-session`). The labels and reviewers it does carry
+//!   are kept from the listing by decision: one source per field, so a read never flips them. The
+//!   checks and line counts go only when the detail proves another commit: its head differs from
+//!   the held one. A held copy that names no head (a GitHub search row) keeps them; a comment or
+//!   review moves the update time without a commit, and the next listing brings the current ones.
+//!   A pull request the table does not hold yet takes the detail's whole row.
 //!
 //! An overlay is a write of the user's that succeeded: it is applied to every observation. No
 //! observation inside its window retires it, not even one that shows the write: lists come from
@@ -158,8 +161,12 @@ impl Rows {
             return false;
         };
         held.observed = Arc::new(row);
+        // A detail's copy is the held one with a few fields changed: it weighs what the held copy
+        // weighed, not what the caller weighed of the detail's stripped row.
+        if observation.source == Source::Listing {
+            held.weight = weight;
+        }
         held.observation = observation;
-        held.weight = weight;
         replace_if_changed(&mut held.shown, shown)
     }
 
@@ -303,14 +310,13 @@ fn with_unreported(mut row: PullRequestSummary, held: &PullRequestSummary) -> Pu
 }
 
 /// The held observed copy with what a `detail` owns (module doc): the shared fields
-/// ([`take_shared`]) and the commits it names. The checks and line counts go when the commit
-/// moved: another head, or a held copy without a head and another update time.
+/// ([`take_shared`]) and the commits it names. The checks and line counts go only when the detail
+/// proves another commit: both name a head and they differ.
 fn detail_over(detail: &PullRequestSummary, held: &PullRequestSummary) -> PullRequestSummary {
-    let is_same_commit = match (&detail.head_sha, &held.head_sha) {
-        (Some(head), Some(held_head)) => head == held_head,
-        (Some(_), None) => detail.updated_at.is_some() && detail.updated_at == held.updated_at,
-        (None, _) => true,
-    };
+    let is_other_commit = matches!(
+        (&detail.head_sha, &held.head_sha),
+        (Some(head), Some(held_head)) if head != held_head
+    );
     let mut row = held.clone();
     take_shared(&mut row, detail);
     if detail.head_sha.is_some() {
@@ -319,7 +325,7 @@ fn detail_over(detail: &PullRequestSummary, held: &PullRequestSummary) -> PullRe
     if detail.target_sha.is_some() {
         row.target_sha.clone_from(&detail.target_sha);
     }
-    if !is_same_commit {
+    if is_other_commit {
         row.checks = None;
         row.diff_stat = DiffStat::default();
     }

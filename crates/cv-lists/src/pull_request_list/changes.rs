@@ -20,12 +20,15 @@ pub(crate) struct RowChanges {
     /// The fingerprint of every row shown; `None` before the first rows.
     shown: Option<HashMap<RowKey, u64>>,
     changed: HashSet<RowKey>,
+    /// The lists' change count at the last look for the page's reads ([`Self::seen_on_page`]);
+    /// `None` when a mark came since.
+    looked_at: Option<u64>,
 }
 
 impl RowChanges {
     /// `rows`, if any, are the baseline.
     pub(crate) fn new(rows: Option<&[PullRequestSummary]>) -> Self {
-        Self { shown: rows.map(fingerprints), changed: HashSet::new() }
+        Self { shown: rows.map(fingerprints), changed: HashSet::new(), looked_at: None }
     }
 
     /// The rows on screen changed by the user's own writes: the new baseline, nothing marked.
@@ -38,7 +41,11 @@ impl RowChanges {
         let now = fingerprints(rows);
         if let Some(before) = &self.shown {
             let changed = now.iter().filter(|(key, print)| before.get(*key) != Some(*print));
+            let count = self.changed.len();
             self.changed.extend(changed.map(|(key, _)| key.clone()));
+            if self.changed.len() != count {
+                self.looked_at = None;
+            }
         }
         self.changed.retain(|key| now.contains_key(key));
         self.shown = Some(now);
@@ -57,9 +64,16 @@ impl RowChanges {
             .retain(|(repository, marked)| *marked != number || repository != repository_key);
     }
 
-    /// The user saw the marked rows `is_seen` names (repository, number): they are no longer
-    /// marked.
-    pub(crate) fn seen_where(&mut self, is_seen: impl Fn(&str, u64) -> bool) {
+    /// The user saw the marked rows `is_seen` names (repository, number) on the pull request page:
+    /// they are no longer marked. `count` is the lists' change count; what the page read can only
+    /// differ when it moved, so the marks are looked up only when there are any and the count moved
+    /// or a mark came since the last look: a card synced every frame pays nothing while the lists
+    /// stand still.
+    pub(crate) fn seen_on_page(&mut self, count: u64, is_seen: impl Fn(&str, u64) -> bool) {
+        if self.changed.is_empty() || self.looked_at == Some(count) {
+            return;
+        }
+        self.looked_at = Some(count);
         self.changed.retain(|(repository, marked)| !is_seen(repository, *marked));
     }
 }
@@ -109,5 +123,33 @@ mod tests {
         let mut changes = RowChanges::new(None);
         changes.answered(&[row(1), row(2)]);
         assert!(!changes.is_changed("group/app", 1) && !changes.is_changed("group/app", 2));
+    }
+
+    /// Regression (prl-feeds fix round 2, review should-fix 4): the page's reads were looked up for
+    /// every marked row in every sync of every card. They are looked up only when the lists'
+    /// change count moved or a mark came since the last look.
+    #[test]
+    fn the_pages_reads_are_looked_up_only_when_the_lists_changed() {
+        let looks = std::cell::Cell::new(0);
+        let unseen = |_: &str, _: u64| {
+            looks.set(looks.get() + 1);
+            false
+        };
+        let mut changes = RowChanges::new(Some(&[row(1)]));
+        changes.seen_on_page(1, unseen);
+        assert_eq!(looks.get(), 0, "no marks, no look");
+
+        let pushed = review_core::PullRequestSummary { head_sha: Some("pushed".into()), ..row(1) };
+        changes.answered(&[pushed.clone()]);
+        changes.seen_on_page(1, unseen);
+        changes.seen_on_page(1, unseen);
+        assert_eq!(looks.get(), 1, "one look while the count stands still");
+        changes.seen_on_page(2, unseen);
+        assert_eq!(looks.get(), 2, "the lists changed");
+
+        changes.answered(&[pushed, row(2)]);
+        changes.seen_on_page(2, |_, _| true);
+        assert!(!changes.is_changed("group/app", 1), "a new mark looks again at the same count");
+        assert!(!changes.is_changed("group/app", 2));
     }
 }

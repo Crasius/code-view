@@ -20,6 +20,7 @@ use super::hosts::{GitLabListHost, LimitAnswer, START, World};
 use cv_lists::pull_request_list::LIST_INTERVAL;
 use cv_runtime::lists::policy::Schedule;
 use cv_runtime::route::{PullRequestKey, Route};
+use cv_shell::attention::Attention;
 use cv_testkit::ScratchDir;
 
 /// The overview's listing: one request per group.
@@ -151,6 +152,12 @@ fn a_failed_listing_recovers_without_a_click() {
     let host = GitLabListHost::start(World::generated(1, 1, 2));
     let scratch = ScratchDir::new("one-truth-failed-listing");
     let mut harness = host.harness(&scratch);
+    // The hover on the chip comes two minutes after the last input: a return, which refreshes the
+    // shown lists (`cv_shell::attention`). The overview's other units (the user's created and
+    // review lists) would answer that refresh after the failure and wake the failed group listing
+    // at once (rule 6 of `cv_runtime::lists::policy`), so no step could be measured. The hover
+    // reads the chip; it is no return here.
+    harness.state_mut().attention = Attention::without_pauses();
     let row = row_label(&host, "org-01/repo-01", 2);
     wait_until(&mut harness, "the first rows", |harness| has(harness, &row));
     let shown = time(&harness);
