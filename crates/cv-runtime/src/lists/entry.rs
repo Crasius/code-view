@@ -74,8 +74,8 @@ pub struct ListView {
     pub state: ListState,
     /// One note per unit of the recipe, in recipe order.
     pub units: Vec<UnitNote>,
-    /// The rows shown and the host's totals of the units that stopped at their row limit, added
-    /// up; the total is `None` when a host did not say.
+    /// Set when a unit stopped at its row limit (`truncated` below): one such unit speaks for the
+    /// list as it said; several report the rows the view shows, without a total.
     pub truncated: Option<Truncated>,
     /// The narrowest activity window an answer applied.
     pub window: Option<Window>,
@@ -259,12 +259,13 @@ impl Entry {
         // Newest created first; rows created at once keep the order their hosts answered in.
         shown.sort_by_key(|row| std::cmp::Reverse(row.created_at));
         let units: Vec<UnitNote> = records.iter().map(|(id, record)| note(id, *record)).collect();
+        let truncated = truncated(&units, shown.len());
         ListView {
             rows: shown.into(),
             version: self.view.version,
             age: units.iter().filter_map(|note| note.answered_at).min(),
             state: state_of(&units),
-            truncated: truncated(&units),
+            truncated,
             window: units.iter().filter_map(|note| note.window).min(),
             units,
         }
@@ -366,12 +367,16 @@ fn state_of(notes: &[UnitNote]) -> ListState {
     }
 }
 
-/// The truncated units' shown rows and totals, added up.
-fn truncated(notes: &[UnitNote]) -> Option<Truncated> {
-    notes.iter().filter_map(|note| note.truncated).reduce(|sum, unit| Truncated {
-        shown: sum.shown + unit.shown,
-        total: sum.total.zip(unit.total).map(|(sum, unit)| sum + unit),
-    })
+/// The cut of a view that shows `shown` rows: the count is always the rows the view shows. A
+/// unit's own count can differ from them: uncut units beside it add other rows, and a cut delta
+/// keeps the unit's earlier rows. Several cut units may list the same rows (a role unit beside the
+/// page unit that lists everyone's), so neither their counts nor their totals add up. The host's
+/// total stays only when exactly one unit is cut and names one.
+fn truncated(notes: &[UnitNote], shown: usize) -> Option<Truncated> {
+    let mut cut = notes.iter().filter_map(|note| note.truncated);
+    let first = cut.next()?;
+    let total = if cut.next().is_none() { first.total } else { None };
+    Some(Truncated { shown, total })
 }
 
 #[cfg(test)]

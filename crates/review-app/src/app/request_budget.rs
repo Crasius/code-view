@@ -1144,8 +1144,10 @@ fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
     // The list stays kept behind Settings: the revisit asks nothing of its own, and its interval
     // may fall within the half minute; a relist asks no files of unchanged pull requests.
     let revisit = fixture.recorder.endpoints("revisit");
+    // "All" is the organization's page and its two role units: one list request each, sent only
+    // where a unit's interval fell within the half minute.
     let relisted = revisit.get("GET /north/_apis/git/pullrequests").copied().unwrap_or(0);
-    assert!(relisted <= 1, "{revisit:?}");
+    assert!(relisted <= 3, "{revisit:?}");
     assert_eq!(
         fixture.recorder.count("revisit"),
         relisted,

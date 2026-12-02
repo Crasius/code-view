@@ -444,14 +444,14 @@ fn a_planned_retry_names_its_time() {
 #[test]
 fn a_truncated_card_says_so_and_offers_the_repositories() {
     let rows = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
-    let truncated = Truncated { shown: 100, total: Some(250) };
+    let truncated = Truncated { shown: 2, total: Some(250) };
     let host = Host::default()
         .whole(&overview_unit(), UnitRows { truncated: Some(truncated), ..UnitRows::full(rows) });
     let mut harness = overview("sources-truncated", &host);
     settle(&mut harness);
     assert!(has(
         &harness,
-        "Showing the newest 100 pull requests. Star a repository to list all of its pull requests."
+        "Showing the newest 2 pull requests. Star a repository to list all of its pull requests."
     ));
     harness.click_at(button(&harness, "Open repositories"));
     harness.step();

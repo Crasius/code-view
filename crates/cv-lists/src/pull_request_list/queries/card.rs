@@ -136,7 +136,8 @@ impl ConnectionResult {
         &self.shown.notes.sources
     }
 
-    /// The units that stopped at their row limit: the rows they showed, added up.
+    /// Set when a unit stopped at its row limit: the rows the view shows, and the host's total
+    /// only when exactly one unit is cut.
     pub(crate) fn truncated(&self) -> Option<Truncated> {
         self.shown.truncated
     }
