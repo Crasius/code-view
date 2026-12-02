@@ -1,9 +1,10 @@
 //! Request building for the GitLab REST API v4: API root, `PRIVATE-TOKEN` auth, project id
 //! encoding and `Link`-header pagination.
 
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reqwest::header::LINK;
 use reqwest::{Method, RequestBuilder, Response, Url};
 use review_core::{Connection, ProviderError, Result, http};
 use serde::de::DeserializeOwned;
@@ -13,6 +14,8 @@ use crate::dto::UserDto;
 use crate::graphql::{Envelope, SchemaGaps};
 use crate::pipeline_names::KnownLabels;
 
+/// The most items a page holds: `per_page` "(default: `20`, max: `100`)"
+/// (\[docs\] <https://docs.gitlab.com/api/rest/#offset-based-pagination>).
 const MAX_PER_PAGE: usize = 100;
 
 pub(crate) type Query<'a> = [(&'a str, String)];
@@ -24,7 +27,11 @@ pub(crate) struct ApiClient {
     token: Option<String>,
     /// The token's user, read once per connection for listings filtered by user id.
     me: OnceCell<UserDto>,
-    /// The host rejected `scope=reviews_for_me` (before GitLab 18.4); learned from its answer.
+    /// The host answered `scope=reviews_for_me` with 400; learned from its answer. The scope is on
+    /// the 18.4 page and not on the 18.3 page of the archived docs (\[docs\]
+    /// <https://archives.docs.gitlab.com/18.4/api/merge_requests/>,
+    /// <https://archives.docs.gitlab.com/18.3/api/merge_requests/>); that an older host answers it
+    /// with 400 is \[untested\].
     lacks_reviews_scope: AtomicBool,
     /// What the host's GraphQL schema lacks, learned from its answers.
     schema_gaps: SchemaGaps,
@@ -94,8 +101,10 @@ impl ApiClient {
         }
     }
 
-    /// Sends and maps errors; an anonymous 401 becomes a "needs a token" message, because
-    /// gitlab.com answers several read endpoints (discussions, labels, job logs) only with a token.
+    /// Sends and maps errors; an anonymous 401 becomes a "needs a token" message: a host may
+    /// answer a read endpoint only with a token (\[docs\] <https://docs.gitlab.com/api/merge_requests/>:
+    /// "All API calls to non-public information require authentication."; which endpoints the
+    /// public host keeps for tokens is \[untested\]).
     pub(crate) async fn send(&self, request: RequestBuilder) -> Result<Response> {
         self.explain_anonymous(http::send(request).await)
     }
@@ -197,37 +206,44 @@ impl ApiClient {
         query: &Query<'_>,
         limit: usize,
     ) -> Result<Vec<T>> {
-        let fetched = self.fetch(self.first_page(path, query, limit)).await?;
-        let first = Page { items: fetched.json()?, next_link: fetched.next_link };
+        let first = Page::of(&self.fetch(self.first_page(path, query, limit)).await?)?;
         Ok(self.follow(first, limit).await?.items)
     }
 
     /// [`ApiClient::get_pages`] that also tells whether the host has items beyond `limit` (the
     /// last page held more, or it links a further one) and how many it has in all, where its
-    /// first page says so in `x-total`. That page is read past the shared answer cache, which
-    /// keeps no header: it is neither revalidated with `If-None-Match` nor shared with an
-    /// identical request in flight. The pages after it are.
-    pub(crate) async fn get_pages_to<T: DeserializeOwned>(
+    /// first page says so in `x-total`. Every page goes through the shared answer cache, which
+    /// keeps the total with the answer.
+    ///
+    /// GitLab pages these listings by offset (\[docs\] <https://docs.gitlab.com/api/rest/#pagination>:
+    /// "Offset-based pagination. The default method and available on all endpoints except the
+    /// `users` endpoint."), counted in an order that moves while the walk runs: an item updated
+    /// meanwhile moves to the top, onto a page already read, and the pages after it shift by one.
+    /// So after a walk of more than one page the first page is asked once more: its items lead,
+    /// and an item `key` names twice is kept once, at its first place. A re-ask that fails fails
+    /// the whole listing, although the walk holds every page: the caller retries it soon (a list
+    /// unit after 5 s, ours), its pages then revalidate through the cache, and a fallback to the walk's
+    /// items would hide a host that stopped answering behind rows that can lack one shifted item.
+    pub(crate) async fn get_pages_to<T: DeserializeOwned, K: Eq + Hash>(
         &self,
         path: &str,
         query: &Query<'_>,
         limit: usize,
+        key: impl Fn(&T) -> K,
     ) -> Result<Pages<T>> {
-        let request = self.first_page(path, query, limit);
-        let read = http::read_checked(request, |headers, body| {
-            let next_link = headers
-                .get(LINK)
-                .and_then(|value| value.to_str().ok())
-                .and_then(http::parse_next_link);
-            let total = headers
-                .get("x-total")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.trim().parse::<u64>().ok());
-            Ok((Page { items: serde_json::from_slice(body)?, next_link }, total))
-        });
-        let (first, total) = self.explain_anonymous(read.await)?;
-        let pages = self.follow(first, limit).await?;
-        Ok(Pages { total, ..pages })
+        let first = self.fetch(self.first_page(path, query, limit)).await?;
+        let walk = self.follow(Page::of(&first)?, limit).await?;
+        let again: Vec<T> = if walk.pages > 1 {
+            self.fetch(self.first_page(path, query, limit)).await?.json()?
+        } else {
+            Vec::new()
+        };
+        let mut seen = HashSet::new();
+        let mut items: Vec<T> =
+            again.into_iter().chain(walk.items).filter(|item| seen.insert(key(item))).collect();
+        let has_more = walk.has_more || items.len() > limit;
+        items.truncate(limit);
+        Ok(Pages { items, has_more, total: first.total })
     }
 
     /// The first page of `path`, as many items per page as `limit` takes up to the host's most.
@@ -236,25 +252,25 @@ impl ApiClient {
         self.request(Method::GET, path).query(query).query(&[("per_page", per_page)])
     }
 
-    /// `first` and the pages its `rel="next"` links lead to, up to `limit` items; the total
-    /// stays unknown.
-    async fn follow<T: DeserializeOwned>(&self, first: Page<T>, limit: usize) -> Result<Pages<T>> {
+    /// `first` and the pages its `rel="next"` links lead to, up to `limit` items.
+    async fn follow<T: DeserializeOwned>(&self, first: Page<T>, limit: usize) -> Result<Walk<T>> {
         let mut items = Vec::new();
         let mut page = first;
+        let mut pages = 1;
         loop {
             let is_empty = page.items.is_empty();
             items.extend(page.items);
             if items.len() >= limit || is_empty {
                 let has_more = items.len() > limit || (!is_empty && page.next_link.is_some());
                 items.truncate(limit);
-                return Ok(Pages { items, has_more, total: None });
+                return Ok(Walk { items, has_more, pages });
             }
             let Some(link) = page.next_link else {
-                return Ok(Pages { items, has_more: false, total: None });
+                return Ok(Walk { items, has_more: false, pages });
             };
             let next = self.request_url(Method::GET, self.on_api_origin(&link)?.as_str());
-            let fetched = self.fetch(next).await?;
-            page = Page { items: fetched.json()?, next_link: fetched.next_link };
+            page = Page::of(&self.fetch(next).await?)?;
+            pages += 1;
         }
     }
 
@@ -293,6 +309,20 @@ pub(crate) struct Pages<T> {
 struct Page<T> {
     items: Vec<T>,
     next_link: Option<String>,
+}
+
+impl<T: DeserializeOwned> Page<T> {
+    fn of(fetched: &http::Fetched) -> Result<Self> {
+        Ok(Self { items: fetched.json()?, next_link: fetched.next_link.clone() })
+    }
+}
+
+/// The items of a walk along the `rel="next"` links, whether the host has more, and how many
+/// pages it read.
+struct Walk<T> {
+    items: Vec<T>,
+    has_more: bool,
+    pages: usize,
 }
 
 /// `/projects/:id` with the `path_with_namespace` repository key URL-encoded as `:id`.

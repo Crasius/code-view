@@ -94,10 +94,11 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
     pump(&mut harness, 2.0);
     assert_eq!(host.count(LISTING), 4);
 
-    // A role list is the user's own listing across GitLab, not the group's.
+    // A role list is the user's own listing in the group, not the group's: "All" asked it and the
+    // review list beside the group with each of its four loads, so the fresh answer shows.
     press(&mut harness, "Created by me");
     wait_until_unsettled(&mut harness, "the user's own rows", |harness| {
-        host.count(MINE) == 1 && has(harness, "Change 2")
+        host.count(MINE) == 8 && has(harness, "Change 2")
     });
     assert_eq!(host.count(LISTING), 4, "the role list asks no group listing");
 }

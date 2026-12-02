@@ -117,28 +117,125 @@ async fn lists_by_last_update() {
     old["updated_at"] = json!("2026-11-30T10:00:00Z");
     let in_repository =
         ListAsk { repository: Some("acme/cli".to_owned()), ..query(PullRequestScope::Repository) };
+    // "All" asks the group and the user's created and review lists; "Created by me" its own.
     let lists = [
-        ("/api/v4/groups/acme/merge_requests", query(PullRequestScope::Visible)),
-        ("/api/v4/merge_requests", query(PullRequestScope::CreatedByMe)),
-        ("/api/v4/projects/acme%2Fcli/merge_requests", in_repository),
+        ("/api/v4/groups/acme/merge_requests", query(PullRequestScope::Visible), 1, 3),
+        ("/api/v4/merge_requests", query(PullRequestScope::CreatedByMe), 3, 1),
+        ("/api/v4/projects/acme%2Fcli/merge_requests", in_repository, 1, 1),
     ];
-    for (route, _) in &lists {
+    for (route, _, expected, _) in &lists {
         Mock::given(method("GET"))
             .and(path(*route))
             .and(query_param("order_by", "updated_at"))
             .and(query_param("sort", "desc"))
             .and(query_param("per_page", "100"))
             .respond_with(listing(vec![old.clone()]))
-            .expect(1)
+            .expect(*expected)
             .mount(&server)
             .await;
     }
     let provider = provider(&server, &["acme"], Some(TOKEN));
 
-    for (route, ask) in &lists {
+    for (route, ask, _, units) in &lists {
         let rows = list(&provider, ask).await.expect(route);
-        assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [3], "{route}");
+        assert_eq!(
+            rows.iter().map(|row| row.number).collect::<Vec<_>>(),
+            vec![3; *units],
+            "{route}"
+        );
     }
+}
+
+/// A role list on a connection with groups keeps the merge requests of projects in a chosen group
+/// or one of its subgroups, and its unit id says it is narrowed, so its rows never mix with those
+/// of the user's whole listing. The bug: the role lists of such a connection listed merge requests
+/// of every project the user takes part in.
+#[tokio::test]
+async fn a_role_list_on_a_connection_with_groups_keeps_their_merge_requests() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("scope", "created_by_me"))
+        .respond_with(listing(vec![
+            merge_request("team/app", 4, 1, 4),
+            merge_request("team/sub/tool", 5, 2, 4),
+            merge_request("teamwork/site", 6, 3, 4),
+            merge_request("ops/infra/db", 7, 4, 4),
+            merge_request("ops/other", 8, 5, 4),
+        ]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["team", "ops/infra"], Some(TOKEN));
+
+    let answers = load(&provider, &query(PullRequestScope::CreatedByMe)).await;
+
+    let key = |key: &str, number| (key.to_owned(), number);
+    assert_eq!(
+        by_unit(&answers),
+        [(
+            "mine:groups:created:open".to_owned(),
+            vec![key("team/app", 1), key("team/sub/tool", 2), key("ops/infra/db", 4)]
+        )]
+    );
+}
+
+/// Groups are saved as typed. The bug: a group typed `Team` or `ops/infra/` matched no row's
+/// canonical project path, so its connection's role lists were empty, with no error and no cut.
+#[tokio::test]
+async fn a_group_typed_in_another_case_keeps_its_merge_requests() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("scope", "created_by_me"))
+        .respond_with(listing(vec![
+            merge_request("team/app", 4, 1, 4),
+            merge_request("teamwork/site", 6, 3, 4),
+            merge_request("ops/infra/db", 7, 4, 4),
+        ]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["Team", "OPS/infra/"], Some(TOKEN));
+
+    let answers = load(&provider, &query(PullRequestScope::CreatedByMe)).await;
+
+    let key = |key: &str, number| (key.to_owned(), number);
+    assert_eq!(
+        by_unit(&answers),
+        [("mine:groups:created:open".to_owned(), vec![key("team/app", 1), key("ops/infra/db", 4)])]
+    );
+}
+
+/// "All" on a connection with groups also names the user's own created and review lists, narrowed
+/// to the groups, so the user's merge requests come first (rank Mine) however many groups follow.
+/// Without a token it names the groups only: the user's own lists need one.
+#[test]
+fn all_with_groups_names_the_users_own_lists_first() {
+    let server_uri = "http://127.0.0.1:9";
+    let connection = |token: Option<&str>| Connection {
+        id: "mock".to_owned(),
+        name: "mock".to_owned(),
+        kind: review_core::ProviderKind::GitLab,
+        base_url: server_uri.to_owned(),
+        organizations: vec!["a".to_owned(), "b".to_owned()],
+        token: token.map(str::to_owned),
+    };
+    let ids = |token| -> Vec<String> {
+        let provider = GitLabProvider::new(connection(token), review_core::http::build_client());
+        let units = provider.list_units(&query(PullRequestScope::Visible)).units;
+        units.iter().map(|unit| unit.id.to_string()).collect()
+    };
+    assert_eq!(
+        ids(Some(TOKEN)),
+        [
+            "mine:groups:created:open",
+            "mine:groups:review:open",
+            "group:a:all:open",
+            "group:b:all:open"
+        ]
+    );
+    assert_eq!(ids(None), ["group:a:all:open", "group:b:all:open"]);
 }
 
 /// A group unit pages to its row limit (300, ours) and no further; one that stopped there says so,
@@ -150,7 +247,7 @@ async fn a_group_over_its_row_limit_says_truncated() {
         let route = format!("/api/v4/groups/{group}/merge_requests");
         support::mount_pages(&server, &route, project, 3, more, None).await;
     }
-    let provider = provider(&server, &["acme", "tidy"], Some(TOKEN));
+    let provider = provider(&server, &["acme", "tidy"], None);
 
     let answers = load(&provider, &query(PullRequestScope::Visible)).await;
     let units: Vec<String> = answers.iter().map(|answer| answer.unit.to_string()).collect();
@@ -202,8 +299,10 @@ async fn without_groups_everything_is_what_involves_the_user() {
     );
 }
 
-/// "Review requested" is one listing with `scope=reviews_for_me` (GitLab 18.4 and later), on a
-/// connection with groups as on one without, and asks no `/user` first.
+/// "Review requested" is one listing with `scope=reviews_for_me` (documented from GitLab 18.4), on
+/// a connection with groups as on one without, and asks no `/user` first. It leaves out merge
+/// requests of archived projects, as a group's listing does by default. The bug: role lists asked
+/// no `non_archived` and listed merge requests nobody can merge any more.
 #[tokio::test]
 async fn review_requests_use_the_reviews_scope_without_a_user_lookup() {
     let server = MockServer::start().await;
@@ -212,17 +311,18 @@ async fn review_requests_use_the_reviews_scope_without_a_user_lookup() {
         .and(path("/api/v4/merge_requests"))
         .and(query_param("scope", "reviews_for_me"))
         .and(query_param("state", "opened"))
+        .and(query_param("non_archived", "true"))
         .and(query_param_is_missing("reviewer_id"))
         .respond_with(listing(vec![merge_request("team/app", 4, 5, 4)]))
         .expect(2)
         .mount(&server)
         .await;
-    for groups in [&["team"][..], &[]] {
+    for (groups, unit) in [(&["team"][..], "mine:groups:review:open"), (&[], "mine:review:open")] {
         let provider = provider(&server, groups, Some(TOKEN));
         let answers = load(&provider, &query(PullRequestScope::ReviewRequested)).await;
         assert_eq!(
             by_unit(&answers),
-            [("mine:review:open".to_owned(), vec![("team/app".to_owned(), 5)])],
+            [(unit.to_owned(), vec![("team/app".to_owned(), 5)])],
             "{groups:?}"
         );
     }
@@ -295,13 +395,15 @@ async fn a_failed_review_list_asks_the_reviews_scope_again() {
     assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [5]);
 }
 
-/// "Created by me" is the user's own listing across GitLab, not one listing per group.
+/// "Created by me" is the user's own listing across GitLab, not one listing per group, without
+/// archived projects.
 #[tokio::test]
 async fn created_by_me_is_the_users_own_listing() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v4/merge_requests"))
         .and(query_param("scope", "created_by_me"))
+        .and(query_param("non_archived", "true"))
         .respond_with(listing(vec![merge_request("team/app", 4, 6, 4)]))
         .expect(1)
         .mount(&server)
@@ -317,22 +419,27 @@ async fn created_by_me_is_the_users_own_listing() {
     assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [6]);
 }
 
-/// A connection with one group asks one listing per load and nothing else, as before units.
+/// A connection with one group asks three listings per load and nothing else: the group's, and
+/// the user's created and review lists ahead of it.
 #[tokio::test]
-async fn a_one_group_connection_sends_one_listing() {
+async fn a_one_group_connection_sends_three_listings() {
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v4/groups/team/merge_requests"))
-        .respond_with(listing(vec![merge_request("team/app", 4, 5, 4)]))
-        .mount(&server)
-        .await;
+    for route in ["/api/v4/groups/team/merge_requests", "/api/v4/merge_requests"] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(listing(vec![merge_request("team/app", 4, 5, 4)]))
+            .mount(&server)
+            .await;
+    }
     let provider = provider(&server, &["team"], Some(TOKEN));
     for _ in 0..2 {
         list(&provider, &query(PullRequestScope::Visible)).await.expect("overview");
     }
     let requests = server.received_requests().await.expect("recorded");
-    let paths: Vec<&str> = requests.iter().map(|request| request.url.path()).collect();
-    assert_eq!(paths, ["/api/v4/groups/team/merge_requests"; 2], "one listing per load");
+    let mut paths: Vec<&str> = requests.iter().map(|request| request.url.path()).collect();
+    paths.sort_unstable();
+    let (group, mine) = ("/api/v4/groups/team/merge_requests", "/api/v4/merge_requests");
+    assert_eq!(paths, [group, group, mine, mine, mine, mine], "three listings per load");
 }
 
 /// The user's part of one project (the Favorites card under a role filter): the project's own
@@ -437,7 +544,7 @@ async fn one_failing_group_keeps_the_others() {
         .expect(1)
         .mount(&server)
         .await;
-    let provider = provider(&server, &["broken", "team"], Some(TOKEN));
+    let provider = provider(&server, &["broken", "team"], None);
 
     let answers = load(&provider, &query(PullRequestScope::Visible)).await;
     let failed = answers[0].outcome.as_ref().err().and_then(ProviderError::status);
@@ -464,7 +571,7 @@ async fn groups_are_asked_at_the_same_time() {
             .mount(&server)
             .await;
     }
-    let provider = provider(&server, &["acme", "tidy"], Some(TOKEN));
+    let provider = provider(&server, &["acme", "tidy"], None);
     let ask = query(PullRequestScope::Visible);
     let both_arrived = async {
         while server.received_requests().await.map_or(0, |requests| requests.len()) < 2 {
