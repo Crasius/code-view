@@ -431,9 +431,9 @@ fn saved_units_are_restored_off_the_ui_thread() {
 }
 
 /// An own write shows at once on its row, in every list, and falls back to the host's word once
-/// the settle window passed.
+/// an answer asked after the settle window landed: the window's end asks the unit again.
 #[test]
-fn a_write_shows_at_once_and_expires_after_the_settle_window() {
+fn a_write_shows_at_once_and_ends_with_an_answer_after_the_settle_window() {
     let dir = ScratchDir::new("lists-write-overlay");
     let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     let mut rig = Rig::new(&dir, &[("gh", &units)]);
@@ -455,7 +455,11 @@ fn a_write_shows_at_once_and_expires_after_the_settle_window() {
     rig.clock.advance(SETTLE_WINDOW.saturating_sub(Duration::from_secs(1)));
     assert_eq!(title(&rig), "Renamed");
     rig.clock.advance(Duration::from_secs(1));
+    assert_eq!(title(&rig), "Renamed", "the window's end waits for an answer asked after it");
+    rig.frame();
+    rig.settle();
     assert_eq!((title(&rig), shown(&rig)), ("Change 1".to_owned(), "Change 1".to_owned()));
+    assert_eq!(units.asked().len(), 2, "the window's end asked the unit once more");
 }
 
 /// A merge the pull request page saw leaves the open list at once, without a request.
@@ -588,12 +592,87 @@ fn a_fixed_token_reloads_a_refused_list() {
     rig.services.connections.upsert(fixed).expect("the test profile keeps tokens");
     rig.services.connection_saved("gh");
     let saved = rig.services.lists.view(&key).expect("planned").state;
-    assert_ne!(saved, ListState::Checking, "the want is not the owner's");
     assert_ne!(saved, ListState::SignIn, "the refusal is gone");
+    let pending = rig.services.lists.store.facts().into_iter().find_map(|facts| facts.pending);
+    assert_eq!(pending.map(|pending| pending.want.by_user), Some(false), "not the owner's want");
     rig.frame();
     rig.settle();
 
     assert_eq!(units.asked(), ["mine:open", "mine:open"], "asked once more, without a press");
+    let view = rig.services.lists.view(&key).expect("planned");
+    assert_eq!((view.rows.len(), view.state), (1, ListState::Checked));
+}
+
+/// Regression (review of prl-switch, finding 7): the owner's refresh could not start (the
+/// connection was held) and its lease ended; the want stayed the owner's, so another list of the
+/// same unit said "Checking" and loaded it in the user's class. A want no lease reaches any more is
+/// no longer the owner's.
+#[test]
+fn an_owners_refresh_that_could_not_start_does_not_outlive_its_lease() {
+    let dir = ScratchDir::new("lists-refresh-outlives-lease");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let first = rig.key("gh");
+    let second = ListKey { scope: PullRequestScope::CreatedByMe, ..first.clone() };
+    rig.show(&first, vec![unit("mine:open")]);
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
+    rig.services.lists.set_recipe(&second, listed, None);
+    rig.frame();
+    rig.settle();
+
+    rig.services.lists.hold("gh");
+    rig.clock.advance(Duration::from_secs(10));
+    rig.services.lists.refresh(std::slice::from_ref(&first), Want { by_user: true, class: 0 });
+    rig.frame();
+    assert_eq!(units.asked().len(), 1, "held: the refresh cannot start");
+    rig.leases.clear();
+    rig.frame();
+    rig.services.lists.release("gh");
+
+    let hold = Hold::default();
+    units.answer_with(
+        UnitAnswers::default().rows("mine:open", vec![row(1)]).held("mine:open", &hold),
+    );
+    let lease = Lease { key: second.clone(), class: SHOWN, repositories: Vec::new() };
+    rig.leases.insert("other page".to_owned(), vec![lease]);
+    rig.frame();
+    cv_testkit::poll_until("the other list's load", || units.asked().len() == 2);
+    let view = rig.services.lists.view(&second).expect("planned");
+    assert!(view.units.iter().all(|note| !note.is_checking), "no Checking on the other list");
+    hold.release();
+    rig.settle();
+    let journal = rig.journal();
+    let loads: Vec<&String> = journal.iter().filter(|line| line.contains(" loaded")).collect();
+    assert!(
+        !loads.iter().any(|line| line.contains(" user ")),
+        "not in the user's class: {loads:#?}"
+    );
+}
+
+/// The 401 of a fetch sent with the old token lands after the connection was saved again: the unit
+/// is asked once more and the list ends checked, without the owner's press.
+#[test]
+fn a_refusal_that_lands_after_the_save_is_asked_again() {
+    let dir = ScratchDir::new("lists-refusal-after-save");
+    let refused = ProviderError::Status { status: 401, path: "/x".into(), body: String::new() };
+    let hold = Hold::default();
+    let units =
+        Units::new(UnitAnswers::default().failing("mine:open", refused).held("mine:open", &hold));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    cv_testkit::poll_until("the fetch with the old token", || units.asked().len() == 1);
+
+    units.answer_with(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    rig.clock.advance(Duration::from_secs(1));
+    rig.services.connection_saved("gh");
+    hold.release();
+    rig.settle();
+    rig.frame();
+    rig.settle();
+
+    assert_eq!(units.asked(), ["mine:open", "mine:open"], "asked once more after the late 401");
     let view = rig.services.lists.view(&key).expect("planned");
     assert_eq!((view.rows.len(), view.state), (1, ListState::Checked));
 }

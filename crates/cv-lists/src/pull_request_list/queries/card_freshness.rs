@@ -2,7 +2,8 @@
 //! what the card already records: its sources' failures (`sources.rs`), the pause on an API its
 //! units use, its first load, a load the user asked for, a saved copy, its wall-clock answer time.
 //! A set of cards (the Favorites card, the page) shows what its failed sources need first; without
-//! one, the state that must be seen first, the oldest answer among equals ([`roll_up`]).
+//! one, the state that must be seen first, the oldest answer among equals; an age from the cards
+//! the user looks at, while one of them has a state ([`roll_up`]).
 //!
 //! The chip borrows its texts; [`CardFreshness`] owns them, so the page builds it once a frame.
 //! A way out the chip offers beyond a refresh ([`CardFreshness::way_out`]) names what it acts on:
@@ -207,6 +208,11 @@ impl CardFreshness {
         sources::way_out(self, action)
     }
 
+    /// The state says only how old the rows are: "Saved" or "Checked".
+    fn tells_age(&self) -> bool {
+        matches!(self, Self::Saved { .. } | Self::Checked { .. })
+    }
+
     /// How old the rows are, where known.
     fn age(&self) -> Option<Duration> {
         match self {
@@ -231,7 +237,10 @@ pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshne
 
 /// What a set of cards shows: what its failed sources need (`sources.rs`), else the state that
 /// must be seen first, the oldest answer among equals. Only cards that have a state count, with
-/// all their sources; "Loading" counts them as "{k} of {n}".
+/// all their sources; "Loading" counts them as "{k} of {n}". An age ("Saved", "Checked") speaks of
+/// the cards the user looks at: while a leased card has a state, an unleased card's age is left
+/// out (a collapsed or scrolled-off card is not refreshed and would age the slot for nothing).
+/// Failures, pauses, loads and checks count from every card.
 pub(crate) fn roll_up<'a>(
     cards: impl IntoIterator<Item = &'a ConnectionResult>,
     moment: &Moment,
@@ -246,7 +255,16 @@ pub(crate) fn roll_up<'a>(
     if let Some(trouble) = sources::trouble(&counted, moment) {
         return Some(trouble);
     }
-    let mut states: Vec<CardFreshness> = quiet.into_iter().filter_map(|(_, state)| state).collect();
+    let is_any_leased = quiet.iter().any(|(card, state)| card.is_leased() && state.is_some());
+    let mut states: Vec<CardFreshness> = quiet
+        .into_iter()
+        .filter(|(card, state)| {
+            !is_any_leased
+                || card.is_leased()
+                || !state.as_ref().is_some_and(CardFreshness::tells_age)
+        })
+        .filter_map(|(_, state)| state)
+        .collect();
     states.sort_by_key(|state| Reverse(state.age()));
     // A quiet state carries no failed source and no pending name: its chip borrows nothing.
     let chips: Vec<Freshness<'_>> = states.iter().map(|state| state.chip(&[], &[])).collect();

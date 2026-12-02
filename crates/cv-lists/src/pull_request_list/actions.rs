@@ -1,9 +1,10 @@
 //! What the page's buttons ask for, and the refreshes the owner and the window ask of it.
 //!
 //! - **Refresh and Retry** (F5, the header's Refresh, a chip's Retry, a card's note, a failed
-//!   row's edge): the leased cards load at once, by the owner; the others are owed and load by the
-//!   owner when they come on screen and open (`queries::leases`). Every row takes the host's word
-//!   over the user's writes it may not show yet.
+//!   row's edge): the leased cards load at once, by the owner; a failed card off screen or
+//!   collapsed is leased until its load landed and loads by the owner too; the others are owed and
+//!   load by the owner when they come on screen and open (`queries::leases`). Every row takes the
+//!   host's word over the user's writes it may not show yet.
 //! - **A card's Refresh**: that card, or the lane's cards; the other cards keep the writes.
 //! - **Retry now**: one probe through the paused origin, then as Refresh.
 //! - **A failure's way out** (a chip or a failed card's note): Fix opens the connection's setup,

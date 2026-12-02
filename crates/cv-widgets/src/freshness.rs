@@ -28,6 +28,7 @@ mod words;
 
 pub use icon::{ICON_WIDTH, show_icon};
 pub use slot::width;
+pub use words::action;
 
 use words::{Mark, Press, Word, compact_text, implicit_words, parts, tooltip};
 

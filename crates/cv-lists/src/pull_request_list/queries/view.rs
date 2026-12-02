@@ -11,22 +11,40 @@
 //!   view's version: a load that starts touches only the engine's flight, a planned retry only the
 //!   engine.
 //!
-//! An own write is told from a host change by [`cv_services::writes::Writes::last`]: a new answer
-//! marks the rows the host changed, a write only follows them, and a row the write moved out of
-//! the card's filter leaves eased ([`Leaving`]). A card that was not synced for longer than a row
-//! takes to leave (its page was hidden) takes the new rows as they are.
+//! Changed marks: every move of the view's rows that no own write explains marks the rows it
+//! changed, whichever list's answer brought it (a push another list's unit answered first is a
+//! change of the host's here too). The rows written since the card last looked
+//! ([`cv_services::writes::Writes::keys_since`]) are followed, not marked, also when a write and a
+//! host answer meet in one sync, and a row a write moved out of the card's filter leaves eased
+//! ([`Leaving`]). A unit whose rows the store evicted, one that comes back after that and a unit's
+//! first rows (another unit of the list answered before it) are followed: a reload of unchanged
+//! rows marks nothing, and first rows are the baseline. A page syncs its cards every frame, also
+//! while it is hidden (`PullRequestListPage::catch_up`, a read that does not count as showing the
+//! lists: [`Reader::Kept`]), so a write is followed in its own frame;
+//! a card not synced for longer than a row takes to leave lets no row leave.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use cv_services::Services;
 use review_core::http::Api;
-use review_core::listing::{ErrorKind, Truncated};
+use review_core::listing::{ErrorKind, Truncated, UnitId};
 use review_core::{PullRequestState, PullRequestSummary, WallTime};
 
 use super::super::changes::RowChanges;
 use super::sources::Source;
 use super::{ConnectionResult, LEAVE_SECONDS, Leaving, key_of};
 use cv_runtime::lists::{ListKey, ListView};
+
+/// Who syncs the cards: the shown page, whose read counts as showing its lists, or a page kept while
+/// another one shows (`PullRequestListPage::catch_up`), whose read does not
+/// (`Lists::view_kept`): the store's eviction order and its saved entries stay those of the page
+/// the user last saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader {
+    Shown,
+    Kept,
+}
 
 /// The card's copy of its view (module doc).
 #[derive(Debug, Default)]
@@ -44,7 +62,9 @@ pub(crate) struct Shown {
     /// The rows shown of the units that stopped at their row limit, added up.
     pub(super) truncated: Option<Truncated>,
     /// Each unit's answer time, in recipe order: a new answer moves one.
-    answers: Vec<Option<WallTime>>,
+    answers: Vec<(UnitId, Option<WallTime>)>,
+    /// The units whose rows the store evicted since they answered, until they answer again.
+    evicted: HashSet<UnitId>,
     /// The view version this copy was taken at.
     version: u64,
     /// When the card was synced last ([`Services::now`]).
@@ -74,8 +94,23 @@ impl Shown {
     /// only a later answer does.
     pub(super) fn of_list(services: &Services, key: Option<&ListKey>) -> Self {
         let view = key.and_then(|key| services.lists.view(key));
-        let answers = view.map(|view| view.units.iter().map(|note| note.answered_at).collect());
-        Self { answers: answers.unwrap_or_default(), ..Self::default() }
+        Self { answers: view.as_deref().map(answers).unwrap_or_default(), ..Self::default() }
+    }
+
+    /// Notes the units whose rows were evicted, come back after that or show for the first time,
+    /// against `answers` of the view; true when one did (module doc).
+    fn reloads(&mut self, answers: &[(UnitId, Option<WallTime>)]) -> bool {
+        let mut is_reload = false;
+        for (id, answered) in answers {
+            let before = self.answers.iter().find(|(known, _)| known == id);
+            let was_answered = before.is_some_and(|(_, at)| at.is_some());
+            if answered.is_none() && was_answered {
+                is_reload |= self.evicted.insert(id.clone());
+            } else if answered.is_some() {
+                is_reload |= self.evicted.remove(id) || !was_answered;
+            }
+        }
+        is_reload
     }
 
     /// A copy holding `rows` of its own, for a card of no list.
@@ -85,12 +120,14 @@ impl Shown {
     }
 }
 
-/// Brings `card` up to date with its view (module doc); `is_leased`: the page's last lease set
-/// holds it. A card without a key (no stamp, or a test card) keeps what it has.
+/// Brings `card` up to date with its view (module doc) as `reader` reads it; `is_leased`: the
+/// page's last lease set holds it. A card without a key (no stamp, or a test card) keeps what it
+/// has.
 pub(in crate::pull_request_list) fn sync(
     card: &mut ConnectionResult,
     services: &Services,
     is_leased: bool,
+    reader: Reader,
 ) {
     let now = services.now();
     card.leaving.retain(|leaving| now - leaving.since < f64::from(LEAVE_SECONDS));
@@ -106,26 +143,40 @@ pub(in crate::pull_request_list) fn sync(
     // next host answer look like its own write.
     let last_write = services.writes.last();
     let is_own_write = card.writes_seen != last_write;
+    let written: Vec<(String, u64)> = services
+        .writes
+        .keys_since(card.writes_seen)
+        .filter(|key| key.connection_id == card.connection_id)
+        .map(|key| (key.repository_key.clone(), key.number))
+        .collect();
     card.writes_seen = last_write;
-    let Some(view) = services.lists.view(&key) else {
+    let view = match reader {
+        Reader::Shown => services.lists.view(&key),
+        Reader::Kept => services.lists.view_kept(&key),
+    };
+    let Some(view) = view else {
         return;
     };
     if view.version == card.shown.version {
         return;
     }
-    let answers: Vec<Option<WallTime>> = view.units.iter().map(|note| note.answered_at).collect();
+    let answers = answers(&view);
     let is_answered = answers != card.shown.answers;
+    let is_reload = card.shown.reloads(&answers);
     let has_origin = view.units.iter().any(|note| note.origin.is_some());
     let rows: Option<Vec<PullRequestSummary>> =
         has_origin.then(|| view.rows.iter().map(|row| (**row).clone()).collect());
     if let Some(rows) = &rows {
-        if card.shown.rows.is_none() {
+        if is_reload {
+            card.changes.follow(rows);
+        } else if card.shown.rows.is_none() {
             // The first rows are the baseline.
             card.changes = RowChanges::new(Some(rows));
-        } else if is_answered && !is_own_write {
-            card.changes.answered(rows);
         } else {
-            card.changes.follow(rows);
+            card.changes.answered(rows);
+            for (repository, number) in &written {
+                card.changes.seen(repository, *number);
+            }
         }
         if is_own_write && was_shown {
             leave(card, services, rows, now);
@@ -138,6 +189,11 @@ pub(in crate::pull_request_list) fn sync(
     card.shown.rows = rows;
     card.shown.answers = answers;
     card.shown.version = view.version;
+}
+
+/// Each unit of `view` with its answer time, in recipe order.
+fn answers(view: &ListView) -> Vec<(UnitId, Option<WallTime>)> {
+    view.units.iter().map(|note| (note.id.clone(), note.answered_at)).collect()
 }
 
 /// The rows of the old copy that `rows` no longer lists and that the lists now show in a state the

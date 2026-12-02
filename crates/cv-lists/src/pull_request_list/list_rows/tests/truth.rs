@@ -206,10 +206,12 @@ fn page_slot(
 /// of the paused origin.
 #[test]
 fn the_page_slot_shows_the_oldest_answer() {
+    // The leased cards' oldest answer; the collapsed card's older one is not what the user sees.
     let cards = [
-        card("gl", ProviderKind::GitLab, vec![row(1)], 2 * MINUTE),
-        card("gh", ProviderKind::GitLab, vec![row(2)], 10 * MINUTE),
-        card("ado", ProviderKind::AzureDevOps, vec![row(3)], 4 * MINUTE),
+        card("gl", ProviderKind::GitLab, vec![row(1)], 2 * MINUTE).leased_for_test(),
+        card("gh", ProviderKind::GitLab, vec![row(2)], 10 * MINUTE).leased_for_test(),
+        card("ado", ProviderKind::AzureDevOps, vec![row(3)], 4 * MINUTE).leased_for_test(),
+        card("collapsed", ProviderKind::GitLab, vec![row(4)], 30 * MINUTE),
     ];
     let mut harness = page_slot(card_freshness::roll_up(&cards, &Moment::at(NOW)), false);
     harness.run();

@@ -6,6 +6,7 @@
 use cv_base::theme::icons;
 use cv_runtime::route::{Navigator, Route};
 use cv_widgets::buttons;
+use cv_widgets::freshness::action;
 use egui::{Rect, Ui};
 use review_core::listing::Truncated;
 
@@ -18,7 +19,7 @@ pub(crate) fn paint(ui: &mut Ui, rect: Rect, truncated: Truncated, navigator: &m
         truncated.shown
     );
     let opens = note_with_button(ui, rect, &text, &text, |ui| {
-        buttons::subtle(ui, icons::BOOKS, "Open repositories").clicked()
+        buttons::subtle(ui, icons::BOOKS, action::OPEN_REPOSITORIES).clicked()
     });
     if opens {
         navigator.go(Route::Repositories);

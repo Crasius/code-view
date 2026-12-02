@@ -506,13 +506,26 @@ impl ReviewApp {
         self.page_entered_at = Some(now);
     }
 
-    /// Before the page runs: the page asked for, the writes that landed whatever page shows (their
-    /// log, the lists' rows and the attention cue take them in this frame), then what to refresh
-    /// ahead of the user.
+    /// Before the page runs: the page asked for, then what to refresh ahead of the user.
     fn prepare_page(&mut self, ctx: &egui::Context) {
         self.enter_requested(ctx);
-        cv_services::writes::land(&mut self.services);
         self.anticipate(ctx);
+    }
+
+    /// Before the title bar reads them: the writes that landed whatever page shows (their log, the
+    /// lists' rows and the attention cue take them in this frame), then the list pages kept while
+    /// another page shows catch up with their views (`PullRequestListPage::catch_up`), so the jump
+    /// box reads the rows of this frame.
+    fn catch_up_lists(&mut self) {
+        cv_services::writes::land(&mut self.services);
+        if self.route != Route::MyPullRequests {
+            self.my_pull_requests.catch_up(&self.services);
+        }
+        if !matches!(self.route, Route::RepositoryPullRequests { .. })
+            && let Some(page) = &mut self.repository_pull_requests
+        {
+            page.catch_up(&self.services);
+        }
     }
 
     /// The user came back after a pause or to the window, or wrote to a pull request
@@ -752,6 +765,7 @@ impl eframe::App for ReviewApp {
         if self.settings.open_shortcuts(&ctx, &self.route, self.current_tab()) {
             self.navigator.jump(Route::Settings);
         }
+        self.catch_up_lists();
         // In focus mode the view's own strip stands in for all of the chrome.
         let is_focused = focus_mode::begin_frame(&ctx, self.title_bar.is_integrated());
         // The integrated title bar spans the window above the rail; a bar below a system title

@@ -4,7 +4,7 @@
 use cv_base::theme::{self, icons, style};
 use cv_runtime::intents;
 use cv_runtime::route::Navigator;
-use cv_widgets::freshness::ChipAction;
+use cv_widgets::freshness::{ChipAction, action};
 use cv_widgets::numbers::counted;
 use cv_widgets::states::{self, Action};
 use cv_widgets::{buttons, glyph, skeleton};
@@ -58,24 +58,24 @@ pub(crate) fn paint_message(
 
 /// The buttons of a failed card's note for its `state`, each with the chip's action it takes.
 fn offers(state: Option<&CardFreshness>) -> Vec<(Action<'static>, ChipAction)> {
-    let retry = (Action::secondary(icons::ARROW_CLOCKWISE, "Retry"), ChipAction::Retry);
-    let repositories = |action: fn(&'static str, &'static str) -> Action<'static>| {
-        (action(icons::BOOKS, "Open repositories"), ChipAction::OpenRepositories)
+    let retry = (Action::secondary(icons::ARROW_CLOCKWISE, action::RETRY), ChipAction::Retry);
+    let repositories = |make: fn(&'static str, &'static str) -> Action<'static>| {
+        (make(icons::BOOKS, action::OPEN_REPOSITORIES), ChipAction::OpenRepositories)
     };
     match state {
         Some(CardFreshness::SignInNeeded { .. }) => {
-            vec![(Action::primary(icons::KEY, "Fix"), ChipAction::Fix), retry]
+            vec![(Action::primary(icons::KEY, action::FIX), ChipAction::Fix), retry]
         }
         Some(CardFreshness::NeedsSso { .. }) => {
-            vec![(Action::primary(icons::KEY, "Authorize"), ChipAction::Authorize), retry]
+            vec![(Action::primary(icons::KEY, action::AUTHORIZE), ChipAction::Authorize), retry]
         }
         Some(CardFreshness::NotFound { star: Some(_), .. }) => vec![
-            (Action::primary(icons::STAR, "Remove star"), ChipAction::RemoveStar),
+            (Action::primary(icons::STAR, action::REMOVE_STAR), ChipAction::RemoveStar),
             repositories(Action::secondary),
         ],
         Some(CardFreshness::NotFound { star: None, .. }) => vec![repositories(Action::primary)],
         _ => vec![
-            (Action::primary(icons::ARROW_CLOCKWISE, "Retry"), ChipAction::Retry),
+            (Action::primary(icons::ARROW_CLOCKWISE, action::RETRY), ChipAction::Retry),
             (Action::secondary(icons::GEAR, "Check connection"), ChipAction::Fix),
         ],
     }

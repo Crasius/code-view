@@ -2,8 +2,9 @@
 //! service (`Services::lists`), which loads, caches, schedules and merges. A card is the list's key
 //! plus what the page keeps of it ([`view::Shown`], the changed marks, the leaving rows); its recipe
 //! is set once, when the card is built. Each frame the page leases the open cards on screen
-//! ([`leases`]) and syncs every card with its view ([`view::sync`]); the owner's refresh asks the
-//! leased ones and owes it to the others.
+//! ([`leases`]) and syncs every card with its view ([`view::sync`]), also while it is hidden; the
+//! owner's refresh asks the leased ones and owes it to the others, and the page's Retry leases the
+//! failed ones until their load landed.
 //!
 //! A card's key names its connection by the stamp the lists hold (`Lists::stamp`): an edited host,
 //! organisation or token presence lists under a key of its own. [`cache_stamp`] is the same idea for
@@ -79,6 +80,9 @@ struct QueryKey {
     /// Id, platform, host, organizations and whether a token is set, per connection, with the
     /// stamp the lists hold for it.
     connections: Vec<(String, Option<ConnectionStamp>)>,
+    /// The lists' count of dropped connections (`Lists::epoch`): a connection saved twice while
+    /// the page was hidden may have its old stamp again, and its lists need their recipes again.
+    epoch: u64,
 }
 
 #[derive(Default)]
@@ -103,7 +107,8 @@ impl ConnectionQueries {
     ) {
         let connections = services.connections.all().iter();
         let stamped = connections.map(|it| (signature(it), services.lists.stamp(&it.id)));
-        let key = QueryKey { scope, state, connections: stamped.collect() };
+        let epoch = services.lists.epoch();
+        let key = QueryKey { scope, state, connections: stamped.collect(), epoch };
         if self.key.as_ref() == Some(&key) {
             return;
         }
@@ -137,17 +142,19 @@ impl ConnectionQueries {
         self.leasing.refresh(services, due);
     }
 
-    /// Brings every card up to date with its view.
-    pub(crate) fn sync(&mut self, services: &Services) {
+    /// Brings every card up to date with its view, as `reader` reads it.
+    pub(crate) fn sync(&mut self, services: &Services, reader: view::Reader) {
         for result in &mut self.results {
             let is_leased = result.key().is_some_and(|key| self.leasing.is_leased(key));
-            view::sync(result, services, is_leased);
+            view::sync(result, services, is_leased, reader);
         }
     }
 
-    /// The owner's Refresh or Retry of every card: the leased ones load now, the others once they
-    /// come on screen and open.
+    /// The owner's Refresh or Retry of every card: the leased ones load now, the failed ones off
+    /// screen or collapsed once leased for it (`leases`), the others once they come on screen and
+    /// open.
     pub(crate) fn revalidate(&mut self, services: &Services) {
+        self.leasing.retry(failed_keys(&self.results));
         let keys = self.results.iter().filter_map(|result| result.key().cloned());
         self.leasing.refresh(services, keys.collect::<Vec<_>>());
     }
@@ -215,6 +222,13 @@ impl ConnectionQueries {
         let results = vec![ConnectionResult::loaded_for_test(connection_id, kind, rows)];
         Self { results, ..Self::default() }
     }
+}
+
+/// The keys of the cards among `results` whose last load failed: what the page's Retry speaks of.
+pub(super) fn failed_keys(results: &[ConnectionResult]) -> Vec<ListKey> {
+    let failed =
+        results.iter().filter(|card| card.error().is_some() || card.refresh_error().is_some());
+    failed.filter_map(|card| card.key().cloned()).collect()
 }
 
 /// A card shows no answer, a saved copy, or one older than a lease that appears loads: the owner

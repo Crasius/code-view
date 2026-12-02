@@ -6,12 +6,25 @@
 //! store is a fact of the unit, shared with every list that names it, so a want on a card nobody
 //! shows would wait for days and then say "Checking" on another page. An owed card is asked by
 //! the owner when its lease appears; the debt goes with the cards it was owed to.
+//!
+//! - **An ask that did not land**: the store takes the owner's want back from a unit no lease
+//!   reaches any more (its refresh could not start while the page showed: a pause, a hold, the
+//!   bound of loads in flight). The holder remembers what it asked and has not seen served; when
+//!   the card is in its lease set without a want of the owner's on it (it left the set and came
+//!   back, or the store took the want back), the ask is owed again and asked at once. A load that
+//!   still flies while its card is off the set serves the ask when it lands: the card that comes
+//!   back is not asked a second time.
+//! - **The page's Retry of failed cards**: a failed card collapsed or below the fold is what the
+//!   header's "Not updated" speaks of. The page's Retry leases it with the shown ones until its
+//!   load landed, answered or failed, and asks it by the owner; a healthy card off screen is still
+//!   only owed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use cv_runtime::lists::policy::SHOWN;
 use cv_runtime::lists::{Lease, ListKey, Want};
 use cv_services::Services;
+use review_core::WallTime;
 
 /// The owner's refresh and retry.
 pub(crate) const BY_USER: Want = Want { by_user: true, class: 0 };
@@ -21,11 +34,21 @@ pub(crate) const BY_USER: Want = Want { by_user: true, class: 0 };
 pub(crate) struct Leasing {
     leased: HashSet<ListKey>,
     owed: HashSet<ListKey>,
+    /// The keys the owner asked and not seen served yet, with when they were asked.
+    asked: HashMap<ListKey, WallTime>,
+    /// Failed cards the page's Retry leases until their load landed.
+    retrying: HashSet<ListKey>,
 }
 
 impl Leasing {
-    /// Sets `holder`'s lease set for this frame to `keys`; an owed key among them is asked now.
-    pub(crate) fn set(&mut self, services: &mut Services, holder: &str, keys: Vec<ListKey>) {
+    /// Sets `holder`'s lease set for this frame to `keys` and the failed cards being retried; an
+    /// owed key among them is asked now. An owner's ask that left the set, or whose want the store
+    /// took back meanwhile, is owed again (module doc).
+    pub(crate) fn set(&mut self, services: &mut Services, holder: &str, mut keys: Vec<ListKey>) {
+        let retrying: Vec<ListKey> =
+            self.retrying.iter().filter(|key| !keys.contains(key)).cloned().collect();
+        keys.extend(retrying);
+        self.follow_asks(services, &keys);
         let appeared: Vec<ListKey> =
             keys.iter().filter(|key| self.owed.remove(*key)).cloned().collect();
         let leases = keys
@@ -34,7 +57,7 @@ impl Leasing {
             .collect();
         services.lists.set_leases(holder, leases);
         if !appeared.is_empty() {
-            services.lists.refresh(&appeared, BY_USER);
+            self.ask(services, appeared);
         }
         self.leased = keys.into_iter().collect();
     }
@@ -49,9 +72,20 @@ impl Leasing {
         let (now, owed): (Vec<ListKey>, Vec<ListKey>) =
             keys.into_iter().partition(|key| self.leased.contains(key));
         if !now.is_empty() {
-            services.lists.refresh(&now, BY_USER);
+            self.ask(services, now);
         }
         self.owed.extend(owed);
+    }
+
+    /// The page's Retry reaches the failed cards `keys`: they are leased from the next frame on
+    /// until their load landed, and asked by the owner then (module doc).
+    pub(crate) fn retry(&mut self, keys: impl IntoIterator<Item = ListKey>) {
+        for key in keys {
+            if !self.leased.contains(&key) {
+                self.owed.insert(key.clone());
+                self.retrying.insert(key);
+            }
+        }
     }
 
     /// The return to the window: the leased lists load now, as the schedule's own loads do.
@@ -71,5 +105,37 @@ impl Leasing {
     /// The cards were rebuilt: only the debts to cards that are still there stay.
     pub(crate) fn keep_owed(&mut self, keys: &HashSet<&ListKey>) {
         self.owed.retain(|key| keys.contains(key));
+        self.asked.retain(|key, _| keys.contains(key));
+        self.retrying.retain(|key| keys.contains(key));
+    }
+
+    /// Asks `keys` by the owner now and remembers it until it is served.
+    fn ask(&mut self, services: &Services, keys: Vec<ListKey>) {
+        let now = services.wall_now();
+        services.lists.refresh(&keys, BY_USER);
+        self.asked.extend(keys.into_iter().map(|key| (key, now)));
+    }
+
+    /// Before the lease set `keys` is set: an ask that was served is done (a retried card leaves
+    /// the set with it); one whose card is in the set without the owner's want on it is owed again.
+    /// A card off the set keeps its ask: a load in flight may still serve it (module doc).
+    fn follow_asks(&mut self, services: &Services, keys: &[ListKey]) {
+        let lists = &services.lists;
+        let mut served = Vec::new();
+        let mut owed = Vec::new();
+        for (key, at) in &self.asked {
+            if lists.is_served(key, *at) {
+                served.push(key.clone());
+            } else if keys.contains(key) && !lists.is_checking(key) {
+                owed.push(key.clone());
+            }
+        }
+        for key in served.iter().chain(&owed) {
+            self.asked.remove(key);
+        }
+        for key in &served {
+            self.retrying.remove(key);
+        }
+        self.owed.extend(owed);
     }
 }

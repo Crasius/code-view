@@ -1,5 +1,6 @@
 //! The store's shared state behind its one lock, and its upkeep: the change count views rebuild
-//! by, the units a recipe or an answer adds, the overlays that expire, and the memory budget.
+//! by, the units a recipe or an answer adds, the overlays that reach their expiry and ask their
+//! units again, the owner's wants a lease set leaves behind, and the memory budget.
 //!
 //! Memory: units a lease reaches keep their rows. The others keep at most [`UNLEASED_BUDGET`] of
 //! rows, the least recently shown going first: such a unit drops its rows and answer time but
@@ -12,7 +13,7 @@ use review_core::listing::{ListUnit, UnitId};
 use review_core::{PullRequestSummary, WallTime};
 
 use super::entry::{ConnectionStamp, Entry, ListKey, UnitKey};
-use super::leases::Leases;
+use super::leases::{Lease, Leases};
 use super::rows::Rows;
 use super::units::UnitRecord;
 use crate::route::PullRequestKey;
@@ -86,9 +87,42 @@ impl State {
         }
     }
 
+    /// The overlays at `now` (`rows.rs`): the units that list the row of one that reached its
+    /// expiry are asked once more; one past its bound leaves.
     pub(crate) fn expire(&mut self, now: WallTime) {
-        if self.rows.expire(now) {
-            self.touch();
+        let (is_changed, asks) = self.rows.expire(now);
+        if !is_changed && asks.is_empty() {
+            return;
+        }
+        let tick = self.touch();
+        for ask in asks {
+            let listing = self.units.values_mut().flat_map(HashMap::values_mut);
+            for record in listing.filter(|record| record.ids.contains(&ask.row)) {
+                record.want(ask.want, ask.at, tick);
+            }
+        }
+    }
+
+    /// The units `ended` reached and no lease reaches now keep their pending want, but no longer
+    /// as the owner's, at revision `rev` (module doc of `leases.rs`).
+    pub(crate) fn release_wants(&mut self, ended: &[Lease], rev: u64) {
+        let State { leases, entries, units, .. } = self;
+        let reached: HashSet<(&ConnectionStamp, &UnitId)> = leases
+            .iter()
+            .filter_map(|lease| Some((&lease.key.connection, entries.get(&lease.key)?)))
+            .flat_map(|(stamp, entry)| entry.units().map(move |id| (stamp, id)))
+            .collect();
+        for lease in ended {
+            let (Some(entry), Some(held)) =
+                (entries.get(&lease.key), units.get_mut(&lease.key.connection))
+            else {
+                continue;
+            };
+            for id in entry.units().filter(|id| !reached.contains(&(&lease.key.connection, *id))) {
+                if let Some(record) = held.get_mut(id) {
+                    record.release_want(rev);
+                }
+            }
         }
     }
 

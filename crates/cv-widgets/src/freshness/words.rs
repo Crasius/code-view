@@ -40,14 +40,27 @@ pub(super) struct Parts {
     pub(super) implicit: Option<ChipAction>,
 }
 
-const FIX: &[Word] = &[Word { text: "Fix", press: Press::Act(ChipAction::Fix) }];
-const AUTHORIZE: &[Word] = &[Word { text: "Authorize", press: Press::Act(ChipAction::Authorize) }];
-const RETRY: &[Word] = &[Word { text: "Retry", press: Press::Act(ChipAction::Retry) }];
+/// The action words a chip and a card's note share: the same way out keeps its name wherever it
+/// is offered.
+pub mod action {
+    pub const FIX: &str = "Fix";
+    pub const AUTHORIZE: &str = "Authorize";
+    pub const RETRY: &str = "Retry";
+    pub const REMOVE_STAR: &str = "Remove star";
+    pub const OPEN_REPOSITORIES: &str = "Open repositories";
+}
+
+const FIX: &[Word] = &[Word { text: action::FIX, press: Press::Act(ChipAction::Fix) }];
+const AUTHORIZE: &[Word] =
+    &[Word { text: action::AUTHORIZE, press: Press::Act(ChipAction::Authorize) }];
+const RETRY: &[Word] = &[Word { text: action::RETRY, press: Press::Act(ChipAction::Retry) }];
 const SHOW: &[Word] = &[Word { text: "Show", press: Press::OpenSources }];
 const OPEN_REPOSITORIES: Word =
-    Word { text: "Open repositories", press: Press::Act(ChipAction::OpenRepositories) };
-const REMOVE_STAR: &[Word] =
-    &[Word { text: "Remove star", press: Press::Act(ChipAction::RemoveStar) }, OPEN_REPOSITORIES];
+    Word { text: action::OPEN_REPOSITORIES, press: Press::Act(ChipAction::OpenRepositories) };
+const REMOVE_STAR: &[Word] = &[
+    Word { text: action::REMOVE_STAR, press: Press::Act(ChipAction::RemoveStar) },
+    OPEN_REPOSITORIES,
+];
 const ON_REPOSITORY_PAGE: &[Word] = &[OPEN_REPOSITORIES];
 
 pub(super) fn parts(freshness: &Freshness<'_>) -> Parts {

@@ -647,6 +647,26 @@ fn a_card_of_several_units_says_loading_until_the_last_answered() {
     assert!(has(&harness, "gl: Checked"));
 }
 
+/// Regression (seen as a flaky `rows_evicted_while_a_pull_request_was_open_come_back_unmarked`):
+/// the second unit of a card answered its first load after the first one's rows showed, and its
+/// rows were marked as changed. A unit's first rows are its baseline.
+#[test]
+fn a_units_first_rows_after_anothers_are_not_marked() {
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows("mine:a", vec![row("acme/a", 1)])
+        .rows("mine:b", vec![row("acme/b", 2)])
+        .held("mine:b", &hold);
+    let host = Host { is_split: true, ..Host::new(answers) };
+    let mut harness = page("lists-first-rows-unmarked", Setup::new(&[("gl", &host)]));
+    step_until(&mut harness, "the first unit's rows", |harness| has(harness, "Change 1"));
+
+    hold.release();
+    step_until(&mut harness, "the second unit's rows", |harness| has(harness, "Change 2"));
+    harness.run_steps(2);
+    assert!(!harness.state().card("gl").changes().is_changed("acme/b", 2), "first rows");
+}
+
 /// A collapsed card without rows is expanded: its first load, the owner's, draws no refresh bar
 /// and no waiting edge.
 #[test]
@@ -776,4 +796,409 @@ fn a_repository_page_keeps_the_lanes_warm_lease() {
     repository.warm(services);
     services.end_frame(&ctx);
     cv_testkit::poll_until("the lane's warm load", || asked(&host, &a) > before);
+}
+
+/// `row` as the host shows it after a push.
+fn pushed(row: PullRequestSummary) -> PullRequestSummary {
+    PullRequestSummary { head_sha: Some("pushed".into()), ..row }
+}
+
+/// `row` as the host shows it after a rename.
+fn renamed(row: PullRequestSummary) -> PullRequestSummary {
+    PullRequestSummary { title: "Renamed".into(), ..row }
+}
+
+/// The key of pull request `number` of `acme/app` on connection `connection_id`.
+fn pr(connection_id: &str, number: u64) -> PullRequestKey {
+    PullRequestKey {
+        connection_id: connection_id.into(),
+        repository_key: "acme/app".into(),
+        number,
+    }
+}
+
+/// The app's frames while another page shows: the writes land, the hidden page catches up with its
+/// views (`App::catch_up_lists`), and the frame ends; until no list load flies.
+fn hidden_frames(scene: &mut Scene, ctx: &egui::Context) {
+    let Scene { services, page, .. } = scene;
+    let services = services.as_mut().expect("made in the first frame");
+    let frame = |services: &mut Services, page: &mut PullRequestListPage| {
+        writes::land(services);
+        page.catch_up(services);
+        services.end_frame(ctx);
+    };
+    frame(services, page);
+    cv_testkit::poll_until("the hidden loads", || {
+        frame(services, page);
+        services.lists.quiet() && services.background.running() == 0
+    });
+    frame(services, page);
+}
+
+/// Regression (review of prl-switch, finding 3): the overview is hidden, the user writes to row 1
+/// and the warm that follows loads the host's push on row 2. The page's next sync saw an own write
+/// and a new answer together and took the rows as the baseline: the push was never marked. Only
+/// the written row is followed now.
+#[test]
+fn a_write_while_hidden_keeps_the_hosts_marks() {
+    let open = overview_unit(StateFilter::Open);
+    let host =
+        Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1), row("acme/app", 2)]));
+    let mut harness = page("lists-write-while-hidden", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    {
+        let Scene { services, page: overview, clock, .. } = harness.state_mut();
+        let services = services.as_mut().expect("made in the first frame");
+        // Another page shows: the overview's leases end.
+        for _ in 0..2 {
+            services.end_frame(&ctx);
+        }
+        clock.advance(Schedule::today().on_lease + Duration::from_secs(1));
+        let answers = vec![renamed(row("acme/app", 1)), pushed(row("acme/app", 2))];
+        host.answer(UnitAnswers::default().rows(&open, answers));
+        assert!(writes::record(services, &pr("gl", 1), Effect::Draft(true), None));
+        overview.warm(services);
+        services.end_frame(&ctx);
+        cv_testkit::poll_until("the warm load", || {
+            services.end_frame(&ctx);
+            asked(&host, &open) == 2 && services.lists.quiet()
+        });
+        services.end_frame(&ctx);
+    }
+    harness.step();
+    let card = harness.state().card("gl");
+    assert!(card.changes().is_changed("acme/app", 2), "the host's push is marked");
+    assert!(!card.changes().is_changed("acme/app", 1), "the own write is not");
+    assert!(card.leaving().is_empty());
+}
+
+/// Regression (review of prl-switch, findings 13 and 14): a hidden page was not synced, so a write
+/// and the answer that followed met in one sync on return, and the jump box read the old rows.
+/// Synced each frame while hidden, the write is followed in its frame, the answer is marked in its
+/// own, and the loaded rows are current.
+#[test]
+fn a_hidden_page_follows_its_lists_each_frame() {
+    let open = overview_unit(StateFilter::Open);
+    let host =
+        Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1), row("acme/app", 2)]));
+    let mut harness = page("lists-hidden-follows", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    {
+        let scene = harness.state_mut();
+        scene.clock.advance(Schedule::today().on_lease + Duration::from_secs(1));
+        host.answer(
+            UnitAnswers::default()
+                .rows(&open, vec![row("acme/app", 1), pushed(renamed(row("acme/app", 2)))]),
+        );
+        let services = scene.services();
+        assert!(writes::record(services, &pr("gl", 1), Effect::Draft(true), None));
+        hidden_frames(scene, &ctx);
+        let Scene { services, page: overview, .. } = &mut *scene;
+        overview.warm(services.as_mut().expect("made"));
+        hidden_frames(scene, &ctx);
+    }
+    let page = &harness.state().page;
+    let found: Vec<&str> = page
+        .loaded_matching("Renamed")
+        .iter()
+        .map(|loaded| loaded.pull_request.title.as_str())
+        .collect();
+    assert_eq!(found, ["Renamed"], "the jump box reads the current rows");
+    let card = harness.state().card("gl");
+    assert!(card.changes().is_changed("acme/app", 2), "the answer is marked in its frame");
+    assert!(!card.changes().is_changed("acme/app", 1), "the write is followed in its own");
+}
+
+/// Regression (review of prl-switch, finding 4): a push reached the overview's card through the
+/// Favorites card's answer; the overview's own answer time did not move, so it took the push as
+/// its baseline and never marked it. A change no own write explains is marked on both.
+#[test]
+fn a_host_change_through_another_lists_answer_is_marked_on_both_cards() {
+    let a = favorite_unit("acme/a");
+    let rows = |row: PullRequestSummary| {
+        let overview = vec![row.clone(), self::row("acme/app", 2)];
+        UnitAnswers::default().rows(&overview_unit(StateFilter::Open), overview).rows(&a, vec![row])
+    };
+    let host = Host::new(rows(row("acme/a", 1)));
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/a"]);
+    let mut harness = page("lists-change-through-another-list", setup);
+    settle(&mut harness);
+
+    host.answer(rows(pushed(row("acme/a", 1))));
+    harness.state().clock.advance(Duration::from_secs(5));
+    harness.state_mut().apply(ListAction::RefreshCard(super::list_rows::FAVORITES_KEY.into()));
+    step_until(&mut harness, "the lane's answer", |harness| {
+        harness.state().favorite("acme/a").changes().is_changed("acme/a", 1)
+    });
+    harness.run_steps(2);
+    let overview = harness.state().card("gl");
+    assert!(overview.changes().is_changed("acme/a", 1), "the overview marks it too");
+
+    // The overview's own answer brings the same push: the marks stay, the untouched row has none.
+    let before = asked(&host, &overview_unit(StateFilter::Open));
+    harness.state().clock.advance(Duration::from_secs(5));
+    harness.state_mut().apply(ListAction::RefreshCard("gl".into()));
+    step_until(&mut harness, "the overview's answer", |_| {
+        asked(&host, &overview_unit(StateFilter::Open)) > before
+    });
+    settle(&mut harness);
+    let (overview, lane) = (harness.state().card("gl"), harness.state().favorite("acme/a"));
+    assert!(overview.changes().is_changed("acme/a", 1), "the mark stays on the overview");
+    assert!(lane.changes().is_changed("acme/a", 1), "and on the lane");
+    assert!(!overview.changes().is_changed("acme/app", 2), "an untouched row has none");
+}
+
+/// Regression (review of prl-switch, finding 5a): the rows of a unit evicted while the page was
+/// hidden came back with its reload, each marked as changed although nothing changed. A unit that
+/// was evicted and comes back is followed.
+#[test]
+fn rows_evicted_while_a_pull_request_was_open_come_back_unmarked() {
+    let heavy = |repository: &str, number| PullRequestSummary {
+        web_url: "x".repeat(700_000),
+        ..row(repository, number)
+    };
+    let answers = UnitAnswers::default()
+        .rows("mine:a", vec![heavy("acme/a", 1), heavy("acme/a", 2)])
+        .rows("mine:b", vec![heavy("acme/b", 3), heavy("acme/b", 4)]);
+    let host = Host { is_split: true, ..Host::new(answers) };
+    let mut harness = page("lists-evicted-unmarked", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    {
+        let services = harness.state_mut().services();
+        for _ in 0..3 {
+            services.end_frame(&ctx);
+        }
+    }
+    let evicted = |harness: &Harness<'_, Scene>| {
+        let services = harness.state().services.as_ref().expect("made");
+        let key = harness.state().card("gl").key().cloned().expect("a key");
+        services
+            .lists
+            .view(&key)
+            .is_some_and(|view| view.units.iter().any(|note| note.origin.is_none()))
+    };
+    assert!(evicted(&harness), "the hidden page's rows weigh more than the budget");
+
+    step_until(&mut harness, "every row back", |harness| {
+        harness.state().card("gl").rows().is_some_and(|rows| rows.len() == 4) && !evicted(harness)
+    });
+    settle(&mut harness);
+    let card = harness.state().card("gl");
+    for (repository, number) in [("acme/a", 1), ("acme/a", 2), ("acme/b", 3), ("acme/b", 4)] {
+        assert!(!card.changes().is_changed(repository, number), "{repository} {number}");
+    }
+}
+
+/// Regression (review of prl-switch, finding 2): the connection was saved twice while the page was
+/// hidden, its stamp going A, B and back to A. The cards kept their keys, so no recipe was set
+/// again, and the dropped lists froze: old rows, no load. The lists' count of dropped connections
+/// is part of the cards' keys.
+#[test]
+fn a_connection_saved_twice_while_hidden_lists_again() {
+    let a = favorite_unit("acme/a");
+    let answers = |number| {
+        UnitAnswers::default()
+            .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", number)])
+            .rows(&a, vec![row("acme/a", number + 10)])
+    };
+    let host = Host::new(answers(1));
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/a"]);
+    let mut harness = page("lists-saved-twice", setup);
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    {
+        let services = harness.state_mut().services();
+        let saved = services.connection("gl").cloned().expect("a connection");
+        let edited = Connection { organizations: vec!["group".into()], ..saved.clone() };
+        services.connections.upsert(edited).expect("the test profile keeps tokens");
+        services.end_frame(&ctx);
+        services.connections.upsert(saved).expect("the test profile keeps tokens");
+        services.end_frame(&ctx);
+    }
+    host.answer(answers(2));
+    step_until(&mut harness, "the new rows", |harness| {
+        has(harness, "Change 2") && has(harness, "Change 12")
+    });
+    let numbers = |card: &ConnectionResult| -> Vec<u64> {
+        card.rows().unwrap_or_default().iter().map(|row| row.number).collect()
+    };
+    assert_eq!(numbers(harness.state().card("gl")), [2], "the overview's card lists again");
+    assert_eq!(numbers(harness.state().favorite("acme/a")), [12], "and so does the lane's");
+
+    // The page's Retry reaches the list again.
+    settle(&mut harness);
+    let before = asked(&host, &overview_unit(StateFilter::Open));
+    harness.state().clock.advance(Duration::from_secs(5));
+    harness.state_mut().apply(ListAction::Retry);
+    step_until(&mut harness, "the owner's reload", |_| {
+        asked(&host, &overview_unit(StateFilter::Open)) > before
+    });
+    settle(&mut harness);
+    let services = harness.state().services.as_ref().expect("made");
+    let journal: Vec<&str> = services.lists.journal().collect();
+    assert!(journal.iter().any(|line| line.contains(" user loaded")), "by the user: {journal:#?}");
+}
+
+/// Regression (review of prl-switch, finding 6): the header's Retry spoke of a failed card off
+/// screen but only owed it a load. It reaches the failed cards: leased until their load landed,
+/// asked by the user.
+#[test]
+fn the_headers_retry_reaches_a_failed_card_off_screen() {
+    let open = overview_unit(StateFilter::Open);
+    let many: Vec<PullRequestSummary> = (1..=30).map(|number| row("acme/app", number)).collect();
+    let first = Host::new(UnitAnswers::default().rows(&open, many));
+    let second = Host::new(UnitAnswers::default().failing(&open, network()));
+    let setup = Setup {
+        collapsed: vec!["gl-1".into()],
+        ..Setup::new(&[("gl-1", &first), ("gl-2", &second)])
+    };
+    let dir = Arc::new(ScratchDir::new("lists-retry-off-screen"));
+    let mut harness = page_in(dir, setup, [1280.0, 700.0]);
+    settle(&mut harness);
+    assert!(harness.state().card("gl-2").error().is_some(), "the second card failed");
+
+    harness.state_mut().apply(ListAction::ToggleConnectionCard("gl-1".into()));
+    step_until(&mut harness, "the first card's rows", |harness| {
+        harness.state().card("gl-1").rows().is_some()
+    });
+    settle(&mut harness);
+    harness.run_steps(3);
+    let key = harness.state().card("gl-2").key().cloned().expect("a key");
+    assert!(!harness.state().page.queries.leasing().is_leased(&key), "below the fold");
+    assert!(has(&harness, "Pull requests: Not loaded"));
+    let asked = second.asked().len();
+
+    second.answer(UnitAnswers::default().rows(&open, vec![row("acme/app", 99)]));
+    harness.state().clock.advance(Duration::from_secs(5));
+    harness.state_mut().apply(ListAction::Retry);
+    step_until(&mut harness, "the failed card's retry", |_| second.asked().len() > asked);
+    settle(&mut harness);
+    harness.run_steps(3);
+    assert_eq!(second.asked().len(), asked + 1);
+    assert!(!has(&harness, "Pull requests: Not loaded"));
+    let services = harness.state().services.as_ref().expect("made");
+    let journal: Vec<&str> = services.lists.journal().collect();
+    assert!(
+        journal.iter().any(|line| line.contains("gl-2") && line.contains(" user loaded")),
+        "by the user: {journal:#?}"
+    );
+}
+
+/// Regression (review of prl-switch, finding 6, the collapsed case): the header's Retry reaches a
+/// failed card the user collapsed after it failed, as it reaches one below the fold.
+#[test]
+fn the_headers_retry_reaches_a_collapsed_failed_card() {
+    let open = overview_unit(StateFilter::Open);
+    let first = Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]));
+    let second = Host::new(UnitAnswers::default().failing(&open, network()));
+    let setup = Setup::new(&[("gl-1", &first), ("gl-2", &second)]);
+    let mut harness = page("lists-retry-collapsed", setup);
+    settle(&mut harness);
+    assert!(harness.state().card("gl-2").error().is_some(), "the second card failed");
+
+    harness.state_mut().apply(ListAction::ToggleConnectionCard("gl-2".into()));
+    harness.run_steps(3);
+    let key = harness.state().card("gl-2").key().cloned().expect("a key");
+    assert!(!harness.state().page.queries.leasing().is_leased(&key), "collapsed");
+    assert!(has(&harness, "Pull requests: Not loaded"));
+    let asked = second.asked().len();
+
+    second.answer(UnitAnswers::default().rows(&open, vec![row("acme/app", 99)]));
+    harness.state().clock.advance(Duration::from_secs(5));
+    harness.state_mut().apply(ListAction::Retry);
+    step_until(&mut harness, "the failed card's retry", |_| second.asked().len() > asked);
+    settle(&mut harness);
+    harness.run_steps(3);
+    assert_eq!(second.asked().len(), asked + 1);
+    assert!(!has(&harness, "Pull requests: Not loaded"));
+    let services = harness.state().services.as_ref().expect("made");
+    let journal: Vec<&str> = services.lists.journal().collect();
+    assert!(
+        journal.iter().any(|line| line.contains("gl-2") && line.contains(" user loaded")),
+        "by the user: {journal:#?}"
+    );
+}
+
+/// Regression (review of prl-switch-fix): the owner's Refresh was in flight when the card was
+/// collapsed; the page owed it again at once and asked a second time when the card was expanded.
+/// The load that was in flight serves the ask.
+#[test]
+fn a_refresh_in_flight_serves_a_card_that_comes_back() {
+    let open = overview_unit(StateFilter::Open);
+    let answers = UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]);
+    let host = Host::new(answers.clone());
+    let mut harness = page("lists-refresh-in-flight-back", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let hold = Hold::default();
+    host.answer(answers.held(&open, &hold));
+    harness.state().clock.advance(Duration::from_secs(10));
+    harness.state_mut().apply(ListAction::Retry);
+    step_until(&mut harness, "the refresh", |_| asked(&host, &open) == 2);
+
+    harness.state_mut().apply(ListAction::ToggleConnectionCard("gl".into()));
+    harness.run_steps(3);
+    hold.release();
+    step_until(&mut harness, "the held answer", |harness| {
+        let services = harness.state().services.as_ref().expect("made");
+        services.lists.quiet() && services.background.running() == 0
+    });
+    harness.run_steps(2);
+    harness.state_mut().apply(ListAction::ToggleConnectionCard("gl".into()));
+    harness.run_steps(3);
+    settle(&mut harness);
+    assert_eq!(asked(&host, &open), 2, "the refresh that landed served the card");
+}
+
+/// Regression (review of prl-switch, finding 1, the owner's complaint): a collapsed card nobody
+/// refreshes kept its old age in the page header while the card on screen was current. The slot
+/// takes "Checked" and its age from the cards the page keeps current.
+#[test]
+fn the_page_slot_names_the_age_of_the_leased_cards() {
+    let open = overview_unit(StateFilter::Open);
+    let answers = || UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]);
+    let (gl, gh) = (Host::new(answers()), Host::new(answers()));
+    let mut harness = page("lists-slot-leased-age", Setup::new(&[("gl", &gl), ("gh", &gh)]));
+    settle(&mut harness);
+    harness.state_mut().apply(ListAction::ToggleConnectionCard("gh".into()));
+    harness.run_steps(2);
+
+    harness.state().clock.advance(Duration::from_hours(3));
+    step_until(&mut harness, "the open card's scheduled load", |_| asked(&gl, &open) == 2);
+    settle(&mut harness);
+    harness.run_steps(2);
+    assert_eq!(asked(&gh, &open), 1, "the collapsed card is not refreshed");
+    assert!(has(&harness, "Pull requests: Checked"), "the slot names the open card");
+    assert!(!has(&harness, "Pull requests: Checked 3 h ago"), "not the collapsed one's age");
+}
+
+/// Regression (review of prl-switch, finding 7, the page's half): the owner's Refresh could not
+/// start (the connection was held) and the page was left; the store took back the owner's want.
+/// Back on the page, the card is asked by the owner again.
+#[test]
+fn an_owners_refresh_that_could_not_start_is_owed_again() {
+    let open = overview_unit(StateFilter::Open);
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]));
+    let mut harness = page("lists-refresh-owed-again", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().services().lists.hold("gl");
+    harness.state().clock.advance(Duration::from_secs(10));
+    harness.state_mut().apply(ListAction::Retry);
+    harness.run_steps(2);
+    assert_eq!(asked(&host, &open), 1, "held");
+    {
+        let services = harness.state_mut().services();
+        for _ in 0..2 {
+            services.end_frame(&ctx);
+        }
+        services.lists.release("gl");
+    }
+    step_until(&mut harness, "the owed refresh", |_| asked(&host, &open) == 2);
+    settle(&mut harness);
+    let services = harness.state().services.as_ref().expect("made");
+    let journal: Vec<&str> = services.lists.journal().collect();
+    assert!(journal.iter().any(|line| line.contains(" user loaded")), "by the user: {journal:#?}");
 }

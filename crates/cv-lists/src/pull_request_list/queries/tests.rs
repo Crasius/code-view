@@ -106,7 +106,7 @@ fn a_card_without_a_connection_leases_nothing() {
     queries.lease(&mut services, &BTreeSet::from(["gone".to_owned()]));
     assert_eq!(queries.leasing().leased().count(), 0, "no lease");
     queries.revalidate(&services);
-    queries.sync(&services);
+    queries.sync(&services, super::view::Reader::Shown);
     let card = &queries.cards()[0];
     assert!(card.rows().is_none() && card.error().is_none());
     let moment = Moment::at(review_core::WallTime::from_unix_millis(1_700_000_000_000));

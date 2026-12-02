@@ -5,7 +5,9 @@
 //! separate release. A lease carries a request class (0 the most urgent, the store's [`Want`]
 //! numbering) and may name repositories the holder shows on its own (a repository filter, an
 //! expanded section), whose units load first. Units no lease reaches are never loaded and are
-//! the first to leave memory.
+//! the first to leave memory. When a set ends or shrinks, the owner's want of a unit no lease
+//! reaches any more is no longer the owner's (`State::release_wants`): a refresh that could not
+//! start while its page showed does not say "Checking" on another page later.
 //!
 //! [`Want`]: super::Want
 
@@ -29,16 +31,16 @@ pub(crate) struct Leases {
 }
 
 impl Leases {
-    /// Replaces `holder`'s leases; true when they changed.
-    pub(crate) fn set(&mut self, holder: &str, leases: Vec<Lease>) -> bool {
+    /// Replaces `holder`'s leases; the set they replaced when they changed (empty for a holder
+    /// that had none), `None` when they stayed.
+    pub(crate) fn set(&mut self, holder: &str, leases: Vec<Lease>) -> Option<Vec<Lease>> {
         if leases.is_empty() {
-            return self.by_holder.remove(holder).is_some();
+            return self.by_holder.remove(holder);
         }
         if self.by_holder.get(holder) == Some(&leases) {
-            return false;
+            return None;
         }
-        self.by_holder.insert(holder.to_owned(), leases);
-        true
+        Some(self.by_holder.insert(holder.to_owned(), leases).unwrap_or_default())
     }
 
     /// Every lease of every holder.
