@@ -5,12 +5,21 @@
 //! The one timer that keeps running while the window is inactive: it only starts the local Azure
 //! CLI (no request to a review host), and a token that lapsed while the app sat in the background
 //! would make the catch-up refreshes on focus fail with 401 and a misleading "Fix token" banner.
-//! While a renewal runs, the other automatic refreshes wait for it.
+//! While a renewal runs, its own connection waits for it: the scheduled refreshes of that
+//! connection (`RefreshScheduler::hold`) and its list loads (`Lists::hold`). Every other
+//! connection goes on at its interval. The hold ends when the renewal left `running`, saved or
+//! lost, and the connection resumes on the next frame. The renewal on the first frame holds as
+//! well, so the first list load of such a connection waits for the Azure CLI: the stored sign-in
+//! is usually older than an hour by the next start, and loading with it would fail with 401.
+//! The renewal's own timer is never held: it names no connection and keeps running.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use cv_runtime::background::{Task, TaskPoll};
-use cv_runtime::refresh::WhenInactive;
+use cv_runtime::refresh::{NO_CONNECTION, WhenInactive};
 use cv_runtime::toasts::ToastAction;
 use cv_services::Services;
 use review_core::{AccessProblem, Connection, ProviderKind};
@@ -21,20 +30,31 @@ use super::cli::{CliLogin, CliTools};
 const RENEW_EVERY: Duration = Duration::from_mins(40);
 const REFRESH_KEY: &str = "azure-cli-renewal";
 
-#[derive(Default)]
+/// One ask of the Azure CLI for a sign-in: the tool itself, or a test's script.
+type AskCli =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>> + Send + Sync>;
+
 pub(crate) struct CliRenewal {
     has_started: bool,
+    /// The renewals in flight, each holding its connection.
     running: Vec<(String, Task<Result<String, String>>)>,
+    ask: AskCli,
+}
+
+impl Default for CliRenewal {
+    fn default() -> Self {
+        Self::asking(Arc::new(|| Box::pin(CliLogin::Azure.fetch_token())))
+    }
 }
 
 impl CliRenewal {
+    fn asking(ask: AskCli) -> Self {
+        Self { has_started: false, running: Vec::new(), ask }
+    }
+
     pub(crate) fn update(&mut self, ctx: &egui::Context, services: &mut Services, tools: CliTools) {
         self.collect(services);
-        if !tools.azure {
-            return;
-        }
-        if !self.running.is_empty() {
-            services.refresh.hold(ctx);
+        if !tools.azure || !self.running.is_empty() {
             return;
         }
         let renewable: Vec<String> = services
@@ -47,31 +67,47 @@ impl CliRenewal {
         if renewable.is_empty() {
             return;
         }
-        let is_due = services.refresh.due(ctx, REFRESH_KEY, RENEW_EVERY, WhenInactive::KeepRunning);
+        let is_due = services.refresh.due(
+            ctx,
+            NO_CONNECTION,
+            REFRESH_KEY,
+            RENEW_EVERY,
+            WhenInactive::KeepRunning,
+        );
         if self.has_started && !is_due {
             return;
         }
         self.has_started = true;
         services.refresh.restart(ctx, REFRESH_KEY);
         for connection_id in renewable {
-            let task = services.background.spawn(CliLogin::Azure.fetch_token());
+            services.refresh.hold(&connection_id);
+            services.lists.hold(&connection_id);
+            let task = services.background.spawn((self.ask)());
             self.running.push((connection_id, task));
         }
-        services.refresh.hold(ctx);
     }
 
+    /// Lands the renewals that ended and releases their connections: a done one after its token
+    /// was saved, a lost one (the task panicked) as it is.
     fn collect(&mut self, services: &mut Services) {
-        let mut finished = Vec::new();
+        let mut ended = Vec::new();
         self.running.retain_mut(|(connection_id, task)| match task.poll() {
             TaskPoll::Pending => true,
             TaskPoll::Done(result) => {
-                finished.push((connection_id.clone(), result));
+                ended.push((connection_id.clone(), Some(result)));
                 false
             }
-            TaskPoll::Lost => false,
+            TaskPoll::Lost => {
+                ended.push((connection_id.clone(), None));
+                false
+            }
         });
-        for (connection_id, result) in finished {
-            apply(services, &connection_id, result);
+        for (connection_id, result) in ended {
+            if let Some(result) = result {
+                apply(services, &connection_id, result);
+            }
+            services.refresh.release(&connection_id);
+            services.lists.release(&connection_id);
         }
     }
 }
@@ -120,13 +156,32 @@ fn apply(services: &mut Services, connection_id: &str, result: Result<String, St
 
 #[cfg(test)]
 mod tests {
-    use review_core::{Connection, ProviderKind};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
-    use super::apply;
+    use cv_runtime::lists::policy::SHOWN;
+    use cv_runtime::lists::{Lease, ListKey};
+    use cv_runtime::refresh::WhenInactive;
     use cv_services::Services;
     use cv_testkit::ScratchDir;
+    use cv_testkit::clock::ManualClock;
+    use cv_testkit::provider::{Script, Scripted, ask_unit};
+    use review_core::listing::{Keep, ListAsk, Listed};
+    use review_core::{
+        Clock, Connection, Provider, ProviderKind, PullRequestScope, StateFilter, WallTime,
+    };
+    use tokio::sync::watch;
+
+    use super::{CliRenewal, CliTools, RENEW_EVERY, apply};
 
     const SIGN_IN: &str = "eyJhead.payload.signature";
+    const RENEWED: &str = "eyJrenewed.payload.signature";
+    const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
+    /// The lists' interval with a token today (`Schedule::today`), given to the beats as well.
+    const INTERVAL: Duration = Duration::from_secs(120);
+    /// Past the interval and the lists' jitter of up to 10 % on it (`cv_runtime::lists::policy`).
+    const PAST_INTERVAL: Duration = Duration::from_secs(133);
 
     fn services_with(dir: &ScratchDir, token: &str) -> Services {
         let mut services =
@@ -169,5 +224,223 @@ mod tests {
         let problem = services.providers.issues().get("ado").expect("a failed renewal says so");
         assert_eq!(problem.status, 401, "the banner offers Fix token");
         assert!(problem.title.contains("az: not signed in"), "{}", problem.title);
+    }
+
+    /// Lists nothing, at once: every unit loads and answers no rows.
+    struct NoRows;
+
+    impl Script for NoRows {}
+
+    /// The answer the scripted Azure CLI gives; dropped, the CLI run ends without one (its task
+    /// panics, as a lost task does).
+    type CliAnswer = watch::Sender<Option<Result<String, String>>>;
+
+    /// An Azure CLI connection `ado` and a GitHub connection `gh` on scripted providers and a
+    /// manual clock, each with one shown list and one scheduled beat, and the renewal asking a
+    /// scripted Azure CLI that answers only when the test says so.
+    struct Rig {
+        services: Services,
+        renewal: CliRenewal,
+        cli: Option<CliAnswer>,
+        /// How often the scripted Azure CLI was asked.
+        asks: Arc<AtomicUsize>,
+        clock: ManualClock,
+        ctx: egui::Context,
+        /// The window has the focus in the frames that follow.
+        focused: bool,
+        keys: Vec<(&'static str, ListKey)>,
+    }
+
+    impl Rig {
+        fn new(dir: &ScratchDir) -> Self {
+            let ctx = egui::Context::default();
+            let factory = |_: Connection, _| -> Arc<dyn Provider> { Arc::new(Scripted(NoRows)) };
+            let mut services = Services::new(ctx.clone(), dir.app_paths(), factory);
+            let azure = Connection {
+                id: "ado".into(),
+                name: "Contoso".into(),
+                kind: ProviderKind::AzureDevOps,
+                base_url: ProviderKind::AzureDevOps.default_base_url().into(),
+                organizations: vec!["contoso".into()],
+                token: Some(SIGN_IN.into()),
+            };
+            let github = Connection {
+                id: "gh".into(),
+                name: "Work".into(),
+                kind: ProviderKind::GitHub,
+                // Nothing listens on the discard port: the scripted provider answers.
+                base_url: "http://127.0.0.1:9".into(),
+                organizations: Vec::new(),
+                token: Some("personal-access-token".into()),
+            };
+            for connection in [azure, github] {
+                services.connections.upsert(connection).expect("the test profile keeps tokens");
+            }
+            let clock = ManualClock::new(START);
+            services.set_clock(Arc::new(clock.clone()));
+            let (answer, asked) = watch::channel(None);
+            let asks = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&asks);
+            let renewal = CliRenewal::asking(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut asked = asked.clone();
+                Box::pin(async move {
+                    let answer = asked.wait_for(Option::is_some).await.map(|answer| answer.clone());
+                    answer.ok().flatten().expect("the scripted Azure CLI answered or was dropped")
+                })
+            }));
+            let mut rig = Self {
+                services,
+                renewal,
+                cli: Some(answer),
+                asks,
+                clock,
+                ctx,
+                focused: true,
+                keys: Vec::new(),
+            };
+            // The saved units are read (none in a fresh folder), so the next frame decides.
+            rig.idle();
+            rig.services.end_frame(&rig.ctx);
+            for id in ["ado", "gh"] {
+                let connection = rig.services.lists.stamp(id).expect("a stored connection");
+                let (scope, state) = (PullRequestScope::Visible, StateFilter::Open);
+                let key = ListKey { connection, scope, state, repository: None };
+                let ask = ListAsk {
+                    scope,
+                    state,
+                    repository: None,
+                    repositories: Vec::new(),
+                    window: None,
+                };
+                let listed = Listed { units: vec![ask_unit(&ask)], keep: Keep::All };
+                rig.services.lists.set_recipe(&key, listed, None);
+                rig.keys.push((id, key));
+            }
+            rig
+        }
+
+        /// One frame at the clock's time: the leases set again (a lease set may live for one
+        /// frame), the renewal, both connections' beats, then the lists' tick. Returns the
+        /// connections whose beat fired.
+        fn frame(&mut self) -> Vec<&'static str> {
+            for (id, key) in &self.keys {
+                let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
+                self.services.lists.set_leases(&format!("page {id}"), vec![lease]);
+            }
+            let elapsed = self.clock.wall().since(START).as_secs_f64();
+            let mut input = egui::RawInput { time: Some(elapsed), ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(self.focused);
+            let tools = CliTools { github: false, azure: true };
+            let mut fired = Vec::new();
+            let Self { services, renewal, keys, ctx, .. } = self;
+            ctx.run_ui(input, |ui| {
+                renewal.update(ui.ctx(), services, tools);
+                for (id, _) in keys.iter() {
+                    let beat = format!("list|{id}");
+                    if services.refresh.due(ui.ctx(), id, &beat, INTERVAL, WhenInactive::Pause) {
+                        fired.push(*id);
+                    }
+                }
+            })
+            .drop_without_applying_deltas();
+            services.end_frame(ctx);
+            fired
+        }
+
+        /// Waits until the list loads landed, then ends a frame.
+        fn settle(&mut self) {
+            cv_testkit::poll_until("the list loads to land", || self.services.lists.quiet());
+            self.frame();
+        }
+
+        fn idle(&self) {
+            cv_testkit::poll_until("the background to settle", || {
+                self.services.background.running() == 0
+            });
+        }
+
+        /// When the list of connection `id` last answered.
+        fn answered(&self, id: &str) -> Option<WallTime> {
+            let (_, key) = self.keys.iter().find(|(listed, _)| *listed == id)?;
+            self.services.lists.view(key).and_then(|view| view.age)
+        }
+
+        fn token(&self) -> Option<&str> {
+            self.services.connection("ado").and_then(Connection::token)
+        }
+    }
+
+    /// Regression (finding startup-unfocused-and-cli-hold): a renewal held every connection's
+    /// beats. While the Azure CLI renews `ado`, only `ado` waits: `gh`'s list loads and its beat
+    /// fires at its interval; once the renewal landed, `ado`'s beat fires and its list loads.
+    #[test]
+    fn a_cli_renewal_holds_only_its_connection() {
+        let dir = ScratchDir::new("renewal-holds-its-connection");
+        let mut rig = Rig::new(&dir);
+
+        rig.frame();
+        rig.settle();
+        assert_eq!(
+            (rig.answered("ado"), rig.answered("gh")),
+            (None, Some(START)),
+            "the renewal on the first frame holds the first load of its connection only"
+        );
+
+        rig.clock.advance(PAST_INTERVAL);
+        let later = rig.clock.wall();
+        assert_eq!(rig.frame(), ["gh"], "only the other connection's beat");
+        rig.settle();
+        assert_eq!((rig.answered("ado"), rig.answered("gh")), (None, Some(later)));
+
+        rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(RENEWED.into())));
+        rig.idle();
+        assert_eq!(rig.frame(), ["ado"], "the held beat fires on the frame the renewal landed");
+        assert_eq!(rig.token(), Some(RENEWED), "the renewed sign-in is saved");
+        rig.settle();
+        assert_eq!(rig.answered("ado"), Some(later), "the held list loads after the renewal");
+    }
+
+    /// A renewal whose task was lost (it panicked) releases its connection as one that landed
+    /// does; the saved sign-in stays.
+    #[test]
+    fn a_renewal_that_is_lost_releases_its_connection() {
+        let dir = ScratchDir::new("renewal-lost");
+        let mut rig = Rig::new(&dir);
+        rig.frame();
+        rig.settle();
+        rig.clock.advance(PAST_INTERVAL);
+        assert_eq!(rig.frame(), ["gh"]);
+        rig.settle();
+        assert_eq!(rig.answered("ado"), None, "held while the renewal runs");
+
+        rig.cli = None;
+        rig.idle();
+        assert_eq!(rig.frame(), ["ado"], "released on the frame the loss is seen");
+        rig.settle();
+        assert_eq!(rig.answered("ado"), Some(rig.clock.wall()));
+        assert_eq!(rig.token(), Some(SIGN_IN));
+    }
+
+    /// The renewal's own timer is never held or paused: with the window unfocused, where every
+    /// paused beat waits, the next renewal starts once its interval passed.
+    #[test]
+    fn the_renewal_keeps_its_timer_while_the_window_is_inactive() {
+        let dir = ScratchDir::new("renewal-keeps-its-timer");
+        let mut rig = Rig::new(&dir);
+        rig.frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "the first frame renews");
+        rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(RENEWED.into())));
+        rig.idle();
+        rig.frame();
+        assert_eq!(rig.token(), Some(RENEWED), "the first renewal landed");
+
+        rig.focused = false;
+        rig.clock.advance(RENEW_EVERY / 2);
+        assert_eq!(rig.frame(), Vec::<&str>::new(), "the paused beats wait while unfocused");
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "not due before its interval");
+        rig.clock.advance(RENEW_EVERY / 2 + Duration::from_secs(1));
+        assert_eq!(rig.frame(), Vec::<&str>::new(), "the paused beats still wait");
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 2, "the renewal starts while unfocused");
     }
 }
