@@ -224,7 +224,7 @@ impl PullRequestPage {
         threads.begin_frame(&ctx, session, services);
         update_merge(&ctx, session, services, merge, overview);
         live.update(&ctx, session, services, &activity(files, threads, actions));
-        checkout::follow(session, services);
+        checkout::follow(session, services, now);
         services.linked.poll(now);
         services.merge_policies.poll(now);
         let here = session.here();
