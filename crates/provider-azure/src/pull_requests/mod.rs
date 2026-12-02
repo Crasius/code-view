@@ -7,12 +7,12 @@ pub(crate) mod merge_policy;
 pub(crate) mod policies;
 pub(crate) mod reviews;
 pub(crate) mod revision;
+pub(crate) mod units;
 
-use futures_util::future::try_join_all;
 use reqwest::Method;
 use review_core::{
-    DiffStat, MergeOptions, ProviderError, PullRequestDetail, PullRequestQuery, PullRequestScope,
-    PullRequestSummary, Result,
+    DiffStat, MergeOptions, ProviderError, PullRequestDetail, PullRequestScope, PullRequestSummary,
+    Result, StateFilter,
 };
 use serde_json::{Value, json};
 
@@ -28,13 +28,19 @@ const PAGE_SIZE: usize = 100;
 /// The identity id that clears `autoCompleteSetBy`, which turns auto-complete off.
 pub(crate) const NO_IDENTITY: &str = "00000000-0000-0000-0000-000000000000";
 
-pub(crate) async fn list(
+/// The pull requests in `state` that `role` keeps of the listing at `url` in `organization`, newest
+/// created first, at most `top`.
+pub(crate) async fn listing(
     client: &Client,
     users: &CurrentUsers,
-    query: &PullRequestQuery,
+    organization: &str,
+    url: &str,
+    role: PullRequestScope,
+    state: StateFilter,
+    top: usize,
 ) -> Result<Vec<PullRequestSummary>> {
-    let status = ("searchCriteria.status", state_filter_to_ado(query.state).to_owned());
-    let criterion = match query.scope {
+    let status = ("searchCriteria.status", state_filter_to_ado(state).to_owned());
+    let criterion = match role {
         PullRequestScope::Repository | PullRequestScope::Visible => None,
         PullRequestScope::CreatedByMe => Some("searchCriteria.creatorId"),
         PullRequestScope::ReviewRequested => Some("searchCriteria.reviewerId"),
@@ -42,37 +48,10 @@ pub(crate) async fn list(
     if criterion.is_some() {
         client.require_token("Listing your pull requests")?;
     }
-    let repository_key = match query.scope {
-        PullRequestScope::Repository => Some(query.repository_key.as_deref().ok_or_else(|| {
-            ProviderError::Local(
-                "Listing a repository's pull requests needs a repository.".to_owned(),
-            )
-        })?),
-        PullRequestScope::Visible => None,
-        PullRequestScope::CreatedByMe | PullRequestScope::ReviewRequested => {
-            query.repository_key.as_deref()
-        }
-    };
-    let mut summaries = if let Some(key) = repository_key {
-        let repo = RepoKey::parse(key)?;
-        let url = client.repository_api(repo, "pullrequests");
-        let params = listing_params(client, users, repo.organization, &status, criterion).await?;
-        let pull_requests = fetch_pages(client, &url, &params, query.top).await?;
-        to_summaries(client, repo.organization, &pull_requests)
-    } else {
-        // Organization-wide listing (`{org}/_apis/git/pullrequests`, the project segment left out):
-        // one request per organization instead of one per project or repository, all at once.
-        let listings = client.organizations()?.iter().map(|organization| async {
-            let url = client.organization_api(organization, "git/pullrequests");
-            let params = listing_params(client, users, organization, &status, criterion).await?;
-            let pull_requests = fetch_pages(client, &url, &params, query.top).await?;
-            Ok::<_, ProviderError>(to_summaries(client, organization, &pull_requests))
-        });
-        // On the calling task, not spawned, so the connection's scopes stay in force.
-        try_join_all(listings).await?.into_iter().flatten().collect()
-    };
+    let params = listing_params(client, users, organization, &status, criterion).await?;
+    let pull_requests = fetch_pages(client, url, &params, top).await?;
+    let mut summaries = to_summaries(client, organization, &pull_requests);
     summaries.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.number.cmp(&a.number)));
-    summaries.truncate(query.top);
     Ok(summaries)
 }
 

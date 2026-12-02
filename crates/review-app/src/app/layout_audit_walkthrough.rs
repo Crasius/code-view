@@ -23,12 +23,13 @@ use async_trait::async_trait;
 use egui::{Modifiers, Role, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use review_core::listing::ListAsk;
 use review_core::{
     Capabilities, Connection, GitRemote, ItemKind, ItemRef, Label, LinkedItem, LinkedState,
     MergePolicy, MergeStrategy, PipelineAttempt, PipelineJob, PipelineRun, ProviderError,
-    ProviderKind, PullRequestDetail, PullRequestQuery, PullRequestSummary, RerunAction, RerunKind,
-    Result, ReviewThread, ReviewVote, Reviewer, RunStatus, ThreadAnchor, ThreadComment,
-    ThreadOrigin, ThreadStatus, Timestamp, UserIdentity,
+    ProviderKind, PullRequestDetail, PullRequestSummary, RerunAction, RerunKind, Result,
+    ReviewThread, ReviewVote, Reviewer, RunStatus, ThreadAnchor, ThreadComment, ThreadOrigin,
+    ThreadStatus, Timestamp, UserIdentity,
 };
 use review_store::{AppPaths, AssistantChats, Chat, ChatTurn, DiffLayout, TurnEnd, chats_dir};
 use time::macros::datetime;
@@ -1366,10 +1367,7 @@ impl Script for ClipAuditScript {
         Ok(GitRemote { clone_url: self.fixture.clone_url.clone(), authorization_header: None })
     }
 
-    async fn list_pull_requests(
-        &self,
-        query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    async fn rows(&self, ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
         match self.connection_id.as_str() {
             SLOW => std::future::pending().await,
             BROKEN => Err(ProviderError::Network(format!(
@@ -1377,7 +1375,7 @@ impl Script for ClipAuditScript {
             ))),
             EMPTY | ANONYMOUS => Ok(Vec::new()),
             _ => {
-                let repository = query.repository_key.as_deref().unwrap_or(REPOSITORY);
+                let repository = ask.repository.as_deref().unwrap_or(REPOSITORY);
                 Ok((0..24)
                     .map(|index| summary(NUMBER - index as u64 * 37, repository, index))
                     .collect())

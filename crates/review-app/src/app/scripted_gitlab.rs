@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use egui_kittest::Harness;
+use review_core::listing::ListAsk;
 use review_core::setup::{Access, Feature, FeatureCheck, ScopeKind};
 use review_core::{
     AccessProblem, AccessReport, Capabilities, Connection, MergeStrategy, Provider, ProviderError,
-    PullRequestQuery, PullRequestSummary, Result, ReviewVote, ScopeCandidate, UserIdentity,
+    PullRequestSummary, Result, ReviewVote, ScopeCandidate, UserIdentity,
 };
 use review_store::AppPaths;
 
@@ -86,10 +87,7 @@ impl Script for ScriptedGitLab {
         Ok(user())
     }
 
-    async fn list_pull_requests(
-        &self,
-        _query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    async fn rows(&self, _ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
         if self.is_complete() {
             Ok(Vec::new())
         } else {
