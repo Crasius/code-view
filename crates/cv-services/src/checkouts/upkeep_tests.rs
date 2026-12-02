@@ -5,12 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use review_core::GitRemote;
+use review_git::GitMirror;
 use review_git::checkout::{Blocked, CheckoutError, UpdateOutcome, UpdateRequest};
 use review_store::checkouts::{CheckoutKind, CheckoutRecord, CheckoutRecords, OpenWith};
 
+use super::super::Checkouts;
 use super::{Change, MAX_RETRIES, UpdateResult, Upkeep};
+use cv_runtime::background::Background;
 use cv_runtime::route::PullRequestKey;
-use cv_testkit::{ScratchDir, git};
+use cv_testkit::{ScratchDir, file_url, git};
 
 fn key() -> PullRequestKey {
     PullRequestKey { connection_id: "gh".into(), repository_key: "acme/app".into(), number: 7 }
@@ -66,12 +70,12 @@ fn an_update_without_a_verdict_is_tried_again_after_its_backoff() {
         panic!("a lost update leaves the checkout, and repeats the failure before it");
     };
     assert!(
-        line.ends_with("Not updated: the update stopped unexpectedly; trying again"),
-        "a lost task blames no git: {line}"
+        line.ends_with("Not updated: the update stopped unexpectedly"),
+        "a lost task blames no git and promises no retry: {line}"
     );
     let status = upkeep.status(&key).expect("a lost update has a status");
     let blocked = status.blocked.as_ref().expect("a lost update is blocked");
-    assert_eq!(super::reason(blocked), "the update stopped unexpectedly; trying again");
+    assert_eq!(super::reason(blocked), "the update stopped unexpectedly");
     assert_eq!(status.behind, None, "nobody counted the distance");
 
     upkeep.starts(&key, "def");
@@ -109,11 +113,51 @@ fn a_head_that_keeps_failing_stops_retrying_on_a_timer() {
     assert!(status.blocked.is_some(), "still blocked, so chip and menu keep the way on");
     assert!(upkeep.wants_update(&key, "abc", now), "a new head starts again");
 
-    // The user's "Update checkout" gives the timer its tries again, from the first wait.
+    // The user's "Update checkout" gives the timer its tries again, from the first wait, and its
+    // attempt is no repeat: the Log panel shows it even when it fails as the one before it.
     upkeep.count_again(&key);
     upkeep.starts(&key, "def");
-    upkeep.updated(key.clone(), Some(lock_failure()), &ctx, now);
+    let change = upkeep.updated(key.clone(), Some(lock_failure()), &ctx, now);
     assert_eq!(taken(&delays), [Duration::from_secs(10)], "the count starts again by hand");
+    assert!(matches!(change, Change::Stayed { .. }), "the user's attempt reaches the log");
+    upkeep.starts(&key, "def");
+    let change = upkeep.updated(key.clone(), Some(lock_failure()), &ctx, now + 10.0);
+    assert!(matches!(change, Change::Repeated { .. }), "the timer's next try is a repeat again");
+}
+
+/// `Checkouts::follow_head` on a head whose retry is not due yet starts nothing and asks the
+/// app's context for the wake at the retry's time; a mutant that drops the wake there, or asks
+/// for it at once, fails here.
+#[test]
+fn following_a_head_before_its_retry_asks_for_the_wake_at_the_retry() {
+    let dir = ScratchDir::new("checkouts-follow-wake");
+    let paths = dir.app_paths();
+    let origin = dir.path().join("origin");
+    std::fs::create_dir_all(&origin).expect("origin folder");
+    git(&origin, &["init", "-q", "-b", "main"]);
+    let remote = GitRemote { clone_url: file_url(&origin), authorization_header: None };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+    let mirror = runtime
+        .expect("a runtime for the mirror")
+        .block_on(GitMirror::open(&dir.path().join("mirrors"), &remote))
+        .expect("mirror");
+    let mirror = Arc::new(mirror);
+    let (ctx, delays) = watched_context();
+    let background = Background::new(ctx.clone());
+    let (mut checkouts, error) = Checkouts::open(&paths);
+    assert_eq!(error, None);
+    checkouts.records.put(record(&[])).expect("saved");
+
+    let key = key();
+    checkouts.upkeep.starts(&key, "def");
+    checkouts.upkeep.updated(key.clone(), Some(lock_failure()), &ctx, 100.0);
+    taken(&delays);
+
+    checkouts.follow_head(&key, &mirror, "def", 104.0, &background);
+    assert!(!checkouts.is_busy(&key), "no update before the retry");
+    assert_eq!(taken(&delays), [Duration::from_secs(6)], "the wake is at the retry");
+    checkouts.follow_head(&key, &mirror, "abc", 104.0, &background);
+    assert!(taken(&delays).is_empty(), "the recorded head has nothing to follow");
 }
 
 /// A failed fetch's message starts with its progress; the reason names git's error line.

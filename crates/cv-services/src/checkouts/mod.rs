@@ -119,9 +119,8 @@ impl Checkouts {
     /// The pull request's head moved to `head` (the page saw it): the checkout follows it silently
     /// where that is safe. Once per head, unless the update ended without a verdict: then again
     /// when its retry is due at `now` (egui's input time), a bounded number of times (`upkeep`).
-    /// The frame that lands the failed update
-    /// asks for the wake at that time; each later frame before it asks again. Never while its
-    /// checkout or another update runs.
+    /// The frame that lands the failed update asks for the wake at that time; each later frame
+    /// before it asks again. Never while its checkout or another update runs.
     pub fn follow_head(
         &mut self,
         key: &PullRequestKey,

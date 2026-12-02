@@ -12,9 +12,11 @@
 //! that lands without a verdict asks for a repaint at its retry time, and each frame before it
 //! asks again ([`Upkeep::wake_for_retry`]), so an idle window wakes for it.
 //!
-//! A head that fails again without a verdict adds only its "Not updated" line to the record's
-//! log, not the progress lines again, and nothing when the log's last line says the same: the
-//! retries neither push the checkout's history out of its log nor write the file each time.
+//! A head that fails again without a verdict on the timer adds only its "Not updated" line to the
+//! record's log, not the progress lines again, and nothing when the log's last line says the
+//! same: the retries neither push the checkout's history out of its log nor write the file each
+//! time. The user's "Update checkout" is never such a repeat: its progress and its line reach the
+//! log, so the Log panel shows the attempt even when it fails as the one before it.
 //!
 //! Removing a worktree also lives here: asked once, and once more when the worktree has changes.
 
@@ -198,10 +200,12 @@ impl Upkeep {
         }
     }
 
-    /// The user asked for the update: the timer's tries of the head count from zero again.
+    /// The user asked for the update: the timer's tries of the head count from zero again, and
+    /// the attempt is not a repeat, so its progress and its line reach the log.
     pub(super) fn count_again(&mut self, key: &PullRequestKey) {
         if let Some(tried) = self.tried.get_mut(key) {
             tried.failures = 0;
+            tried.is_failing = false;
         }
     }
 
@@ -447,9 +451,10 @@ pub fn reason(blocked: &Blocked) -> String {
             let commits = counted(commits.len(), "local commit", "local commits");
             format!("{commits} not in the pull request")
         }
-        // A lost task: git refused nothing, and the update is tried again on its own.
+        // A lost task: git refused nothing. No promise of a retry: the timer's tries end, and
+        // the menu's "Update checkout" is the way on.
         Blocked::Refused(message) if message == TASK_LOST => {
-            "the update stopped unexpectedly; trying again".to_owned()
+            "the update stopped unexpectedly".to_owned()
         }
         Blocked::Refused(message) => {
             // git's own error line, not the progress lines a fetch writes before it.
