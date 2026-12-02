@@ -47,8 +47,9 @@ pub fn show(ui: &mut Ui, current: Section, navigator: &mut Navigator) {
                 (icons::BOOKS, "Repositories", Section::Repositories, Route::Repositories),
             ];
             for (icon, label, section, route) in items {
-                let rect =
-                    rail_item(ui, icon, label, current == section, REST, || navigator.jump(route));
+                let rect = rail_item(ui, icon, label, current == section, REST, || {
+                    navigator.enter_from_rail(route);
+                });
                 if current == section {
                     selected_rect = Some(rect);
                 }
@@ -69,7 +70,7 @@ pub fn show(ui: &mut Ui, current: Section, navigator: &mut Navigator) {
                 "Settings and connections",
                 current == Section::Settings,
                 REST,
-                || navigator.jump(Route::Settings),
+                || navigator.enter_from_rail(Route::Settings),
             );
             if current == Section::Settings {
                 selected_rect = Some(settings);

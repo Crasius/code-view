@@ -168,14 +168,11 @@ impl ListStore {
     }
 
     /// The units the list of `key` names now, the found ones included; none before its recipe is
-    /// set. Reading them does not count as showing the list.
-    pub fn units_of(&self, key: &ListKey) -> Vec<UnitKey> {
-        let state = self.lock();
-        let Some(entry) = state.entries.get(key) else {
-            return Vec::new();
-        };
-        let unit = |id: &UnitId| UnitKey { connection: key.connection.clone(), unit: id.clone() };
-        entry.units().map(unit).collect()
+    /// set. Reading them does not count as showing the list. The slice is shared until the units
+    /// change (`Entry::unit_keys`): a card reads it every frame.
+    pub fn units_of(&self, key: &ListKey) -> Arc<[UnitKey]> {
+        let mut state = self.lock();
+        state.entries.get_mut(key).map_or_else(|| Arc::from([]), |entry| entry.unit_keys(key))
     }
 
     /// Every unit of the list of `key` had a fetch sent at or after `since` land, answered or

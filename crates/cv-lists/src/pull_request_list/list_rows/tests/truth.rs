@@ -246,7 +246,7 @@ fn the_page_slot_shows_the_oldest_answer() {
     harness.run();
     assert!(harness.query_by_label("Pull requests: Checked 10 min ago").is_some());
 
-    let held = [card("gh", ProviderKind::GitHub, vec![row(1)], 3 * MINUTE)];
+    let held = [card("gh", ProviderKind::GitHub, vec![row(1)], 3 * MINUTE).leased_for_test()];
     let moment = Moment::at(NOW).holding("gh", Api::GraphQl, 5 * MINUTE);
     harness.state_mut().slot = card_freshness::page_slot(&held, &moment);
     harness.run();
@@ -298,4 +298,27 @@ fn an_unleased_cards_slowed_leaves_the_slot_to_the_leased_ones() {
     // with only that card still says it"): an unleased card's "slowed" alone leaves it empty.
     let slot = card_freshness::page_slot([&slowed], &moment);
     assert!(slot.is_none(), "the page's slot with only the unleased slowed card: {slot:?}");
+}
+
+/// Regression (review of prl-schedule's fix rounds, finding 6): a card nobody leases (collapsed)
+/// whose host paused named "Waiting for GitHub" in the page's slot over the leased cards' fresh
+/// "Checked", and its "Retry now" and F5 asked nothing, since only leased cards load. The slot
+/// counts a pause, as an age, only from a leased card; the lane's roll-up still says it.
+#[test]
+fn the_page_slot_names_no_pause_of_a_card_nobody_leases() {
+    let collapsed = card("gh", ProviderKind::GitHub, vec![row(1)], 180 * MINUTE);
+    let open = card("gl", ProviderKind::GitLab, vec![row(2)], MINUTE).leased_for_test();
+    let moment = Moment::at(NOW).holding("gh", Api::GraphQl, 20 * MINUTE);
+    let slot = card_freshness::page_slot([&collapsed, &open], &moment);
+    assert!(
+        matches!(slot, Some(card_freshness::CardFreshness::Checked { age, .. }) if age == MINUTE),
+        "the leased card's state: {slot:?}"
+    );
+    let alone = card_freshness::page_slot([&collapsed], &moment);
+    assert!(alone.is_none(), "no leased card, no pause: {alone:?}");
+    let lane = card_freshness::roll_up([&collapsed, &open], &moment);
+    assert!(
+        matches!(lane, Some(card_freshness::CardFreshness::Waiting { .. })),
+        "a lane's roll-up still names the pause: {lane:?}"
+    );
 }

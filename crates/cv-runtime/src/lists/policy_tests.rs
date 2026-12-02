@@ -490,6 +490,95 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
     assert_eq!(until(&small, "repo:7"), Duration::from_secs(120));
 }
 
+/// Regression (review of prl-schedule's fix rounds, finding 4): once a connection's own units
+/// alone used up the idle ceiling, the others got one request an hour between them (17 project
+/// units of an Azure DevOps organization behind its 404: asked every 17 h in a visible window),
+/// while the own units kept 120 s and sent more than the ceiling. The own units slow down too: the
+/// others wait at most the longest away interval (900 s, ours) and the connection stays at or under
+/// its room (1,000 an hour, 900 beside a background list). The one exception: where every seen
+/// unit at that bound would exceed the room (more than 250 seen units at 1,000 an hour), every
+/// seen unit shares the room evenly and waits longer than the bound. The own units never wait
+/// longer than the others.
+#[test]
+fn own_units_past_the_ceiling_slow_too_and_the_others_stay_bounded() {
+    let connection = |own: u32, others: u32, background: bool| {
+        let ranked =
+            |id: String, rank| UnitFacts { unit: ListUnit { rank, ..unit(&id) }, ..facts(&id) };
+        let mut units: Vec<UnitFacts> =
+            (0..own).map(|index| ranked(format!("mine:{index}"), Rank::Mine)).collect();
+        units.extend((0..others).map(|index| ranked(format!("project:{index}"), Rank::Rest)));
+        if background {
+            let id = "other:mine:a";
+            let unit = ListUnit { rank: Rank::Mine, ..unit(id) };
+            units.push(UnitFacts { unit, class: Some(BACKGROUND), ..facts(id) });
+        }
+        Case::new(units)
+    };
+    let interval = |case: &Case, id: &str| match case.of(now(1), id) {
+        Decision::Wait { until, reason: Reason::Fresh } => until.since(at(0)).as_secs_f64(),
+        other => panic!("{id}: {other:?}"),
+    };
+    // Regression (review of prl-schedule-followups' fix round, entry 3): past 250 seen units (225
+    // beside a background list) the own units got what the others left at 900 s, which made them
+    // slower than the others (1,800 s against 900 s for 100 own and 200 others; 4,500 s for 5 own
+    // and 249 others), and one unit more switched to the even share (918 s), a jump by a factor
+    // of five. The rows from (2, 300) on lie past that edge (`None`: the even share), (5, 245) at
+    // it. The rows before it pin the own and the other units' intervals in seconds (final review
+    // of prl-schedule-followups, entry 1: the even share in place of the third region passed every
+    // row): (5, 212) and (5, 213) lie on either side of the second region's end, (37, 17) gives the
+    // doc's 143 s and 160 s beside a background list, and the first five rows the doc's slope near
+    // the own units' saturation (entry 2): 32, 33 and 34 own units give one other unit 120 s, 360 s
+    // and 900 s, and a background list moves three others from 120 s to 900 s.
+    let cases = [
+        (32, 1, false, 1_000.0, Some((120.0, 120.0))),
+        (33, 1, false, 1_000.0, Some((120.0, 360.0))),
+        (34, 1, false, 1_000.0, Some((122.892, 900.0))),
+        (30, 3, false, 1_000.0, Some((120.0, 120.0))),
+        (30, 3, true, 900.0, Some((121.622, 900.0))),
+        (5, 212, false, 1_000.0, Some((120.0, 897.882))),
+        (5, 213, false, 1_000.0, Some((121.622, 900.0))),
+        (37, 17, false, 1_000.0, Some((142.918, 900.0))),
+        (37, 17, true, 900.0, Some((160.096, 900.0))),
+        (33, 15, true, 900.0, Some((141.429, 900.0))),
+        (5, 244, false, 1_000.0, Some((750.0, 900.0))),
+        (5, 245, false, 1_000.0, Some((900.0, 900.0))),
+        (2, 300, false, 1_000.0, None),
+        (100, 200, false, 1_000.0, None),
+        (5, 246, false, 1_000.0, None),
+        (5, 249, false, 1_000.0, None),
+        (5, 250, false, 1_000.0, None),
+        (2, 224, true, 900.0, None),
+    ];
+    let mut own_intervals = HashMap::new();
+    for (own, others, background, room, expected) in cases {
+        let case = connection(own, others, background);
+        let (kept, stretched) = (interval(&case, "mine:0"), interval(&case, "project:0"));
+        let row = format!("{own} own, {others} others, background {background}");
+        // Whole milliseconds on both sides of one share.
+        assert!(kept <= stretched + 0.002, "{row}: {kept} s, {stretched} s");
+        if let Some((own_secs, others_secs)) = expected {
+            // An interval counts whole milliseconds, the expected one is rounded to them.
+            let near = |secs: f64, expected: f64| (secs - expected).abs() < 0.002;
+            assert!(
+                near(kept, own_secs) && near(stretched, others_secs),
+                "{row}: {kept} s and {stretched} s, expected {own_secs} s and {others_secs} s"
+            );
+        } else {
+            assert!((kept - stretched).abs() < 0.002, "{row}: {kept} s and {stretched} s");
+        }
+        let hourly = f64::from(own) * 3_600.0 / kept + f64::from(others) * 3_600.0 / stretched;
+        // Due times count whole milliseconds: an interval may lie up to 1 ms short of its share.
+        assert!(hourly <= room + 0.1, "{own} own every {kept} s: {hourly} requests an hour");
+        own_intervals.insert((own, others, background), kept);
+    }
+    // One unit more or less on either side of an edge moves the own units' interval by less than
+    // two per cent.
+    for (fewer, more) in [(212, 213), (245, 246), (249, 250)] {
+        let (before, after) = (own_intervals[&(5, fewer, false)], own_intervals[&(5, more, false)]);
+        assert!((after - before).abs() < before * 0.02, "{fewer} to {more}: {before} s, {after} s");
+    }
+}
+
 /// Regression (rate-limit-hold-display-wrong): a limit read as a failure and as "loading". While
 /// the gate's pause holds it waits, labelled with the host's time, counts no failure, and holds the
 /// owner's refresh too.
