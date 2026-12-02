@@ -2353,10 +2353,15 @@ fn not_found() -> ProviderError {
 /// Regression (second review of prl-interest-a, entries 1, 5 and 13): under a role the filter's
 /// card on a repository the host answers 404 for said a failed load with "Retry" and "Check
 /// connection", neither of which can help. It says "Repository not found" with "Open
-/// repositories" under every role, and offers no star to remove.
+/// repositories" under every role ("All" among them), and offers no star to remove.
 #[test]
 fn a_gone_repository_under_a_role_filter_says_so() {
-    for role in [PullRequestScope::CreatedByMe, PullRequestScope::ReviewRequested] {
+    let roles = [
+        PullRequestScope::Visible,
+        PullRequestScope::CreatedByMe,
+        PullRequestScope::ReviewRequested,
+    ];
+    for role in roles {
         let gone = favorite_unit_of("acme/gone", role, StateFilter::Open);
         let mine = ask_unit(&super::queries::ask(role, StateFilter::Open, None)).id.to_string();
         let answers = UnitAnswers::default()
@@ -2381,6 +2386,48 @@ fn a_gone_repository_under_a_role_filter_says_so() {
             assert!(!any(offer), "{role:?} offers {offer}");
         }
     }
+}
+
+/// Regression (review of prl-interest-a-fix2): beside another connection's 5xx the header said
+/// "Partly failed", and the gone filtered repository's line behind "Show" offered "Retry", which
+/// cannot bring it back. Its line offers no Retry and leads to the repositories; "Retry all"
+/// leaves it out and still retries the other connection.
+#[test]
+fn a_gone_filtered_repository_beside_another_failure_offers_no_retry() {
+    use cv_widgets::freshness::{ChipAction, SourceAction};
+
+    use super::queries::sources::WayOut;
+
+    let open = overview_unit(StateFilter::Open);
+    let gone = favorite_unit("acme/gone");
+    let gl = Host::new(
+        UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]).failing(&gone, not_found()),
+    );
+    let unavailable =
+        ProviderError::Status { status: 503, path: "/list".into(), body: String::new() };
+    let gh = Host::new(UnitAnswers::default().failing(&open, unavailable));
+    let repository = Some(("gl".to_owned(), "acme/gone".to_owned()));
+    let filters = ListFilters { repository, ..ListFilters::default() };
+    let setup = Setup { filters, ..Setup::new(&[("gl", &gl), ("gh", &gh)]) };
+    let mut harness = page("lists-filter-gone-beside-failure", setup);
+    settle(&mut harness);
+
+    let cards = harness.state().page.queries.cards();
+    let state = card_freshness::page_slot(cards.iter(), &Moment::at(START));
+    let Some(card_freshness::CardFreshness::PartlyFailed { lines, .. }) = &state else {
+        panic!("partly failed: {state:?}");
+    };
+    let line = |name: &str| lines.iter().find(|line| line.name == name).expect("a line");
+    let gone_line = line(&gone);
+    assert_eq!(gone_line.action, SourceAction::None, "no Retry for a gone repository");
+    assert_eq!(gone_line.way, Some(WayOut::OpenRepositories));
+    assert_eq!(line(&open).action, SourceAction::Retry, "the other connection's");
+    let state = state.as_ref().expect("a state");
+    let Some(WayOut::Retry(units)) = state.way_out(ChipAction::RetryAll) else {
+        panic!("Retry all retries");
+    };
+    let retried: Vec<&str> = units.iter().map(|unit| unit.connection.id.as_str()).collect();
+    assert_eq!(retried, ["gh"], "only the other connection's unit");
 }
 
 /// Regression (second review of prl-interest-a, entry 14): under "All" the filter on a starred
@@ -2469,8 +2516,30 @@ fn the_frame_of_a_pick_shows_the_picked_repositorys_card() {
     let card = harness.state().card("gl");
     let key = card.key().cloned().expect("the filter's list");
     assert_eq!(key.repository.as_deref(), Some("acme/web"));
+    // Neither rows nor a failure: the card draws its skeleton.
+    assert_eq!((card.rows(), card.error()), (None, None), "the filter's card loads");
     assert!(harness.state().page.queries.leasing().is_leased(&key), "leased in the pick's frame");
     step_until(&mut harness, "the picked repository's rows", |harness| has(harness, "Change 7"));
+}
+
+/// The other half of entry 4: where the store already holds the picked repository's rows (the
+/// Favorites lane loaded them), the pick's own frame shows them on the connection's card.
+#[test]
+fn the_frame_of_a_pick_shows_the_rows_the_store_holds() {
+    let web = favorite_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host::new(answers);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/web"]);
+    let mut harness = page("lists-filter-pick-frame-loaded", setup);
+    settle(&mut harness);
+    assert_eq!(asked(&host, &web), 1, "the lane loaded the repository");
+    cache_repositories(&mut harness, &["acme/web"]);
+
+    pick(&mut harness, "acme/web");
+    assert!(!has(&harness, "No pull requests in the chosen repository."));
+    assert_eq!(numbers(&harness), Some(vec![7]), "the stored rows in the pick's frame");
 }
 
 /// Regression (second review of prl-interest-a, entry 6): a repository picked on a collapsed
