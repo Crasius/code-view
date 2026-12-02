@@ -225,11 +225,11 @@ fn rate_limit_banner_retries_now() {
     pump(&mut harness, 1.0);
     harness.click_at(harness.get_by_role_and_label(egui::Role::Tab, "Network activity").rect());
     pump(&mut harness, 1.0);
-    // The listing twice (429, then the retry) and the GraphQL requests for its line counts and
-    // its rows' checks.
+    // The listing twice (429, then the retry), the user's created and review lists, and the
+    // GraphQL requests for its line counts and its rows' checks.
     assert!(has(
         &harness,
-        "4 per minute now, 4 sent, 0 unchanged (304), 0 shared with an identical request, 1 rate-limited"
+        "6 per minute now, 6 sent, 0 unchanged (304), 0 shared with an identical request, 1 rate-limited"
     ));
     assert!(
         has(&harness, "GET /api/v4/groups/group/merge_requests")
@@ -291,7 +291,9 @@ fn graphql_limit_does_not_hold_back_the_pipelines() {
 #[test]
 fn the_list_chips_retry_now_sends_the_probe() {
     let listing = "/api/v4/groups/group/merge_requests";
-    let fixture = Fixture::new("chip-probe", 30);
+    // Anonymous: the card's one unit is the group's listing. With a token "All" also asks the
+    // user's own lists, and any of the card's waiting units may carry the probe.
+    let fixture = Fixture::with_token("chip-probe", 30, None);
     fixture.limit_once(listing, 2391);
     fixture.recorder.enter("limited");
     let mut harness = fixture.harness();
@@ -602,6 +604,8 @@ fn favorites_load_only_while_open_and_focused() {
 /// starred project.
 const GROUP_LISTING: &str = "GET /api/v4/groups/group/merge_requests";
 const PROJECT_LISTING: &str = "GET /api/v4/projects/:project/merge_requests";
+/// The user's own lists, which "All" asks beside a group's.
+const MINE_LISTING: &str = "GET /api/v4/merge_requests";
 
 /// Only the cards on screen load. The Favorites card's 30 rows fill the window, so the cards of
 /// the three connections below it are off screen: Refresh, a revisit, a warm and the periodic
@@ -686,8 +690,9 @@ fn the_overview_asks_only_for_cards_on_screen() {
         writeln!(report, "{phase}: {lane} + {cards}").unwrap();
     }
     println!("{report}");
-    let (_, opened) = hits("opened");
-    assert!(opened < 3, "the third card was below the skeletons from the start: {report}");
+    // The open asks no fixed number of cards: the first card's own lists ("All" asks them beside
+    // the group's) answer first and empty, so it may draw shorter than its skeleton for a moment
+    // and bring the cards below on screen.
     assert_eq!(hits("refresh"), (1, 0), "Refresh asks the card on screen: {report}");
     assert_eq!(hits("revisit"), (1, 0), "a revisit refreshes the card on screen: {report}");
     assert_eq!(hits("periodic"), (1, 0), "the card on screen refreshes on its own: {report}");
@@ -1108,9 +1113,10 @@ fn assert_list_phases(fixture: &Fixture) {
     let listed = fixture.recorder.endpoints("My pull requests (60 s)");
     assert_eq!(
         count("My pull requests (60 s)"),
-        3,
-        "one listing, one GraphQL request for its line counts and one for its rows' checks, no refresh within its interval: {listed:?}"
+        5,
+        "the group's listing and the user's created and review lists, one GraphQL request for its line counts and one for its rows' checks, no refresh within its interval: {listed:?}"
     );
+    assert_eq!(listed.get(MINE_LISTING).copied(), Some(2), "{listed:?}");
     assert_eq!(listed.get(GRAPHQL).copied(), Some(1), "{listed:?}");
     assert_eq!(listed.get(STATUSES).copied(), Some(1), "{listed:?}");
     // The revisit refreshes the list once; then the card on screen refreshes every interval. Every
@@ -1120,7 +1126,8 @@ fn assert_list_phases(fixture: &Fixture) {
     let beats = usize::try_from(300 / LIST_INTERVAL.as_secs()).expect("a few beats");
     assert_eq!(revisit.get(GROUP_LISTING).copied(), Some(1 + beats), "{revisit:?}");
     assert_eq!(revisit.get(STATUSES).copied(), Some(1 + beats), "{revisit:?}");
-    assert_eq!(count("Back to list + idle (5 min)"), 2 * (1 + beats), "{revisit:?}");
+    assert_eq!(revisit.get(MINE_LISTING).copied(), Some(2 * (1 + beats)), "{revisit:?}");
+    assert_eq!(count("Back to list + idle (5 min)"), 4 * (1 + beats), "{revisit:?}");
 }
 
 /// The overview loads the merge request once; the Files tab reads its diffs from the mirror and
@@ -1819,6 +1826,8 @@ impl Respond for MockGitLab {
                 let delay = *self.listing_delay.lock().unwrap_or_else(PoisonError::into_inner);
                 return ResponseTemplate::new(200).set_body_json(rows).set_delay(delay);
             }
+            // The user's own lists: Ada created none of the merge requests and reviews none.
+            "/api/v4/merge_requests" => json!([]),
             p if p == project => json!({
                 "id": PROJECT_ID, "name": "app", "path_with_namespace": PROJECT, "web_url": format!("{}/{PROJECT}", self.base_url),
                 "default_branch": "main", "http_url_to_repo": self.clone_url,

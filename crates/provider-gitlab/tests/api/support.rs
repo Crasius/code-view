@@ -73,9 +73,10 @@ pub(crate) fn merge_request(project: &str, project_id: u64, iid: u64, created_da
 /// Rows of one full page: the page size every listing asks for.
 pub(crate) const PAGE: u64 = 100;
 
-/// `pages` pages of [`PAGE`] merge requests of `project` at `route`, each asked once and linking
-/// the next by its `Link` header, as GitLab pages. With `more` the last page links one further
-/// page, which must never be asked. With `total` every page names the host's row count in
+/// `pages` pages of [`PAGE`] merge requests of `project` at `route`, each linking the next by its
+/// `Link` header, as GitLab pages. Each is asked once; the first twice when there are more, as a
+/// walk of more than one page asks it again at its end. With `more` the last page links one
+/// further page, which must never be asked. With `total` every page names the host's row count in
 /// `x-total`, as GitLab does up to 10,000 rows.
 pub(crate) async fn mount_pages(
     server: &MockServer,
@@ -102,7 +103,8 @@ pub(crate) async fn mount_pages(
         } else {
             mock.and(query_param("page", number.to_string()))
         };
-        let expected = u64::from(number <= pages);
+        let again = u64::from(number == 1 && pages > 1);
+        let expected = u64::from(number <= pages) + again;
         mock.respond_with(answer).expect(expected).mount(server).await;
     }
 }

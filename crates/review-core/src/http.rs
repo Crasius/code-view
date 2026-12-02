@@ -101,11 +101,18 @@ pub fn is_write(method: &Method, body: Option<&[u8]>) -> bool {
         .any(|word| word == "mutation" || word == "subscription")
 }
 
-/// A fully read answer: body, the `rel="next"` page link and the final URL after redirects.
+/// A fully read answer: body, the `rel="next"` page link, the listing's total and the final URL
+/// after redirects. The cache keeps it whole, so an answer revalidated with a 304 names the same
+/// link and total as the 200 it repeats.
 #[derive(Debug, Clone)]
 pub struct Fetched {
     pub bytes: Bytes,
     pub next_link: Option<String>,
+    /// How many items a paged listing has in all, from its `x-total` header: GitLab documents it
+    /// among its pagination headers and leaves it out above 10,000 records
+    /// (\[docs\] <https://docs.gitlab.com/api/rest/#other-pagination-headers>). `None` when the
+    /// answer has none or it is no number.
+    pub total: Option<u64>,
     pub url: Url,
 }
 
@@ -115,12 +122,13 @@ impl Fetched {
     async fn read(mut response: Response) -> Result<Self> {
         let probe = budget::ProbeAnswer::take(&mut response);
         let next_link = next_link(&response);
+        let total = total(&response);
         let url = response.url().clone();
         let bytes = response.bytes().await?;
         if let Some(probe) = probe {
             probe.settle(&Ok(()));
         }
-        Ok(Self { bytes, next_link, url })
+        Ok(Self { bytes, next_link, total, url })
     }
 
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
@@ -190,6 +198,11 @@ pub async fn copy_body(
 fn next_link(response: &Response) -> Option<String> {
     let header = response.headers().get(reqwest::header::LINK)?.to_str().ok()?;
     parse_next_link(header)
+}
+
+/// The number in `response`'s `x-total` header ([`Fetched::total`]).
+fn total(response: &Response) -> Option<u64> {
+    response.headers().get("x-total")?.to_str().ok()?.trim().parse().ok()
 }
 
 /// The target of the link whose `rel` is `"next"` in the value of an RFC 8288 `Link` header, as
