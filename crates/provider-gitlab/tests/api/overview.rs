@@ -1,10 +1,12 @@
-//! The cross-project merge request overview against a mock GitLab REST API v4: one listing per
-//! group (`GET /groups/:id/merge_requests`) or per role (`GET /merge_requests?scope=…`), with the
-//! parameters documented on <https://docs.gitlab.com/api/merge_requests/>. `.expect(n)` is
-//! verified when the server drops.
+//! The merge request overview against a mock GitLab REST API v4: one unit per group
+//! (`GET /groups/:id/merge_requests`) or per role (`GET /merge_requests?scope=…`), each asked at
+//! the same time as the others and answered alone, with the parameters documented on
+//! <https://docs.gitlab.com/api/merge_requests/>. `.expect(n)` is verified when the server drops.
+
+use std::time::Duration;
 
 use provider_gitlab::GitLabProvider;
-use review_core::listing::{ListAsk, UnitAnswer, UnitRequest};
+use review_core::listing::{ListAsk, Truncated, UnitAnswer};
 use review_core::{
     Connection, DiffStat, Provider, ProviderError, PullRequestScope, PullRequestSummary,
     StateFilter,
@@ -16,7 +18,7 @@ use wiremock::matchers::{
 };
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::{self, TOKEN};
+use crate::support::{self, TOKEN, load, merge_request};
 
 /// The provider on a connection to `groups` (the connection's organizations).
 fn provider(server: &MockServer, groups: &[&str], token: Option<&str>) -> GitLabProvider {
@@ -35,12 +37,6 @@ fn query(scope: PullRequestScope) -> ListAsk {
         repositories: Vec::new(),
         window: None,
     }
-}
-
-/// Every unit of `ask` loaded, as a card loads them: one answer per unit, in their order.
-async fn load(provider: &GitLabProvider, ask: &ListAsk) -> Vec<UnitAnswer> {
-    let units = provider.list_units(ask).units;
-    provider.load_units(&units.into_iter().map(UnitRequest::full).collect::<Vec<_>>()).await
 }
 
 /// The rows of every unit of `ask` in unit order, or the first failure.
@@ -65,17 +61,6 @@ fn by_unit(answers: &[UnitAnswer]) -> Vec<(String, Vec<(String, u64)>)> {
             (answer.unit.to_string(), keys)
         })
         .collect()
-}
-
-fn merge_request(project: &str, project_id: u64, iid: u64, created_day: u32) -> Value {
-    json!({
-        "id": project_id * 1000 + iid, "iid": iid, "project_id": project_id, "title": format!("Change {iid}"),
-        "description": "", "state": "opened", "author": { "id": 2, "username": "grace", "name": "Grace" },
-        "source_branch": format!("feature-{iid}"), "target_branch": "main",
-        "created_at": format!("2026-10-{created_day:02}T10:00:00Z"), "updated_at": "2026-10-17T10:00:00Z",
-        "web_url": format!("https://gitlab.example/{project}/-/merge_requests/{iid}"),
-        "references": { "full": format!("{project}!{iid}") }, "labels": [], "reviewers": [],
-    })
 }
 
 fn listing(rows: Vec<Value>) -> ResponseTemplate {
@@ -122,13 +107,73 @@ async fn everything_in_a_group_is_one_listing_even_anonymously() {
     );
 }
 
+/// The bug: every listing asked `order_by=created_at` and stopped at 100 rows, so an old merge
+/// request with new activity fell off the list. Group, role and repository units ask the newest
+/// activity first, a full page at a time.
+#[tokio::test]
+async fn lists_by_last_update() {
+    let server = MockServer::start().await;
+    let mut old = merge_request("acme/cli", 7, 3, 1);
+    old["updated_at"] = json!("2026-11-30T10:00:00Z");
+    let in_repository =
+        ListAsk { repository: Some("acme/cli".to_owned()), ..query(PullRequestScope::Repository) };
+    let lists = [
+        ("/api/v4/groups/acme/merge_requests", query(PullRequestScope::Visible)),
+        ("/api/v4/merge_requests", query(PullRequestScope::CreatedByMe)),
+        ("/api/v4/projects/acme%2Fcli/merge_requests", in_repository),
+    ];
+    for (route, _) in &lists {
+        Mock::given(method("GET"))
+            .and(path(*route))
+            .and(query_param("order_by", "updated_at"))
+            .and(query_param("sort", "desc"))
+            .and(query_param("per_page", "100"))
+            .respond_with(listing(vec![old.clone()]))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let provider = provider(&server, &["acme"], Some(TOKEN));
+
+    for (route, ask) in &lists {
+        let rows = list(&provider, ask).await.expect(route);
+        assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [3], "{route}");
+    }
+}
+
+/// A group unit pages to its row limit (300, ours) and no further; one that stopped there says so,
+/// and one whose last page links no further page is whole.
+#[tokio::test]
+async fn a_group_over_its_row_limit_says_truncated() {
+    let server = MockServer::start().await;
+    support::mount_pages(&server, "/api/v4/groups/acme/merge_requests", "acme/cli", 3, true).await;
+    support::mount_pages(&server, "/api/v4/groups/tidy/merge_requests", "tidy/app", 3, false).await;
+    let provider = provider(&server, &["acme", "tidy"], Some(TOKEN));
+
+    let answers = load(&provider, &query(PullRequestScope::Visible)).await;
+    let units: Vec<String> = answers.iter().map(|answer| answer.unit.to_string()).collect();
+    assert_eq!(units, ["group:acme:all:open", "group:tidy:all:open"]);
+    let cuts: Vec<(usize, Option<Truncated>)> = answers
+        .iter()
+        .map(|answer| {
+            let rows = answer.outcome.as_ref().expect("the group's rows");
+            (rows.rows.len(), rows.truncated)
+        })
+        .collect();
+    let cut = Truncated { shown: 300, total: None };
+    assert_eq!(cuts, [(300, Some(cut)), (300, None)], "stopped at the limit, and whole");
+}
+
+/// Without groups "All" is what the user takes part in: created, assigned and to review, one
+/// unit each; "to review" is its own scope, so no `/user` lookup comes first.
 #[tokio::test]
 async fn without_groups_everything_is_what_involves_the_user() {
     let server = MockServer::start().await;
-    mount_user(&server, 1).await;
+    mount_user(&server, 0).await;
     for (scope, rows) in [
         ("created_by_me", vec![merge_request("a/one", 1, 1, 1), merge_request("b/two", 2, 2, 3)]),
         ("assigned_to_me", vec![merge_request("b/two", 2, 2, 3)]),
+        ("reviews_for_me", vec![merge_request("c/three", 3, 9, 2)]),
     ] {
         Mock::given(method("GET"))
             .and(path("/api/v4/merge_requests"))
@@ -136,18 +181,10 @@ async fn without_groups_everything_is_what_involves_the_user() {
             .and(query_param("state", "opened"))
             .and(query_param_is_missing("reviewer_id"))
             .respond_with(listing(rows))
-            .expect(2)
+            .expect(1)
             .mount(&server)
             .await;
     }
-    Mock::given(method("GET"))
-        .and(path("/api/v4/merge_requests"))
-        .and(query_param("scope", "all"))
-        .and(query_param("reviewer_id", "1"))
-        .respond_with(listing(vec![merge_request("c/three", 3, 9, 2)]))
-        .expect(2)
-        .mount(&server)
-        .await;
     let provider = provider(&server, &[], Some(TOKEN));
 
     let answers = load(&provider, &query(PullRequestScope::Visible)).await;
@@ -161,45 +198,105 @@ async fn without_groups_everything_is_what_involves_the_user() {
         ],
         "one unit per listing, each as GitLab answered it"
     );
-    // A second load reuses the user read on the first (`/user` expects one request).
-    list(&provider, &query(PullRequestScope::Visible)).await.expect("second load");
 }
 
+/// "Review requested" is one listing with `scope=reviews_for_me` (GitLab 18.4 and later), on a
+/// connection with groups as on one without, and asks no `/user` first.
 #[tokio::test]
-async fn assigned_to_me_filters_by_reviewer_id_and_reads_the_user_once() {
+async fn review_requests_use_the_reviews_scope_without_a_user_lookup() {
+    let server = MockServer::start().await;
+    mount_user(&server, 0).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("scope", "reviews_for_me"))
+        .and(query_param("state", "opened"))
+        .and(query_param_is_missing("reviewer_id"))
+        .respond_with(listing(vec![merge_request("team/app", 4, 5, 4)]))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for groups in [&["team"][..], &[]] {
+        let provider = provider(&server, groups, Some(TOKEN));
+        let answers = load(&provider, &query(PullRequestScope::ReviewRequested)).await;
+        assert_eq!(
+            by_unit(&answers),
+            [("mine:review:open".to_owned(), vec![("team/app".to_owned(), 5)])],
+            "{groups:?}"
+        );
+    }
+}
+
+/// A host before GitLab 18.4 rejects the scope (400): the review list asks by the user's id after
+/// `/user` instead, and the next load goes there at once.
+#[tokio::test]
+async fn an_older_host_is_asked_for_reviews_by_the_users_id() {
     let server = MockServer::start().await;
     mount_user(&server, 1).await;
     Mock::given(method("GET"))
-        .and(path("/api/v4/groups/team/merge_requests"))
-        .and(query_param("scope", "all"))
-        .and(query_param("reviewer_id", "1"))
-        .and(query_param("state", "opened"))
-        .respond_with(listing(vec![merge_request("team/app", 4, 5, 4)]))
-        .expect(3)
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("scope", "reviews_for_me"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_json(json!({ "error": "scope does not have a valid value" })),
+        )
+        .expect(1)
         .mount(&server)
         .await;
-    let provider = provider(&server, &["team"], Some(TOKEN));
-    for _ in 0..3 {
+    Mock::given(method("GET"))
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("scope", "all"))
+        .and(query_param("reviewer_id", "1"))
+        .respond_with(listing(vec![merge_request("team/app", 4, 5, 4)]))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &[], Some(TOKEN));
+    for _ in 0..2 {
         let rows = list(&provider, &query(PullRequestScope::ReviewRequested))
             .await
-            .expect("assigned to me");
+            .expect("review requested");
         assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [5]);
     }
 }
 
+/// "Created by me" is the user's own listing across GitLab, not one listing per group.
 #[tokio::test]
-async fn created_by_me_lists_per_group_with_its_scope() {
+async fn created_by_me_is_the_users_own_listing() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/api/v4/groups/team/merge_requests"))
+        .and(path("/api/v4/merge_requests"))
         .and(query_param("scope", "created_by_me"))
         .respond_with(listing(vec![merge_request("team/app", 4, 6, 4)]))
         .expect(1)
         .mount(&server)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/groups/team/merge_requests"))
+        .respond_with(listing(Vec::new()))
+        .expect(0)
+        .mount(&server)
+        .await;
     let provider = provider(&server, &["team"], Some(TOKEN));
     let rows = list(&provider, &query(PullRequestScope::CreatedByMe)).await.expect("created by me");
     assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [6]);
+}
+
+/// A connection with one group asks one listing per load and nothing else, as before units.
+#[tokio::test]
+async fn a_one_group_connection_sends_one_listing() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/groups/team/merge_requests"))
+        .respond_with(listing(vec![merge_request("team/app", 4, 5, 4)]))
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["team"], Some(TOKEN));
+    for _ in 0..2 {
+        list(&provider, &query(PullRequestScope::Visible)).await.expect("overview");
+    }
+    let requests = server.received_requests().await.expect("recorded");
+    let paths: Vec<&str> = requests.iter().map(|request| request.url.path()).collect();
+    assert_eq!(paths, ["/api/v4/groups/team/merge_requests"; 2], "one listing per load");
 }
 
 /// The user's part of one project (the Favorites card under a role filter): the project's own
@@ -314,4 +411,35 @@ async fn one_failing_group_keeps_the_others() {
         [("group:team:all:open".to_owned(), vec![("team/app".to_owned(), 5)])],
         "the other group answered"
     );
+}
+
+/// Longer than any test runs: an answer held this long never arrives within one.
+const HELD: Duration = Duration::from_secs(3600);
+
+/// The bug: units were asked one after another, so a slow group held back every group after it.
+/// Both groups are held on the mock; both requests arrive before either is answered.
+#[tokio::test]
+async fn groups_are_asked_at_the_same_time() {
+    let server = MockServer::builder().start().await;
+    for group in ["acme", "tidy"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/groups/{group}/merge_requests")))
+            .respond_with(listing(Vec::new()).set_delay(HELD))
+            .mount(&server)
+            .await;
+    }
+    let provider = provider(&server, &["acme", "tidy"], Some(TOKEN));
+    let ask = query(PullRequestScope::Visible);
+    let both_arrived = async {
+        while server.received_requests().await.map_or(0, |requests| requests.len()) < 2 {
+            tokio::task::yield_now().await;
+        }
+    };
+    // The bound only ends a run in which the second request never comes.
+    tokio::select! {
+        _ = load(&provider, &ask) => panic!("a held answer arrived"),
+        arrived = tokio::time::timeout(Duration::from_secs(20), both_arrived) => {
+            arrived.expect("both groups were asked while neither had answered");
+        }
+    }
 }

@@ -1,13 +1,40 @@
-//! `Link`-header paging against a mock GitLab, on the label catalog
-//! (`GET /projects/:id/labels`): the next page is asked on the configured host whatever host
-//! the link names, and a link whose path leaves the API root stops the list with an error.
+//! `Link`-header paging against a mock GitLab: a repository's merge requests follow the links
+//! to the unit's row limit; on the label catalog (`GET /projects/:id/labels`) the next page is
+//! asked on the configured host whatever host the link names, and a link whose path leaves the
+//! API root stops the list with an error.
 
-use review_core::{Provider, ProviderError};
+use review_core::listing::{ListAsk, Truncated};
+use review_core::{Provider, ProviderError, PullRequestScope, StateFilter};
 use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::{self, TOKEN};
+
+/// A repository's unit follows `rel="next"` page after page up to its row limit (1,000, ours) and
+/// stops there: the page the last one links is never asked, and the answer says it was cut. The
+/// bug: every listing stopped after its first 100 rows.
+#[tokio::test]
+async fn pages_follow_the_link_header_to_the_row_limit() {
+    let server = MockServer::start().await;
+    let route = "/api/v4/projects/acme%2Fcli/merge_requests";
+    support::mount_pages(&server, route, "acme/cli", 10, true).await;
+    let ask = ListAsk {
+        scope: PullRequestScope::Repository,
+        state: StateFilter::Open,
+        repository: Some("acme/cli".to_owned()),
+        repositories: Vec::new(),
+        window: None,
+    };
+
+    let answers = support::load(&support::provider(&server, Some(TOKEN)), &ask).await;
+
+    let [answer] = answers.as_slice() else { panic!("one unit: {answers:?}") };
+    let rows = answer.outcome.as_ref().expect("the repository's rows");
+    let numbers: Vec<u64> = rows.rows.iter().map(|row| row.number).collect();
+    assert_eq!(numbers, (1..=1000).collect::<Vec<_>>(), "every page in its order");
+    assert_eq!(rows.truncated, Some(Truncated { shown: 1000, total: None }));
+}
 
 const REPO: &str = "group/app";
 const LABELS: &str = "/api/v4/projects/group%2Fapp/labels";

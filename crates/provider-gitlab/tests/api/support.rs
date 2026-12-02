@@ -3,9 +3,10 @@
 //! the app sends.
 
 use provider_gitlab::GitLabProvider;
-use review_core::{Connection, ProviderKind, http};
+use review_core::listing::{ListAsk, UnitAnswer, UnitRequest};
+use review_core::{Connection, Provider, ProviderKind, http};
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 pub(crate) const TOKEN: &str = "test-token";
@@ -48,6 +49,57 @@ pub(crate) fn project(settings: Value) -> Value {
     };
     fields.extend(settings);
     body
+}
+
+/// Every unit of `ask` loaded, as a card loads them: one answer per unit, in their order.
+pub(crate) async fn load(provider: &GitLabProvider, ask: &ListAsk) -> Vec<UnitAnswer> {
+    let units = provider.list_units(ask).units;
+    provider.load_units(&units.into_iter().map(UnitRequest::full).collect::<Vec<_>>()).await
+}
+
+/// Merge request `iid` of `project` as a listing names it: open, created on day `created_day` of
+/// October 2026, updated on the 17th.
+pub(crate) fn merge_request(project: &str, project_id: u64, iid: u64, created_day: u32) -> Value {
+    json!({
+        "id": project_id * 1000 + iid, "iid": iid, "project_id": project_id, "title": format!("Change {iid}"),
+        "description": "", "state": "opened", "author": { "id": 2, "username": "grace", "name": "Grace" },
+        "source_branch": format!("feature-{iid}"), "target_branch": "main",
+        "created_at": format!("2026-10-{created_day:02}T10:00:00Z"), "updated_at": "2026-10-17T10:00:00Z",
+        "web_url": format!("https://gitlab.example/{project}/-/merge_requests/{iid}"),
+        "references": { "full": format!("{project}!{iid}") }, "labels": [], "reviewers": [],
+    })
+}
+
+/// Rows of one full page: the page size every listing asks for.
+pub(crate) const PAGE: u64 = 100;
+
+/// `pages` pages of [`PAGE`] merge requests of `project` at `route`, each asked once and linking
+/// the next by its `Link` header, as GitLab pages. With `more` the last page links one further
+/// page, which must never be asked.
+pub(crate) async fn mount_pages(
+    server: &MockServer,
+    route: &str,
+    project: &str,
+    pages: u64,
+    more: bool,
+) {
+    for number in 1..=pages + u64::from(more) {
+        let rows: Vec<Value> =
+            (1..=PAGE).map(|row| merge_request(project, 7, (number - 1) * PAGE + row, 1)).collect();
+        let mut answer = ResponseTemplate::new(200).set_body_json(Value::Array(rows));
+        if number < pages || (more && number == pages) {
+            let next = format!("{}{route}?page={}&per_page={PAGE}", server.uri(), number + 1);
+            answer = answer.insert_header("Link", format!("<{next}>; rel=\"next\"").as_str());
+        }
+        let mock = Mock::given(method("GET")).and(path(route));
+        let mock = if number == 1 {
+            mock.and(query_param_is_missing("page"))
+        } else {
+            mock.and(query_param("page", number.to_string()))
+        };
+        let expected = u64::from(number <= pages);
+        mock.respond_with(answer).expect(expected).mount(server).await;
+    }
 }
 
 /// [`PROJECT`] answers `body`; merges read it first.
