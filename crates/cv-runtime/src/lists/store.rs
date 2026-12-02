@@ -110,6 +110,12 @@ impl ListStore {
         state.prune();
     }
 
+    /// The list of `key` has a recipe: [`Self::set_recipe`] set one, or the saved units brought
+    /// it, and no change of its connection and no eviction dropped it since.
+    pub fn has_recipe(&self, key: &ListKey) -> bool {
+        self.lock().entries.contains_key(key)
+    }
+
     /// Replaces `holder`'s whole lease set. The owner's wants of the units only the old set reached
     /// are no longer the owner's (module doc of `leases.rs`). Its leases of a shown card
     /// ([`SHOWN`], or the owner's own class) count as showing their lists; a kept or background

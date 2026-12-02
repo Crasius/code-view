@@ -817,9 +817,10 @@ fn the_overview_asks_only_for_cards_on_screen() {
     wait_background_idle_without_frames(&harness);
 
     fixture.recorder.enter("periodic");
-    let periodic_from = harness_time(&harness);
     let beat = first_frame_with(&mut harness, "the lane's beat", |_| hits("periodic").0 >= 1);
-    let rest = periodic_from + LIST_INTERVAL.as_secs_f64() - harness_time(&harness);
+    // Half an interval after the beat, wherever it fell: a load on leaving lands well inside the
+    // interval `keep_behind_a_page` checks.
+    let rest = beat + LIST_INTERVAL.as_secs_f64() / 2.0 - harness_time(&harness);
     pump(&mut harness, rest.max(0.0));
     wait_background_idle_without_frames(&harness);
 

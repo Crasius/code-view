@@ -1111,6 +1111,67 @@ fn a_return_to_the_window_counts_as_the_owners_input() {
     assert_eq!(units.asked().len(), 3, "the return loads once");
 }
 
+/// Regression (fix round of prl-schedule, blocking 1): the return by visibility read egui's
+/// `ViewportInfo::visible`, which says visible only when `occluded` is known, and Windows and
+/// Wayland never send it: a window restored without focus (Win+D twice) stayed on the away step.
+/// Focus stays off here; only the restore counts.
+#[test]
+fn a_restore_without_focus_counts_as_the_owners_input() {
+    let dir = ScratchDir::new("lists-restore-unfocused");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 1);
+
+    window_pass(&rig, true, false);
+    rig.clock.advance(Duration::from_mins(125));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "due at the minimized window's interval");
+    rig.clock.advance(Duration::from_secs(200));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "away for 2 h: due at 900 s");
+
+    window_pass(&rig, false, false);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "restored, unfocused: older than 120 s loads");
+}
+
+/// The return by focus alone (finding 2's second case): visible and unfocused for 40 min puts the
+/// window on the first away step; focused again without an event, a unit asked 200 s before loads
+/// in that tick.
+#[test]
+fn a_focus_without_events_counts_as_the_owners_input() {
+    let dir = ScratchDir::new("lists-focus-is-input");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    window_pass(&rig, false, false);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 1);
+
+    rig.clock.advance(Duration::from_mins(40));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "due after its interval");
+    rig.clock.advance(Duration::from_secs(200));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "away for 40 min: due at 300 s");
+
+    window_pass(&rig, false, true);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "focused again: older than 120 s loads");
+}
+
 /// The first reading of the window only records it, and an unknown state never counts as a
 /// return: a start, or a system that does not say, is no input of the owner's.
 #[test]

@@ -294,4 +294,8 @@ fn an_unleased_cards_slowed_leaves_the_slot_to_the_leased_ones() {
         matches!(alone, Some(card_freshness::CardFreshness::Slowed { .. })),
         "alone it says slowed: {alone:?}"
     );
+    // The page's slot names an age only from a leased card (finding 21 over finding 18's "a slot
+    // with only that card still says it"): an unleased card's "slowed" alone leaves it empty.
+    let slot = card_freshness::page_slot([&slowed], &moment);
+    assert!(slot.is_none(), "the page's slot with only the unleased slowed card: {slot:?}");
 }

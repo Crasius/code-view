@@ -59,7 +59,7 @@ mod statuses;
 mod toolbar;
 mod warm;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, icons, style};
@@ -132,13 +132,29 @@ pub(crate) fn toggle_favorite(services: &mut Services, connection_id: &str, repo
     services.toasts.success(text);
 }
 
-/// Shows or hides the overview's Favorites lane and saves the choice; the page follows on its next
-/// frame.
 /// `a` and `b` are lists of the same repository of the same connection, whatever their state.
 fn is_same_repository(a: &ListKey, b: &ListKey) -> bool {
     a.connection.id == b.connection.id && a.repository == b.repository
 }
 
+/// Sets the recipe of each kept repository list that has none: a slot in a state no card of it
+/// showed yet has none, and loads nothing without it. The store answers, so a list whose
+/// connection changed or that was evicted gets it again, and one a card set is left alone
+/// (setting a recipe moves the store).
+fn set_recipes<'a>(services: &mut Services, keys: impl Iterator<Item = &'a ListKey>) {
+    for key in keys {
+        if services.lists.has_recipe(key) {
+            continue;
+        }
+        let ask = queries::ask(key.scope, key.state, key.repository.clone());
+        if let Some(provider) = services.provider(&key.connection.id) {
+            services.lists.set_recipe(key, provider.list_units(&ask), None);
+        }
+    }
+}
+
+/// Shows or hides the overview's Favorites lane and saves the choice; the page follows on its next
+/// frame.
 fn show_lane(services: &mut Services, is_shown: bool) {
     services.settings.favorites.is_lane_shown = is_shown;
     services.save_settings();
@@ -168,9 +184,6 @@ pub struct PullRequestListPage {
     state_in_use: Option<StateFilter>,
     /// The repository state filter a switch left: its slots stay current in the background.
     former: Option<StateFilter>,
-    /// The kept lists whose recipe a repository page set, at the lists' epoch: a slot in a state
-    /// no card showed has no recipe yet.
-    recipes: (u64, HashSet<ListKey>),
 }
 
 impl PullRequestListPage {
@@ -186,7 +199,6 @@ impl PullRequestListPage {
             recent: Vec::new(),
             state_in_use: None,
             former: None,
-            recipes: (0, HashSet::new()),
         }
     }
 
@@ -196,8 +208,8 @@ impl PullRequestListPage {
         let Some(left) = left else {
             return Self::new(source);
         };
-        let Self { recent, state_in_use, former, recipes, .. } = left;
-        Self { recent, state_in_use, former, recipes, ..Self::new(source) }
+        let Self { recent, state_in_use, former, .. } = left;
+        Self { recent, state_in_use, former, ..Self::new(source) }
     }
 
     pub fn source(&self) -> &ListSource {
@@ -308,30 +320,8 @@ impl PullRequestListPage {
         let kept = in_state(state);
         let background = self.former.filter(|former| *former != state).map(in_state);
         let background = background.unwrap_or_default();
-        self.set_recipes(services, kept.iter().chain(&background));
+        set_recipes(services, kept.iter().chain(&background));
         Leasing::keep(services, KEPT_REPOSITORIES, &kept, &background);
-    }
-
-    /// Sets the recipe of each kept repository list this page has not set one for at the lists'
-    /// epoch: a slot in a state no card of it showed yet has none, and loads nothing without it.
-    fn set_recipes<'a>(
-        &mut self,
-        services: &mut Services,
-        keys: impl Iterator<Item = &'a ListKey>,
-    ) {
-        let epoch = services.lists.epoch();
-        if self.recipes.0 != epoch {
-            self.recipes = (epoch, HashSet::new());
-        }
-        for key in keys {
-            if !self.recipes.1.insert(key.clone()) {
-                continue;
-            }
-            let ask = queries::ask(key.scope, key.state, key.repository.clone());
-            if let Some(provider) = services.provider(&key.connection.id) {
-                services.lists.set_recipe(key, provider.list_units(&ask), None);
-            }
-        }
     }
 
     /// Brings every card up to date with its view.

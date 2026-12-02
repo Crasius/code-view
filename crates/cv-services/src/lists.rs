@@ -182,6 +182,11 @@ impl Lists {
         self.store.set_recipe(key, listed, window);
     }
 
+    /// The list of `key` has a recipe (`ListStore::has_recipe`).
+    pub fn has_recipe(&self, key: &ListKey) -> bool {
+        self.store.has_recipe(key)
+    }
+
     /// Replaces `holder`'s whole lease set for this frame: a holder that does not set it again
     /// before the next tick loses it there (module doc). An unchanged set costs nothing.
     pub fn set_leases(&mut self, holder: &str, leases: Vec<Lease>) {
@@ -399,7 +404,7 @@ impl Lists {
             let viewport = input.viewport();
             let has_input = input.events.iter().any(is_owner_input);
             let pass = input.time.to_bits();
-            let known = (viewport.visible(), viewport.focused);
+            let known = (known_visibility(viewport), viewport.focused);
             (is_window_visible(viewport), viewport.focused.unwrap_or(true), known, pass, has_input)
         });
         let is_new_pass = self.read_pass.replace(pass) != Some(pass);
@@ -493,6 +498,20 @@ impl Drop for Lists {
 
 #[cfg(test)]
 mod tests;
+
+/// The window's visibility as far as egui knows it, read as `is_window_visible` reads it: hidden
+/// when minimized or occluded, visible when known not minimized (an unknown `occluded` counts as not
+/// covered: Windows and Wayland never send it, `cv_base::platform::is_window_visible`), else
+/// unknown. egui's own `ViewportInfo::visible` needs both known, so it never says visible there.
+fn known_visibility(viewport: &egui::ViewportInfo) -> Option<bool> {
+    if viewport.minimized == Some(true) || viewport.occluded == Some(true) {
+        Some(false)
+    } else if viewport.minimized == Some(false) {
+        Some(true)
+    } else {
+        None
+    }
+}
 
 /// Takes `reading` into the `last` known state: whether it went from a known `false` to `true`. An
 /// unknown reading keeps the last known state.

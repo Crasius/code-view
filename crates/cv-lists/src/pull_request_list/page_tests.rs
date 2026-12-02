@@ -1913,8 +1913,8 @@ fn a_page_with_no_card_leased_names_no_age() {
 /// Regression (review of prl-schedule, finding 29): `kept_frames` moved the clock on in every frame
 /// that waited for a landing, so a landing that took long in real time (a loaded machine) let the
 /// kept lists come due once more and the exact counts failed. The frames that wait leave the clock
-/// alone. The open list's answer is held until the clock moved 135 s on (past the longest interval
-/// of 132 s), or 8 s of real time passed.
+/// alone: with the open list's answer held until its second ask, the clock moves exactly the eight
+/// fixed frames' 2 s, however many frames wait for the landing.
 #[test]
 fn kept_frames_do_not_move_the_clock_while_a_load_flies() {
     let (open, merged) = (overview_unit(StateFilter::Open), overview_unit(StateFilter::Merged));
@@ -1933,26 +1933,15 @@ fn kept_frames_do_not_move_the_clock_while_a_load_flies() {
     let services = services.as_mut().expect("made in the first frame");
     clock.advance(longest_interval());
     let release = {
-        let (host, clock, open) = (host.clone(), clock.clone(), open.clone());
+        let (host, open) = (host.clone(), open.clone());
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let asked_at = loop {
-                if asked(&host, &open) == 2 {
-                    break clock.wall();
-                }
-                assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "the open list was not asked");
-                cv_testkit::let_threads_run(Duration::from_millis(5));
-            };
-            let waited = std::time::Instant::now();
-            while clock.wall().since(asked_at) < Duration::from_secs(135)
-                && waited.elapsed() < Duration::from_secs(8)
-            {
-                cv_testkit::let_threads_run(Duration::from_millis(5));
-            }
+            cv_testkit::poll_until("the open list's second ask", || asked(&host, &open) == 2);
             hold.release();
         })
     };
+    let before = clock.wall();
     kept_frames(clock, page, services, &ctx);
     release.join().expect("the release thread");
+    assert_eq!(clock.wall().since(before), Duration::from_secs(2), "only the fixed frames move it");
     assert_eq!((asked(&host, &open), asked(&host, &merged)), (2, 2), "one load each");
 }

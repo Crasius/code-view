@@ -32,6 +32,8 @@ use cv_testkit::{Clicks, ScratchDir};
 const LISTINGS: &str = "*/merge_requests";
 const CONNECTION: &str = "gitlab";
 const STAR: &str = "org-01/repo-01";
+/// A repository nobody starred.
+const OTHER: &str = "org-01/repo-02";
 /// The simulated seconds one frame moves egui's clock on by.
 const STEP: f64 = 0.25;
 
@@ -68,22 +70,66 @@ fn leaving_by_a_rows_click_asks_nothing() {
     leaving_asks_nothing(Leave::Row, "leaving-by-a-row");
 }
 
+/// The repository page's branch of the one deciding place (`list_pages::end_frame`): a repository
+/// list page, opened at the start, left by the rail. Its repository is not starred, so no lane
+/// keeps its listing in its stead: only the repository page's keep brings it again at the interval.
+#[test]
+fn leaving_a_repository_page_by_the_rail_asks_nothing() {
+    let host = GitLabListHost::start(World::generated(1, 2, 2));
+    let scratch = ScratchDir::new("leaving-a-repository-page");
+    let mut harness = app_on(&host, &scratch);
+    harness.state_mut().navigator.go(Route::RepositoryPullRequests {
+        connection_id: CONNECTION.to_owned(),
+        repository_key: OTHER.to_owned(),
+    });
+    let page = Page {
+        repository: OTHER,
+        listings: 1,
+        kept: "/api/v4/projects/org-01%2Frepo-02/merge_requests",
+    };
+    leaves_quietly(harness, &host, Leave::Rail, &page);
+}
+
 fn leaving_asks_nothing(leave: Leave, name: &str) {
     let host = GitLabListHost::start(World::generated(1, 1, 2));
     let scratch = ScratchDir::new(name);
-    let mut harness = app_on(&host, &scratch);
+    let harness = app_on(&host, &scratch);
+    // The group, the user's lists, the star.
+    let page = Page { repository: STAR, listings: 3, kept: LISTINGS };
+    leaves_quietly(harness, &host, leave, &page);
+}
+
+/// The page a case leaves.
+struct Page<'a> {
+    /// The repository of the row the page settles on.
+    repository: &'a str,
+    /// How many listings the page asks at least before it settles.
+    listings: usize,
+    /// The listings that must come again at the interval after the page was left.
+    kept: &'a str,
+}
+
+/// The page shown settles on a row of its repository; 60 s later it is left by `leave`, and nothing
+/// is asked until its kept listing comes at the interval.
+fn leaves_quietly(
+    mut harness: Harness<'static, ReviewApp>,
+    host: &GitLabListHost,
+    leave: Leave,
+    page: &Page<'_>,
+) {
     // A hover or a click after a while would be a return (`cv_shell::attention`); none here.
     harness.state_mut().attention = Attention::without_pauses();
     let (number, title) = host.script().read(|world| {
-        let row = world.rows.iter().find(|row| row.summary.repository_key == STAR);
-        let row = row.expect("a row of the starred repository");
+        let row = world.rows.iter().find(|row| row.summary.repository_key == page.repository);
+        let row = row.expect("a row of the repository");
         (row.summary.number, row.summary.title.clone())
     });
     let row = format!("{number} {title}");
-    wait_until(&mut harness, "the overview's rows", |harness| has(harness, &row));
+    wait_until(&mut harness, "the page's rows", |harness| has(harness, &row));
     wait_idle(&mut harness);
+    let shown = harness.state().route.clone();
     let log = host.script().log();
-    assert!(log.count(START, LISTINGS) >= 3, "the group, the user's lists, the star: {log}");
+    assert!(log.count(START, LISTINGS) >= page.listings, "the page's listings: {log}");
     // Every listing so far was asked at or before this time, and at or after 0.
     let settled = time(&harness);
 
@@ -113,17 +159,21 @@ fn leaving_asks_nothing(leave: Leave, name: &str) {
             harness.click_at(rect);
         }
     }
-    let is_left = |harness: &Harness<'_, ReviewApp>| harness.state().route != Route::MyPullRequests;
-    frames_until(&mut harness, "the overview left", is_left);
+    let is_left = |harness: &Harness<'_, ReviewApp>| harness.state().route != shown;
+    frames_until(&mut harness, "the page left", is_left);
     frames_to(&mut harness, left, 40.0);
     assert_eq!(log.count("left", LISTINGS), 0, "leaving asks nothing ({leave:?}): {log}");
     assert_eq!(journal_lines(&harness), journal, "nor loads or holds anything ({leave:?})");
 
-    // The kept lists load at their interval, counted from their last ask.
-    let sent =
-        frames_until(&mut harness, "the kept lists' load", |_| log.count("left", LISTINGS) > 0);
+    // The kept lists load at their interval, counted from their last ask: the page's own listing,
+    // so a page that kept nothing after it was left fails here.
     let interval = LIST_INTERVAL.as_secs_f64();
     let longest = interval * (1.0 + Schedule::unseen().interval_jitter);
+    let is_kept_load = |harness: &Harness<'_, ReviewApp>| {
+        log.count("left", page.kept) > 0 || time(harness) >= settled + longest + STEP
+    };
+    let sent = frames_until(&mut harness, "the kept lists' load", is_kept_load);
+    assert!(log.count("left", page.kept) > 0, "the page's kept list loads again: {log}");
     assert!(sent >= interval, "the next listing at {sent} s, before the interval: {log}");
     assert!(sent < settled + longest + STEP, "the next listing at {sent} s: {log}");
 }
