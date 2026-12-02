@@ -547,3 +547,26 @@ fn the_gitlab_overview_loads_the_scripted_rows() {
     let log = host.script().log();
     assert_eq!(log.count(START, "/api/v4/groups/*/merge_requests"), 2, "{log}");
 }
+
+#[test]
+fn a_quota_rule_reports_the_quota_on_the_usual_answers() {
+    let host = GitLabListHost::start(World::generated(1, 1, 2));
+    let client = Client::to(host.uri());
+    let listing = "/api/v4/merge_requests?scope=created_by_me";
+    assert_eq!(client.get(listing).header("RateLimit-Remaining"), "", "no quota before the rule");
+    host.script().gitlab_quota("/api/v4/*merge_requests", 2_000, 100, Duration::from_mins(10));
+    let reported = client.get(listing);
+    assert_eq!((reported.status, reported.rows().len()), (200, 1), "the usual answer");
+    let quota = ["RateLimit-Limit", "RateLimit-Remaining"].map(|name| reported.header(name));
+    assert_eq!(quota, ["2000", "100"]);
+    let reset: i64 = reported.header("RateLimit-Reset").parse().expect("Unix seconds");
+    let now = now().unix_millis() / 1000;
+    assert!((now + 590..=now + 600).contains(&reset), "{reset} is ten minutes on from {now}");
+    assert_eq!(client.get("/api/v4/user").header("RateLimit-Remaining"), "", "other paths");
+
+    host.script().gitlab_quota("/api/v4/*merge_requests", 2_000, 1_900, Duration::from_mins(10));
+    assert_eq!(client.get(listing).header("RateLimit-Remaining"), "1900", "the newest rule");
+    host.script().fail("/api/v4/merge_requests", 502, 1);
+    let failed = client.get(listing);
+    assert_eq!((failed.status, failed.header("RateLimit-Remaining")), (502, ""), "a rule's own");
+}

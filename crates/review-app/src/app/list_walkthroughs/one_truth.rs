@@ -1,13 +1,12 @@
 //! A pull request is one truth (plan section "One truth"), in the whole app on the scripted GitLab
-//! host: a failed listing and a limit answer recover on their own, one failing repository fails
-//! alone and names its way out, what the pull request page read shows in the lists without a
-//! request, and rows survive an exit with their age. Each test asserts what the app shows and the
+//! host: a failed listing recovers on its own, one failing repository fails alone and names its way
+//! out, what the pull request page read shows in the lists without a request, and rows survive an
+//! exit with their age (a limit answer's recovery: `unseen_refresh::limits`). Each test asserts
+//! what the app shows and the
 //! host's request log, never pixels; time moves with `pump` on the harness's clock (`FrameClock`).
 //! A test that bounds when a request leaves moves time frame by frame and lets each frame's loads
 //! land before the next (`walkthrough::frame_and_land`), so a bound counts from the frame the app
 //! dated its failure at, not from the frame the walkthrough happened to notice it.
-
-use std::time::Duration;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -16,7 +15,7 @@ use review_core::PullRequestState;
 use super::super::walkthrough::{app_with, has, pump, saved_paths, wait_idle, wait_until};
 use super::super::{ReviewApp, startup};
 use super::frames::{STEP, app_on, frames_to, frames_until};
-use super::hosts::{GitLabListHost, LimitAnswer, START, World};
+use super::hosts::{GitLabListHost, START, World};
 use cv_lists::pull_request_list::LIST_INTERVAL;
 use cv_runtime::lists::policy::Schedule;
 use cv_runtime::route::{PullRequestKey, Route};
@@ -194,31 +193,6 @@ fn a_merge_on_the_page_shows_on_back_without_a_request() {
     assert!(has(&harness, &row_label(&host, "org-01/repo-01", 3)), "the others stay");
     assert_eq!(log.count("page", LISTING), 0, "without a request: {log}");
     assert_eq!(log.count(START, LISTING), listed);
-}
-
-/// The listing hits GitLab's limit: the list says it waits, sends nothing before the host's retry
-/// time, and loads on its own after it.
-#[test]
-#[ignore = "the scripted host dates its limit answer on the system clock (hosts/script.rs, \
-            unix_seconds), not on the harness's FrameClock, so the wait passes only in real time; \
-            runs once the hosts read the injected clock"]
-fn a_limit_answer_says_waiting_and_recovers_at_its_time() {
-    let host = GitLabListHost::start(World::generated(1, 1, 2));
-    let retry_after = Duration::from_secs(20);
-    host.script().limit(LISTING, LimitAnswer::GitLab { retry_after }, 1);
-    let scratch = ScratchDir::new("one-truth-limit");
-    let mut harness = app_on(&host, &scratch, "limited", &[]);
-    wait_until(&mut harness, "the waiting list", |harness| has(harness, "Waiting for"));
-    let log = host.script().log();
-    assert_eq!(log.count(START, LISTING), 1, "{log}");
-
-    pump(&mut harness, 10.0);
-    assert_eq!(log.count(START, LISTING), 1, "nothing before the host's time: {log}");
-    let row = row_label(&host, "org-01/repo-01", 2);
-    pump(&mut harness, 15.0);
-    wait_until(&mut harness, "the rows after the wait", |harness| has(harness, &row));
-    assert_eq!(log.count(START, LISTING), 2, "one request after the wait, no click: {log}");
-    assert!(!has(&harness, "Waiting for"));
 }
 
 /// Rows a run loaded come back after an exit, before the host answers, and say they are a saved
