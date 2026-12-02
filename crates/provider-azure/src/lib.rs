@@ -19,7 +19,8 @@
 //!   fast-forward), `SemiLinear` = `rebaseMerge`. The target branch's "Require a merge strategy"
 //!   policy narrows them (see `merge_policy`); an auto-complete's strategy is the pull request's default.
 //! * Pull request statuses need sign-in even on public projects; anonymous connections see builds only.
-//! * Lists are units of documented project and repository listings (`pull_requests::units`).
+//! * Lists are units of the organization-level list, by identity id for a role, with documented
+//!   per-project units behind its 404 (`pull_requests::units`).
 //! * List rows show the branch policies' evaluations (`policies`), one request per pull request.
 //! * Stage dependencies: the build timeline has no `dependsOn`, and a stage's `order` stays
 //!   sequential even for parallel stages, so the graph is inferred from start and finish times.
@@ -121,7 +122,7 @@ impl Provider for AzureDevOpsProvider {
 
     /// A connection without an organization lists through no unit: it has nothing to list.
     fn list_units(&self, ask: &ListAsk) -> Listed {
-        units::list(&self.client, &self.users, &self.lists, ask)
+        units::list(&self.client, ask)
     }
 
     async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {

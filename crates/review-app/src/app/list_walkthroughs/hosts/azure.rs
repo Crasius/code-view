@@ -3,7 +3,8 @@
 //! are the owners' repositories (`org-01/repo-02` is `{ORGANIZATION}/org-01/repo-02` in the app).
 //! It answers every list request the provider sends from the script's world: `connectionData`
 //! (the user "me" with the account the rows' `uniqueName` carries), "Repositories - List" of the
-//! collection, a project's and a repository's pull requests by `searchCriteria.status`,
+//! collection, the collection's, a project's and a repository's pull requests by
+//! `searchCriteria.status`,
 //! `creatorId` and `reviewerId`, newest created first, paged by `$top` and `$skip`, and the
 //! repository itself and empty policy evaluations for the row statuses. Other requests get 404
 //! and land in the log like every request.
@@ -64,10 +65,25 @@ impl AzureListHost {
         }
     }
 
+    /// A host without the organization-level list: it answers [`ORGANIZATION_LISTING`] 404 from
+    /// now on, as a host that does not have the route would (the provider then lists per project).
+    pub(crate) fn without_organization_list(&self) {
+        self.script.fail(ORGANIZATION_LISTING, 404, usize::MAX);
+    }
+
     /// The whole app on [`Self::connection`] ("Scripted Azure DevOps").
     pub(crate) fn harness(&self, scratch: &ScratchDir) -> Harness<'static, ReviewApp> {
         super::harness(scratch, &[self.connection("azure", "Scripted Azure DevOps")])
     }
+}
+
+/// The path of the collection's pull request list, the organization route.
+pub(crate) const ORGANIZATION_LISTING: &str = "/fabrikam/_apis/git/pullrequests";
+
+/// The path of `repository`'s pull request list (`org-01/repo-01`).
+pub(crate) fn repository_listing(repository: &str) -> String {
+    let (project, name) = repository.split_once('/').unwrap_or((repository, ""));
+    format!("/{ORGANIZATION}/{project}/_apis/git/repositories/{name}/pullrequests")
 }
 
 /// The path of `project`'s pull request list.
@@ -90,7 +106,7 @@ impl Respond for Answers {
 }
 
 /// A person's identity id on the host.
-fn identity(login: &str) -> String {
+pub(crate) fn identity(login: &str) -> String {
     format!("{login}-id")
 }
 
@@ -132,11 +148,15 @@ fn repositories(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     })
 }
 
-/// A project's list (`{project}/_apis/git/pullrequests`) or a repository's
+/// The collection's list (`_apis/git/pullrequests`, every project), a project's
+/// (`{project}/_apis/git/pullrequests`) or a repository's
 /// (`{project}/_apis/git/repositories/{repository}/pullrequests`); 404 for one that is gone.
 fn pull_requests(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     let parts = below(ask)?;
     let place = match parts.as_slice() {
+        [api, git, list] if api == "_apis" && git == "git" && list == "pullrequests" => {
+            String::new()
+        }
         [project, api, git, list] if api == "_apis" && git == "git" && list == "pullrequests" => {
             if !world.owners.contains(project) {
                 return Some(not_found());
@@ -159,7 +179,8 @@ fn pull_requests(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     };
     let in_place = |row: &&Row| {
         let key = &row.summary.repository_key;
-        if place.ends_with('/') { key.starts_with(&place) } else { *key == place }
+        place.is_empty()
+            || if place.ends_with('/') { key.starts_with(&place) } else { *key == place }
     };
     Some(listing(ask, world.listed().into_iter().filter(in_place).collect()))
 }

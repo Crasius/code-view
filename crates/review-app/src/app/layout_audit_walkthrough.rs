@@ -1373,7 +1373,7 @@ impl Script for ClipAuditScript {
         match self.connection_id.as_str() {
             SLOW => std::future::pending().await,
             BROKEN => Err(ProviderError::Network(format!(
-                "error sending request for url (https://dev.azure.com/{ORGANIZATION}/Fabrikam%20Logistics%20Platform/_apis/git/pullrequests?searchCriteria.status=active&api-version=7.1): certificate has expired"
+                "error sending request for url (https://dev.azure.com/{ORGANIZATION}/_apis/git/pullrequests?searchCriteria.status=active&api-version=7.1): certificate has expired"
             ))),
             EMPTY | ANONYMOUS => Ok(Vec::new()),
             _ => {

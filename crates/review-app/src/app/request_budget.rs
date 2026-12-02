@@ -932,14 +932,15 @@ fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
     pump(&mut harness, 30.0);
     wait_background_idle_without_frames(&harness);
     let revisit = fixture.recorder.endpoints("revisit");
+    // "All" is the organization's page and its two role units: one list request each.
     assert_eq!(
-        revisit.get("GET /north/Web/_apis/git/pullrequests").copied(),
-        Some(1),
+        revisit.get("GET /north/_apis/git/pullrequests").copied(),
+        Some(3),
         "the revisit refreshes the list: {revisit:?}"
     );
     assert_eq!(
         fixture.recorder.count("revisit"),
-        1,
+        3,
         "unchanged pull requests keep their files: {revisit:?}"
     );
 }
@@ -1525,7 +1526,7 @@ struct AzureGit {
 }
 
 /// A scripted Azure DevOps REST API 7.1: [`AZURE_ROWS`] active pull requests of `north/Web/site`
-/// (paged by `$top`/`$skip`, in the project `Web`'s listing and the repository's), each with one
+/// (paged by `$top`/`$skip`, in the organization's listing and the repository's), each with one
 /// iteration of [`AZURE_FILES`] changed files and a passed build policy, and the repository; with
 /// `git`, also their details.
 struct MockAzure {
@@ -1565,11 +1566,8 @@ impl Respond for MockAzure {
             ("/north/_apis/connectionData", _) => {
                 json!({ "authenticatedUser": { "id": "me-id", "providerDisplayName": "Ada" } })
             }
-            ("/north/_apis/git/repositories", _) => json!({ "count": 1, "value": [
-                { "id": "site-id", "name": "site", "project": { "id": "web-id", "name": "Web" } }
-            ] }),
             (
-                "/north/Web/_apis/git/pullrequests"
+                "/north/_apis/git/pullrequests"
                 | "/north/Web/_apis/git/repositories/site/pullrequests",
                 _,
             ) => {

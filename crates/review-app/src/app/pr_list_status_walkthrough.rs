@@ -655,19 +655,16 @@ fn gitlab_status(iid: u64, finished: bool) -> Value {
     node
 }
 
-/// Azure DevOps: the organization `north` has the repository `site` in the project `Web`, whose
-/// list holds [`ROWS`] pull requests of `north/Web/site` with their reviewers' votes; each one's
-/// policy evaluations come one request each, pull request 4's denied.
+/// Azure DevOps: the organization `north` lists [`ROWS`] pull requests of `north/Web/site` with
+/// their reviewers' votes; each one's policy evaluations come one request each, pull request 4's
+/// denied.
 fn azure(request: &Request, scene: &Scene) -> ResponseTemplate {
     let finished = scene.finished.load(Ordering::SeqCst);
     match request.url.path() {
         "/north/_apis/connectionData" => {
             ok(json!({ "authenticatedUser": { "id": "me-id", "providerDisplayName": "Ada" } }))
         }
-        "/north/_apis/git/repositories" => ok(json!({ "count": 1, "value": [
-            { "id": "site-id", "name": "site", "project": { "id": "web-id", "name": "Web" } }
-        ] })),
-        "/north/Web/_apis/git/pullrequests" => {
+        "/north/_apis/git/pullrequests" => {
             let skip = query(request, "$skip").unwrap_or(0);
             let top = query(request, "$top").unwrap_or(100);
             let rows: Vec<Value> = (1..=ROWS)
