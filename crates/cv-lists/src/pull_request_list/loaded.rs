@@ -1,43 +1,11 @@
-//! What the page reads from the rows its cards loaded: the title bar's jump box, the pickers'
-//! repositories and people, and the rows a platform counts lines of together.
+//! What the page reads from the rows its cards loaded: the pickers' repositories and people, and
+//! the rows a platform counts lines of together.
 
 use cv_services::diff_stats::StatRow;
 use review_core::UserIdentity;
 
 use super::filters::{Known, KnownRepository};
-use super::{LoadedPullRequest, PullRequestListPage, list_rows, person};
-
-/// Loaded rows that match `search` by title, author, repository, label or number, in list
-/// order: the Favorites card's first. A pull request listed by two cards counts once.
-pub(super) fn matching<'p>(
-    page: &'p PullRequestListPage,
-    search: &str,
-) -> Vec<LoadedPullRequest<'p>> {
-    let query = search.trim().to_lowercase();
-    let mut found: Vec<LoadedPullRequest<'p>> = Vec::new();
-    let favorites = page.favorites.rows().into_iter();
-    let listed = page.queries.cards().iter().flat_map(|result| {
-        result.rows().into_iter().flatten().map(move |pull_request| (result, pull_request))
-    });
-    for (result, pull_request) in favorites
-        .chain(listed)
-        .filter(|(_, pull_request)| list_rows::matches_search(pull_request, &query))
-    {
-        let is_known = found.iter().any(|known| {
-            known.connection_id == result.connection_id
-                && known.pull_request.repository_key == pull_request.repository_key
-                && known.pull_request.number == pull_request.number
-        });
-        if !is_known {
-            found.push(LoadedPullRequest {
-                connection_id: &result.connection_id,
-                kind: result.kind,
-                pull_request,
-            });
-        }
-    }
-    found
-}
+use super::{PullRequestListPage, list_rows, person};
 
 /// Every loaded row of `row`'s repository (each once), whose lines a platform that batches
 /// counts together.

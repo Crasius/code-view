@@ -10,7 +10,6 @@ use cv_editor::markdown_editor;
 use cv_lists::pull_request_list::{ListSource, PullRequestListPage};
 use cv_lists::repositories::RepositoriesPage;
 use cv_pr_page::PullRequestPage;
-use cv_pr_session::session::hand_over_row;
 use cv_runtime::history::swipe::{Swipe, SwipeFrame};
 use cv_runtime::history::{History, Place, Step, Visit};
 use cv_runtime::links::pull_request_link;
@@ -313,32 +312,17 @@ impl ReviewApp {
         }
     }
 
-    /// The title bar with its search box; the pages' loaded rows are what the search finds.
+    /// The title bar with its search box, which finds the rows the lists hold.
     fn show_title_bar(&mut self, ui: &mut egui::Ui) {
-        let mine = &self.my_pull_requests;
-        let both;
-        let lists: &[&PullRequestListPage] = match &self.repository_pull_requests {
-            Some(repository) => {
-                both = [mine, repository];
-                &both
-            }
-            None => std::slice::from_ref(&mine),
-        };
         let navigation = Navigation {
             trail: &self.trail,
             history: &self.history,
             navigator: &mut self.navigator,
         };
-        let action = self.title_bar.show(ui, navigation, &self.services, lists);
+        let action = self.title_bar.show(ui, navigation, &self.services);
         match action {
-            Some(JumpAction::Open { key, listed }) => {
-                // As a click in the list does: the page opens at the end of this frame and its
-                // header paints the row from the page cache until the detail is in.
-                if let Some(summary) = listed {
-                    hand_over_row(&mut self.services, &key, *summary);
-                }
-                self.navigator.jump(Route::PullRequest(key));
-            }
+            // The page opens at the end of this frame over the row the lists hold.
+            Some(JumpAction::Open { key }) => self.navigator.jump(Route::PullRequest(key)),
             Some(JumpAction::Link(url)) => self.open_link(&url),
             Some(JumpAction::ShowList) => self.navigator.jump(Route::MyPullRequests),
             Some(JumpAction::ToggleFocus) => focus_mode::request_toggle(ui.ctx()),
@@ -514,8 +498,8 @@ impl ReviewApp {
 
     /// Before the title bar reads them: the writes that landed whatever page shows (their log, the
     /// lists' rows and the attention cue take them in this frame), then the list pages kept while
-    /// another page shows catch up with their views (`PullRequestListPage::catch_up`), so the jump
-    /// box reads the rows of this frame.
+    /// another page shows catch up with their views (`PullRequestListPage::catch_up`), so their
+    /// cards follow a write in its own frame.
     fn catch_up_lists(&mut self) {
         cv_services::writes::land(&mut self.services);
         if self.route != Route::MyPullRequests {

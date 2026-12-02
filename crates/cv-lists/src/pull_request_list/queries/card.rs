@@ -17,7 +17,7 @@ use super::{ConnectionResult, Leaving};
 
 impl ConnectionResult {
     /// One connection's rows as if they had loaded: a card of no list, whose rows are its own.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(crate) fn loaded_for_test(
         connection_id: &str,
         kind: review_core::ProviderKind,

@@ -4,7 +4,7 @@
 //! sent and where it came from, and the copy every list shows: the observation with the active
 //! write overlays applied. An observation takes over the record by the merge guard:
 //!
-//! 1. An unknown pull request is inserted.
+//! 1. An unknown pull request a listing brings is inserted.
 //! 2. Where both copies carry the host's update time and the incoming one is older, its source
 //!    lags (GitHub's search index trails its REST API): the held copy stays. The sighting still
 //!    counts for membership; that is the unit's business, not the row's.
@@ -13,9 +13,31 @@
 //!    was set back (D22): the incoming one wins, as its unit takes the answer.
 //! 4. A newer update time wins.
 //!
-//! A copy that wins keeps what its source does not report from the held one: the reviewers when
-//! it names none, and the checks and line counts while the head is the same (a slim listing node
-//! leaves them out).
+//! What a copy that wins takes from the held one depends on where it came from:
+//!
+//! - **A listing** keeps what its source does not report: the reviewers when it names none, the
+//!   commits it does not name, and the checks and line counts while the head is the same (a slim
+//!   listing node leaves them out).
+//! - **A detail** (the pull request page's read) changes only what a detail owns
+//!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
+//!   the head and target commits it names. Every other field stays as the listings brought it:
+//!   a host's detail reads some of them otherwise than its listing, so a detail would swap them
+//!   back and forth with every read, and the next listing would mark the row changed. \[observed\]
+//!   in GitHub's mappings: the REST detail names the author by login where the search names them
+//!   (`identity::optional_user`), and carries no checks; the page strips its line counts before
+//!   it feeds the row (`learned_row` in `cv-pr-session`). The labels and reviewers it does carry
+//!   are kept from the listing by decision: one source per field, so a read never flips them. The
+//!   checks and line counts go only when the detail proves another commit: its head differs from
+//!   the held one and the held copy is older (its update time is earlier, or one of the two
+//!   carries none, as on Azure DevOps). A held copy that names no head (a GitHub search row) keeps
+//!   them; a comment or review moves the update time without a commit, and the next listing
+//!   brings the current ones. A held copy with the detail's update time keeps them too: a GitHub
+//!   search listing names no head, so the held head may be one an earlier detail left while the
+//!   listing already brought the current commit's checks and line counts for that time.
+//!   A detail changes only rows the table holds, which are the rows a unit names and the rows a
+//!   write of the user's still waits on (`Rows::retain`): the store does not take in a detail of
+//!   any other pull request (`ListStore::learn_row`), since the next answer of any unit would drop
+//!   it again (`state.rs`); the page keeps its own detail.
 //!
 //! An overlay is a write of the user's that succeeded: it is applied to every observation. No
 //! observation inside its window retires it, not even one that shows the write: lists come from
@@ -32,7 +54,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::{PullRequestSummary, WallTime};
+use review_core::{DiffStat, PullRequestSummary, WallTime};
 
 use super::units::Want;
 use crate::route::PullRequestKey;
@@ -134,17 +156,24 @@ impl Rows {
             return true;
         };
         let held_asked = held.observation.asked;
+        let row = match observation.source {
+            Source::Listing => with_unreported(row, &held.observed),
+            Source::Detail => detail_over(&row, &held.observed),
+        };
         if !takes_over(&row, observation.asked, &held.observed, held_asked, now) {
             return false;
         }
-        let row = with_unreported(row, &held.observed);
         let shown = self.overlaid(key, &row);
         let Some(held) = self.records.get_mut(key) else {
             return false;
         };
         held.observed = Arc::new(row);
+        // A detail's copy is the held one with a few fields changed: it weighs what the held copy
+        // weighed, not what the caller weighed of the detail's stripped row.
+        if observation.source == Source::Listing {
+            held.weight = weight;
+        }
         held.observation = observation;
-        held.weight = weight;
         replace_if_changed(&mut held.shown, shown)
     }
 
@@ -266,8 +295,9 @@ fn takes_over(
     }
 }
 
-/// `row` with what its source does not report kept from `held`: the reviewers when it names none,
-/// the checks and line counts while the head is the same, the commits it does not name.
+/// A listing's `row` with what its source does not report kept from `held` (module doc): the
+/// reviewers when it names none, the checks and line counts while the head is the same, the
+/// commits it does not name.
 fn with_unreported(mut row: PullRequestSummary, held: &PullRequestSummary) -> PullRequestSummary {
     if row.reviewers.is_empty() {
         row.reviewers.clone_from(&held.reviewers);
@@ -284,6 +314,47 @@ fn with_unreported(mut row: PullRequestSummary, held: &PullRequestSummary) -> Pu
         row.target_sha.clone_from(&held.target_sha);
     }
     row
+}
+
+/// The held observed copy with what a `detail` owns (module doc): the shared fields
+/// ([`take_shared`]) and the commits it names. The checks and line counts go only when the detail
+/// proves another commit: both name a head, they differ, and the held copy is older than the
+/// detail (its update time is earlier, or one of the two carries none).
+fn detail_over(detail: &PullRequestSummary, held: &PullRequestSummary) -> PullRequestSummary {
+    let is_other_head = matches!(
+        (&detail.head_sha, &held.head_sha),
+        (Some(head), Some(held_head)) if head != held_head
+    );
+    let is_held_older = match (detail.updated_at, held.updated_at) {
+        (Some(incoming), Some(kept)) => kept < incoming,
+        _ => true,
+    };
+    let is_other_commit = is_other_head && is_held_older;
+    let mut row = held.clone();
+    take_shared(&mut row, detail);
+    if detail.head_sha.is_some() {
+        row.head_sha.clone_from(&detail.head_sha);
+    }
+    if detail.target_sha.is_some() {
+        row.target_sha.clone_from(&detail.target_sha);
+    }
+    if is_other_commit {
+        row.checks = None;
+        row.diff_stat = DiffStat::default();
+    }
+    row
+}
+
+/// Copies from `from` the fields a listing and a detail of every host read alike: state, title,
+/// draft flag, update time and target branch. The one list of them: a detail's row takes these
+/// over the held copy (module doc), and a pull request page opened over a cached detail paints a
+/// newer listed row's.
+pub fn take_shared(to: &mut PullRequestSummary, from: &PullRequestSummary) {
+    to.state = from.state;
+    to.title.clone_from(&from.title);
+    to.is_draft = from.is_draft;
+    to.updated_at = from.updated_at;
+    to.target_branch.clone_from(&from.target_branch);
 }
 
 /// Swaps `shown` for `row` when they differ, so a row that did not change keeps its `Arc` and

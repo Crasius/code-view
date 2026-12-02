@@ -213,7 +213,7 @@ impl ConnectionQueries {
     }
 
     /// One connection's rows as if they had loaded, for tests of what reads them.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(crate) fn loaded_for_test(
         connection_id: &str,
         kind: ProviderKind,

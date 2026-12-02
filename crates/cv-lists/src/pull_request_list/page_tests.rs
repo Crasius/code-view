@@ -268,7 +268,11 @@ fn the_repository_picker_lists_each_repository_of_a_connection_once() {
     };
     let queries = ConnectionQueries::of_cards_for_test(vec![named("gh-1"), named("gh-2")]);
     let favorites = FavoriteQueries::loaded_for_test(vec![named("gh-1")]);
-    let page = PullRequestListPage::new_for_test(queries, favorites);
+    let page = PullRequestListPage {
+        queries,
+        favorites,
+        ..PullRequestListPage::new(ListSource::Overview)
+    };
     let listed: Vec<(String, String, String)> = super::loaded::known_repositories(&page);
     let ids: Vec<&str> = listed.iter().map(|(id, _, _)| id.as_str()).collect();
     assert_eq!(ids, ["gh-1", "gh-2"], "{listed:?}");
@@ -899,16 +903,186 @@ fn a_hidden_page_follows_its_lists_each_frame() {
         overview.warm(services.as_mut().expect("made"));
         hidden_frames(scene, &ctx);
     }
-    let page = &harness.state().page;
-    let found: Vec<&str> = page
-        .loaded_matching("Renamed")
-        .iter()
-        .map(|loaded| loaded.pull_request.title.as_str())
-        .collect();
-    assert_eq!(found, ["Renamed"], "the jump box reads the current rows");
+    let rows = harness.state().page.rows_for_test();
+    let found: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
+    assert!(found.contains(&"Renamed"), "the hidden page's cards hold the current rows: {found:?}");
     let card = harness.state().card("gl");
     assert!(card.changes().is_changed("acme/app", 2), "the answer is marked in its frame");
     assert!(!card.changes().is_changed("acme/app", 1), "the write is followed in its own");
+}
+
+/// Regression (prl-feeds): the pull request page feeds the lists what its detail read; the push it
+/// read moved the row of the pull request the user has open, and the card marked it as a change
+/// of the host's. A change the page read is followed, not marked.
+#[test]
+fn a_detail_read_on_the_open_pull_request_marks_nothing() {
+    let open = overview_unit(StateFilter::Open);
+    let rows = vec![row("acme/app", 1), row("acme/app", 2)];
+    let host = Host::new(UnitAnswers::default().rows(&open, rows));
+    let mut harness = page("lists-detail-read-unmarked", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    {
+        let services = harness.state_mut().services();
+        let asked = services.wall_now();
+        services.lists.learn_detail(&pr("gl", 1), pushed(row("acme/app", 1)), asked);
+    }
+    step_until(&mut harness, "the read on the card", |harness| {
+        let rows = harness.state().card("gl").rows().unwrap_or_default();
+        rows.iter().any(|row| row.number == 1 && row.head_sha.as_deref() == Some("pushed"))
+    });
+    harness.run_steps(2);
+    let card = harness.state().card("gl");
+    assert!(!card.changes().is_changed("acme/app", 1), "the page's own read");
+    assert_eq!(asked(&host, &open), 1, "and no request");
+}
+
+/// Frames until the overview's list was asked `count` times and settled; the clock moves on by
+/// the list's interval first, so the next scheduled load is due.
+fn next_listing(harness: &mut Harness<'_, Scene>, host: &Host, count: usize) {
+    let open = overview_unit(StateFilter::Open);
+    harness.state().clock.advance(super::LIST_INTERVAL);
+    step_until(harness, "the next listing", |_| asked(host, &open) >= count);
+    settle(harness);
+}
+
+/// Regression (prl-feeds re-check, entry 10): a listing marked a push, the user read the pull
+/// request on its page, and the detail matched the row, so the view did not move, the card's sync
+/// returned before it looked at the page's reads, and the next listing took the row back: the mark
+/// stayed. A mark the page read is cleared whether or not the read moved the row.
+#[test]
+fn a_detail_read_that_moves_nothing_clears_the_mark() {
+    let open = overview_unit(StateFilter::Open);
+    let host =
+        Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1), row("acme/app", 2)]));
+    let mut harness = page("lists-detail-read-clears", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let rows = vec![pushed(row("acme/app", 1)), row("acme/app", 2)];
+    host.answer(UnitAnswers::default().rows(&open, rows));
+    next_listing(&mut harness, &host, 2);
+    assert!(harness.state().card("gl").changes().is_changed("acme/app", 1), "the push");
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    {
+        let services = harness.state_mut().services();
+        let before = services.lists.row(&pr("gl", 1)).expect("listed");
+        let asked = services.wall_now();
+        services.lists.learn_detail(&pr("gl", 1), pushed(row("acme/app", 1)), asked);
+        let after = services.lists.row(&pr("gl", 1)).expect("listed");
+        assert!(Arc::ptr_eq(&before, &after), "the read moved nothing");
+    }
+    harness.step();
+    next_listing(&mut harness, &host, 3);
+    let card = harness.state().card("gl");
+    assert!(!card.changes().is_changed("acme/app", 1), "read on the page");
+}
+
+/// Regression (prl-feeds re-check, entry 6): a GitHub search row carries checks and line counts
+/// but no head; the page's detail dropped them, and the next listing brought them back and marked
+/// the row although nothing changed on the host.
+#[test]
+fn a_detail_read_leaves_no_mark_for_the_next_listing() {
+    detail_read_then_listing("lists-detail-read-no-mark", Duration::ZERO);
+}
+
+/// Regression (prl-feeds fix round 2, review blocking 1): as above, but a comment moved the update
+/// time one step without a commit; the detail dropped the checks and line counts over the
+/// head-less search row, and the next listing, which carries the moved time, brought them back
+/// and marked the row the user had just read.
+#[test]
+fn a_detail_read_after_a_comment_leaves_no_mark_for_the_next_listing() {
+    detail_read_then_listing("lists-detail-read-comment-no-mark", Duration::from_secs(1));
+}
+
+/// A search row (checks and line counts, no head) is listed, the page reads its detail (a head,
+/// no checks or line counts, the update time `moved` on), and the next listing shows the row as
+/// the detail found it: the row is not marked, and it keeps its checks and the detail's head.
+fn detail_read_then_listing(name: &str, moved: Duration) {
+    let open = overview_unit(StateFilter::Open);
+    let searched = PullRequestSummary {
+        updated_at: Some(row("acme/app", 1).created_at),
+        checks: Some(review_core::RunStatus::Succeeded),
+        diff_stat: review_core::DiffStat::new(3, 1, 2),
+        ..row("acme/app", 1)
+    };
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![searched.clone()]));
+    let mut harness = page(name, Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+
+    let commented =
+        PullRequestSummary { updated_at: searched.updated_at.map(|at| at + moved), ..searched };
+    host.answer(UnitAnswers::default().rows(&open, vec![commented.clone()]));
+    harness.state().clock.advance(Duration::from_secs(5));
+    {
+        let services = harness.state_mut().services();
+        let detail = PullRequestSummary {
+            checks: None,
+            diff_stat: review_core::DiffStat::default(),
+            head_sha: Some("a".into()),
+            ..commented
+        };
+        let asked = services.wall_now();
+        services.lists.learn_detail(&pr("gl", 1), detail, asked);
+    }
+    harness.step();
+    next_listing(&mut harness, &host, 2);
+    let card = harness.state().card("gl");
+    assert!(!card.changes().is_changed("acme/app", 1), "nothing changed on the host");
+    let row = harness.state().services.as_ref().and_then(|services| {
+        services.lists.row(&pr("gl", 1)).map(|row| (row.checks, row.head_sha.clone()))
+    });
+    assert_eq!(row, Some((Some(review_core::RunStatus::Succeeded), Some("a".to_owned()))));
+}
+
+/// Regression (prl-feeds fix round 3, finding 1): a search row names no head, so the listing after
+/// a push kept the head of the earlier page read while it took the new commit's checks and line
+/// counts. The next detail read that stale head as proof of another commit and blanked them, and
+/// the listing after it brought them back and marked the row the user had just read.
+#[test]
+fn a_detail_read_after_a_push_leaves_no_mark_for_the_next_listing() {
+    let open = overview_unit(StateFilter::Open);
+    let searched = PullRequestSummary {
+        updated_at: Some(row("acme/app", 1).created_at),
+        checks: Some(review_core::RunStatus::Succeeded),
+        diff_stat: review_core::DiffStat::new(3, 1, 2),
+        ..row("acme/app", 1)
+    };
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![searched.clone()]));
+    let mut harness = page("lists-detail-read-after-push", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let read = |harness: &mut Harness<'_, Scene>, row: &PullRequestSummary, head: &str| {
+        harness.state().clock.advance(Duration::from_secs(5));
+        let services = harness.state_mut().services();
+        let detail = PullRequestSummary {
+            checks: None,
+            diff_stat: review_core::DiffStat::default(),
+            head_sha: Some(head.into()),
+            ..row.clone()
+        };
+        let asked = services.wall_now();
+        services.lists.learn_detail(&pr("gl", 1), detail, asked);
+        harness.step();
+    };
+    read(&mut harness, &searched, "a");
+
+    let pushed = PullRequestSummary {
+        updated_at: searched.updated_at.map(|at| at + Duration::from_secs(60)),
+        checks: Some(review_core::RunStatus::Failed),
+        diff_stat: review_core::DiffStat::new(9, 4, 5),
+        ..searched
+    };
+    host.answer(UnitAnswers::default().rows(&open, vec![pushed.clone()]));
+    next_listing(&mut harness, &host, 2);
+    read(&mut harness, &pushed, "b");
+    next_listing(&mut harness, &host, 3);
+    let card = harness.state().card("gl");
+    assert!(!card.changes().is_changed("acme/app", 1), "nothing changed since the page's read");
+    let row = harness.state().services.as_ref().and_then(|services| {
+        services.lists.row(&pr("gl", 1)).map(|row| (row.checks, row.diff_stat))
+    });
+    let current = (Some(review_core::RunStatus::Failed), review_core::DiffStat::new(9, 4, 5));
+    assert_eq!(row, Some(current));
 }
 
 /// Regression (review of prl-switch, finding 4): a push reached the overview's card through the

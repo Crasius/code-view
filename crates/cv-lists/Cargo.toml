@@ -14,9 +14,9 @@ workspace = true
 doctest = false
 
 [features]
-# The list page's test constructors and polls other crates' tests name
-# (`PullRequestListPage::{loaded_for_test, loaded_with_favorites_for_test, poll_for_test,
-# leaving_for_test}`); forwards to the cv crates below. Enabled only from [dev-dependencies] and
+# The list page's test reads and polls other crates' tests name
+# (`PullRequestListPage::{rows_for_test, poll_for_test, leaving_for_test}`); forwards to the cv
+# crates below. Enabled only from [dev-dependencies] and
 # from the test-support features above.
 test-support = [
     "cv-base/test-support",

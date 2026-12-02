@@ -76,7 +76,7 @@ pub(super) fn show(
         focus::ring(ui, &response, rect);
         if response.on_hover_text("Show the checkout").clicked() {
             cv_pr_page::reveal_checkout(ui.ctx(), key);
-            action = Some(JumpAction::Open { key: key.clone(), listed: None });
+            action = Some(JumpAction::Open { key: key.clone() });
         }
         covered = covered.union(rect);
         right = rect.left() - style::SPACE_S;

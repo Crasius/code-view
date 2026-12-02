@@ -60,7 +60,7 @@ fn last(writes: &Writes) -> &Written {
 }
 
 #[test]
-fn a_merge_changes_the_remembered_detail_and_summary_at_once() {
+fn a_merge_changes_the_remembered_detail_at_once() {
     let dir = ScratchDir::new("writes-merge-cache");
     let paths = dir.app_paths();
     let mut services =
@@ -68,7 +68,6 @@ fn a_merge_changes_the_remembered_detail_and_summary_at_once() {
     let storage_key = key(7).storage_key();
     let part = |name: &str| pull_request_part(&storage_key, name);
     services.cache.put(&part("detail"), detail(7), 0.0);
-    services.cache.put(&part("summary"), row(7), 0.0);
     services.cache.put(&part("threads"), vec![thread("t1")], 0.0);
 
     assert!(record(&mut services, &key(7), Effect::State(PullRequestState::Merged), None));
@@ -76,8 +75,6 @@ fn a_merge_changes_the_remembered_detail_and_summary_at_once() {
     let cache = &mut services.cache;
     let shown: PullRequestDetail = cache.get(&part("detail")).unwrap();
     assert_eq!(shown.summary.state, PullRequestState::Merged);
-    let summary: PullRequestSummary = cache.get(&part("summary")).unwrap();
-    assert_eq!(summary.state, PullRequestState::Merged);
     assert!(cache.is_stale(&part("detail"), 0.0), "a reopened page asks the host again");
 
     // A detail asked for before the merge cannot show it and stays out.

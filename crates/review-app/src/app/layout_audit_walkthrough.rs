@@ -441,7 +441,9 @@ impl Audit {
         self.check("26-files-preparing");
         let harness = &mut self.harness;
         harness.key_press_modifiers(Modifiers::COMMAND, egui::Key::K);
-        harness.event(egui::Event::Text("fabrikam logistics".to_owned()));
+        // The listed rows with the long title: the open pull request of the slow repository is
+        // listed by no unit, so the search does not hold it (a detail stores no such row).
+        harness.event(egui::Event::Text("invoice".to_owned()));
         wait_until(harness, "the search's results", |harness| {
             shows(harness, &format!("!{NUMBER} {TITLE}"))
         });

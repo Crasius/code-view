@@ -258,7 +258,10 @@ fn graphql_limit_does_not_hold_back_the_pipelines() {
             "GitLab is rate-limiting this connection's GraphQL requests — retrying in 40 min",
         )
     });
-    assert!(has(&harness, "everything else loads as usual"));
+    assert!(has(
+        &harness,
+        "row statuses, line counts and pipeline job dependencies read through GraphQL wait"
+    ));
     assert!(has(&harness, "Add a token"), "an anonymous connection is offered a token");
     fixture.recorder.enter("probe armed");
     harness.click_at(harness.get_by_label("Retry now").rect());

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use cv_testkit::clock::ManualClock;
 use cv_testkit::samples;
-use review_core::{PipelineRun, PullRequestState, PullRequestSummary, RepositoryInfo};
+use review_core::{PipelineRun, PullRequestSummary, RepositoryInfo, WallTime};
 
 use super::*;
 
@@ -16,10 +16,14 @@ fn row(number: u64, title: &str) -> PullRequestSummary {
     PullRequestSummary { title: title.to_owned(), ..samples::summary("acme/app", number) }
 }
 
-/// `row`, updated on the host `minutes` after it was created.
-fn updated(row: PullRequestSummary, minutes: u64) -> PullRequestSummary {
-    let at = row.created_at + Duration::from_secs(60 * minutes);
-    PullRequestSummary { updated_at: Some(at), ..row }
+fn repository() -> RepositoryInfo {
+    RepositoryInfo {
+        key: "group/app".into(),
+        name: "app".into(),
+        description: None,
+        web_url: "https://example.com/group/app".into(),
+        default_branch: Some("main".into()),
+    }
 }
 
 #[test]
@@ -39,13 +43,7 @@ fn returns_what_was_stored_and_tracks_age() {
 fn saved_answers_come_back_stale_and_memory_only_ones_stay_out() {
     let dir = cv_testkit::ScratchDir::new("page-cache-cold");
     let cold = ColdTier::new(&dir.app_paths());
-    let repositories = vec![RepositoryInfo {
-        key: "group/app".into(),
-        name: "app".into(),
-        description: None,
-        web_url: "https://example.com/group/app".into(),
-        default_branch: Some("main".into()),
-    }];
+    let repositories = vec![repository()];
     let mut cache = PageCache::with_cold(cold.clone());
     cache.put("runs", Arc::<[PipelineRun]>::from([]), 10.0);
     cache.put("repositories", repositories.clone(), 10.0);
@@ -59,34 +57,26 @@ fn saved_answers_come_back_stale_and_memory_only_ones_stay_out() {
     assert_eq!(restarted.get::<Arc<[PipelineRun]>>("runs"), None);
 }
 
-/// A saved answer comes back with the wall-clock time it arrived in the earlier run, before and
-/// after it is decoded, and says it is a saved copy until an answer of this run replaces it.
+/// Regression (second review of the list switch, finding 16): the list answers an earlier version
+/// saved under the page kind stayed on the disk and were read into memory at every start, though
+/// nothing asks for them since the lists have a store of their own. The format version moved on:
+/// every older file is dropped at the first start, and a detail costs one miss.
 #[test]
-fn a_saved_answer_keeps_its_wall_time() {
-    let dir = cv_testkit::ScratchDir::new("page-cache-wall-time");
+fn saved_list_answers_of_earlier_runs_are_dropped() {
+    let dir = cv_testkit::ScratchDir::new("page-cache-old-lists");
     let cold = ColdTier::new(&dir.app_paths());
-    let clock = ManualClock::new(START);
-    let mut cache = PageCache::with_cold(cold.clone());
-    cache.set_clock(Arc::new(clock.clone()));
-    cache.put("list", vec![row(1, "saved")], 10.0);
-    assert_eq!((cache.answered_wall("list"), cache.is_saved("list")), (Some(START), false));
+    let saved = |key: &str, value: Vec<u8>| {
+        cold.write(COLD_KIND, 2, key.to_owned(), move || Some(envelope(START, &value)));
+    };
+    let rows = serde_json::to_vec(&vec![row(1, "listed")]).expect("rows encode");
+    saved("pulls|gh|Open", rows);
+    saved("pr|gh|acme/app|1|detail", b"{}".to_vec());
     cold.flush();
+    assert!(cold.read(COLD_KIND, 2, "pulls|gh|Open").is_some(), "saved by the earlier version");
 
-    clock.advance(Duration::from_secs(3_600));
-    let mut restarted = PageCache::with_cold(cold);
-    restarted.set_clock(Arc::new(clock));
-    assert_eq!(restarted.answered_wall("list"), Some(START), "read without decoding");
-    assert!(restarted.is_saved("list"));
-    assert_eq!(restarted.get::<Vec<PullRequestSummary>>("list"), Some(vec![row(1, "saved")]));
-    assert_eq!((restarted.answered_wall("list"), restarted.is_saved("list")), (Some(START), true));
-
-    restarted.put("list", vec![row(1, "answered")], 1.0);
-    let answered = START.plus(Duration::from_secs(3_600));
-    assert_eq!(
-        (restarted.answered_wall("list"), restarted.is_saved("list")),
-        (Some(answered), false)
-    );
-    assert_eq!(restarted.answered_wall("missing"), None);
+    let _started = PageCache::with_cold(cold.clone());
+    assert_eq!(cold.read(COLD_KIND, 2, "pulls|gh|Open"), None, "the old list answer is gone");
+    assert_eq!(cold.read(COLD_KIND, 2, "pr|gh|acme/app|1|detail"), None, "a detail misses once");
 }
 
 /// The warm-up's detail, asked for before the page's own and arriving after it, never replaces
@@ -103,147 +93,66 @@ fn an_answer_asked_for_earlier_never_replaces_a_later_one() {
     assert!(!cache.is_stale("detail", 42.0), "fresh from its arrival");
 }
 
-/// A list answer asked for before the one held is refused, and the caller hears so: it must not
+/// An answer asked for before the one held is refused, and the caller hears so: it must not
 /// show what the cache does not hold.
 #[test]
 fn an_older_answer_is_reported_dropped() {
     let clock = ManualClock::new(START);
     let mut cache = PageCache::default();
     cache.set_clock(Arc::new(clock.clone()));
-    let stored = cache.put_answer("list", vec![row(1, "asked at 12")], 12.0, 13.0);
+    let stored = cache.put_answer("detail", "asked at 12".to_owned(), 12.0, 13.0);
     assert_eq!(stored, Stored::Kept);
-    let revision = cache.revision("list");
 
     clock.advance(Duration::from_secs(30));
-    let stored = cache.put_answer("list", vec![row(1, "asked at 10")], 10.0, 40.0);
+    let stored = cache.put_answer("detail", "asked at 10".to_owned(), 10.0, 40.0);
     assert_eq!(stored, Stored::Dropped);
-    assert_eq!(cache.get::<Vec<PullRequestSummary>>("list"), Some(vec![row(1, "asked at 12")]));
-    assert_eq!(cache.revision("list"), revision, "nothing changed");
-    assert_eq!(cache.answered_wall("list"), Some(START), "the held answer's time stays");
-}
-
-/// The repository's list was asked for at 15; the overview, asked at 20, patched a row of it before
-/// that answer arrived. The row keeps the overview's newer copy; the rest is the list's answer.
-#[test]
-fn an_older_answer_does_not_overwrite_rows_a_later_answer_patched() {
-    let mut cache = PageCache::default();
-    cache.put_answer("repository", vec![updated(row(1, "old"), 0)], 10.0, 11.0);
-    let newer = updated(row(1, "renamed"), 5);
-    assert!(cache.patch("repository", 20.0, |rows: &mut Vec<PullRequestSummary>| {
-        rows[0] = newer.clone();
-        true
-    }));
-
-    let answer = vec![updated(row(1, "old"), 0), updated(row(2, "new"), 1)];
-    let stored = cache.put_answer("repository", answer, 15.0, 30.0);
-    assert_eq!(stored, Stored::Reconciled);
-    let held: Vec<PullRequestSummary> = cache.get("repository").expect("held");
-    assert_eq!(held, [newer.clone(), updated(row(2, "new"), 1)]);
-    assert!(!cache.is_stale("repository", 31.0), "an answer all the same: fresh from its arrival");
-
-    let later = updated(row(1, "renamed again"), 9);
-    let stored = cache.put_answer("repository", vec![later.clone()], 16.0, 32.0);
-    assert_eq!(stored, Stored::Reconciled);
-    assert_eq!(cache.get::<Vec<PullRequestSummary>>("repository"), Some(vec![later]), "newer");
-    let stored = cache.put_answer("repository", vec![row(3, "after")], 21.0, 33.0);
-    assert_eq!(stored, Stored::Kept, "asked after the patch");
-}
-
-/// Azure DevOps rows carry no update time. The overview, asked at 20, patched row 1; the list's
-/// answer, asked at 15, keeps that row and brings the host's change of row 2, which nothing
-/// patched.
-#[test]
-fn an_older_answer_keeps_only_the_patched_rows_without_update_times() {
-    let mut cache = PageCache::default();
-    cache.put_answer("repository", vec![row(1, "old"), row(2, "old")], 10.0, 11.0);
-    assert!(cache.patch("repository", 20.0, |rows: &mut Vec<PullRequestSummary>| {
-        rows[0] = row(1, "renamed by the overview");
-        true
-    }));
-
-    let answer = vec![row(1, "old"), row(2, "renamed on the host")];
-    let stored = cache.put_answer("repository", answer, 15.0, 30.0);
-    assert_eq!(stored, Stored::Reconciled);
-    let held: Vec<PullRequestSummary> = cache.get("repository").expect("held");
-    assert_eq!(held, [row(1, "renamed by the overview"), row(2, "renamed on the host")]);
-
-    let answer = vec![row(1, "old"), row(2, "renamed again")];
-    assert_eq!(cache.put_answer("repository", answer, 16.0, 31.0), Stored::Reconciled);
-    let held: Vec<PullRequestSummary> = cache.get("repository").expect("held");
-    assert_eq!(held, [row(1, "renamed by the overview"), row(2, "renamed again")], "still");
-}
-
-/// A merge of the user's at 15 moved row 2 out of the open list. The list's answer, asked at 12,
-/// still lists it: it stays out, and the answer's new row comes in.
-#[test]
-fn an_answer_asked_before_a_write_keeps_the_rows_it_moved_out() {
-    let mut cache = PageCache::default();
-    cache.put_answer("open", vec![row(1, "open"), row(2, "merged")], 10.0, 11.0);
-    assert!(cache.update("open", 15.0, |rows: &mut Vec<PullRequestSummary>| {
-        rows.retain(|row| row.number != 2);
-        true
-    }));
-
-    let answer = vec![row(1, "open"), row(2, "merged"), row(3, "new")];
-    assert_eq!(cache.put_answer("open", answer, 12.0, 20.0), Stored::Reconciled);
-    let held: Vec<PullRequestSummary> = cache.get("open").expect("held");
-    assert_eq!(held, [row(1, "open"), row(3, "new")]);
+    assert_eq!(cache.get::<String>("detail").as_deref(), Some("asked at 12"));
+    let answered = cache.stamps("detail").map(|stamps| stamps.answered);
+    assert_eq!(answered, Some(START), "the held answer's time stays");
 }
 
 /// An answer too large for the memory tier still lives on the disk. A write on it after a restart
-/// keeps the time it was answered at, and it stays a saved copy.
+/// keeps the time it was answered at.
 #[test]
 fn a_write_on_an_answer_too_large_for_memory_keeps_its_time() {
     let dir = cv_testkit::ScratchDir::new("page-cache-large-write");
     let cold = ColdTier::new(&dir.app_paths());
     let clock = ManualClock::new(START);
-    let large = vec![row(1, &"long title ".repeat(300_000))];
+    let large = vec![RepositoryInfo { description: Some("long ".repeat(600_000)), ..repository() }];
     let mut cache = PageCache::with_cold(cold.clone());
     cache.set_clock(Arc::new(clock.clone()));
-    cache.put("list", large, 10.0);
+    cache.put("repositories", large, 10.0);
     cold.flush();
 
     clock.advance(Duration::from_secs(3_600));
     let mut restarted = PageCache::with_cold(cold.clone());
     restarted.set_clock(Arc::new(clock));
-    assert!(restarted.update("list", 1.0, |rows: &mut Vec<PullRequestSummary>| {
-        rows[0].state = PullRequestState::Merged;
+    assert!(restarted.update("repositories", 1.0, |held: &mut Vec<RepositoryInfo>| {
+        held[0].name = "renamed".to_owned();
         true
     }));
     cold.flush();
 
     let again = PageCache::with_cold(cold);
-    assert_eq!((again.answered_wall("list"), again.is_saved("list")), (Some(START), true));
+    assert_eq!(again.stamps("repositories").map(|stamps| stamps.answered), Some(START));
 }
 
-/// A merge of the user's changed a row at 15; the list's answer, asked at 12, cannot show it. The
-/// merge stays (the host gives both the same update time), the list's other rows come in, and the
-/// list stays outdated.
+/// A merge of the user's changed the detail at 15; an answer asked at 12 cannot show it and stays
+/// out, and the detail stays outdated.
 #[test]
 fn an_answer_asked_before_a_write_keeps_the_write() {
     let mut cache = PageCache::default();
-    cache.put_answer("list", vec![row(1, "change")], 10.0, 11.0);
-    assert!(cache.update("list", 15.0, |rows: &mut Vec<PullRequestSummary>| {
-        rows[0].state = PullRequestState::Merged;
-        true
-    }));
-
-    let stored = cache.put_answer("list", vec![row(1, "change"), row(2, "new")], 12.0, 20.0);
-    assert_eq!(stored, Stored::Reconciled);
-    let held: Vec<PullRequestSummary> = cache.get("list").expect("held");
-    assert_eq!(
-        held.iter().map(|row| row.state).collect::<Vec<_>>(),
-        [PullRequestState::Merged, PullRequestState::Open]
-    );
-    assert!(cache.is_stale("list", 20.5), "the next visit still asks the host");
-
     cache.put("detail", "before".to_owned(), 10.0);
     assert!(cache.update("detail", 15.0, |detail: &mut String| {
         *detail = "written".to_owned();
         true
     }));
     let stored = cache.put_answer("detail", "asked before".to_owned(), 12.0, 20.0);
-    assert_eq!(stored, Stored::Dropped, "a kind that cannot reconcile keeps the write");
+    assert_eq!(stored, Stored::Dropped, "the write stays");
+    assert_eq!(cache.get::<String>("detail").as_deref(), Some("written"));
+    assert!(cache.is_stale("detail", 20.5), "the next visit still asks the host");
+    let stored = cache.put_answer("detail", "asked after".to_owned(), 16.0, 21.0);
+    assert_eq!(stored, Stored::Kept);
 }
 
 /// A write changes the answer in place and makes it stale; an answer asked for before the
@@ -251,73 +160,19 @@ fn an_answer_asked_before_a_write_keeps_the_write() {
 #[test]
 fn an_update_after_a_write_is_outdated_and_shuts_out_older_answers() {
     let mut cache = PageCache::default();
-    cache.put("pulls|gh|Open", vec!["open".to_owned()], 10.0);
-    cache.put("pulls|gl|Open", vec!["open".to_owned()], 10.0);
-    let changed = cache.update("pulls|gh|Open", 15.0, |rows: &mut Vec<String>| {
-        rows[0] = "merged".to_owned();
+    cache.put("pr|gh|1|threads", vec!["open".to_owned()], 10.0);
+    cache.put("pr|gl|1|threads", vec!["open".to_owned()], 10.0);
+    let changed = cache.update("pr|gh|1|threads", 15.0, |rows: &mut Vec<String>| {
+        rows[0] = "resolved".to_owned();
         true
     });
     assert!(changed);
-    assert!(!cache.update("pulls|gh|Open", 15.0, |_: &mut Vec<String>| false));
-    assert!(cache.is_stale("pulls|gh|Open", 15.5), "the next visit asks the host");
-    cache.put("pulls|gh|Open", vec!["open".to_owned()], 12.0);
-    assert_eq!(cache.get::<Vec<String>>("pulls|gh|Open"), Some(vec!["merged".to_owned()]));
+    assert!(!cache.update("pr|gh|1|threads", 15.0, |_: &mut Vec<String>| false));
+    assert!(cache.is_stale("pr|gh|1|threads", 15.5), "the next visit asks the host");
+    cache.put("pr|gh|1|threads", vec!["open".to_owned()], 12.0);
+    assert_eq!(cache.get::<Vec<String>>("pr|gh|1|threads"), Some(vec!["resolved".to_owned()]));
 
-    assert!(!cache.is_stale("pulls|gl|Open", 15.5));
-    cache.mark_outdated("pulls|gl|");
-    assert!(cache.is_stale("pulls|gl|Open", 15.5));
-    assert_eq!(cache.keys_with_prefix("pulls|gl|"), ["pulls|gl|Open"]);
-}
-
-/// Another list's answer patches a held one in place without changing its age, and only when
-/// it was asked for later.
-#[test]
-fn a_patch_keeps_the_age_and_never_comes_from_an_older_answer() {
-    let mut cache = PageCache::default();
-    cache.put_answer("pulls|gh|Open", vec!["old".to_owned()], 10.0, 11.0);
-    let answered = cache.answered_wall("pulls|gh|Open");
-    let revision = cache.revision("pulls|gh|Open");
-    let rename = |rows: &mut Vec<String>| {
-        rows[0] = "new".to_owned();
-        true
-    };
-    assert!(!cache.patch("pulls|gh|Open", 9.0, rename), "asked for before the held answer");
-    assert!(!cache.patch("pulls|gh|missing", 20.0, rename), "nothing held");
-    assert_eq!(cache.revision("pulls|gh|Open"), revision);
-    assert!(cache.patch("pulls|gh|Open", 20.0, rename));
-    assert_eq!(cache.get::<Vec<String>>("pulls|gh|Open"), Some(vec!["new".to_owned()]));
-    assert_ne!(cache.revision("pulls|gh|Open"), revision);
-    assert_eq!(cache.answered_wall("pulls|gh|Open"), answered, "a patch is no answer");
-    assert!(!cache.is_stale("pulls|gh|Open", 11.0 + REVISIT_FRESH.as_secs_f64() - 1.0));
-    assert!(cache.is_stale("pulls|gh|Open", 11.0 + REVISIT_FRESH.as_secs_f64()), "its age");
-}
-
-/// An answer, a write and a patch move their own key's revision and no other's; a dropped answer
-/// moves nothing.
-#[test]
-fn a_put_moves_only_its_keys_revision() {
-    let mut cache = PageCache::default();
-    assert_eq!(cache.revision("a"), 0, "nothing held");
-    cache.put_answer("a", vec!["a".to_owned()], 10.0, 10.0);
-    cache.put_answer("b", vec!["b".to_owned()], 10.0, 10.0);
-    let (a, b) = (cache.revision("a"), cache.revision("b"));
-    assert_ne!(a, 0);
-
-    cache.put_answer("b", vec!["b2".to_owned()], 11.0, 11.0);
-    assert_eq!(cache.revision("a"), a, "another key's answer");
-    let b2 = cache.revision("b");
-    assert_ne!(b2, b);
-    cache.put_answer("b", vec!["older".to_owned()], 10.5, 12.0);
-    assert_eq!(cache.revision("b"), b2, "a dropped answer");
-
-    let change = |rows: &mut Vec<String>| {
-        rows.push("more".to_owned());
-        true
-    };
-    assert!(cache.update("a", 13.0, change));
-    let a2 = cache.revision("a");
-    assert_ne!(a2, a);
-    assert!(cache.patch("b", 14.0, change));
-    assert_eq!(cache.revision("a"), a2, "another key's patch");
-    assert_ne!(cache.revision("b"), b2);
+    assert!(!cache.is_stale("pr|gl|1|threads", 15.5));
+    cache.mark_outdated("pr|gl|");
+    assert!(cache.is_stale("pr|gl|1|threads", 15.5));
 }

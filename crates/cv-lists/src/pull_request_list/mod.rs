@@ -51,7 +51,6 @@ use std::collections::BTreeSet;
 
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, icons, style};
-use cv_pr_session::session::hand_over_row;
 use cv_runtime::route::{Navigator, Route};
 use cv_services::Services;
 use cv_services::diff_stats;
@@ -60,7 +59,7 @@ use cv_services::writes::{self, Added, Effect};
 use cv_widgets::states::{self, Action};
 use cv_widgets::{elide, scroll, star};
 use egui::RichText;
-use review_core::{ProviderKind, PullRequestScope, PullRequestSummary, StateFilter, UserIdentity};
+use review_core::{PullRequestScope, StateFilter, UserIdentity};
 use review_store::{AppSettings, ListFilters};
 
 pub use cv_runtime::lists::policy::LIST_INTERVAL;
@@ -118,13 +117,6 @@ fn show_lane(services: &mut Services, is_shown: bool) {
     services.save_settings();
 }
 
-/// A row this page has loaded, for the title bar's jump box.
-pub struct LoadedPullRequest<'a> {
-    pub connection_id: &'a str,
-    pub kind: ProviderKind,
-    pub pull_request: &'a PullRequestSummary,
-}
-
 /// The role, state and repository filters live in the settings (`ListFilters`): the same on every
 /// visit and after a restart. Finding a pull request by text is the title bar's search (Ctrl+K),
 /// which the header's search button opens.
@@ -159,12 +151,6 @@ impl PullRequestListPage {
 
     pub fn source(&self) -> &ListSource {
         &self.source
-    }
-
-    /// Loaded rows that match `search` by title, author, repository, label or number, in list
-    /// order: the Favorites card's first. A pull request listed by two cards counts once.
-    pub fn loaded_matching(&self, search: &str) -> Vec<LoadedPullRequest<'_>> {
-        loaded::matching(self, search)
     }
 
     /// While another page is shown and the user will likely come here next: leases the cards
@@ -481,10 +467,9 @@ impl PullRequestListPage {
         if let Some(action) = action {
             actions::apply(self, services, action);
         }
-        // The page opens at the end of this frame and reads the row from the page cache.
-        if let Some((key, summary)) = visible.opened.take() {
-            visible.seen = Some(key.clone());
-            hand_over_row(services, &key, summary);
+        // The page opens at the end of this frame over the row the lists hold.
+        if let Some(key) = visible.opened.take() {
+            visible.seen = Some(key);
         }
         if let Some(key) = visible.seen.take() {
             queries::seen(self.queries.cards_mut(), &key);
@@ -512,37 +497,20 @@ impl PullRequestListPage {
         self.statuses.poll(&services.writes, services.now());
     }
 
-    // The page for tests of what reads it: pages of cards with rows of their own, which read no
-    // store and load nothing, and one frame of a real page without paint.
-
-    /// The overview with `rows` loaded from one GitHub connection, `connection_id`.
+    /// The rows the page's cards show, each pull request once: the Favorites card's first.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn loaded_for_test(connection_id: &str, rows: Vec<PullRequestSummary>) -> Self {
-        let queries = ConnectionQueries::loaded_for_test(connection_id, ProviderKind::GitHub, rows);
-        Self::new_for_test(queries, FavoriteQueries::default())
-    }
-
-    /// The overview with `rows` loaded from one GitHub connection and `favorites` loaded in its
-    /// Favorites card.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn loaded_with_favorites_for_test(
-        connection_id: &str,
-        rows: Vec<PullRequestSummary>,
-        favorites: Vec<PullRequestSummary>,
-    ) -> Self {
-        let kind = ProviderKind::GitHub;
-        let lane = queries::ConnectionResult::loaded_for_test(connection_id, kind, favorites);
-        let favorites = FavoriteQueries::loaded_for_test(vec![lane]);
-        Self::new_for_test(ConnectionQueries::loaded_for_test(connection_id, kind, rows), favorites)
-    }
-
-    /// Every card counts as on screen.
-    #[cfg(any(test, feature = "test-support"))]
-    fn new_for_test(queries: ConnectionQueries, favorites: FavoriteQueries) -> Self {
-        let mut on_screen: BTreeSet<String> =
-            queries.cards().iter().map(|result| result.connection_id.clone()).collect();
-        on_screen.insert(list_rows::FAVORITES_KEY.to_owned());
-        Self { queries, favorites, on_screen: Some(on_screen), ..Self::new(ListSource::Overview) }
+    pub fn rows_for_test(&self) -> Vec<review_core::PullRequestSummary> {
+        let cards = self.favorites.cards().iter().chain(self.queries.cards());
+        let mut rows: Vec<review_core::PullRequestSummary> = Vec::new();
+        for row in cards.flat_map(|card| card.rows().into_iter().flatten()) {
+            let is_known = rows.iter().any(|known| {
+                known.repository_key == row.repository_key && known.number == row.number
+            });
+            if !is_known {
+                rows.push(row.clone());
+            }
+        }
+        rows
     }
 
     /// One frame of the page as if shown with every card on screen, without paint: the writes that
