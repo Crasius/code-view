@@ -7,8 +7,9 @@
 //!
 //! A limited answer pauses the host's [`Api`] it came from: every request of that kind waits until
 //! the reset, then the limited request is sent once more. "Retry now" sends one probe through the
-//! pause ([`probe`]), and only the probe's success ends it. Requests inside [`without_waiting`]
-//! fail at once instead of waiting.
+//! pause ([`probe`]), and only the probe's success ends it; a GraphQL probe succeeds only once its
+//! body was read without a limit ([`ProbeAnswer`]). Requests inside [`without_waiting`] fail at
+//! once instead of waiting.
 //!
 //! GraphQL is metered apart from REST: GitHub keeps a separate `graphql` quota, and gitlab.com
 //! answered anonymous GraphQL with 429 (`RateLimit-Name: unauthenticated_traffic_per_ip`, a
@@ -19,8 +20,8 @@ mod gate;
 mod quota;
 mod signal;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use reqwest::{Client, Request, Response, StatusCode, Url};
@@ -49,8 +50,8 @@ pub(crate) fn may_wait() -> bool {
     WITHOUT_WAITING.try_with(|()| ()).is_err()
 }
 
-/// What asks for a request, for the order at a host's gate (plan D9). Declared from the lowest
-/// class up, so `User` is the greatest.
+/// What asks for a request, for the order at a host's gate: what the user waits for goes before
+/// what nobody looks at yet. Declared from the lowest class up, so `User` is the greatest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Class {
     /// Read-ahead, line counts: nobody waits for them yet.
@@ -78,7 +79,9 @@ impl Class {
 }
 
 /// The class of one request on its way, shared by everyone waiting for its answer: a caller that
-/// joins it ([`super::cache`]) raises it, also while it still waits in a gate's queue.
+/// joins it ([`super::cache`]) raises it, also while it still waits in a gate's queue. A request
+/// shared that way gets a `Priority` of its own ([`Self::new`]), so the raise stays with it and
+/// never reaches the other requests of the scope it came from.
 #[derive(Debug, Clone)]
 pub(crate) struct Priority(Arc<AtomicU8>);
 
@@ -112,7 +115,8 @@ pub(crate) async fn with_priority<F: Future>(priority: Priority, future: F) -> F
     PRIORITY.scope(priority, future).await
 }
 
-/// The priority of the current task's requests.
+/// The priority of the current task's requests, shared with the scope: a request that others may
+/// join takes `Priority::new(priority().class())` instead.
 pub(crate) fn priority() -> Priority {
     PRIORITY.try_with(Priority::clone).unwrap_or_else(|_| Priority::new(Class::User))
 }
@@ -209,7 +213,8 @@ pub fn resume(origin: &str) {
 /// An answer to a request to `url` said the host's quota is spent although its status did not
 /// (GitHub GraphQL: a `200` with a `RATE_LIMITED` error): pauses that gate as a limited status
 /// would, for the time GitHub names when the headers name none \[docs\], and returns the error the
-/// caller fails with. A pause the headers already set is kept when it is longer.
+/// caller fails with. A pause the headers already set is kept when it is longer. A reader that
+/// fails with this error inside [`super::read_checked`] also spends the probe that got the answer.
 pub fn report_limit(url: &str) -> ProviderError {
     let Ok(parsed) = Url::parse(url) else {
         return rate_limited(url, DEFAULT_LIMITED_WAIT);
@@ -263,7 +268,7 @@ pub(crate) async fn execute_with(
             traffic::record_sent(&label, &endpoint);
             client.execute(current).await
         };
-        let response = match sent {
+        let mut response = match sent {
             Ok(response) => response,
             Err(error) => {
                 probing.unanswered();
@@ -276,10 +281,11 @@ pub(crate) async fn execute_with(
             gate.keep_quota(reading);
         }
         if is_answer(status) {
-            probing.succeeded();
             if let Some(wait) = signal.exhausted_wait(api) {
                 gate.pause(wait, connection.as_deref());
+                probing.limited();
             }
+            probing.succeeded(&mut response, api);
             return Ok(response);
         }
         let path = response.url().path().to_owned();
@@ -291,9 +297,8 @@ pub(crate) async fn execute_with(
         }
         let wait = signal.limited_wait();
         traffic::record_limited(&label);
-        // Spends a probe in flight: the limit answered it.
         gate.pause(wait, connection.as_deref());
-        probing.gate = None;
+        probing.limited();
         match spare.take() {
             Some(again) => current = again,
             None => return Err(rate_limited(&host, wait)),
@@ -308,9 +313,27 @@ struct Probing {
 }
 
 impl Probing {
-    fn succeeded(&mut self) {
+    /// Answered with a success status. GraphQL reports a spent quota in the body of such an
+    /// answer (GitHub's `RATE_LIMITED` \[docs\]), so there the response carries the decision to
+    /// whoever reads the body ([`ProbeAnswer`]); elsewhere the success ends the pause now.
+    fn succeeded(&mut self, response: &mut Response, api: Api) {
+        let Some(gate) = self.gate.take() else {
+            return;
+        };
+        match api {
+            Api::GraphQl => {
+                response
+                    .extensions_mut()
+                    .insert(ProbeAnswer(Arc::new(Verdict(Mutex::new(Some(gate))))));
+            }
+            Api::Rest => gate.probe_succeeded(),
+        }
+    }
+
+    /// Answered with a limit: the pause stays, with no probe.
+    fn limited(&mut self) {
         if let Some(gate) = self.gate.take() {
-            gate.resume();
+            gate.spend_probe();
         }
     }
 
@@ -330,6 +353,40 @@ impl Drop for Probing {
     }
 }
 
+/// A GraphQL probe answered with a success status, kept in the response's extensions until its
+/// body is read: [`super::read_checked`] takes it out first and spends the probe when the body
+/// says the quota is spent. Dropped otherwise (the body read without a limit, or by a reader that
+/// does not look, such as GitLab's, whose limits come as statuses), it ends the pause.
+#[derive(Clone)]
+pub(crate) struct ProbeAnswer(Arc<Verdict>);
+
+/// The gate a [`ProbeAnswer`] still has to decide; shared by its clones.
+struct Verdict(Mutex<Option<Arc<Gate>>>);
+
+impl ProbeAnswer {
+    /// The probe answer `response` carries, if any.
+    pub(crate) fn take(response: &mut Response) -> Option<Self> {
+        response.extensions_mut().remove::<Self>()
+    }
+
+    /// The body said the quota is spent: the pause stays, with no probe.
+    pub(crate) fn limited(&self) {
+        let gate = self.0.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(gate) = gate {
+            gate.spend_probe();
+        }
+    }
+}
+
+impl Drop for Verdict {
+    fn drop(&mut self) {
+        let gate = self.0.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(gate) = gate {
+            gate.probe_succeeded();
+        }
+    }
+}
+
 fn rate_limited(host: &str, wait: Duration) -> ProviderError {
     ProviderError::RateLimited { host: host.to_owned(), retry_after_secs: wait.as_secs().max(1) }
 }
@@ -338,6 +395,12 @@ fn rate_limited(host: &str, wait: Duration) -> ProviderError {
 #[cfg(test)]
 pub(crate) fn held(origin: &str, api: Api) -> [usize; Class::COUNT] {
     gate::of(origin, api).held()
+}
+
+/// The requests waiting for a slot at `origin`'s `api` gate.
+#[cfg(test)]
+pub(crate) fn queued(origin: &str, api: Api) -> usize {
+    gate::of(origin, api).queued()
 }
 
 /// Takes a slot of `class` at `origin`'s `api` gate until the returned value drops.

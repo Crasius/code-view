@@ -46,9 +46,10 @@ mod tests {
 
     use super::super::queries::Moment;
 
-    /// Regression: the bar read the pauses through `Pauses::of` and the chip through
-    /// `Moment::of`, each from the services, so at a pause's end one frame could show the bar held
-    /// and the chip Checking. Now the bar's pauses are the moment's.
+    /// Pins the conversion the bar reads: the moment's holds become its pauses. The single read a
+    /// frame itself is enforced by `Pauses` having no constructor from the services (before, the
+    /// bar read them through `Pauses::of` and the chip through `Moment::of`, and at a pause's end
+    /// one frame could show the bar held and the chip Checking).
     #[test]
     fn the_bar_and_the_chip_agree_on_a_hold_within_a_frame() {
         let now = WallTime::from_unix_millis(1_700_000_000_000);

@@ -260,13 +260,22 @@ fn graphql_limit_does_not_hold_back_the_pipelines() {
     assert!(has(&harness, "everything else loads as usual"));
     assert!(has(&harness, "Add a token"), "an anonymous connection is offered a token");
     harness.click_at(harness.get_by_label("Retry now").rect());
+    // "Retry now" arms one probe: only a GraphQL request that the host answers ends the pause.
+    // The tab's GraphQL reads were left out already and none goes out here, so the probe waits for
+    // the next one and the banner stays; before, Retry now ended the pause unasked. The banner
+    // says so instead of offering the same button again.
+    wait_until_unsettled(&mut harness, "the banner saying the probe is out", |harness| {
+        has(
+            harness,
+            "GitLab is rate-limiting this connection's GraphQL requests — trying one request now",
+        )
+    });
     pump(&mut harness, 1.0);
-    // "Retry now" arms one probe (plan D29): only a GraphQL request that the host answers ends the
-    // pause. The tab's GraphQL reads were left out already and none goes out here, so the probe
-    // waits for the next one and the banner stays; before, Retry now ended the pause unasked.
     let origin = fixture.host.uri().trim_end_matches('/').to_owned();
     let pause = review_core::http::pause_of(&origin, review_core::http::Api::GraphQl);
     assert!(pause.is_some_and(|pause| pause.is_probing), "a probe is armed: {pause:?}");
+    assert!(has(&harness, "the next request goes out as a test"));
+    assert!(harness.query_by_label("Retry now").is_none(), "no second Retry now meanwhile");
     assert!(has(&harness, "test-3-1"), "the jobs stay on screen");
 }
 

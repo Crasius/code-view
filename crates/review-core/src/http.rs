@@ -23,12 +23,13 @@ pub mod traffic;
 use std::time::Duration;
 
 use bytes::Bytes;
+use reqwest::header::HeaderMap;
 use reqwest::{Client, ClientBuilder, Method, Request, RequestBuilder, Response, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::error::Result;
+use crate::error::{ProviderError, Result};
 
 pub use budget::{
     Api, Class, Pause, QuotaReading, RateLimitNotice, in_class, pause_of, probe, quota,
@@ -56,8 +57,7 @@ pub fn client_builder() -> ClientBuilder {
         .pool_max_idle_per_host(8)
 }
 
-/// Sends and turns non-success statuses into [`ProviderError::Status`](crate::ProviderError::Status)
-/// with a trimmed body.
+/// Sends and turns non-success statuses into [`ProviderError::Status`] with a trimmed body.
 /// The body stays a stream (job logs); use [`fetch`] for bodies read at once.
 pub async fn send(request: RequestBuilder) -> Result<Response> {
     let (client, request) = request.build_split();
@@ -134,6 +134,28 @@ pub async fn fetch(request: RequestBuilder) -> Result<Fetched> {
 /// Sends, checks the status and decodes the JSON body.
 pub async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
     fetch(request).await?.json()
+}
+
+/// Sends, checks the status and hands the answer's headers and body to `read`: for answers whose
+/// body can say the quota is spent although the status did not (GitHub GraphQL's `RATE_LIMITED`).
+/// `read` reports such a body with [`report_limit`] and fails with its error; a [`probe`] that got
+/// the answer then keeps the pause instead of ending it.
+pub async fn read_checked<T>(
+    request: RequestBuilder,
+    read: impl FnOnce(&HeaderMap, &[u8]) -> Result<T>,
+) -> Result<T> {
+    let (client, request) = request.build_split();
+    let request = request?;
+    let _write = write_guard(&request);
+    let mut response = budget::execute(&client, request).await?;
+    let probe = budget::ProbeAnswer::take(&mut response);
+    let headers = response.headers().clone();
+    let bytes = response.bytes().await?;
+    let answer = read(&headers, &bytes);
+    if let (Some(probe), Err(ProviderError::RateLimited { .. })) = (&probe, &answer) {
+        probe.limited();
+    }
+    answer
 }
 
 /// Sends and checks the status, discarding the body.

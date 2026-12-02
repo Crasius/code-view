@@ -10,14 +10,15 @@
 //! younger requests of higher classes, but still only into a slot of its own room, so an aged
 //! read-ahead never takes a slot kept for the classes above it.
 //!
-//! Pause and probe (plan D29): a limited answer pauses the gate until the host's time. "Retry now"
-//! does not end it; it arms one probe: the next request through the gate passes although it is
-//! paused (one that waits out the pause first, else the next that would fail at once). Only the
-//! probe's success ends the pause; a limit answer keeps or renews the host's time, since GitHub
-//! warns that "Continuing to make requests while you are rate limited may result in the banning of
-//! your integration" \[docs\].
+//! Pause and probe: a limited answer pauses the gate until the host's time. "Retry now" does not
+//! end it; it arms one probe: the next request through the gate passes although it is paused (one
+//! that waits out the pause first, else the next that would fail at once). Only the probe's
+//! success ends the pause; a limit answer to the probe itself keeps or renews the host's time,
+//! since GitHub warns that "Continuing to make requests while you are rate limited may result in
+//! the banning of your integration" \[docs\]. Another request's limit answer leaves the probe be.
 //!
-//! Time is read through `tokio::time` only, so the tests run on tokio's paused clock (plan D25).
+//! Time is read through `tokio::time` only (no clock of our own), so the tests run on tokio's
+//! paused clock.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -273,7 +274,7 @@ impl Gate {
     }
 
     /// Pauses for `wait` (at most [`MAX_WAIT`]); a pause in force ends no sooner. A probe in
-    /// flight is spent: the limit answered it.
+    /// flight stays out: only its own answer decides it ([`Self::spend_probe`]).
     pub(super) fn pause(&self, wait: Duration, connection: Option<&str>) {
         let now = Instant::now();
         let until = now + wait.min(MAX_WAIT);
@@ -288,9 +289,6 @@ impl Gate {
                 state.hold.insert(Hold { until, connections: BTreeSet::new(), probe: Probe::None })
             }
         };
-        if hold.probe == Probe::Sent {
-            hold.probe = Probe::None;
-        }
         if let Some(connection) = connection {
             hold.connections.insert(connection.to_owned());
         }
@@ -300,6 +298,27 @@ impl Gate {
     pub(super) fn resume(&self) {
         self.lock().hold = None;
         self.opened.notify_waiters();
+    }
+
+    /// The probe was answered with success: ends the pause it was sent through. A pause that
+    /// expired meanwhile, or a new one with no probe out, stays as it is.
+    pub(super) fn probe_succeeded(&self) {
+        let mut state = self.lock();
+        if state.hold(Instant::now()).is_some_and(|hold| hold.probe == Probe::Sent) {
+            state.hold = None;
+            drop(state);
+            self.opened.notify_waiters();
+        }
+    }
+
+    /// The probe was answered with a limit: the pause (kept or renewed by that answer) stays, with
+    /// no probe.
+    pub(super) fn spend_probe(&self) {
+        if let Some(hold) = self.lock().hold(Instant::now())
+            && hold.probe == Probe::Sent
+        {
+            hold.probe = Probe::None;
+        }
     }
 
     /// Arms one probe through the pause in force, if any.
@@ -351,6 +370,12 @@ impl Gate {
     #[cfg(test)]
     pub(super) fn held(&self) -> [usize; Class::COUNT] {
         self.lock().held
+    }
+
+    /// Requests waiting for a slot.
+    #[cfg(test)]
+    pub(super) fn queued(&self) -> usize {
+        self.lock().queue.len()
     }
 }
 
@@ -407,6 +432,8 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{Gate, Pass, Slot};
+    use crate::error::ProviderError;
+    use crate::http;
     use crate::http::budget::{self, Api, Class, Priority};
 
     fn gate() -> Arc<Gate> {
@@ -565,6 +592,7 @@ mod tests {
         assert!(gate.pass_without_waiting().is_err(), "an optional request does not pass too");
         // The probe met the limit again: the host's new time holds, with no probe.
         gate.pause(Duration::from_mins(50), None);
+        gate.spend_probe();
         let pause = gate.pause_reading().expect("still paused");
         assert!(!pause.is_probing);
         assert_eq!(pause.resumes_in, Duration::from_mins(50));
@@ -582,6 +610,54 @@ mod tests {
         gate.end_probe(false);
         assert!(gate.pause_reading().is_some_and(|pause| !pause.is_probing));
         assert!(gate.pass_without_waiting().is_err());
+    }
+
+    /// Regression: any limit answer cleared the probe in flight, so the probe read as answered
+    /// while it was still out, and when its request went away no other request probed instead.
+    #[tokio::test(start_paused = true)]
+    async fn another_requests_limit_leaves_the_probe_out() {
+        let gate = gate();
+        gate.pause(Duration::from_mins(40), None);
+        gate.probe();
+        assert_eq!(gate.pass_without_waiting(), Ok(Pass::Probe));
+        gate.pause(Duration::from_mins(45), None);
+        let pause = gate.pause_reading().expect("still paused");
+        assert!(pause.is_probing, "the probe is still out");
+        assert_eq!(pause.resumes_in, Duration::from_mins(45), "the host's new time holds");
+        gate.end_probe(true);
+        assert_eq!(
+            gate.pass_without_waiting(),
+            Ok(Pass::Probe),
+            "its request went away: the next one probes"
+        );
+    }
+
+    /// A request waiting out the pause goes on when the pause ends by hand, and on its own once
+    /// the host's time is up.
+    #[tokio::test(start_paused = true)]
+    async fn a_paused_gate_waits_until_resume_or_the_hosts_time() {
+        let gate = gate();
+        let wait = |gate: &Arc<Gate>| {
+            let gate = gate.clone();
+            tokio::spawn(async move { gate.wait_open().await })
+        };
+        gate.pause(Duration::from_secs(30), Some("c1"));
+        let first = wait(&gate);
+        settle().await;
+        assert!(!first.is_finished(), "the pause holds it");
+        gate.resume();
+        assert_eq!(first.await.expect("woken"), Pass::Open);
+        assert!(gate.pause_reading().is_none());
+
+        gate.pause(Duration::from_secs(30), None);
+        let second = wait(&gate);
+        settle().await;
+        tokio::time::advance(Duration::from_secs(29)).await;
+        settle().await;
+        assert!(!second.is_finished(), "the host's time is not up");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(second.await.expect("woken"), Pass::Open);
+        assert!(gate.pause_reading().is_none());
     }
 
     /// Through the real send path, on real time: the host answers, so it is not the tokio clock
@@ -619,5 +695,73 @@ mod tests {
         }
         assert_eq!(server.received_requests().await.unwrap_or_default().len(), 2);
         assert!(budget::pause_of(&origin, Api::Rest).is_none(), "the pause is over");
+    }
+
+    /// Waits in real time until `count` requests wait out `gate`'s pause.
+    async fn waiting_open(gate: &Gate, count: usize) {
+        let started = std::time::Instant::now();
+        while gate.lock().waiting_open != count {
+            assert!(started.elapsed() < Duration::from_secs(10), "{count} wait out the pause");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// What a GraphQL reader does (`provider-github`'s `graphql.rs`): a `RATE_LIMITED` body is
+    /// reported as the limit it is. Only the body decides a GraphQL probe, so the pause is still in
+    /// force, with the probe out, while the body is read.
+    async fn read_graphql(origin: String) -> crate::error::Result<()> {
+        let url = format!("{origin}/api/graphql");
+        let query = Client::new().post(&url).body(r#"{"query":"query { viewer { id } }"}"#);
+        http::read_checked(query, |_, body| {
+            let pause = budget::pause_of(&origin, Api::GraphQl);
+            assert!(pause.is_some_and(|pause| pause.is_probing), "{pause:?}");
+            if String::from_utf8_lossy(body).contains("RATE_LIMITED") {
+                return Err(budget::report_limit(&url));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Regression: a GraphQL probe answered `200` with a `RATE_LIMITED` body (GitHub's spent
+    /// quota, here without a header) ended the pause on its status, before its body was read, and
+    /// every request waiting the pause out went to the limited host. Real time, as above.
+    #[tokio::test]
+    async fn a_graphql_probe_answered_rate_limited_keeps_the_pause() {
+        let server = MockServer::start().await;
+        let limited = r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(limited))
+            .mount(&server)
+            .await;
+        let origin = server.uri();
+        budget::resume(&origin);
+        let gate = super::of(&origin, Api::GraphQl);
+        gate.pause(Duration::from_mins(40), None);
+        let ask = || tokio::spawn(read_graphql(origin.clone()));
+        let mut waiters = vec![ask(), ask()];
+        waiting_open(&gate, 2).await;
+
+        budget::probe(&origin);
+        let started = std::time::Instant::now();
+        let probe = loop {
+            if let Some(index) = waiters.iter().position(JoinHandle::is_finished) {
+                break waiters.swap_remove(index);
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "the probe is answered");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let answer = probe.await.expect("the probe's reader ran");
+        assert!(matches!(answer, Err(ProviderError::RateLimited { .. })), "{answer:?}");
+        settle().await;
+        assert!(!waiters.iter().any(JoinHandle::is_finished), "the other request still waits");
+        assert_eq!(gate.lock().waiting_open, 1);
+        assert_eq!(server.received_requests().await.unwrap_or_default().len(), 1, "one probe");
+        let pause = budget::pause_of(&origin, Api::GraphQl).expect("the pause holds");
+        assert!(!pause.is_probing, "the limit answered the probe");
+        for waiter in waiters {
+            waiter.abort();
+        }
+        budget::resume(&origin);
     }
 }

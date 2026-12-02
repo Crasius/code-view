@@ -1,7 +1,9 @@
 //! GraphQL transport. GitHub answers GraphQL failures with HTTP 200 and an `errors` array;
 //! those become [`ProviderError::Status`] with the closest REST status, except a spent quota
 //! (`RATE_LIMITED`), which pauses the host's GraphQL requests and becomes
-//! [`ProviderError::RateLimited`] (`http::report_limit`). Batches that name several
+//! [`ProviderError::RateLimited`] (`http::report_limit`). Every answer is read through
+//! `http::read_checked`, so a "Retry now" probe that gets such an answer keeps the pause instead of
+//! ending it on its status. Batches that name several
 //! objects under aliases ([`execute_found`]) get `null` and a `NOT_FOUND` error for each one
 //! GitHub does not know, next to the data of the others; only those errors are dropped there.
 //! A check run the token may not read (a fine-grained token without the Checks permission) comes
@@ -112,8 +114,11 @@ async fn send<T: DeserializeOwned>(
     query: &str,
     variables: Value,
 ) -> Result<Envelope<T>> {
-    let envelope: Envelope<T> = http::json(post(client, action, query, &variables)?).await?;
-    Ok(envelope.limited_at(client.graphql_url())?.without_hidden_contexts())
+    http::read_checked(post(client, action, query, &variables)?, |_, body| {
+        let envelope: Envelope<T> = serde_json::from_slice(body)?;
+        Ok(envelope.limited_at(client.graphql_url())?.without_hidden_contexts())
+    })
+    .await
 }
 
 /// The POST of one query or mutation; GraphQL always needs a token on GitHub.
@@ -158,11 +163,15 @@ pub(crate) async fn execute_partial<T: DeserializeOwned>(
     query: &str,
     variables: Value,
 ) -> Result<Partial<T>> {
-    let response = http::send(post(client, action, query, &variables)?).await?;
-    let blocked_ids = sso::left_out_organizations(response.headers());
-    let bytes = response.bytes().await?;
-    let envelope: Envelope<T> = serde_json::from_slice(&bytes)?;
-    into_partial(envelope.limited_at(client.graphql_url())?.without_hidden_contexts(), blocked_ids)
+    http::read_checked(post(client, action, query, &variables)?, |headers, body| {
+        let blocked_ids = sso::left_out_organizations(headers);
+        let envelope: Envelope<T> = serde_json::from_slice(body)?;
+        into_partial(
+            envelope.limited_at(client.graphql_url())?.without_hidden_contexts(),
+            blocked_ids,
+        )
+    })
+    .await
 }
 
 fn into_partial<T>(envelope: Envelope<T>, blocked_ids: Vec<u64>) -> Result<Partial<T>> {

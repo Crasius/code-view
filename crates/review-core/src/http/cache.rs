@@ -105,7 +105,8 @@ impl Cache {
     pub(crate) async fn fetch(&self, client: Client, request: Request) -> Result<Fetched> {
         // A caller that waits out rate limits never shares the answer of one that does not.
         let may_wait = budget::may_wait();
-        let priority = budget::priority();
+        // A priority of the request's own: a join raises this request, not its scope's others.
+        let priority = Priority::new(budget::priority().class());
         let key = key_of(&request, may_wait);
         let label = traffic::current_connection().unwrap_or_else(|| super::origin(request.url()));
         let (mut receiver, joined) = {
@@ -542,7 +543,7 @@ mod tests {
             tokio::spawn(http::in_class(class, async move { cache.fetch(client, request).await }))
         };
         let read_ahead = fetch_in(Class::Background);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        queued(&origin, 1).await;
         assert!(
             server.received_requests().await.unwrap_or_default().is_empty(),
             "the read-ahead queues: the background room is full"
@@ -556,5 +557,56 @@ mod tests {
         assert_eq!(&answer.bytes[..], b"detail");
         read_ahead.await.expect("ran").expect("the read-ahead shares the answer");
         drop(room);
+    }
+
+    /// Waits in real time until `count` requests queue for a REST slot at `origin`.
+    async fn queued(origin: &str, count: usize) {
+        let started = std::time::Instant::now();
+        while budget::queued(origin, Api::Rest) != count {
+            assert!(started.elapsed() < Duration::from_secs(10), "{count} requests queue");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Regression: the shared request took its scope's priority itself, so a click that joined one
+    /// read-ahead GET lifted every other request of that read-ahead into the slots kept for clicks.
+    #[tokio::test]
+    async fn a_join_raises_only_the_request_it_joins() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("detail"))
+            .mount(&server)
+            .await;
+        let origin = server.uri();
+        let room = [
+            budget::take_slot(&origin, Api::Rest, Class::Background).await,
+            budget::take_slot(&origin, Api::Rest, Class::Background).await,
+        ];
+        let cache = Cache::default();
+        let client = Client::new();
+        let get = |number: u64| {
+            let (cache, client) = (cache.clone(), client.clone());
+            let request = client.get(format!("{origin}/pulls/{number}")).build().expect("request");
+            async move { cache.fetch(client, request).await }
+        };
+        let read_ahead = tokio::spawn(http::in_class(Class::Background, {
+            let (first, second) = (get(1), get(2));
+            async move { tokio::join!(first, second) }
+        }));
+        queued(&origin, 2).await;
+
+        let click = tokio::spawn(http::in_class(Class::User, get(1)));
+        tokio::time::timeout(Duration::from_secs(10), click)
+            .await
+            .expect("the click raised the request it joined")
+            .expect("ran")
+            .expect("answer");
+        assert_eq!(budget::queued(&origin, Api::Rest), 1, "the other read-ahead still waits");
+        assert_eq!(budget::held(&origin, Api::Rest), [2, 0, 0, 0], "only the room's own slots");
+        assert_eq!(server.received_requests().await.unwrap_or_default().len(), 1);
+        drop(room);
+        let (first, second) = read_ahead.await.expect("ran");
+        first.expect("the first shares the click's answer");
+        second.expect("the second goes once the room has space");
     }
 }

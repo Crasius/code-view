@@ -13,7 +13,7 @@ use cv_services::Services;
 use cv_widgets::freshness::{self, Freshness, Next};
 use cv_widgets::time_text;
 use review_core::WallTime;
-use review_core::http::Api;
+use review_core::http::{self, Api};
 
 use super::super::pauses::Pauses;
 use super::ConnectionResult;
@@ -35,14 +35,22 @@ struct Hold {
 
 impl Moment {
     /// The services' wall clock and pauses, read once a frame (never inside an egui closure: the
-    /// clock reads egui's context under tests).
+    /// clock reads egui's context under tests). A pause whose "Retry now" probe is out holds
+    /// nothing here: the cards and rows show the load that tries instead of the countdown.
     pub(crate) fn of(services: &Services) -> Self {
-        let holds = services.rate_limited().into_iter().map(|limited| Hold {
-            connection_id: limited.connection.id,
-            api: limited.api,
-            origin: limited.origin,
-            resumes_in: limited.resumes_in,
-        });
+        let is_probing = |origin: &str, api: Api| {
+            http::pause_of(origin, api).is_some_and(|pause| pause.is_probing)
+        };
+        let limited = services.rate_limited().into_iter();
+        let holds =
+            limited.filter(|limited| !is_probing(&limited.origin, limited.api)).map(|limited| {
+                Hold {
+                    connection_id: limited.connection.id,
+                    api: limited.api,
+                    origin: limited.origin,
+                    resumes_in: limited.resumes_in,
+                }
+            });
         Self { now: services.wall_now(), holds: holds.collect() }
     }
 

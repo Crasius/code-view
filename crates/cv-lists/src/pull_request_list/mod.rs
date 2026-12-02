@@ -333,7 +333,7 @@ impl PullRequestListPage {
             self.reload_by_hand(services);
         }
         if let Some(origin) = &asks.resume {
-            review_core::http::probe(origin);
+            self.retry_now(services, origin);
         }
         if asks.toggles_sections {
             let sections = &mut services.settings.repository_sections;
@@ -558,6 +558,13 @@ impl PullRequestListPage {
     }
 
     /// Carries out what a card's button asked for.
+    /// "Retry now" on a waiting chip: arms one probe through `origin`'s pauses and loads the page
+    /// again, so a request goes out to take it even where none waited.
+    fn retry_now(&mut self, services: &mut Services, origin: &str) {
+        review_core::http::probe(origin);
+        self.reload_by_hand(services);
+    }
+
     fn apply(&mut self, services: &mut Services, action: ListAction) {
         match action {
             ListAction::ToggleConnectionCard(connection_id) => {
@@ -591,7 +598,7 @@ impl PullRequestListPage {
                 }
                 self.load_owed(services, true);
             }
-            ListAction::RetryNow(origin) => review_core::http::probe(&origin),
+            ListAction::RetryNow(origin) => self.retry_now(services, &origin),
             ListAction::ClearFilters => {
                 let filters = &mut services.settings.list_filters;
                 let defaults = ListFilters::default();
