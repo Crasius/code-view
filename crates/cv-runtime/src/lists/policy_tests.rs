@@ -234,6 +234,20 @@ fn an_undecodable_answer_is_asked_again_at_the_interval() {
         assert_eq!(case.of(early, "repo:a"), Decision::Wait { until, reason: Reason::RetryAt });
     }
     assert_eq!(case.of(now(LIST_INTERVAL.as_secs()), "repo:a"), load(Class::Visible, Cause::Retry));
+    // Review of prl-gate-truth, finding 6: a slow answer fails after its ask; the interval counts
+    // from the ask, not from the failure's arrival.
+    let mut slow = failed("repo:a", ProviderError::Decode("expected a list".into()), 1);
+    if let Some(error) = slow.error.as_mut() {
+        error.at = at(30);
+    }
+    let slow = Case::new(vec![slow]);
+    let last_early = after_ms(LIST_INTERVAL.as_secs() * 1_000 - 1);
+    assert_eq!(slow.of(last_early, "repo:a"), Decision::Wait { until, reason: Reason::RetryAt });
+    assert_eq!(
+        slow.of(now(LIST_INTERVAL.as_secs()), "repo:a"),
+        load(Class::Visible, Cause::Retry),
+        "counted from the ask, not from the answer's arrival"
+    );
     let mut neighbour = facts("repo:b");
     (neighbour.asked_at, neighbour.answered_at) = (Some(at(10)), Some(at(10)));
     case.units.push(neighbour);
@@ -257,6 +271,41 @@ fn an_undecodable_answer_is_asked_again_at_the_interval() {
     assert_eq!(
         unsupported.of(now(86_400), "repo:a"),
         Decision::Skip { reason: Reason::NotRetried(Refusal::Unsupported) }
+    );
+}
+
+/// Regression (review of prl-gate-truth, finding 5): undecodable answers, now asked again at the
+/// interval, grew the failure streak, so a network failure after them skipped the retry steps and
+/// the neighbour's wake and waited a whole interval. A streak counts per cause: the network
+/// failure starts at the first step, and undecodable answers count among themselves.
+#[test]
+fn a_network_failure_after_undecodable_answers_starts_at_the_first_step() {
+    let (store, clock) = leased_store();
+    let shape = || ProviderError::Decode("expected a list".into());
+    for round in 1..=4 {
+        clock.advance(LIST_INTERVAL);
+        store.fail_unit(&unit_key("repo:a"), at(round * LIST_INTERVAL.as_secs()), shape());
+    }
+    assert_eq!(store.facts()[0].failures, 4, "undecodable answers count among themselves");
+    clock.advance(LIST_INTERVAL);
+    let failed_at = 5 * LIST_INTERVAL.as_secs();
+    store.fail_unit(&unit_key("repo:a"), at(failed_at), ProviderError::Network("reset".into()));
+
+    let mut case = Case::new(store.facts());
+    let waits = case.of(now(failed_at + 1), "repo:a");
+    let mut neighbour = facts("repo:b");
+    (neighbour.asked_at, neighbour.answered_at) =
+        (Some(at(failed_at + 1)), Some(at(failed_at + 2)));
+    case.units.push(neighbour);
+    let woken = case.of(now(failed_at + 2), "repo:a");
+    // (a new cause starts a new streak, the first step, a neighbour's later answer wakes it)
+    assert_eq!(
+        (store.facts()[0].failures, waits, woken),
+        (
+            1,
+            Decision::Wait { until: at(failed_at + 5), reason: Reason::RetryAt },
+            load(Class::Visible, Cause::Retry)
+        )
     );
 }
 

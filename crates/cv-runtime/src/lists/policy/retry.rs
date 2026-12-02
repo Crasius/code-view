@@ -4,6 +4,8 @@
 //!   streak: only after its first failure, and only by a request sent after that failure (an
 //!   answer of its own batch that landed later proves nothing). A unit that failed again after it
 //!   follows its retry steps, so one bad listing is not asked once per answer of its neighbours.
+//!   A streak counts per cause: a network or server failure after undecodable answers starts at
+//!   the first step and may be woken again; undecodable answers count among themselves.
 //! - A refused sign-in waits for the owner, unless a want was made after the refused fetch was
 //!   sent (its connection was saved again while it flew): one load serves that want.
 //! - Units that failed in one request (one connection, one ask time, as many failures in a row)

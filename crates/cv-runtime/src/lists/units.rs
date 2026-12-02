@@ -208,7 +208,9 @@ impl UnitRecord {
         self.rev = rev;
     }
 
-    /// Takes in the failure of a fetch sent at `asked`: ids, rows and the answer time stay.
+    /// Takes in the failure of a fetch sent at `asked`: ids, rows and the answer time stay. The
+    /// failures in a row count per cause: an undecodable answer after a network or server failure,
+    /// or one of those after an undecodable answer, starts a new streak (`policy/retry.rs`).
     pub(crate) fn failed(
         &mut self,
         asked: WallTime,
@@ -218,7 +220,11 @@ impl UnitRecord {
     ) {
         let kind = ErrorKind::of(&error);
         if kind != ErrorKind::RateLimited {
-            self.failures = self.failures.saturating_add(1);
+            let is_new_cause = self.error.as_ref().is_some_and(|held| {
+                held.kind != ErrorKind::RateLimited
+                    && (held.kind == ErrorKind::Decode) != (kind == ErrorKind::Decode)
+            });
+            self.failures = if is_new_cause { 1 } else { self.failures.saturating_add(1) };
         }
         self.error = Some(UnitError { kind, error, asked, at: now });
         self.served(asked, now);

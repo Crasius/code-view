@@ -1,6 +1,8 @@
 //! One load: a batch of units asked in one request, its answers merged into the store from the
 //! task itself, and the failed units of a batch that did not fail as a whole, or that failed as a
 //! whole once the retry steps were used up, asked again unit by unit (module doc of [`super`]).
+//! A unit asked again alone lands with the batch's ask time, not with its own: the units of the
+//! batch come due together and share a request again, whatever the failure was.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -92,7 +94,9 @@ pub(super) async fn run(batch: Batch, shared: Shared) {
             landing.land(key, request, (asked, took), outcome, class);
             continue;
         }
-        let (asked, answers, took) =
+        // It lands with the batch's ask time: the units of the batch come due together and share
+        // a request again, however long the single asks before it took.
+        let (_, answers, took) =
             ask(&shared, &connection, class, std::slice::from_ref(request)).await;
         let outcome = take(&mut by_unit(answers), request);
         landing.land(key, request, (asked, took), outcome, class);

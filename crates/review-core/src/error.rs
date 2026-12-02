@@ -129,7 +129,10 @@ fn html_title(body: &str) -> Option<&str> {
 /// decode error, a connection that broke or a timeout that ran out after the headers included.
 /// Only a body that arrived and could not be decoded (a `serde_json::Error` in the source chain)
 /// is [`ProviderError::Decode`]; a body that broke off is a [`ProviderError::Network`] failure,
-/// which the lists retry on their own.
+/// which the lists retry on their own. A body that could not be decompressed stays a network
+/// failure too: a corrupt compressed body and a broken TLS record both surface as an I/O error
+/// of the kind "invalid data", and classing that as a decode failure would turn a broken
+/// connection into one.
 impl From<reqwest::Error> for ProviderError {
     fn from(error: reqwest::Error) -> Self {
         let message = with_cause(&error);
@@ -416,7 +419,9 @@ mod tests {
         assert_eq!(ErrorKind::of(&error), ErrorKind::Network);
     }
 
-    /// Regression, the same for a body that stalls until the client's own timeout runs out.
+    /// Regression, the same for a body that stalls until the client's own timeout runs out. The
+    /// timeout covers the whole request: on a busy machine it may run out before the headers
+    /// arrived, and that timeout is a network failure just the same.
     #[tokio::test]
     async fn a_body_that_outlives_the_timeout_is_a_network_failure() {
         let half = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"data\":[";
@@ -424,7 +429,13 @@ mod tests {
             .timeout(std::time::Duration::from_millis(200))
             .build()
             .expect("client");
-        let error = broken_body(answering(half, true).await, &client).await;
+        let address = answering(half, true).await;
+        let error = match client.get(format!("http://{address}/x")).send().await {
+            Ok(response) => {
+                ProviderError::from(response.bytes().await.expect_err("the body stalls"))
+            }
+            Err(error) => ProviderError::from(error),
+        };
         assert!(matches!(&error, ProviderError::Network(_)), "{error:?}");
         assert!(error.to_string().contains("timed out"), "{error}");
     }
