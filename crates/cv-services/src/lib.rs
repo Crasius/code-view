@@ -11,6 +11,7 @@ pub mod checkouts;
 pub mod connection;
 pub mod diff_stats;
 pub mod linked;
+pub mod lists;
 pub mod memory_journal;
 pub mod merge_policies;
 pub mod mirrors;
@@ -38,10 +39,18 @@ use self::connection::providers::ProviderRegistry;
 use self::connection::traffic::{self, ConnectionRate, RateLimited};
 use self::diff_stats::DiffStats;
 use self::linked::LinkedCache;
+use self::lists::Lists;
 use self::merge_policies::MergePolicies;
 use self::mirrors::MirrorRegistry;
 
 pub struct Services {
+    /// The pull request lists. Declared first, so it is dropped before `background`: its exit
+    /// flush and its journal's last lines are written while the runtime its loads ran on still
+    /// stands.
+    pub lists: Lists,
+    /// The connection store's revision the lists last took the connections at; `None` until the
+    /// first frame (or `set_clock`) hands them over.
+    lists_connections: Option<u64>,
     pub background: Background,
     pub paths: AppPaths,
     pub connections: ConnectionStore,
@@ -152,6 +161,8 @@ impl Services {
         let images = Arc::new(ImageStore::new(background.spawner()));
         let image_clipboard = ImageClipboard::new(background.spawner());
         Self {
+            lists: Lists::new(&background, cold.clone(), clock.clone(), paths.list_journal_file()),
+            lists_connections: None,
             background,
             images,
             image_clipboard,
@@ -200,10 +211,30 @@ impl Services {
     }
 
     /// The frame's bookkeeping after the pages drew: finished checkouts and their updates land
-    /// (and open what they were asked to), and what nobody drew lately is let go.
+    /// (and open what they were asked to), the lists tick, and what nobody drew lately is let go.
     pub fn end_frame(&mut self, ctx: &egui::Context) {
         checkouts::poll(self);
+        self.sync_list_connections();
+        let presence = self.lists.presence(ctx);
+        self.lists.tick(ctx, presence);
         self.release_unseen(ctx);
+    }
+
+    /// Hands the lists the stored connections when they changed since the lists took them.
+    fn sync_list_connections(&mut self) {
+        let revision = self.connections.revision();
+        if self.lists_connections == Some(revision) {
+            return;
+        }
+        self.lists_connections = Some(revision);
+        let providers = &mut self.providers;
+        let connections = self
+            .connections
+            .all()
+            .iter()
+            .map(|connection| (connection.clone(), providers.get(connection)))
+            .collect();
+        self.lists.set_connections(connections);
     }
 
     /// Lets go of the image and diagram textures and the video players nobody drew lately.
@@ -227,10 +258,15 @@ impl Services {
     }
 
     /// Runs list code and the page cache on `clock` from now on, for tests that move time by hand
-    /// (`cv_testkit::clock::ManualClock`).
+    /// (`cv_testkit::clock::ManualClock`). The lists start over on it, reading the saved units
+    /// again: set it before anything is listed.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
         self.cache.set_clock(clock.clone());
+        let journal = self.paths.list_journal_file();
+        self.lists = Lists::new(&self.background, self.cold.clone(), clock.clone(), journal);
+        self.lists_connections = None;
+        self.sync_list_connections();
         self.clock = clock;
     }
 

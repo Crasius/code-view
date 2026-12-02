@@ -124,6 +124,9 @@ pub(crate) struct Entry {
     /// Units answers found, in the order they were found; none of them is in `recipe`.
     pub(crate) found: Vec<UnitId>,
     pub(crate) keep: Keep,
+    /// The activity window the page asks its units for; `None` leaves it to the provider. Not
+    /// saved: the page sets it again with the recipe.
+    pub(crate) window: Option<Window>,
     /// When a page last read the view.
     pub(crate) shown_at: Option<WallTime>,
     /// Moves when the disk form changed, the shown time aside.
@@ -149,6 +152,7 @@ impl Entry {
             recipe,
             found: Vec::new(),
             keep,
+            window: None,
             shown_at: None,
             content: 0,
             saved: None,

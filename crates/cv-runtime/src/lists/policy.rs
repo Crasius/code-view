@@ -9,15 +9,17 @@
 //! The rules, in the order they are asked for one unit:
 //!
 //! 1. A unit no lease reaches is never loaded; under [`Schedule::today`] only the leases of shown
-//!    cards count.
+//!    cards count. Nor is a unit of a held connection (`ConnectionFacts::is_held`, a token renewal
+//!    runs): its lease stays, so the release loads only what is due by the other rules.
 //! 2. A unit whose fetch flies waits for it: a refresh asked for meanwhile stays pending in the
 //!    store and is honoured after the fetch ends, never dropped.
 //! 3. Under [`Schedule::today`] nothing is due while the window is not focused and visible; under
 //!    [`Schedule::unseen`] a window that is not visible loads at the slow interval, no lease counts
 //!    as `Visible`, and a visible, unfocused window counts as seen.
-//! 4. A limit waits for the host's time and counts no failure. An answer of another unit of the
-//!    same connection and API after the limit, with no pause in force (a "Retry now" probe that
-//!    succeeded), lifts it at once.
+//! 4. A limit counts no failure and waits while the gate's pause for the unit's connection and API
+//!    is in force, however that pause ends (a probe of any request, its own end); the host's time
+//!    it named only labels the wait. With no pause in force it is retried once the first retry step
+//!    passed since the failure; an armed probe lets it carry the probe.
 //! 5. A pending want wins over "fresh"; the owner's own want also retries a failure that is not
 //!    retried on its own.
 //! 6. A network or server failure is retried after 5 s, 15 s and 60 s, then at the interval, each
@@ -30,17 +32,15 @@
 //!    failure dated in the future is retried now; a limit dated so waits only for the gate's
 //!    pause, which counts on the monotonic clock (D22).
 //!
+//! The policy reads the gate's pause only at a tick; the engine decides again at the tick after a
+//! pause it saw ended or had its probe move, so a unit held by a limit goes on at once.
+//!
 //! Then the due loads are ordered (class first; inside a class rank `Mine` > `Named` > `Favorite` >
 //! `Rest`, then the oldest answer, then first come) and pass the rules that span units: a paused
-//! host lets one armed probe through and nothing else; the quota guard holds `Soon` and
-//! `Background` loads until the reset; the in-flight bound per connection and kind; loads due by
-//! age start [`Schedule::stagger`] apart, so a return after a while catches up without a burst.
-//!
-//! Known limit: the gate's `http::Pause::is_probing` is true both while "Retry now" has armed its
-//! probe and while that probe flies. The policy cannot tell the two apart, so while another
-//! caller's probe flies it may decide one `Probe` load of its own; that load meets the pause inside
-//! `http::without_waiting`, fails at once and stores a limit on its unit (rule 4). Telling armed
-//! from sent needs a field in `review_core::http::Pause`.
+//! host lets one load through while "Retry now" has armed its probe and no request carries it yet
+//! (`http::ProbeState::Armed`), and nothing while the probe is out; the quota guard holds `Soon`
+//! and `Background` loads until the reset; the in-flight bound per connection and kind; loads due
+//! by age start [`Schedule::stagger`] apart, so a return after a while catches up without a burst.
 //!
 //! Every number here is ours unless a comment cites a host's documentation.
 
@@ -122,6 +122,8 @@ pub enum Cause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reason {
     NotLeased,
+    /// Its connection is held until released (rule 1).
+    Held,
     Fresh,
     NotVisible,
     /// The host asked to wait (a limit answer or the gate's pause).
@@ -243,6 +245,9 @@ fn unit<'a>(
     if inputs.in_flight.contains(&facts.key) {
         return Err(skip(Reason::InFlight));
     }
+    if inputs.hosts.connection(&facts.key.connection).is_held {
+        return Err(skip(Reason::Held));
+    }
     if !schedule.may_load(inputs.presence) {
         return Err(skip(Reason::NotVisible));
     }
@@ -250,11 +255,9 @@ fn unit<'a>(
     let lease = if inputs.presence.visible { lease } else { lease.max(KEPT) };
     let candidate = |class, cause, since| Ok(Candidate { facts, class, cause, since });
     if let Some(error) = &facts.error
-        && let Some(until) = limit_until(error, now.wall)
-        && until > now.wall
-        && !is_lifted(inputs, facts, error, woken)
+        && error.kind == ErrorKind::RateLimited
     {
-        return Err(Decision::Wait { until, reason: Reason::WaitingForHost });
+        limit_wait(inputs, facts, error)?;
     }
     if let Some(pending) = facts.pending.filter(|pending| pending.want.by_user) {
         return candidate(0, Cause::Asked, pending.not_before);
@@ -293,8 +296,8 @@ fn retry(
 ) -> Result<WallTime, Decision> {
     let now = inputs.now.wall;
     let refusal = match error.kind {
-        // The host's time is up or lifted (the caller checked it): the refused load goes again.
-        ErrorKind::RateLimited => return Ok(limit_until(error, now).unwrap_or(now).min(now)),
+        // No pause holds it any more (`limit_wait` checked it): the refused load goes again.
+        ErrorKind::RateLimited => return Ok(error.at.plus(RETRY_DELAYS[0]).min(now)),
         ErrorKind::Network | ErrorKind::Server => {
             let at = error.at.plus(retry_delay(inputs, facts, interval));
             // A failure dated in the future (the wall clock was set back) is due now (D22).
@@ -310,9 +313,32 @@ fn retry(
     Err(Decision::Skip { reason: Reason::NotRetried(refusal) })
 }
 
-/// When a limit lets the unit go again: the host's time. A limit dated in the future (the wall
-/// clock was set back) names no time on this clock; the gate's pause, which counts on the monotonic
-/// clock, holds the load while the host still waits (D22).
+/// Rule 4 of the module doc for a unit whose last fetch met a limit: whether it waits now. It waits
+/// while the gate's pause for its connection and API is in force, labelled with the host's time
+/// while that lies ahead (the pause's end otherwise); an armed probe lets it on to the rules that
+/// span units, which may make it the probe. With no pause in force it waits only for the first
+/// retry step after the failure, so a host that answers "limited" without a pause at the gate is
+/// asked at most once per step. A limit dated in the future (the wall clock was set back) waits for
+/// the gate alone (D22).
+fn limit_wait(inputs: &Inputs<'_>, facts: &UnitFacts, error: &UnitError) -> Result<(), Decision> {
+    let now = inputs.now.wall;
+    let gate = inputs.hosts.gate(&facts.key.connection, facts.unit.api);
+    if let Some(pause) = gate.pause.filter(|pause| pause.until > now) {
+        if pause.is_armed {
+            return Ok(());
+        }
+        let until = limit_until(error, now).filter(|until| *until > now).unwrap_or(pause.until);
+        return Err(Decision::Wait { until, reason: Reason::WaitingForHost });
+    }
+    let at = error.at.plus(RETRY_DELAYS[0]);
+    if error.at > now || at <= now {
+        return Ok(());
+    }
+    Err(Decision::Wait { until: at, reason: Reason::RetryAt })
+}
+
+/// The host's time a limit named. A limit dated in the future (the wall clock was set back) names
+/// no time on this clock.
 fn limit_until(error: &UnitError, now: WallTime) -> Option<WallTime> {
     if error.at > now {
         return None;
@@ -327,20 +353,6 @@ fn is_woken(
     error: &UnitError,
 ) -> bool {
     woken.get(&(&facts.key.connection, facts.unit.api)).is_some_and(|answered| *answered > error.at)
-}
-
-/// A limit the host lifted before its time: an answer of the same connection and API came after
-/// it (a "Retry now" probe that succeeded ends the gate's pause) and no pause is in force, so the
-/// other units it held go now instead of at the old time (D11, D29).
-fn is_lifted(
-    inputs: &Inputs<'_>,
-    facts: &UnitFacts,
-    error: &UnitError,
-    woken: &HashMap<(&ConnectionStamp, Api), WallTime>,
-) -> bool {
-    let gate = inputs.hosts.gate(&facts.key.connection, facts.unit.api);
-    let is_paused = gate.pause.is_some_and(|pause| pause.until > inputs.now.wall);
-    !is_paused && is_woken(woken, facts, error)
 }
 
 /// The wait after the unit's failures in a row: 5 s, 15 s, 60 s, then the interval, +-jitter.
@@ -395,7 +407,7 @@ fn cross(inputs: &Inputs<'_>, due: Vec<Candidate<'_>>) -> Vec<Decided> {
         let mut cause = candidate.cause;
         let decision = 'decision: {
             if let Some(pause) = gate.pause.filter(|pause| pause.until > now.wall) {
-                if !pause.is_probing || !probing.insert((connection, facts.unit.api)) {
+                if !pause.is_armed || !probing.insert((connection, facts.unit.api)) {
                     let until = pause.until;
                     break 'decision Decision::Wait { until, reason: Reason::WaitingForHost };
                 }

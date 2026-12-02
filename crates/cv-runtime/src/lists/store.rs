@@ -6,6 +6,7 @@
 //! The state behind the lock and its memory budget are in `state.rs`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use review_core::listing::{ListUnit, Listed, UnitId, UnitRows, Window};
@@ -47,7 +48,11 @@ pub struct UnitFacts {
     pub failures: u32,
     pub pending: Option<Pending>,
     pub origin: Option<Origin>,
+    /// The window the unit's last answer applied.
     pub window: Option<Window>,
+    /// The widest window the leased lists that name the unit ask for; `None` while none asks for
+    /// one, which leaves the window to the provider.
+    pub ask_window: Option<Window>,
     pub page_size: Option<usize>,
 }
 
@@ -56,11 +61,13 @@ pub struct UnitFacts {
 pub struct ListStore {
     state: Arc<Mutex<State>>,
     clock: Arc<dyn Clock>,
+    /// Units saved and not yet written by the disk tier's writer ([`Self::unwritten`]).
+    unwritten: Arc<AtomicUsize>,
 }
 
 impl ListStore {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        Self { state: Arc::default(), clock }
+        Self { state: Arc::default(), clock, unwritten: Arc::default() }
     }
 
     /// The connections as configured now: everything of another stamp leaves.
@@ -75,9 +82,10 @@ impl ListStore {
         state.touch();
     }
 
-    /// The units `listed` plans for `key`: new units join, known ones take the new label and
-    /// rank; the units answers found stay. A recipe of a connection that left is dropped.
-    pub fn set_recipe(&self, key: &ListKey, listed: Listed) {
+    /// The units `listed` plans for `key`, asked within `window` (the page's activity window;
+    /// `None` leaves it to the provider): new units join, known ones take the new label and rank;
+    /// the units answers found stay. A recipe of a connection that left is dropped.
+    pub fn set_recipe(&self, key: &ListKey, listed: Listed, window: Option<Window>) {
         let mut state = self.lock();
         if !state.is_current(&key.connection) {
             return;
@@ -90,6 +98,7 @@ impl ListStore {
             .entries
             .entry(key.clone())
             .or_insert_with(|| Entry::new(Vec::new(), keep.clone()));
+        entry.window = window;
         if entry.recipe != recipe || entry.keep != keep {
             entry.found.retain(|id| !recipe.contains(id));
             entry.recipe = recipe;
@@ -299,12 +308,26 @@ impl ListStore {
                 repositories.extend(lease.repositories.iter().cloned());
             }
         }
+        // Only a leased list asks: an unshown one with a wider window does not widen the loads of
+        // the lists on screen.
+        let leased_lists: HashSet<&ListKey> = state.leases.iter().map(|lease| &lease.key).collect();
+        let mut asked: HashMap<(&ConnectionStamp, &UnitId), Window> = HashMap::new();
+        for (key, entry) in &state.entries {
+            let Some(window) = entry.window.filter(|_| leased_lists.contains(key)) else {
+                continue;
+            };
+            for id in entry.units() {
+                let widest = asked.entry((&key.connection, id)).or_insert(window);
+                *widest = (*widest).max(window);
+            }
+        }
         let mut facts = Vec::new();
         for (stamp, units) in &state.units {
             for (id, record) in units {
                 let (class, repositories) = leased
                     .remove(&(stamp, id))
                     .map_or((None, Vec::new()), |(class, named)| (Some(class), named));
+                let ask_window = asked.get(&(stamp, id)).copied();
                 facts.push(UnitFacts {
                     key: UnitKey { connection: stamp.clone(), unit: id.clone() },
                     unit: record.unit.clone(),
@@ -318,6 +341,7 @@ impl ListStore {
                     pending: record.pending,
                     origin: record.origin,
                     window: record.window,
+                    ask_window,
                     page_size: record.page_size,
                 });
             }
@@ -330,7 +354,12 @@ impl ListStore {
     pub fn save(&self, cold: &ColdTier) {
         let now = self.clock.wall();
         let snapshot = persist::snapshot(&mut self.lock(), now);
-        snapshot.write(cold);
+        snapshot.write(cold, &self.unwritten);
+    }
+
+    /// The units queued by [`Self::save`] that the disk tier's writer has not written yet.
+    pub fn unwritten(&self) -> usize {
+        self.unwritten.load(Ordering::SeqCst)
     }
 
     /// Takes in what [`persist::restore`] read: units the store holds no newer answer of, and

@@ -15,8 +15,8 @@
 //! units it found join their lists there and load at the next tick.
 //!
 //! The engine hands its journal out as values ([`JournalLine`]): one line per load as it ends, and
-//! one per unit held for a reason the owner may ask about (a waiting host, our budget, the
-//! in-flight bound, a failure that waits for the owner), once per reason. It writes no file and
+//! one per unit held for a reason the owner may ask about (a held connection, a waiting host, our
+//! budget, the in-flight bound, a failure that waits for the owner), once per reason. It writes no file and
 //! never sees a token, a URL or a header.
 
 mod task;
@@ -27,7 +27,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use review_core::http::{self, Api, Class};
+use review_core::http::{self, Api, Class, ProbeState};
 use review_core::listing::{ErrorKind, UnitAnswer, UnitId, UnitRequest};
 use review_core::{Clock, WallTime};
 
@@ -64,6 +64,8 @@ pub struct JournalLine {
     /// The connection's id.
     pub connection: String,
     pub unit: UnitId,
+    /// The unit's label (`ListUnit::label`).
+    pub label: String,
     /// The load's class, or the class of the lease that reaches a held unit.
     pub class: Option<Class>,
     pub logged: Logged,
@@ -142,6 +144,9 @@ pub struct Engine {
     last_paced: Option<Duration>,
     /// The reason each held unit was last journalled with.
     logged: HashMap<UnitKey, Reason>,
+    /// The gates the last decision saw paused, with where their probe stood: a tick decides again
+    /// when one of them ended or its probe moved (rule 4 of the policy).
+    paused: Vec<(ConnectionStamp, Api, ProbeState)>,
 }
 
 impl Engine {
@@ -158,12 +163,19 @@ impl Engine {
             leased_at: HashMap::new(),
             last_paced: None,
             logged: HashMap::new(),
+            paused: Vec::new(),
         }
     }
 
     /// Switches the schedule's rules; the next tick decides with them.
     pub fn set_schedule(&mut self, schedule: Schedule) {
         self.schedule = schedule;
+        self.seen = None;
+    }
+
+    /// Something the engine reads through [`Gates`] and does not watch changed (a connection was
+    /// held or released): the next tick decides again.
+    pub fn decide_again(&mut self) {
         self.seen = None;
     }
 
@@ -186,7 +198,7 @@ impl Engine {
             focused: presence.focused,
             away_step: self.schedule.away_step(presence, now.mono),
         };
-        let is_due = self.next_at.is_some_and(|at| at <= now.mono);
+        let is_due = self.next_at.is_some_and(|at| at <= now.mono) || self.has_gate_moved();
         if is_due || self.seen != Some(seen) {
             self.seen = Some(seen);
             journal.extend(self.decide(presence, now));
@@ -260,8 +272,17 @@ impl Engine {
         }
     }
 
-    /// The connections and gates of `facts`, read through [`Gates`], as the policy's values.
-    fn hosts(&self, facts: &[UnitFacts], now: WallTime) -> Hosts {
+    /// A gate the last decision saw paused ended or had its probe move since.
+    fn has_gate_moved(&self) -> bool {
+        self.paused.iter().any(|(connection, api, probe)| {
+            self.gates.pause(connection, *api).map(|pause| pause.probe) != Some(*probe)
+        })
+    }
+
+    /// The connections and gates of `facts`, read through [`Gates`], as the policy's values; notes
+    /// the paused gates for [`Self::has_gate_moved`].
+    fn hosts(&mut self, facts: &[UnitFacts], now: WallTime) -> Hosts {
+        self.paused.clear();
         let mut hosts = Hosts::default();
         let mut gates: HashSet<(&ConnectionStamp, Api)> = HashSet::new();
         let mut connections: HashSet<&ConnectionStamp> = HashSet::new();
@@ -273,9 +294,13 @@ impl Engine {
             hosts.set_connection(connection.clone(), self.gates.connection(connection));
         }
         for (connection, api) in gates {
-            let pause = self.gates.pause(connection, api).map(|pause| Paused {
+            let pause = self.gates.pause(connection, api);
+            if let Some(pause) = pause {
+                self.paused.push((connection.clone(), api, pause.probe));
+            }
+            let pause = pause.map(|pause| Paused {
                 until: now.plus(pause.resumes_in),
-                is_probing: pause.probe != http::ProbeState::None,
+                is_armed: pause.probe == ProbeState::Armed,
             });
             let quota = self.gates.quota(connection, api).map(|reading| Quota {
                 remaining: reading.remaining,
@@ -292,7 +317,11 @@ impl Engine {
     fn held(&mut self, facts: &UnitFacts, reason: Reason, now: WallTime) -> Option<JournalLine> {
         let is_journalled = matches!(
             reason,
-            Reason::WaitingForHost | Reason::Slowed | Reason::BoundReached | Reason::NotRetried(_)
+            Reason::Held
+                | Reason::WaitingForHost
+                | Reason::Slowed
+                | Reason::BoundReached
+                | Reason::NotRetried(_)
         );
         if !is_journalled {
             self.logged.remove(&facts.key);
@@ -305,6 +334,7 @@ impl Engine {
             at: now,
             connection: facts.key.connection.id.clone(),
             unit: facts.key.unit.clone(),
+            label: facts.unit.label.clone(),
             class: facts.class.map(policy::class_of),
             logged: Logged::Held(reason),
         })

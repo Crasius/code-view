@@ -119,7 +119,7 @@ pub(crate) mod fixture {
 
     pub(crate) fn planned_keeping(store: &ListStore, key: &ListKey, units: &[&str], keep: Keep) {
         let units = units.iter().map(|id| unit(id)).collect();
-        store.set_recipe(key, Listed { units, keep });
+        store.set_recipe(key, Listed { units, keep }, None);
     }
 
     /// Pull request `number` of `acme/app`, without an update time.

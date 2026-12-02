@@ -78,6 +78,13 @@ impl AppPaths {
         self.logs_dir().join("memory.log")
     }
 
+    /// The pull request lists' loads and held loads (`lists::journal` in `cv-services`); the
+    /// previous file sits beside it. Connection names, unit labels and outcomes; no token, header
+    /// or URL.
+    pub fn list_journal_file(&self) -> PathBuf {
+        self.logs_dir().join("lists.log")
+    }
+
     /// Pipeline logs of one connection, so removing the connection removes them.
     pub fn connection_logs_dir(&self, connection_id: &str) -> PathBuf {
         self.logs_dir().join(stable_hash(connection_id))
