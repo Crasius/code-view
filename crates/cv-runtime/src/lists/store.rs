@@ -50,8 +50,8 @@ pub struct UnitFacts {
     pub origin: Option<Origin>,
     /// The window the unit's last answer applied.
     pub window: Option<Window>,
-    /// The widest window the lists that name the unit ask for; `None` while none asks for one,
-    /// which leaves the window to the provider.
+    /// The widest window the leased lists that name the unit ask for; `None` while none asks for
+    /// one, which leaves the window to the provider.
     pub ask_window: Option<Window>,
     pub page_size: Option<usize>,
 }
@@ -61,7 +61,7 @@ pub struct UnitFacts {
 pub struct ListStore {
     state: Arc<Mutex<State>>,
     clock: Arc<dyn Clock>,
-    /// Units saved and not yet taken by the disk tier's writer ([`Self::unwritten`]).
+    /// Units saved and not yet written by the disk tier's writer ([`Self::unwritten`]).
     unwritten: Arc<AtomicUsize>,
 }
 
@@ -308,9 +308,12 @@ impl ListStore {
                 repositories.extend(lease.repositories.iter().cloned());
             }
         }
+        // Only a leased list asks: an unshown one with a wider window does not widen the loads of
+        // the lists on screen.
+        let leased_lists: HashSet<&ListKey> = state.leases.iter().map(|lease| &lease.key).collect();
         let mut asked: HashMap<(&ConnectionStamp, &UnitId), Window> = HashMap::new();
         for (key, entry) in &state.entries {
-            let Some(window) = entry.window else {
+            let Some(window) = entry.window.filter(|_| leased_lists.contains(key)) else {
                 continue;
             };
             for id in entry.units() {
@@ -354,7 +357,7 @@ impl ListStore {
         snapshot.write(cold, &self.unwritten);
     }
 
-    /// The units queued by [`Self::save`] that the disk tier's writer has not taken yet.
+    /// The units queued by [`Self::save`] that the disk tier's writer has not written yet.
     pub fn unwritten(&self) -> usize {
         self.unwritten.load(Ordering::SeqCst)
     }

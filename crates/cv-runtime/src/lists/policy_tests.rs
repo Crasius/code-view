@@ -519,7 +519,8 @@ fn the_in_flight_bound_counts_per_connection_and_kind() {
     let units = |kind| (0..5).map(|index| of_kind(&format!("u:{index}"), kind)).collect();
     let loads = |kind, provider| {
         let mut case = Case::new(units(kind));
-        case.hosts.set_connection(stamp(), ConnectionFacts { has_token: true, provider });
+        let facts = ConnectionFacts { has_token: true, provider, is_held: false };
+        case.hosts.set_connection(stamp(), facts);
         case.loads(now(0)).len()
     };
     assert_eq!(loads(UnitKind::Owner, ProviderKind::GitHub), 3);

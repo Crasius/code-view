@@ -60,10 +60,16 @@ struct Rig {
 }
 
 impl Rig {
+    /// A started app: the saved units are read and in (none on a fresh folder), so the next frame
+    /// decides.
     fn new(dir: &ScratchDir, hosts: &[(&str, &Units)]) -> Self {
-        Self::at(dir, hosts, START)
+        let mut rig = Self::at(dir, hosts, START);
+        rig.idle();
+        rig.frame();
+        rig
     }
 
+    /// An app just built at `now`: its saved units may still be on their way.
     fn at(dir: &ScratchDir, hosts: &[(&str, &Units)], now: WallTime) -> Self {
         let providers: HashMap<String, Arc<dyn Provider>> = hosts
             .iter()
@@ -95,8 +101,8 @@ impl Rig {
     }
 
     /// Plans `units` for `key` and leases it as a shown card.
-    fn show(&mut self, key: &ListKey, units: Vec<ListUnit>) {
-        let lists = &mut self.services.lists;
+    fn show(&self, key: &ListKey, units: Vec<ListUnit>) {
+        let lists = &self.services.lists;
         lists.set_recipe(key, Listed { units, keep: Keep::All }, None);
         let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
         let holder = format!("page {}", key.connection.id);
@@ -124,6 +130,13 @@ impl Rig {
 
     fn journal(&self) -> Vec<String> {
         self.services.lists.journal().map(str::to_owned).collect()
+    }
+
+    /// The journal file's lines once the writer thread wrote every line written before.
+    fn journal_file(&self, dir: &ScratchDir) -> Vec<String> {
+        let journal = &self.services.lists.journal;
+        assert!(journal.flush_within(Duration::from_secs(30)), "the journal's writer is stuck");
+        journal_file(dir)
     }
 }
 
@@ -206,7 +219,7 @@ fn every_load_and_every_skipped_load_writes_a_line() {
         lines.iter().all(|line| line.contains(" Host_gh ")),
         "the connection's name: {lines:#?}"
     );
-    assert_eq!(journal_file(&dir), lines);
+    assert_eq!(rig.journal_file(&dir), lines);
 }
 
 /// The file moves aside before a write would carry it past its bound, once: the one before goes.
@@ -254,6 +267,11 @@ fn a_journal_line_never_carries_a_token_or_a_query() {
         UnitAnswers::default().failing("mine:fails", leaky).rows("mine:rows", vec![row(1)]);
     let units = Units::new(answers);
     let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let named = Connection {
+        name: format!("Work https://me:{TOKEN}@gitlab.example.com/group/app?private_token={TOKEN}"),
+        ..connection("gh")
+    };
+    rig.services.connections.upsert(named).expect("stored");
     let key = rig.key("gh");
     let labelled =
         ListUnit { label: format!("Mine ?per_page=100&token={TOKEN}"), ..unit("mine:rows") };
@@ -262,12 +280,16 @@ fn a_journal_line_never_carries_a_token_or_a_query() {
     rig.frame();
     rig.settle();
 
-    let (memory, file) = (rig.journal(), journal_file(&dir));
+    let (memory, file) = (rig.journal(), rig.journal_file(&dir));
     assert_eq!(memory.len(), 2, "{memory:#?}");
     assert_eq!(file, memory);
     for line in &memory {
         assert!(!line.contains("tok-secret") && !line.contains('?'), "{line}");
-        assert!(!line.contains("http"), "{line}");
+        assert!(
+            !line.contains("http") && !line.contains("me:") && !line.contains("/group"),
+            "{line}"
+        );
+        assert!(line.contains(" Work_gitlab.example.com "), "the host stays: {line}");
     }
     assert!(memory.iter().any(|line| line.contains(" Mine visible loaded rows=1 ")), "{memory:#?}");
 }
@@ -297,12 +319,40 @@ fn an_answer_landed_before_exit_is_restored_with_its_time() {
     assert_eq!(units.asked(), ["mine:open"], "the restart asked no host");
 }
 
+/// Regression (review of prl-service): the engine ticked while the saved units were still being
+/// read, so a list shown on the first frames had no answer yet and loaded at every start, whatever
+/// its saved answer said. The ticks wait for the restore: a list still fresh on disk is not loaded.
+#[test]
+fn a_list_shown_before_the_restore_landed_waits_for_its_saved_answer() {
+    let dir = ScratchDir::new("lists-restore-race");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1), row(2)]));
+    let mut first = Rig::new(&dir, &[("gh", &units)]);
+    let key = first.key("gh");
+    first.show(&key, vec![unit("mine:open")]);
+    first.frame();
+    first.settle();
+    drop(first);
+
+    let mut second = Rig::at(&dir, &[("gh", &units)], START.plus(Duration::from_secs(10)));
+    second.show(&key, vec![unit("mine:open")]);
+    second.frame();
+    second.settle();
+    second.frame();
+
+    assert_eq!(units.asked(), ["mine:open"], "the restart asked no host");
+    let view = second.services.lists.view(&key).expect("planned");
+    assert_eq!(view.rows.iter().map(|row| row.number).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!((view.age, view.state), (Some(START), ListState::Saved));
+}
+
 /// The disk tier's writer is busy past the exit's wait: the exit goes on and says so.
 #[test]
 fn a_skipped_flush_is_journalled() {
     let dir = ScratchDir::new("lists-skipped-flush");
     let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    // The exit waits a few milliseconds here instead of `EXIT_FLUSH`: the writer stays blocked.
+    rig.services.lists.exit_flush = Duration::from_millis(5);
     let (release, blocked) = std::sync::mpsc::channel::<()>();
     rig.services.cold.write("test-blocker", 1, "busy".to_owned(), move || {
         let _released = blocked.recv();
@@ -336,7 +386,7 @@ fn saved_units_are_restored_off_the_ui_thread() {
     first.settle();
     drop(first);
 
-    let mut second = Rig::new(&dir, &[("gh", &units)]);
+    let mut second = Rig::at(&dir, &[("gh", &units)], START);
     assert!(second.services.lists.view(&key).is_none(), "the constructor restored nothing");
     second.idle();
     assert!(second.services.lists.view(&key).is_none(), "nothing lands outside a frame");
@@ -395,7 +445,8 @@ fn a_detail_seen_on_the_page_reaches_the_view() {
     assert_eq!(units.asked(), ["mine:open"], "no request");
 }
 
-/// A held connection loads nothing while the others load; released, it loads at the next frame.
+/// A held connection loads nothing while the others load, and its held unit is one journal line;
+/// released, it loads what is due at the next frame.
 #[test]
 fn a_held_connection_loads_nothing_and_the_others_do() {
     let dir = ScratchDir::new("lists-hold");
@@ -409,7 +460,13 @@ fn a_held_connection_loads_nothing_and_the_others_do() {
     rig.services.lists.hold("held");
     rig.frame();
     rig.settle();
+    rig.frame();
     assert_eq!((held.asked().len(), other.asked().len()), (0, 1));
+    let lines = rig.journal();
+    let held_lines: Vec<&String> =
+        lines.iter().filter(|line| line.ends_with(" held:held")).collect();
+    assert_eq!(held_lines.len(), 1, "{lines:#?}");
+    assert!(held_lines[0].contains(" Host_held mine:open visible "), "{lines:#?}");
 
     rig.services.lists.release("held");
     rig.frame();
@@ -417,6 +474,80 @@ fn a_held_connection_loads_nothing_and_the_others_do() {
     assert_eq!(held.asked(), ["mine:open"]);
     let view = rig.services.lists.view(&held_key).expect("planned");
     assert_eq!(view.rows.iter().map(|row| row.number).collect::<Vec<_>>(), [1]);
+}
+
+/// Regression (review of prl-service): a hold took the connection's leases away, so its units
+/// could be evicted while held and every unit older than 20 s loaded again at the release, as if
+/// its list had just appeared. The leases stay: a fresh list is not loaded at the release.
+#[test]
+fn a_release_loads_no_list_that_is_still_fresh() {
+    let dir = ScratchDir::new("lists-hold-fresh");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+
+    rig.services.lists.hold("gh");
+    rig.frame();
+    rig.settle();
+    rig.clock.advance(Duration::from_secs(30));
+    rig.services.lists.release("gh");
+    rig.frame();
+    rig.settle();
+
+    assert_eq!(units.asked(), ["mine:open"], "fresh within its interval");
+    let lines = rig.journal();
+    assert_eq!(lines.iter().filter(|line| line.ends_with(" held:held")).count(), 1, "{lines:#?}");
+}
+
+/// Regression (review of prl-service): the connection's stamp hashed the token's value, so a
+/// renewed token made a new connection whose lists started over and whose saved files were never
+/// read again. Only a token added or removed changes the stamp.
+#[test]
+fn a_renewed_token_keeps_the_connections_lists() {
+    let dir = ScratchDir::new("lists-token-renewed");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+
+    let renewed = Connection { token: Some("tok-renewed-456".to_owned()), ..connection("gh") };
+    rig.services.connections.upsert(renewed).expect("the test profile keeps tokens");
+    rig.frame();
+
+    assert_eq!(rig.services.lists.stamp("gh"), Some(key.connection.clone()));
+    let view = rig.services.lists.view(&key).expect("the list stays");
+    assert_eq!(view.rows.iter().map(|row| row.number).collect::<Vec<_>>(), [1]);
+    let anonymous = Connection { token: None, ..connection("gh") };
+    rig.services.connections.upsert(anonymous).expect("stored");
+    rig.frame();
+    assert_ne!(rig.services.lists.stamp("gh"), Some(key.connection), "a token removed");
+}
+
+/// The request gate keeps a host's pause and quota under the origin its API answers from; the
+/// lists read them there (a copy of `provider-github`'s `ApiRoots` for GitHub, whose public site
+/// answers from another host).
+#[test]
+fn the_gate_is_read_at_the_origin_of_the_connections_api() {
+    let origin = |kind, base_url: &str| {
+        let connection = Connection { kind, base_url: base_url.to_owned(), ..connection("gh") };
+        super::fetch::api_origin(&connection)
+    };
+    let api = Some("https://api.github.com".to_owned());
+    assert_eq!(origin(ProviderKind::GitHub, "https://github.com"), api);
+    assert_eq!(origin(ProviderKind::GitHub, "https://www.github.com/"), api);
+    assert_eq!(origin(ProviderKind::GitHub, "https://GitHub.com"), api);
+    let enterprise = origin(ProviderKind::GitHub, "https://git.example.com:8443/");
+    assert_eq!(enterprise.as_deref(), Some("https://git.example.com:8443"));
+    let gitlab = origin(ProviderKind::GitLab, "https://gitlab.com");
+    assert_eq!(gitlab.as_deref(), Some("https://gitlab.com"));
+    let azure = origin(ProviderKind::AzureDevOps, "https://dev.azure.com/org");
+    assert_eq!(azure.as_deref(), Some("https://dev.azure.com"));
+    assert_eq!(origin(ProviderKind::GitLab, "not an address"), None);
 }
 
 /// A load for a connection that is gone, or changed since its load was decided, fails each unit

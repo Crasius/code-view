@@ -45,7 +45,8 @@ use self::mirrors::MirrorRegistry;
 
 pub struct Services {
     /// The pull request lists. Declared first, so it is dropped before `background`: its exit
-    /// flush journals through a kept task the background's drop waits for.
+    /// flush and its journal's last lines are written while the runtime its loads ran on still
+    /// stands.
     pub lists: Lists,
     /// The connection store's revision the lists last took the connections at; `None` until the
     /// first frame (or `set_clock`) hands them over.

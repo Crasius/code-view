@@ -1,12 +1,12 @@
 //! The connections the lists load from, as the engine reads them: [`Hosts`] is both its
 //! [`Fetcher`] (units load through `Provider::load_units` of their connection) and its [`Gates`]
-//! (the connection's token and platform, its host's pause and quota at the request gate).
+//! (the connection's token, platform and hold, its host's pause and quota at the request gate).
 //!
 //! The engine calls them from its load tasks on the runtime's threads, so the connections sit
 //! behind a lock that is held for a lookup only. A unit whose connection is gone, or was changed
 //! since its load was decided, fails with "no longer exists"; nothing panics.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cv_runtime::lists::{Answers, ConnectionFacts, ConnectionStamp, Fetcher, Gates};
@@ -42,16 +42,27 @@ impl Host {
     }
 }
 
-/// The stored connections, by id.
+/// The stored connections, by id, and the ids of those held.
 #[derive(Default)]
 pub(crate) struct Hosts {
     by_id: Mutex<HashMap<String, Host>>,
+    held: Mutex<HashSet<String>>,
 }
 
 impl Hosts {
     /// The connections as configured now.
     pub(crate) fn set(&self, hosts: Vec<Host>) {
         *self.lock() = hosts.into_iter().map(|host| (host.stamp.id.clone(), host)).collect();
+    }
+
+    /// Holds or releases connection `connection_id`; true when that changed something.
+    pub(crate) fn set_held(&self, connection_id: &str, is_held: bool) -> bool {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if is_held { held.insert(connection_id.to_owned()) } else { held.remove(connection_id) }
+    }
+
+    fn is_held(&self, connection_id: &str) -> bool {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).contains(connection_id)
     }
 
     pub(crate) fn stamps(&self) -> Vec<ConnectionStamp> {
@@ -96,6 +107,7 @@ impl Gates for Hosts {
         ConnectionFacts {
             has_token: host.as_ref().is_some_and(|host| host.has_token),
             provider: host.map_or(ProviderKind::GitHub, |host| host.kind),
+            is_held: self.is_held(&connection.id),
         }
     }
 
@@ -117,15 +129,17 @@ fn gone(id: &str, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
     requests.iter().map(answer).collect()
 }
 
-/// The stamp of `connection`: a changed platform, address, organisations or token is a new
-/// connection whose lists start over. The digest is a hash; the token itself goes nowhere.
+/// The stamp of `connection`: a changed platform, address or organisations, or a token added or
+/// removed, is a new connection whose lists start over. A renewed token keeps the stamp: its lists
+/// and their saved files stay (as `queries::signature` in `cv-lists` reads a connection today). The
+/// token's value takes no part.
 pub(crate) fn stamp_of(connection: &Connection) -> ConnectionStamp {
     let signature = format!(
         "{:?}|{}|{}|{}",
         connection.kind,
         connection.base_url(),
         connection.organizations.join(","),
-        connection.token().unwrap_or_default()
+        connection.token().is_some()
     );
     ConnectionStamp::new(&connection.id, &stable_hash(&signature))
 }
@@ -133,7 +147,7 @@ pub(crate) fn stamp_of(connection: &Connection) -> ConnectionStamp {
 /// The origin of `connection`'s API, where the request gate keeps its pause and quota: GitHub's
 /// public site answers from `api.github.com`; every other host (GitHub Enterprise Server's
 /// `/api/v3`, GitLab, Azure DevOps) from the origin of the address the connection names.
-fn api_origin(connection: &Connection) -> Option<String> {
+pub(crate) fn api_origin(connection: &Connection) -> Option<String> {
     const GITHUB_WEB: [&str; 2] = ["https://github.com", "https://www.github.com"];
     const GITHUB_API: &str = "https://api.github.com";
     let base = connection.base_url();

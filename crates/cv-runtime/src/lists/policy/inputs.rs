@@ -33,6 +33,8 @@ pub struct Now {
 pub struct ConnectionFacts {
     pub has_token: bool,
     pub provider: ProviderKind,
+    /// Its loads stop until it is released (a token renewal runs); its leases stay.
+    pub is_held: bool,
 }
 
 /// A pause of a host's API in force, on the wall clock.
@@ -76,12 +78,13 @@ impl Hosts {
         self.gates.insert((connection, api), gate);
     }
 
-    /// An unknown connection counts as one with a token on a host with the common bounds.
+    /// An unknown connection counts as one with a token on a host with the common bounds, not held.
     pub(super) fn connection(&self, connection: &ConnectionStamp) -> ConnectionFacts {
-        self.connections
-            .get(connection)
-            .copied()
-            .unwrap_or(ConnectionFacts { has_token: true, provider: ProviderKind::GitHub })
+        self.connections.get(connection).copied().unwrap_or(ConnectionFacts {
+            has_token: true,
+            provider: ProviderKind::GitHub,
+            is_held: false,
+        })
     }
 
     pub(super) fn gate(&self, connection: &ConnectionStamp, api: Api) -> Gate {

@@ -122,7 +122,7 @@ impl Host {
 impl Gates for Host {
     fn connection(&self, _connection: &ConnectionStamp) -> ConnectionFacts {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        ConnectionFacts { has_token: true, provider: ProviderKind::GitHub }
+        ConnectionFacts { has_token: true, provider: ProviderKind::GitHub, is_held: false }
     }
 
     fn pause(&self, _connection: &ConnectionStamp, api: Api) -> Option<http::Pause> {

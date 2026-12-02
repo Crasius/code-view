@@ -44,11 +44,25 @@ impl ColdTier {
         key: String,
         encode: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
     ) {
+        self.write_then(kind, version, key, encode, || {});
+    }
+
+    /// Like [`Self::write`]; `handled` runs on the writer thread once the write is done (or
+    /// failed, or stored nothing).
+    pub fn write_then(
+        &self,
+        kind: &'static str,
+        version: u32,
+        key: String,
+        encode: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+        handled: impl FnOnce() + Send + 'static,
+    ) {
         let write = move |cache: &ColdCache| {
             if let Some(payload) = encode() {
                 // A full disk or a locked file costs the next start its head start, nothing else.
                 let _miss_next_time = cache.write(kind, version, &key, &payload);
             }
+            handled();
         };
         // Fails only when the writer thread never started: the cold tier stays empty.
         let _cold_tier_stays_empty = self.writes.send(Box::new(write));
@@ -91,5 +105,30 @@ impl ColdTier {
         max_bytes: u64,
     ) -> Vec<(String, Vec<u8>)> {
         self.cache.read_all(kind, version, max_bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::ColdTier;
+
+    /// Regression (review of prl-service): the lists counted a unit as written once the writer took
+    /// its encoder, before the payload reached the disk. `handled` runs after the write: the payload
+    /// reads back from inside it.
+    #[test]
+    fn handled_runs_once_the_payload_is_stored() {
+        let dir = cv_testkit::ScratchDir::new("cold-write-then");
+        let cold = ColdTier::new(&dir.app_paths());
+        let (seen, read) = mpsc::channel();
+        let reader = cold.clone();
+        let handled = move || {
+            let _test_ended = seen.send(reader.read("test-kind", 1, "key"));
+        };
+        cold.write_then("test-kind", 1, "key".to_owned(), || Some(b"payload".to_vec()), handled);
+
+        let stored = read.recv().expect("the writer handled the write");
+        assert_eq!(stored.as_deref(), Some(&b"payload"[..]));
     }
 }

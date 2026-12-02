@@ -9,7 +9,8 @@
 //! The rules, in the order they are asked for one unit:
 //!
 //! 1. A unit no lease reaches is never loaded; under [`Schedule::today`] only the leases of shown
-//!    cards count.
+//!    cards count. Nor is a unit of a held connection (`ConnectionFacts::is_held`, a token renewal
+//!    runs): its lease stays, so the release loads only what is due by the other rules.
 //! 2. A unit whose fetch flies waits for it: a refresh asked for meanwhile stays pending in the
 //!    store and is honoured after the fetch ends, never dropped.
 //! 3. Under [`Schedule::today`] nothing is due while the window is not focused and visible; under
@@ -121,6 +122,8 @@ pub enum Cause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reason {
     NotLeased,
+    /// Its connection is held until released (rule 1).
+    Held,
     Fresh,
     NotVisible,
     /// The host asked to wait (a limit answer or the gate's pause).
@@ -241,6 +244,9 @@ fn unit<'a>(
     };
     if inputs.in_flight.contains(&facts.key) {
         return Err(skip(Reason::InFlight));
+    }
+    if inputs.hosts.connection(&facts.key.connection).is_held {
+        return Err(skip(Reason::Held));
     }
     if !schedule.may_load(inputs.presence) {
         return Err(skip(Reason::NotVisible));

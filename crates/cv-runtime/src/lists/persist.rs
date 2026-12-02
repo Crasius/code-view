@@ -135,16 +135,16 @@ pub(crate) fn snapshot(state: &mut State, now: WallTime) -> Snapshot {
 
 impl Snapshot {
     /// Queues the writes; each encodes on the writer thread. `unwritten` counts the units queued
-    /// until the writer takes them.
+    /// until the writer has written them.
     pub(crate) fn write(self, cold: &ColdTier, unwritten: &Arc<AtomicUsize>) {
         for form in self.units {
             let key = unit_file(&form.connection, &form.unit.id);
             unwritten.fetch_add(1, Ordering::SeqCst);
-            let taken = unwritten.clone();
-            cold.write(UNIT_KIND, VERSION, key, move || {
-                taken.fetch_sub(1, Ordering::SeqCst);
-                encode_unit(&form)
-            });
+            let written = unwritten.clone();
+            let handled = move || {
+                written.fetch_sub(1, Ordering::SeqCst);
+            };
+            cold.write_then(UNIT_KIND, VERSION, key, move || encode_unit(&form), handled);
         }
         for form in self.entries {
             let key = entry_file(&form.key);

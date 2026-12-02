@@ -10,11 +10,15 @@
 //!   inside the provider's request accounting. A connection that is gone fails its units.
 //! - **Writes** (`overlay.rs`): an own write shows on its row at once and asks the units that list
 //!   it for a later answer; it expires after the writes' settle window.
-//! - **Holds**: [`Lists::hold`] stops the loads of one connection (a token renewal runs) by keeping
-//!   its leases from the store until [`Lists::release`]; its lists still show what they hold.
-//! - **Disk**: a background task reads the saved units at start (until it lands every view shows
-//!   its units loading); what changed is saved after each tick that changed the store; the exit
-//!   flushes within [`EXIT_FLUSH`] and journals a flush it had to skip.
+//! - **Holds**: [`Lists::hold`] stops the loads of one connection (a token renewal runs) until
+//!   [`Lists::release`]: the policy reads the hold (`ConnectionFacts::is_held`) and journals each
+//!   held unit once. The leases stay, so its lists still show and keep what they hold, and the
+//!   release loads only what is due. A renewed token keeps the connection's stamp (`fetch.rs`).
+//! - **Disk**: a background task reads the saved units at start. Until it lands a tick only looks
+//!   for it: the engine decides nothing (a shown list would load before its saved answer is known)
+//!   and nothing is saved (an early recipe would overwrite the saved one). What changed is saved
+//!   after each tick that changed the store; the exit flushes within [`EXIT_FLUSH`] and journals a
+//!   flush it had to skip.
 //! - **Journal** (`journal.rs`): every load and every held load the owner may ask about, the last
 //!   lines in memory and in a file.
 
@@ -22,7 +26,6 @@ mod fetch;
 mod journal;
 mod overlay;
 
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,13 +58,10 @@ pub struct Lists {
     journal: Journal,
     /// The saved units, read by a background task at start; adopted by the tick it lands at.
     restore: Option<Task<Option<Restored>>>,
-    /// Every holder's whole lease set as it set it; the store holds them without the held
-    /// connections' leases.
-    leases: HashMap<String, Vec<Lease>>,
-    /// Connection ids whose loads stop until released.
-    held: HashSet<String>,
     /// The store's change count at the last save.
     saved: u64,
+    /// How long the exit waits for the disk: [`EXIT_FLUSH`]; tests shorten it.
+    exit_flush: Duration,
 }
 
 impl Lists {
@@ -96,10 +96,9 @@ impl Lists {
             hosts,
             clock,
             cold,
-            journal: Journal::new(journal_file, background.spawner()),
+            journal: Journal::new(journal_file),
             restore: Some(restore),
-            leases: HashMap::new(),
-            held: HashSet::new(),
+            exit_flush: EXIT_FLUSH,
         }
     }
 
@@ -125,25 +124,22 @@ impl Lists {
     }
 
     /// Replaces `holder`'s whole lease set.
-    pub fn set_leases(&mut self, holder: &str, leases: Vec<Lease>) {
-        if leases.is_empty() {
-            self.leases.remove(holder);
-        } else {
-            self.leases.insert(holder.to_owned(), leases);
-        }
-        self.lease(holder);
+    pub fn set_leases(&self, holder: &str, leases: Vec<Lease>) {
+        self.store.set_leases(holder, leases);
     }
 
-    /// Stops the loads of connection `connection_id` until [`Self::release`]; loads in flight end.
+    /// Stops the loads of connection `connection_id` until [`Self::release`]; loads in flight end,
+    /// its lists keep what they hold.
     pub fn hold(&mut self, connection_id: &str) {
-        if self.held.insert(connection_id.to_owned()) {
-            self.lease_all();
+        if self.hosts.set_held(connection_id, true) {
+            self.engine.decide_again();
         }
     }
 
+    /// Lets the loads of connection `connection_id` go on: what is due loads at the next tick.
     pub fn release(&mut self, connection_id: &str) {
-        if self.held.remove(connection_id) {
-            self.lease_all();
+        if self.hosts.set_held(connection_id, false) {
+            self.engine.decide_again();
         }
     }
 
@@ -212,9 +208,12 @@ impl Lists {
     }
 
     /// Once per frame: takes in the saved units once they are read, starts what is due, saves
-    /// what changed and journals what the engine reports.
+    /// what changed and journals what the engine reports. Until the saved units are in, it only
+    /// looks for them (module doc).
     pub fn tick(&mut self, ctx: &egui::Context, presence: Presence) {
-        self.adopt_restored();
+        if !self.adopt_restored() {
+            return;
+        }
         let lines = self.engine.tick(presence, ctx).journal;
         let changes = self.store.changes();
         if changes != self.saved {
@@ -231,40 +230,31 @@ impl Lists {
         self.journal.write(texts);
     }
 
-    fn adopt_restored(&mut self) {
+    /// Takes in the saved units once they are read; false while the read is still running.
+    fn adopt_restored(&mut self) -> bool {
         let Some(task) = &mut self.restore else {
-            return;
+            return true;
         };
         match task.poll() {
-            TaskPoll::Pending => return,
+            TaskPoll::Pending => return false,
             TaskPoll::Done(Some(restored)) => self.store.adopt(restored),
             // The read failed: the lists load from the hosts.
             TaskPoll::Done(None) | TaskPoll::Lost => {}
         }
         self.restore = None;
-    }
-
-    /// Hands `holder`'s leases to the store, without those of held connections.
-    fn lease(&self, holder: &str) {
-        let leases = self.leases.get(holder).map_or_else(Vec::new, |leases| {
-            let is_held = |lease: &&Lease| self.held.contains(&lease.key.connection.id);
-            leases.iter().filter(|lease| !is_held(lease)).cloned().collect()
-        });
-        self.store.set_leases(holder, leases);
-    }
-
-    fn lease_all(&self) {
-        for holder in self.leases.keys() {
-            self.lease(holder);
-        }
+        true
     }
 }
 
 impl Drop for Lists {
     /// The app exits: what changed goes to the disk tier, which gets [`EXIT_FLUSH`] to write it.
+    /// Before the saved units were read nothing loaded, and a save would only overwrite them.
     fn drop(&mut self) {
+        if self.restore.is_some() {
+            return;
+        }
         self.store.save(&self.cold);
-        if self.cold.flush_within(EXIT_FLUSH) {
+        if self.cold.flush_within(self.exit_flush) {
             return;
         }
         let line = journal::skipped_flush(self.clock.wall(), self.store.unwritten());

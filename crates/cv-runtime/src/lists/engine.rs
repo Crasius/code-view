@@ -15,8 +15,8 @@
 //! units it found join their lists there and load at the next tick.
 //!
 //! The engine hands its journal out as values ([`JournalLine`]): one line per load as it ends, and
-//! one per unit held for a reason the owner may ask about (a waiting host, our budget, the
-//! in-flight bound, a failure that waits for the owner), once per reason. It writes no file and
+//! one per unit held for a reason the owner may ask about (a held connection, a waiting host, our
+//! budget, the in-flight bound, a failure that waits for the owner), once per reason. It writes no file and
 //! never sees a token, a URL or a header.
 
 mod task;
@@ -173,6 +173,12 @@ impl Engine {
         self.seen = None;
     }
 
+    /// Something the engine reads through [`Gates`] and does not watch changed (a connection was
+    /// held or released): the next tick decides again.
+    pub fn decide_again(&mut self) {
+        self.seen = None;
+    }
+
     /// No load in flight.
     pub fn quiet(&self) -> bool {
         self.shared.flight().units.is_empty()
@@ -311,7 +317,11 @@ impl Engine {
     fn held(&mut self, facts: &UnitFacts, reason: Reason, now: WallTime) -> Option<JournalLine> {
         let is_journalled = matches!(
             reason,
-            Reason::WaitingForHost | Reason::Slowed | Reason::BoundReached | Reason::NotRetried(_)
+            Reason::Held
+                | Reason::WaitingForHost
+                | Reason::Slowed
+                | Reason::BoundReached
+                | Reason::NotRetried(_)
         );
         if !is_journalled {
             self.logged.remove(&facts.key);

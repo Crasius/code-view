@@ -270,6 +270,27 @@ fn a_load_asks_with_the_widest_window_of_its_lists() {
     assert_eq!(fetcher.windows(), [Some(Window { days: 30 }), Some(Window { days: 90 })]);
 }
 
+/// Regression (review of prl-service): the ask window counted every list that names the unit, so
+/// an old list nobody shows kept widening the loads of the shown one after its page narrowed the
+/// window. Only leased lists ask.
+#[test]
+fn an_unleased_list_does_not_widen_the_window() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let (open, merged) = (key(StateFilter::Open), key(StateFilter::Merged));
+    for (list, days) in [(&open, 7), (&merged, 90)] {
+        let listed = Listed { units: vec![unit("repo:a")], keep: Keep::All };
+        rig.store.set_recipe(list, listed, Some(Window { days }));
+    }
+    let lease = Lease { key: open, class: SHOWN, repositories: Vec::new() };
+    rig.store.set_leases("page", vec![lease]);
+
+    rig.tick();
+    rig.settle();
+
+    assert_eq!(fetcher.windows(), [Some(Window { days: 7 })]);
+}
+
 /// D15 through the engine: a kept list on a host whose quota runs low waits for the reset the host
 /// named, and loads once the window reset.
 #[test]

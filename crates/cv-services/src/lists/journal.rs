@@ -3,10 +3,14 @@
 //! to disk in time. "It did not refresh" becomes answerable afterwards, without anyone watching.
 //!
 //! The last [`KEPT`] lines stay in memory ([`super::Lists::journal`]); every line also goes to the
-//! file (`AppPaths::list_journal_file`) through a kept background task, so a line written at exit
-//! still reaches the disk. The file moves aside before it would pass [`ROTATE_AT`]; the one before
-//! it goes. A line holds the wall time, the connection's name, the unit's label, the request
-//! class, the outcome or the reason it was held, the row count and the duration:
+//! file (`AppPaths::list_journal_file`) through the journal's own writer thread, one batch after
+//! the other in the order written, so the UI thread never waits for the disk and no runtime worker
+//! blocks on it. The exit gives the last lines [`EXIT_WAIT`] to reach the file. The thread is no
+//! background task: `Background::running` does not count it. The file moves aside before it would
+//! pass [`ROTATE_AT`]; the one before it goes.
+//!
+//! A line holds the wall time, the connection's name, the unit's label, the request class, the
+//! outcome or the reason it was held, the row count and the duration:
 //!
 //! ```text
 //! 2026-12-02T10:00:00Z GitHub Review_requested visible loaded rows=12 took_ms=340
@@ -14,15 +18,16 @@
 //! ```
 //!
 //! A line never holds a token, a header or a URL: a failure is written as its kind only, and a
-//! name or label is cut at a `?` and has its spaces replaced, so one line stays one record.
+//! name or label is cut at a `?`, a web address in it keeps its host only (no scheme, sign-in or
+//! path), and its spaces are replaced, so one line stays one record.
 
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::Duration;
 
-use cv_runtime::background::Spawner;
 use cv_runtime::lists::{JournalLine, Logged, Reason, Refusal};
 use review_core::WallTime;
 use review_core::http::Class;
@@ -33,21 +38,45 @@ use time::format_description::well_known::Rfc3339;
 pub(crate) const KEPT: usize = 500;
 /// The file moves aside before it passes this size: our number.
 const ROTATE_AT: u64 = 1024 * 1024;
+/// How long the exit waits for the last lines to reach the file: our number. Appending a few
+/// lines takes well under it.
+const EXIT_WAIT: Duration = Duration::from_millis(200);
 
 pub(crate) struct Journal {
     lines: VecDeque<String>,
-    /// Shared by the write tasks, which take turns.
-    file: Arc<Mutex<JournalFile>>,
-    spawner: Spawner,
+    /// To the writer thread; `None` when it could not start (memory keeps the lines).
+    writer: Option<Sender<Job>>,
+}
+
+/// What the writer thread does, in the order sent.
+enum Job {
+    Append(Vec<String>),
+    /// Answers once every line sent before is written.
+    Flush(Sender<()>),
 }
 
 impl Journal {
-    pub(crate) fn new(path: PathBuf, spawner: Spawner) -> Self {
+    /// Starts the writer thread for `path`; it ends when the journal is dropped.
+    pub(crate) fn new(path: PathBuf) -> Self {
         let file = JournalFile { path, rotate_at: ROTATE_AT };
-        Self { lines: VecDeque::new(), file: Arc::new(Mutex::new(file)), spawner }
+        let (writer, jobs) = mpsc::channel::<Job>();
+        let started = std::thread::Builder::new().name("list-journal".into()).spawn(move || {
+            while let Ok(job) = jobs.recv() {
+                match job {
+                    Job::Append(lines) => {
+                        // A full disk or a locked file loses these lines; memory keeps them.
+                        let _lost_lines = file.append(&lines);
+                    }
+                    Job::Flush(done) => {
+                        let _waiter_gone = done.send(());
+                    }
+                }
+            }
+        });
+        Self { lines: VecDeque::new(), writer: started.ok().map(|_| writer) }
     }
 
-    /// Keeps `lines` in memory and appends them to the file off the UI thread.
+    /// Keeps `lines` in memory and hands them to the writer thread, which appends them in order.
     pub(crate) fn write(&mut self, lines: Vec<String>) {
         if lines.is_empty() {
             return;
@@ -58,17 +87,36 @@ impl Journal {
             }
             self.lines.push_back(line.clone());
         }
-        let file = self.file.clone();
-        self.spawner.spawn_kept(async move {
-            let file = file.lock().unwrap_or_else(PoisonError::into_inner);
-            // A full disk or a locked file loses these lines; memory keeps them.
-            let _lost_lines = file.append(&lines);
-        });
+        if let Some(writer) = &self.writer {
+            // Fails only when the thread ended: memory keeps the lines.
+            let _lines_kept_in_memory = writer.send(Job::Append(lines));
+        }
+    }
+
+    /// Waits up to `limit` until the lines written before reached the file; false when the time
+    /// ran out first.
+    pub(crate) fn flush_within(&self, limit: Duration) -> bool {
+        let Some(writer) = &self.writer else {
+            return true;
+        };
+        let (done, flushed) = mpsc::channel();
+        if writer.send(Job::Flush(done)).is_err() {
+            return true;
+        }
+        !matches!(flushed.recv_timeout(limit), Err(RecvTimeoutError::Timeout))
     }
 
     /// The lines in memory, oldest first.
     pub(crate) fn lines(&self) -> impl Iterator<Item = &str> + '_ {
         self.lines.iter().map(String::as_str)
+    }
+}
+
+impl Drop for Journal {
+    /// The app exits: the last lines get [`EXIT_WAIT`] to reach the file; the thread ends with the
+    /// channel.
+    fn drop(&mut self) {
+        let _past_the_wait = self.flush_within(EXIT_WAIT);
     }
 }
 
@@ -128,13 +176,25 @@ fn time_text(at: WallTime) -> String {
         .unwrap_or_else(|| "-".to_owned())
 }
 
-/// `text` up to a `?`, with spaces replaced (module doc); `-` when nothing is left.
+/// `text` up to a `?`, each web address in it cut to its host, its words joined by `_` (module
+/// doc); `-` when nothing is left.
 fn clean(text: &str) -> String {
-    let kept = text.split('?').next().unwrap_or_default().trim();
-    if kept.is_empty() {
+    let kept = text.split('?').next().unwrap_or_default();
+    let words: Vec<&str> = kept
+        .split_whitespace()
+        .map(|word| match word.split_once("://") {
+            Some((_, address)) => {
+                let authority = address.split('/').next().unwrap_or_default();
+                authority.rsplit('@').next().unwrap_or_default()
+            }
+            None => word,
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() {
         return "-".to_owned();
     }
-    kept.chars().map(|char| if char.is_whitespace() { '_' } else { char }).collect()
+    words.join("_")
 }
 
 fn class_text(class: Class) -> &'static str {
@@ -161,6 +221,7 @@ fn kind_text(kind: ErrorKind) -> &'static str {
 fn reason_text(reason: Reason) -> &'static str {
     match reason {
         Reason::NotLeased => "not-leased",
+        Reason::Held => "held",
         Reason::Fresh => "fresh",
         Reason::NotVisible => "not-visible",
         Reason::WaitingForHost => "waiting-for-host",
