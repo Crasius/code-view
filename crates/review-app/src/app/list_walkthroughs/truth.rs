@@ -151,9 +151,11 @@ fn rows_of_an_earlier_run_say_saved_with_their_age() {
         wait_until_unsettled(&mut harness, "the list", |harness| has(harness, "Change 2"));
         assert!(has(&harness, "Pull requests: Checked"), "a fresh answer is no saved copy");
         wait_idle(&mut harness);
-        let saved = paths.cold_cache_dir().join("page");
+        let files = |kind: &str| {
+            std::fs::read_dir(paths.cold_cache_dir().join(kind)).map_or(0, Iterator::count)
+        };
         wait_until_unsettled(&mut harness, "the list on the disk tier", |_| {
-            std::fs::read_dir(&saved).map_or(0, Iterator::count) >= 1
+            files("list-unit") >= 1 && files("list-entry") >= 1
         });
     }
     host.hold_answers();

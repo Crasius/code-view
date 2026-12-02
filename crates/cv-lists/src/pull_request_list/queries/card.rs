@@ -1,8 +1,9 @@
 //! A card: how it is built, and how the rest of the list reads it, through these methods only,
-//! never its fields (the seam the store switch re-implements, plan D17). What a card shows, how
-//! current it is, and who asked for its running load.
+//! never its fields (the seam over views, plan D17). What a card shows comes from its copy of the
+//! lists service's view ([`Shown`], `view.rs`); how current it is, and whether the owner's refresh
+//! of it runs.
 
-use cv_runtime::load::Live;
+use cv_runtime::lists::ListKey;
 use cv_services::Services;
 use review_core::http::Api;
 use review_core::listing::ListAsk;
@@ -10,10 +11,11 @@ use review_core::{Connection, PullRequestSummary, StateFilter, WallTime};
 
 use super::super::changes::RowChanges;
 use super::super::pauses::Pauses;
-use super::{Answered, ConnectionResult, Demand, Leaving};
+use super::view::Shown;
+use super::{ConnectionResult, Leaving};
 
 impl ConnectionResult {
-    /// One connection's rows as if they had loaded.
+    /// One connection's rows as if they had loaded: a card of no list, whose rows are its own.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn loaded_for_test(
         connection_id: &str,
@@ -22,65 +24,61 @@ impl ConnectionResult {
     ) -> Self {
         // The overview's search on GitHub, a REST listing elsewhere.
         let api = if kind == review_core::ProviderKind::GitHub { Api::GraphQl } else { Api::Rest };
-        let unit = review_core::listing::ListUnit {
-            id: review_core::listing::UnitId::new("all:all:open"),
-            label: "All pull requests".into(),
-            rank: review_core::listing::Rank::Mine,
-            api,
-            kind: review_core::listing::UnitKind::Role,
-            repository: None,
-            batch: 1,
-        };
         Self {
             connection_id: connection_id.to_owned(),
             connection_name: connection_id.to_owned(),
             kind,
             has_token: true,
             base_url: String::new(),
-            load: Live::seeded(Some(rows)),
-            cache_key: String::new(),
+            key: None,
             ask: super::ask(review_core::PullRequestScope::Visible, StateFilter::Open, None),
-            units: vec![unit],
-            asked_at: 0.0,
+            apis: vec![api],
+            shown: Shown::of_rows_for_test(rows),
             writes_seen: 0,
-            revision_seen: 0,
-            answered: None,
             leaving: Vec::new(),
             changes: RowChanges::default(),
-            demand: Demand::default(),
         }
     }
 
-    /// A result for `connection` listing `ask`, showing the page cache's answer for `cache_key`
-    /// until its own arrives.
+    /// A card for `connection` listing `ask`. Its list's key names `repository` (a favorite's key
+    /// names its repository, its ask lists it among `repositories`); a connection the lists hold no
+    /// stamp of gives no key. The recipe is set here, once: setting it moves the store.
     pub(in crate::pull_request_list) fn new(
         services: &mut Services,
         connection: &Connection,
-        cache_key: String,
         ask: ListAsk,
+        repository: Option<String>,
     ) -> Self {
-        let cached: Option<Vec<PullRequestSummary>> = services.cache.get(&cache_key);
-        let provider = services.provider(&connection.id);
-        let units = provider.map(|provider| provider.list_units(&ask).units).unwrap_or_default();
+        let listed = services.provider(&connection.id).map(|provider| provider.list_units(&ask));
+        let apis = listed.iter().flat_map(|listed| &listed.units).map(|unit| unit.api).collect();
+        let key = services.lists.stamp(&connection.id).map(|stamp| ListKey {
+            connection: stamp,
+            scope: ask.scope,
+            state: ask.state,
+            repository,
+        });
+        if let (Some(key), Some(listed)) = (&key, listed) {
+            services.lists.set_recipe(key, listed, None);
+        }
         Self {
             connection_id: connection.id.clone(),
             connection_name: connection.name.clone(),
             kind: connection.kind,
             has_token: connection.token().is_some(),
             base_url: connection.base_url().to_owned(),
-            changes: RowChanges::new(cached.as_deref()),
-            load: Live::seeded(cached),
+            key,
             ask,
-            units,
-            asked_at: 0.0,
-            // Seeded rows catch up with the writes on the first poll.
-            writes_seen: 0,
-            revision_seen: services.cache.revision(&cache_key),
-            answered: Answered::of(&services.cache, &cache_key),
-            cache_key,
+            apis,
+            shown: Shown::default(),
+            writes_seen: services.writes.last(),
             leaving: Vec::new(),
-            demand: Demand::default(),
+            changes: RowChanges::default(),
         }
+    }
+
+    /// The list the card shows; `None` without a stamp of its connection, or for a test card.
+    pub(in crate::pull_request_list) fn key(&self) -> Option<&ListKey> {
+        self.key.as_ref()
     }
 
     /// The repositories the card lists, for messages about it; `None` for a connection's listing.
@@ -97,32 +95,43 @@ impl ConnectionResult {
         self.ask.state
     }
 
-    /// The rows on screen: the last answer, a patch, or the page cache's copy; `None` before any.
+    /// The rows on screen: what the lists show once a unit answered or came from disk; `None`
+    /// before.
     pub(crate) fn rows(&self) -> Option<&[PullRequestSummary]> {
-        self.load.ready().map(Vec::as_slice)
+        self.shown.rows.as_deref()
     }
 
-    /// Why the card has no rows: its first load failed.
+    /// Why the card has no rows: a unit failed and none answered.
     pub(crate) fn error(&self) -> Option<&str> {
-        self.load.error()
+        self.shown.notes.failure.as_deref().filter(|_| self.shown.rows.is_none())
     }
 
-    /// Why the card's last refresh failed while its older rows stayed.
+    /// Why a unit's last load failed while the rows stayed.
     pub(crate) fn refresh_error(&self) -> Option<&str> {
-        self.load.refresh_error()
+        self.shown.notes.failure.as_deref().filter(|_| self.shown.rows.is_some())
     }
 
-    /// A newer listing loads behind the rows on screen.
-    #[cfg(any(test, feature = "test-support"))]
+    /// A load of the card's list runs.
+    #[cfg(test)]
     pub(crate) fn is_refreshing(&self) -> bool {
-        self.load.is_refreshing()
+        self.shown.is_loading
     }
 
-    /// A refresh the user asked for (Refresh, Retry, expanding the card) runs behind the rows on
-    /// screen. Only this one shows on the card while it runs: a scheduled one shows nothing until
-    /// its answer lands.
+    /// A load of the card's list runs now, the owner's or the schedule's.
+    pub(in crate::pull_request_list) fn is_loading(&self) -> bool {
+        self.shown.is_loading
+    }
+
+    /// A unit of the card is on its first load: it has neither rows nor an error yet.
+    pub(super) fn is_unanswered(&self) -> bool {
+        self.shown.notes.is_unanswered
+    }
+
+    /// A refresh the owner asked for (Refresh, Retry, expanding the card) has not landed behind
+    /// the rows on screen. Only this one shows on the card: a scheduled one shows nothing until its
+    /// answer lands, and a first load shows its skeleton.
     pub(crate) fn is_checking(&self) -> bool {
-        self.load.is_refreshing() && self.demand.is_users()
+        self.shown.rows.is_some() && self.shown.is_leased && self.shown.notes.is_checking
     }
 
     /// The rows the host changed since the user last saw them.
@@ -140,21 +149,20 @@ impl ConnectionResult {
         &self.leaving
     }
 
-    /// The connection has a token: how often the card refreshes on its own, and how its rows'
-    /// lines are counted.
+    /// The connection has a token: how its rows' lines are counted.
     pub(crate) fn has_token(&self) -> bool {
         self.has_token
     }
 
-    /// The wall-clock time of the last answer for the card's list: its own, or one seeded from the
-    /// page cache or caught up from another page on the same list. `None` before any.
+    /// The wall-clock time of the list's oldest answer among its units, saved or not; `None`
+    /// before any.
     pub(crate) fn answered_wall(&self) -> Option<WallTime> {
-        self.answered.map(|answered| answered.at)
+        self.shown.notes.age
     }
 
-    /// The card's rows are a saved copy of an earlier run that nothing answered in this one.
+    /// Rows of the card are a saved copy of an earlier run that nothing answered in this one.
     pub(crate) fn is_saved(&self) -> bool {
-        self.answered.is_some_and(|answered| answered.is_saved)
+        self.shown.notes.is_saved
     }
 
     /// The pause of an API one of the card's units goes through holds its listing back.
@@ -162,9 +170,10 @@ impl ConnectionResult {
         self.apis().any(|api| pauses.holds(&self.connection_id, api))
     }
 
-    /// The APIs the card's units go through ([`review_core::listing::ListUnit::api`]).
+    /// The APIs the card's units go through: those of its view's units, found ones included, or
+    /// before its first view those the provider planned.
     pub(super) fn apis(&self) -> impl Iterator<Item = Api> + '_ {
-        self.units.iter().map(|unit| unit.api)
+        self.apis.iter().copied()
     }
 
     // Cards in the states the list draws, for tests of the drawing.
@@ -179,40 +188,39 @@ impl ConnectionResult {
     /// The card before any rows, with no load running: collapsed, off screen, or without a provider.
     #[cfg(test)]
     pub(crate) fn without_rows(mut self) -> Self {
-        self.load = Live::seeded(None);
+        self.shown.rows = None;
+        self.shown.notes.is_unanswered = true;
         self
     }
 
     /// The card's rows answered at `at`; `is_saved`: in an earlier run.
     #[cfg(test)]
     pub(crate) fn answered_at_for_test(mut self, at: WallTime, is_saved: bool) -> Self {
-        self.answered = Some(super::Answered { at, is_saved });
+        self.shown.notes.age = Some(at);
+        self.shown.notes.is_saved = is_saved;
         self
     }
 
-    /// Starts a load of the card that never ends; `by_user`: Refresh, Retry.
+    /// A load of the card runs; `by_user`: the owner's Refresh or Retry, on a leased card.
     #[cfg(test)]
-    pub(crate) fn loading_for_test(
-        &mut self,
-        background: &cv_runtime::background::Background,
-        by_user: bool,
-    ) {
-        let by = if by_user { super::By::User } else { super::By::Schedule };
-        self.demand.want(by, std::time::Duration::ZERO);
-        self.demand.started(std::time::Duration::ZERO);
-        let never = std::future::pending::<Result<Vec<PullRequestSummary>, _>>();
-        self.load.start(background, never);
+    pub(crate) fn loading_for_test(&mut self, by_user: bool) {
+        self.shown.is_loading = true;
+        if by_user {
+            self.shown.is_leased = true;
+            self.shown.notes.is_checking = true;
+        }
     }
 
     /// The card's last load failed with `message`.
     #[cfg(test)]
     pub(crate) fn failed_for_test(&mut self, message: &str) {
-        let background = cv_runtime::background::Background::new(egui::Context::default());
-        let error = review_core::ProviderError::Local(message.into());
-        self.load.start(&background, async move { Err::<Vec<PullRequestSummary>, _>(error) });
-        cv_testkit::poll_until("the failed load", || {
-            self.load.poll();
-            !self.load.is_loading()
-        });
+        self.shown.notes.failure = Some(message.to_owned());
+    }
+
+    /// The card's units go through `apis`.
+    #[cfg(test)]
+    pub(crate) fn with_apis_for_test(mut self, apis: Vec<Api>) -> Self {
+        self.apis = apis;
+        self
     }
 }

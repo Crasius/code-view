@@ -1,13 +1,13 @@
-use cv_runtime::cache::page_cache::{list_part, pull_request_part};
+use cv_runtime::cache::page_cache::pull_request_part;
 use cv_runtime::route::PullRequestKey;
 use cv_testkit::{ScratchDir, samples};
 use review_core::{
-    AutoComplete, Label, MergeStrategy, PullRequestDetail, PullRequestScope, PullRequestState,
-    PullRequestSummary, ReviewThread, ReviewVote, Reviewer, StateFilter, ThreadStatus,
-    UserIdentity,
+    AutoComplete, Label, MergeStrategy, PullRequestDetail, PullRequestState, PullRequestSummary,
+    ReviewThread, ReviewVote, Reviewer, ThreadStatus, UserIdentity,
 };
 
-use super::{Added, Answer, Effect, SETTLE_WINDOW, Writes, record};
+use super::change::Outcome;
+use super::{Added, Answer, Effect, Writes, Written, record};
 use crate::{Services, person};
 
 const CONNECTION: &str = "gh";
@@ -54,20 +54,13 @@ fn logged(writes: &mut Writes, number: u64, effect: Effect, at: f64) {
     assert!(writes.logged_for_test(&key(number), effect, Some(me()), at), "logged");
 }
 
-/// The open list, the list of every state and the merged list of the connection, and one of
-/// another connection, as a page cache key each.
-fn lists() -> [String; 4] {
-    let list = |stamp: &str, state| list_part(stamp, "*", PullRequestScope::Visible, state);
-    [
-        list("gh|00", StateFilter::Open),
-        list("gh|00", StateFilter::All),
-        list("gh|00", StateFilter::Merged),
-        list("gl|00", StateFilter::Open),
-    ]
+/// The write `writes` logged last, as `record` hands it to the lists.
+fn last(writes: &Writes) -> &Written {
+    writes.log.last().expect("a write is logged")
 }
 
 #[test]
-fn a_merge_changes_the_remembered_detail_summary_and_lists_at_once() {
+fn a_merge_changes_the_remembered_detail_and_summary_at_once() {
     let dir = ScratchDir::new("writes-merge-cache");
     let paths = dir.app_paths();
     let mut services =
@@ -77,33 +70,15 @@ fn a_merge_changes_the_remembered_detail_summary_and_lists_at_once() {
     services.cache.put(&part("detail"), detail(7), 0.0);
     services.cache.put(&part("summary"), row(7), 0.0);
     services.cache.put(&part("threads"), vec![thread("t1")], 0.0);
-    let [open, all, merged, other] = lists();
-    for list in [&open, &all, &merged, &other] {
-        services.cache.put(list, vec![row(7), row(8)], 0.0);
-    }
 
     assert!(record(&mut services, &key(7), Effect::State(PullRequestState::Merged), None));
 
     let cache = &mut services.cache;
-    let state = |rows: Vec<PullRequestSummary>| -> Vec<(u64, PullRequestState)> {
-        rows.into_iter().map(|row| (row.number, row.state)).collect()
-    };
     let shown: PullRequestDetail = cache.get(&part("detail")).unwrap();
     assert_eq!(shown.summary.state, PullRequestState::Merged);
     let summary: PullRequestSummary = cache.get(&part("summary")).unwrap();
     assert_eq!(summary.state, PullRequestState::Merged);
     assert!(cache.is_stale(&part("detail"), 0.0), "a reopened page asks the host again");
-    assert_eq!(state(cache.get(&open).unwrap()), [(8, PullRequestState::Open)], "dropped");
-    assert_eq!(
-        state(cache.get(&all).unwrap()),
-        [(7, PullRequestState::Merged), (8, PullRequestState::Open)]
-    );
-    assert!(
-        [&open, &all, &merged].iter().all(|list| cache.is_stale(list, 0.0)),
-        "every list of the connection asks again on its next visit"
-    );
-    assert_eq!(state(cache.get(&other).unwrap()).len(), 2, "another connection's list stays");
-    assert!(!cache.is_stale(&other, 0.0));
 
     // A detail asked for before the merge cannot show it and stays out.
     cache.put(&part("detail"), detail(7), -1.0);
@@ -128,47 +103,6 @@ fn a_detail_that_lags_gets_the_merge_until_one_confirms_it() {
     let mut later = detail(7);
     assert!(!writes.settle_detail(&key(7), &mut later, host(13.0), 13.0), "retired once confirmed");
     assert_eq!(later.summary.state, PullRequestState::Open);
-}
-
-#[test]
-fn lists_drop_a_merged_row_until_the_window_ends_even_after_the_detail_confirmed() {
-    let mut writes = Writes::default();
-    logged(&mut writes, 7, Effect::State(PullRequestState::Merged), 10.0);
-    let mut confirmed = detail(7);
-    confirmed.summary.state = PullRequestState::Merged;
-    writes.settle_detail(&key(7), &mut confirmed, host(11.0), 11.0);
-
-    let numbers =
-        |rows: &[PullRequestSummary]| rows.iter().map(|row| row.number).collect::<Vec<_>>();
-    let (mut open, mut dropped) = (vec![row(7), row(8)], Vec::new());
-    assert!(writes.settle_rows(CONNECTION, StateFilter::Open, &mut open, &mut dropped, 12.0));
-    assert_eq!(numbers(&open), [8], "the search index still lists it open");
-    assert_eq!(numbers(&dropped), [7], "the list lets it leave");
-    let mut all = vec![row(7)];
-    assert!(writes.settle_rows(CONNECTION, StateFilter::All, &mut all, &mut Vec::new(), 12.0));
-    assert_eq!(all[0].state, PullRequestState::Merged);
-    let mut elsewhere = vec![row(7)];
-    assert!(!writes.settle_rows("gl", StateFilter::Open, &mut elsewhere, &mut Vec::new(), 12.0));
-
-    let end = 10.0 + SETTLE_WINDOW.as_secs_f64();
-    let mut late = vec![row(7)];
-    assert!(
-        !writes.settle_rows(CONNECTION, StateFilter::Open, &mut late, &mut Vec::new(), end),
-        "window over"
-    );
-
-    let mut writes = Writes::default();
-    logged(&mut writes, 7, Effect::State(PullRequestState::Merged), 10.0);
-    writes.lists_reloaded_by_hand();
-    let mut reloaded = vec![row(7)];
-    assert!(!writes.settle_rows(
-        CONNECTION,
-        StateFilter::Open,
-        &mut reloaded,
-        &mut Vec::new(),
-        12.0
-    ));
-    assert_eq!(numbers(&reloaded), [7], "Refresh takes the host's word");
 }
 
 #[test]
@@ -212,11 +146,13 @@ fn my_vote_shows_as_my_reviewer_entry_and_needs_to_know_me() {
     assert_eq!(mine, [("3", ReviewVote::Approved), ("1", ReviewVote::Approved)], "voting adds me");
 
     logged(&mut writes, 7, Effect::Vote(ReviewVote::ChangesRequested), 12.0);
-    let mut listed = vec![row(7)];
-    listed[0].reviewers.push(reviewer(person("other-org", "ADA"), ReviewVote::Approved));
-    assert!(writes.settle_rows(CONNECTION, StateFilter::Open, &mut listed, &mut Vec::new(), 13.0));
-    assert_eq!(listed[0].reviewers.len(), 2, "the same person by login, not a second entry");
-    assert_eq!(listed[0].reviewers[1].vote, ReviewVote::ChangesRequested, "the newer vote");
+    let mut listed = row(7);
+    listed.reviewers.push(reviewer(person("other-org", "ADA"), ReviewVote::Approved));
+    let written = last(&writes);
+    assert!(written.is_for_lists(13.0), "lists take it");
+    assert_eq!(written.change.apply_summary(&mut listed), Outcome::Changed);
+    assert_eq!(listed.reviewers.len(), 2, "the same person by login, not a second entry");
+    assert_eq!(listed.reviewers[1].vote, ReviewVote::ChangesRequested, "the newer vote");
 
     logged(&mut writes, 8, Effect::Vote(ReviewVote::None), 14.0);
     let mut unvoted = detail(8);
@@ -246,9 +182,11 @@ fn a_removed_reviewer_stays_removed_from_detail_and_rows() {
     let mut stale = detail(7);
     assert!(writes.settle_detail(&key(7), &mut stale, host(11.0), 11.0));
     assert_eq!(stale.summary.reviewers, [] as [Reviewer; 0]);
-    let mut rows = vec![row(7)];
-    assert!(writes.settle_rows(CONNECTION, StateFilter::Open, &mut rows, &mut Vec::new(), 11.0));
-    assert!(rows[0].reviewers.is_empty(), "the row is kept, without the reviewer");
+    let mut listed = row(7);
+    let written = last(&writes);
+    assert!(written.is_for_lists(11.0), "lists take it");
+    assert_eq!(written.change.apply_summary(&mut listed), Outcome::Changed);
+    assert!(listed.reviewers.is_empty(), "the row is kept, without the reviewer");
     let mut votes = vec![reviewer(person("3", "bea"), ReviewVote::Approved)];
     assert!(writes.settle_reviewers(&key(7).storage_key(), &mut votes, 11.0));
     assert!(votes.is_empty(), "the votes a row's checks brought too");
@@ -283,11 +221,7 @@ fn a_typed_reviewer_shows_until_the_first_detail_asked_after_the_add() {
     let mut asked_after = detail(7);
     assert!(!writes.settle_detail(&key(7), &mut asked_after, host(10.5), 11.0));
     assert_eq!(asked_after.summary.reviewers.len(), 1, "the platform's own resolution");
-    let mut rows = vec![row(7)];
-    assert!(
-        !writes.settle_rows(CONNECTION, StateFilter::Open, &mut rows, &mut Vec::new(), 11.0),
-        "rows skip it"
-    );
+    assert!(!last(&writes).is_for_lists(11.0), "rows skip it");
 }
 
 /// Auto-complete shows on the detail at once, named after the signed-in user, until a detail

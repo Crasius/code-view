@@ -31,10 +31,13 @@ fn saved_pages_show_at_once_after_a_restart() {
             has(harness, "Change 1") && has(harness, "Discussion")
         });
         wait_idle(&mut harness);
-        let saved = paths.cold_cache_dir().join("page");
-        // The list, the overview and its threads, written on the cold tier's own thread.
+        let files = |kind: &str| {
+            std::fs::read_dir(paths.cold_cache_dir().join(kind)).map_or(0, Iterator::count)
+        };
+        // The overview and its threads, and the list's unit and entry, written on the cold tier's
+        // own thread.
         wait_until_unsettled(&mut harness, "the pages on the disk tier", |_| {
-            std::fs::read_dir(&saved).map_or(0, Iterator::count) >= 3
+            files("page") >= 2 && files("list-unit") >= 1 && files("list-entry") >= 1
         });
     }
     // No request leaves before the restart, and none of the restarted app's is answered within

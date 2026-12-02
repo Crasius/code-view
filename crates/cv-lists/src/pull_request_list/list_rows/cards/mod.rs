@@ -70,10 +70,11 @@ pub(crate) fn connection<'a>(
     Group { header: Header::Connection(result), count, body, opening, opacity, refresh, freshness }
 }
 
-/// The Favorites card: skeleton rows until every starred repository answered once (or failed, or
-/// waits for its host's rate limit), so rows that arrive later never reshuffle the ones shown;
-/// then all rows mixed, most recently updated first, and below them what failed or waits. What the
-/// role hides leads the card from the start, so it stays put while the rest loads.
+/// The Favorites card: skeleton rows until one starred repository answered (or failed, or waits
+/// for its host's rate limit); then the rows of every repository that answered, mixed, most
+/// recently updated first, each repository's as it answers, and below them what failed or waits.
+/// A repository still loading adds no row; the lane's chip says it loads. What the role hides
+/// leads the card from the start, so it stays put while the rest loads.
 pub(crate) fn favorites<'a>(
     ui: &Ui,
     lane: &'a FavoritesLane<'a>,
@@ -82,10 +83,11 @@ pub(crate) fn favorites<'a>(
 ) -> Group<'a> {
     let queries: &'a FavoriteQueries = lane.queries;
     let is_waiting = |result: &ConnectionResult| hosts.pauses.holds_any(&result.connection_id);
-    let is_settled = queries
-        .cards()
-        .iter()
-        .all(|result| result.rows().is_some() || result.error().is_some() || is_waiting(result));
+    let is_answered =
+        |result: &ConnectionResult| result.rows().is_some() || result.error().is_some();
+    let cards = queries.cards();
+    let is_settled =
+        cards.is_empty() || cards.iter().any(|result| is_answered(result) || is_waiting(result));
     let opacity =
         motion::reveal(ui.ctx(), Id::unique(("pull_request_list", FAVORITES_KEY)), is_settled);
     let opening = motion::toggle(
@@ -110,19 +112,19 @@ pub(crate) fn favorites<'a>(
             .filter(|(result, pull_request)| filter.matches(&result.connection_id, pull_request))
             .collect();
         count = Some(matching.len());
-        let unanswered: Vec<Row<'a>> = queries
-            .cards()
+        let unanswered: Vec<Row<'a>> = cards
             .iter()
             .filter(|result| result.rows().is_none())
-            .map(|result| {
+            .filter_map(|result| {
                 if result.error().is_some() {
-                    Row::Message(result)
+                    Some(Row::Message(result))
                 } else {
-                    Row::Waiting(result.kind)
+                    is_waiting(result).then_some(Row::Waiting(result.kind))
                 }
             })
             .collect();
-        if matching.is_empty() && unanswered.is_empty() {
+        let has_all_answered = cards.iter().all(is_answered);
+        if matching.is_empty() && unanswered.is_empty() && has_all_answered {
             body.push(Row::Empty { is_filtered: loaded > 0 });
         }
         let first = body.len();

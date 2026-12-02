@@ -153,13 +153,14 @@ impl CardFreshness {
 }
 
 /// `card`'s freshness at `moment`, failure first; `None` for rows of no known answer time and for
-/// a card without rows whose load does not run, so a set of cards leaves it out.
+/// a card without rows whose load does not run, so a set of cards leaves it out. A card of several
+/// units says "Loading" while a unit of it is on its first load, also when the others' rows show.
 pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
     let age = card.answered_wall().map(|at| moment.now.since(at));
-    if let Some(message) = card.load.refresh_error() {
+    if let Some(message) = card.refresh_error() {
         return Some(CardFreshness::Failed { has_rows: true, message: message.into(), age });
     }
-    if let Some(message) = card.load.error() {
+    if let Some(message) = card.error() {
         return Some(CardFreshness::Failed { has_rows: false, message: message.into(), age });
     }
     let host = card.kind.label();
@@ -173,10 +174,13 @@ pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshne
             origin: hold.origin.clone(),
         });
     }
-    if card.load.ready().is_none() {
+    if card.rows().is_none() {
         // Only a load that runs is loading: a collapsed card, one off screen or one without a
         // provider has no rows and asks for none, and has nothing to say yet.
-        return card.load.is_loading().then_some(CardFreshness::Loading);
+        return card.is_loading().then_some(CardFreshness::Loading);
+    }
+    if card.is_loading() && card.is_unanswered() {
+        return Some(CardFreshness::Loading);
     }
     if card.is_checking() {
         return Some(CardFreshness::Checking { host });
@@ -185,7 +189,7 @@ pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshne
     let exact = answered.to_date_time().map(time_text::exact).unwrap_or_default();
     let age = moment.now.since(answered);
     Some(if card.is_saved() {
-        CardFreshness::Saved { age, exact, is_checking: card.load.is_loading() }
+        CardFreshness::Saved { age, exact, is_checking: card.is_loading() }
     } else {
         CardFreshness::Checked { age, exact }
     })

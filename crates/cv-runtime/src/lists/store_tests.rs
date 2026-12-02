@@ -378,6 +378,18 @@ fn rows_of_several_units_show_once_newest_first() {
     assert_eq!(shown(&store, &open), [2, 3, 1]);
 }
 
+/// Regression: rows created in the same second showed lowest number first, whatever order the host
+/// answered in, so a host's newest pull requests sank below the fold. They keep the host's order.
+#[test]
+fn rows_created_at_once_keep_the_hosts_order() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["repo:a"]);
+    store.merge_answer(&unit_key("repo:a"), at(0), full(vec![row(3), row(1), row(2)]));
+
+    assert_eq!(shown(&store, &open), [3, 1, 2]);
+}
+
 /// Regression (switch plan S11): an answer that showed a write retired its overlay, so a later
 /// answer of another unit that still lagged (rows without an update time follow the later ask)
 /// put a merged row back into the open list inside the settle window. No answer retires an

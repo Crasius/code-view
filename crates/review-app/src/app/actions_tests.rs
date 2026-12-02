@@ -12,7 +12,7 @@ use review_core::{
     UserIdentity,
 };
 
-use cv_lists::pull_request_list::PullRequestListPage;
+use cv_lists::pull_request_list::{ListSource, PullRequestListPage};
 use cv_pr_session::actions::{ActionRunner, Refresh, Ticket, Write};
 use cv_pr_session::lifecycle::LifecycleAction;
 use cv_pr_session::session::PullRequestSession;
@@ -23,6 +23,7 @@ use cv_services::writes::Effect;
 use cv_testkit::provider::{Script, Scripted};
 use cv_testkit::{ScratchDir, poll_until, samples};
 
+mod elsewhere;
 mod overview;
 
 const CONNECTION: &str = "scripted";
@@ -49,7 +50,10 @@ impl World {
             session.poll(&mut services);
             !session.detail.is_loading() && !session.threads.is_loading()
         });
-        let list = PullRequestListPage::loaded_for_test(CONNECTION, vec![summary()]);
+        let mut list = PullRequestListPage::new(ListSource::Overview);
+        poll_until("the list's first answer", || {
+            !list.poll_for_test(&mut services) && !rows(&list).is_empty()
+        });
         Self { services, session, list, actions: ActionRunner::default(), _dir: dir }
     }
 
@@ -86,7 +90,7 @@ impl World {
         let World { services, list, .. } = self;
         list.poll_for_test(services);
         let caught_up = rows(list);
-        list.revisit(services);
+        list.refresh_on_return(services);
         poll_until("the list's answer", || !list.poll_for_test(services));
         (caught_up, rows(list))
     }

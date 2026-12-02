@@ -12,7 +12,7 @@
 //! up to `SAVED_BYTES`, and decoded when a page first asks. Pipelines, file lists and commits
 //! stay in memory: rarely revisited, or listed again by the mirror in milliseconds.
 //!
-//! Keys name a route part ([`list_part`], [`pull_request_part`]).
+//! Keys name a route part ([`pull_request_part`]).
 //!
 //! Every answer is stamped with the time it was asked for as well as the time it arrived, and
 //! [`PageCache::put_answer`] never lets an answer replace one that was asked for later. A warm-up
@@ -40,7 +40,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::{Clock, PullRequestScope, StateFilter, SystemClock, WallTime};
+use review_core::{Clock, SystemClock, WallTime};
 
 use self::stamps::{Stamps, envelope, open_envelope};
 pub use self::value::{PageValue, is_older};
@@ -79,29 +79,6 @@ pub enum Stored {
 /// `storage_key`: what its page shows and what the list's line counting prepares for it.
 pub fn pull_request_part(storage_key: &str, part: &str) -> String {
     format!("pr|{storage_key}|{part}")
-}
-
-/// The key of a pull request list of the connection `stamp` names (its id first): `listed` says
-/// what it lists (a repository, `*` for all, the favorites it asks together), then its role and
-/// state filter.
-pub fn list_part(stamp: &str, listed: &str, scope: PullRequestScope, state: StateFilter) -> String {
-    format!("pulls|{stamp}|{listed}|{scope:?}|{state:?}")
-}
-
-/// The start of every [`list_part`] key of the connection `connection_id`.
-pub fn lists_of(connection_id: &str) -> String {
-    format!("pulls|{connection_id}|")
-}
-
-/// The state filter of the list a [`list_part`] key names.
-pub fn list_state(key: &str) -> Option<StateFilter> {
-    match key.rsplit_once('|')?.1 {
-        "Open" => Some(StateFilter::Open),
-        "Merged" => Some(StateFilter::Merged),
-        "Closed" => Some(StateFilter::Closed),
-        "All" => Some(StateFilter::All),
-        _ => None,
-    }
 }
 
 pub struct PageCache {

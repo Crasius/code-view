@@ -2,27 +2,28 @@
 //! connections and platforms, in one card.
 //!
 //! The overview's filters apply as to every other card: the state and the role are part of the
-//! requests (a role asks each starred repository for the user's part of it), the repository
-//! filter picks among the rows.
+//! lists (a role asks each starred repository for the user's part of it), the repository filter
+//! picks among the rows.
 //!
-//! Requests: one per starred repository, through the same listing (and page cache entry) as that
-//! repository's own list, except where a provider's repository units answer several together
-//! (`ListUnit::batch`, GitHub's search with a token): there one card lists the connection's
-//! favorites, one request covers ten of them, and its rows bring their line counts along.
-//! The lane asks nothing while it is collapsed, scrolled off screen or the overview is not shown:
-//! its loads are owed until then (see the page's loading in [`super`]). Its automatic loads (the
-//! first one, a revisit's revalidation, the scheduler's beat) also wait while the window is
-//! inactive and go out once when it is active again; Refresh, Retry and expanding the lane are user
-//! actions and go at once.
+//! Lists: one per starred repository on every host, each a card of its own to the rest of the page,
+//! so one failing repository fails alone and keeps its rows, each shows as it answers, and a new
+//! star builds one card: the others keep theirs. Its key names the repository; its ask names it
+//! among `repositories`, so every provider plans one starred-repository unit for it, and the lists
+//! service answers units that share a request together (GitHub's search with a token, whose rows
+//! bring their line counts along). The lane leases nothing while it is collapsed, scrolled off
+//! screen or the overview is not shown (see the page's leases in [`super`]).
 
-use cv_runtime::cache::page_cache;
+use std::collections::HashSet;
+
+use cv_runtime::lists::{ConnectionStamp, ListKey};
 use cv_services::Services;
 use review_core::listing::ListAsk;
 use review_core::{PullRequestScope, PullRequestSummary, StateFilter};
 
-use super::queries::{self, By, ConnectionResult};
+use super::queries::leases::Leasing;
+use super::queries::{self, ConnectionResult, view};
 
-/// What the results were built for; a change rebuilds them.
+/// What the cards were built for; a change rebuilds the cards whose key changed.
 #[derive(Clone, PartialEq, Eq)]
 struct FavoritesKey {
     /// The overview's role: everything, or the user's part.
@@ -30,14 +31,19 @@ struct FavoritesKey {
     state: StateFilter,
     /// (connection id, repository key) of every favorite.
     favorites: Vec<(String, String)>,
-    /// Signature of every connection that has favorites (a new token changes how it lists).
-    connections: Vec<String>,
+    /// Signature and stamp of every connection that has favorites (a new token changes how it
+    /// lists).
+    connections: Vec<(String, Option<ConnectionStamp>)>,
 }
+
+/// The lane's lease holder.
+const HOLDER: &str = "favorites";
 
 #[derive(Default)]
 pub(crate) struct FavoriteQueries {
     key: Option<FavoritesKey>,
     results: Vec<ConnectionResult>,
+    leasing: Leasing,
 }
 
 /// Starred repositories of one connection that a role hides: the connection has no token, so it
@@ -79,10 +85,10 @@ pub(crate) fn split(
 }
 
 impl FavoriteQueries {
-    /// Builds the results when the favorites, the role or state filter or their connections
-    /// changed. Remembered answers show at once; missing and stale ones are owed a load. A
-    /// connection that cannot tell the user's part (no token) lists nothing for a role, as its own
-    /// card is left out then; the card names what it hides ([`split`]).
+    /// Builds a card per starred repository when the favorites, the role or state filter or their
+    /// connections changed; a card whose list stays is kept. A connection that cannot tell the
+    /// user's part (no token) lists nothing for a role, as its own card is left out then; the lane
+    /// names what it hides ([`split`]).
     pub(crate) fn ensure(
         &mut self,
         services: &mut Services,
@@ -91,111 +97,87 @@ impl FavoriteQueries {
     ) {
         let (favorites, _) = split(services, role);
         // Favorites are sorted by connection, so equal ids are neighbours.
-        let mut connection_ids: Vec<String> =
-            favorites.iter().map(|(connection_id, _)| connection_id.clone()).collect();
+        let mut connection_ids: Vec<&String> = favorites.iter().map(|(id, _)| id).collect();
         connection_ids.dedup();
         let connections = connection_ids
             .iter()
             .filter_map(|id| services.connection(id))
-            .map(queries::signature)
+            .map(|connection| {
+                (queries::signature(connection), services.lists.stamp(&connection.id))
+            })
             .collect();
         let key = FavoritesKey { role, state, favorites, connections };
         if self.key.as_ref() == Some(&key) {
             return;
         }
-        self.results.clear();
-        for connection_id in &connection_ids {
+        let mut before = std::mem::take(&mut self.results);
+        for (connection_id, repository) in &key.favorites {
             let Some(connection) = services.connection(connection_id).cloned() else {
                 continue;
             };
-            let keys: Vec<String> = key
-                .favorites
-                .iter()
-                .filter(|(id, _)| id == connection_id)
-                .map(|(_, repository_key)| repository_key.clone())
-                .collect();
-            // Also for one favorite: a search's rows carry their line counts, a repository's own
-            // listing does not.
-            let together =
-                ListAsk { repositories: keys.clone(), ..queries::ask(role, state, None) };
-            let lists_together = services.provider(connection_id).is_some_and(|provider| {
-                provider.list_units(&together).units.iter().any(|unit| unit.batch > 1)
+            let list = services.lists.stamp(connection_id).map(|stamp| ListKey {
+                connection: stamp,
+                scope: role,
+                state,
+                repository: Some(repository.clone()),
             });
-            if lists_together {
-                let cache_key = page_cache::list_part(
-                    &queries::cache_stamp(&connection),
-                    &format!("favorites:{}", keys.join(",")),
-                    role,
-                    state,
-                );
-                self.results.push(ConnectionResult::new(
-                    services,
-                    &connection,
-                    cache_key,
-                    together,
-                ));
+            let kept = list
+                .as_ref()
+                .and_then(|list| before.iter().position(|card| card.key() == Some(list)));
+            if let Some(index) = kept {
+                self.results.push(before.swap_remove(index));
                 continue;
             }
-            for repository_key in keys {
-                // Without a role the repository's own list asks exactly this, so both share the page cache.
-                let scope = role.in_repository();
-                let cache_key =
-                    queries::query_cache_key(&connection, Some(&repository_key), scope, state);
-                let ask = queries::ask(scope, state, Some(repository_key));
-                self.results.push(ConnectionResult::new(services, &connection, cache_key, ask));
-            }
+            let ask = ListAsk {
+                repositories: vec![repository.clone()],
+                ..queries::ask(role, state, None)
+            };
+            let card = ConnectionResult::new(services, &connection, ask, Some(repository.clone()));
+            self.results.push(card);
         }
-        for result in &mut self.results {
-            queries::want_if_due(result, services, By::Schedule);
-        }
+        let keys: HashSet<&ListKey> = self.results.iter().filter_map(|card| card.key()).collect();
+        self.leasing.keep_owed(&keys);
         self.key = Some(key);
     }
 
-    /// Sends the wanted loads while the lane is open and `is_on_screen`; `by_user`: also while the
-    /// window is inactive.
-    pub(crate) fn load_owed(&mut self, services: &mut Services, is_on_screen: bool, by_user: bool) {
-        if services.settings.favorites.is_collapsed || !is_on_screen {
-            return;
-        }
-        for result in &mut self.results {
-            queries::load_owed(result, services, by_user);
+    /// After the frame's cards were painted: leases every card for this frame while the lane is
+    /// open and `is_on_screen`.
+    pub(crate) fn lease(&mut self, services: &mut Services, is_on_screen: bool) {
+        let is_shown = is_on_screen && !services.settings.favorites.is_collapsed;
+        let keys = self.results.iter().filter(|_| is_shown).filter_map(|card| card.key().cloned());
+        self.leasing.set(services, HOLDER, keys.collect());
+    }
+
+    /// The lane was expanded (a user action): the owner asks for every card without a fresh answer.
+    pub(crate) fn expand(&mut self, services: &Services) {
+        let due = self.results.iter().filter(|card| queries::is_due(card, services));
+        self.leasing
+            .refresh(services, due.filter_map(|card| card.key().cloned()).collect::<Vec<_>>());
+    }
+
+    /// The owner's Refresh or Retry of the lane: every card, the leased ones now.
+    pub(crate) fn revalidate(&mut self, services: &Services) {
+        let keys = self.results.iter().filter_map(|card| card.key().cloned());
+        self.leasing.refresh(services, keys.collect::<Vec<_>>());
+    }
+
+    /// The return to the window: the leased cards load now.
+    pub(crate) fn refresh_on_return(&self, services: &Services) {
+        self.leasing.refresh_on_return(services);
+    }
+
+    /// Brings every card up to date with its view.
+    pub(crate) fn sync(&mut self, services: &Services) {
+        for card in &mut self.results {
+            let is_leased = card.key().is_some_and(|key| self.leasing.is_leased(key));
+            view::sync(card, services, is_leased);
         }
     }
 
-    /// Each frame the lane is open and on screen: `came` on screen, it wants stale answers loaded,
-    /// and each of its listings follows the scheduler's beat.
-    pub(crate) fn follow(&mut self, services: &Services, came: bool) {
-        if services.settings.favorites.is_collapsed {
-            return;
-        }
-        for result in &mut self.results {
-            queries::follow(result, services, came);
-        }
-    }
-
-    /// The lane was expanded (a user action): loads what is wanted, missing or stale at once.
-    pub(crate) fn expand(&mut self, services: &mut Services) {
-        for result in &mut self.results {
-            queries::expand(result, services);
-        }
-    }
-
-    /// `force` (Refresh, Retry): the user wants every listing loaded, also one whose load runs (it
-    /// goes out after it); a revisit wants missing answers and those older than the cache's
-    /// freshness window.
-    pub(crate) fn revalidate(&mut self, services: &Services, force: bool) {
-        for result in &mut self.results {
-            if force {
-                queries::want(result, services, By::User);
-            } else {
-                queries::want_if_due(result, services, By::Schedule);
-            }
-        }
-    }
-
-    /// Moves arrived answers on screen and into the page cache.
-    pub(crate) fn poll(&mut self, services: &mut Services) {
-        queries::poll_results(&mut self.results, services);
+    /// The leasing, for a test's frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn leasing(&self) -> &Leasing {
+        &self.leasing
     }
 
     /// Every starred repository's listing, a card of its own to the rest of the list.
@@ -230,7 +212,7 @@ impl FavoriteQueries {
     /// Results as if they had loaded, for tests of what reads them.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn loaded_for_test(results: Vec<ConnectionResult>) -> Self {
-        Self { key: None, results }
+        Self { results, ..Self::default() }
     }
 }
 
