@@ -145,6 +145,12 @@ pub(crate) enum CardFreshness {
         exact: String,
         is_checking: bool,
     },
+    /// Our quota guard held a unit until `until`, a time of day.
+    Slowed {
+        age: Duration,
+        host: &'static str,
+        until: String,
+    },
     Checked {
         age: Duration,
         exact: String,
@@ -190,6 +196,7 @@ impl CardFreshness {
                 let next = if *is_checking { Next::CheckingNow } else { Next::WhenShown };
                 Freshness::Saved { age: *age, exact, next }
             }
+            Self::Slowed { age, host, until } => Freshness::Slowed { age: *age, host, until },
             Self::Checked { age, exact } => Freshness::Checked { age: *age, exact },
         }
     }
@@ -220,7 +227,9 @@ impl CardFreshness {
             | Self::NeedsSso { age, .. }
             | Self::Failed { age, .. }
             | Self::Waiting { age, .. } => *age,
-            Self::Saved { age, .. } | Self::Checked { age, .. } => Some(*age),
+            Self::Saved { age, .. } | Self::Slowed { age, .. } | Self::Checked { age, .. } => {
+                Some(*age)
+            }
             Self::NotFound { .. }
             | Self::PartlyFailed { .. }
             | Self::Loading { .. }
@@ -305,9 +314,10 @@ fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
     let answered = card.answered_wall()?;
     let exact = answered.to_date_time().map(time_text::exact).unwrap_or_default();
     let age = moment.now.since(answered);
-    Some(if card.is_saved() {
-        CardFreshness::Saved { age, exact, is_checking: card.is_loading() }
-    } else {
-        CardFreshness::Checked { age, exact }
+    let slowed = card.slowed_until().and_then(WallTime::to_date_time).map(time_text::exact);
+    Some(match slowed {
+        _ if card.is_saved() => CardFreshness::Saved { age, exact, is_checking: card.is_loading() },
+        Some(until) => CardFreshness::Slowed { age, host, until },
+        None => CardFreshness::Checked { age, exact },
     })
 }

@@ -209,7 +209,7 @@ mod tests {
     const UNREADABLE: &str = "eyJhead.%payload%.signature";
     const RENEWED: &str = "eyJrenewed.payload.signature";
     const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
-    /// The lists' interval with a token today (`Schedule::today`), given to the beats as well.
+    /// The lists' interval with a token (`Schedule::unseen`), given to the beats as well.
     const INTERVAL: Duration = Duration::from_secs(120);
     /// Past the interval and the lists' jitter of up to 10 % on it (`cv_runtime::lists::policy`).
     const PAST_INTERVAL: Duration = Duration::from_secs(133);
@@ -520,8 +520,13 @@ mod tests {
         let later = rig.clock.wall();
         assert_eq!(rig.frame(), ["ado", "gh"], "both beats fire while the Azure CLI is asked");
         rig.settle();
-        // Only `ado`: loads due by age start staggered (`Reason::Staggered`), `gh` after it.
-        assert_eq!(rig.answered("ado"), Some(later), "reloaded at its interval");
+        // Loads due by age start staggered (`Reason::Staggered`, 200 ms, ours): one connection's
+        // list now, the other's a stagger later, in the order their jitter makes them due.
+        rig.clock.advance(Duration::from_millis(200));
+        rig.frame();
+        rig.settle();
+        let reloaded = rig.answered("ado").is_some_and(|answered| answered >= later);
+        assert!(reloaded, "reloaded at its interval: {:?}", rig.answered("ado"));
         assert_eq!(rig.token(), Some(valid.as_str()), "the stored sign-in until the answer");
 
         rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(RENEWED.into())));

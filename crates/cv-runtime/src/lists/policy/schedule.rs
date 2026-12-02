@@ -1,28 +1,30 @@
 //! The schedule's rules as a value: which leases count, the intervals, the window and away rules,
-//! the quota guard and the idle ceiling. [`Schedule::today`] is today's behaviour; wave 4 switches
-//! to [`Schedule::unseen`] by handing the engine that value, without a change to the policy.
+//! the quota guard and the idle ceiling ([`Schedule::unseen`], the app's). A visible window counts
+//! as seen, focused or not; one that is not visible keeps its leased lists current at
+//! [`UNSEEN_INTERVAL`] (D10).
 
 use std::time::Duration;
 
 use review_core::listing::Rank;
 
-use super::{Presence, SHOWN};
+use super::Presence;
 use crate::lists::UnitFacts;
 
 /// A shown card's interval with a token (D8); the pages' walkthroughs pump exactly this long.
 pub const LIST_INTERVAL: Duration = Duration::from_secs(120);
-/// The same without a token (today's `ANONYMOUS_LIST_INTERVAL`).
+/// The same without a token.
 const ANONYMOUS_INTERVAL: Duration = Duration::from_secs(300);
 /// A lease that appears loads a unit whose answer is older than this.
 const ON_LEASE: Duration = Duration::from_secs(20);
-/// Loads due by age start this far apart (today's `CATCH_UP_STAGGER`).
+/// Loads due by age start this far apart, so a return after a while catches up without a burst.
 const STAGGER: Duration = Duration::from_millis(200);
 /// Intervals stretch by up to this share, so loads of many units drift apart (D8).
 const INTERVAL_JITTER: f64 = 0.10;
 /// Retries move by up to this share either way (D11).
 const RETRY_JITTER: f64 = 0.20;
-/// A window that is not visible loads at this interval (D10).
-const UNSEEN_INTERVAL: Duration = Duration::from_secs(300);
+/// A window that is not visible (minimized, or covered where the system says so) keeps its leased
+/// lists current at this interval at least (D10); the away steps apply on top.
+pub const UNSEEN_INTERVAL: Duration = Duration::from_secs(300);
 /// No input for 30 min: 300 s; for 2 h: 900 s (D8).
 const AWAY: [Away; 2] = [
     Away { after: Duration::from_mins(30), interval: Duration::from_secs(300) },
@@ -40,16 +42,6 @@ pub struct Away {
     pub interval: Duration,
 }
 
-/// What loads while the window is not seen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unseen {
-    /// Nothing, unless the window is focused and visible (today).
-    Stop,
-    /// A visible window counts as seen, focused or not; one that is not visible loads at this
-    /// interval at least, and no lease counts as `Visible` (D10).
-    Slow(Duration),
-}
-
 /// The schedule's rules (module doc).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Schedule {
@@ -60,7 +52,8 @@ pub struct Schedule {
     pub stagger: Duration,
     /// The least urgent lease class that counts (the store's numbers, 0 the most urgent).
     pub counted: u8,
-    pub unseen: Unseen,
+    /// The least interval while the window is not visible; no lease counts as `Visible` then.
+    pub unseen_interval: Duration,
     pub away: &'static [Away],
     /// Hold `Soon` and `Background` loads while a host's quota runs low (D15).
     pub quota_guard: bool,
@@ -71,51 +64,28 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    /// Today's behaviour: only shown cards' leases count, nothing loads unless the window is
-    /// focused and visible, 120 s with a token and 300 s without, with no jitter.
-    pub fn today() -> Self {
+    /// The app's schedule: kept lists count, a visible window counts as seen, an unseen one loads
+    /// slowly, the away steps, the quota guard and the idle ceiling hold, and intervals drift apart
+    /// by up to 10 %.
+    pub fn unseen() -> Self {
         Self {
             interval: LIST_INTERVAL,
             anonymous_interval: ANONYMOUS_INTERVAL,
             on_lease: ON_LEASE,
             stagger: STAGGER,
-            counted: SHOWN,
-            unseen: Unseen::Stop,
-            away: &[],
-            quota_guard: false,
-            ceiling: None,
-            // Today's beat has none: a list shown for exactly one interval loads again.
-            interval_jitter: 0.0,
-            retry_jitter: RETRY_JITTER,
-        }
-    }
-
-    /// Wave 4: kept lists count, a visible window counts as seen, an unseen one loads slowly,
-    /// the away steps, the quota guard and the idle ceiling hold, and intervals drift apart by
-    /// up to 10 %.
-    pub fn unseen() -> Self {
-        Self {
             counted: u8::MAX,
-            unseen: Unseen::Slow(UNSEEN_INTERVAL),
+            unseen_interval: UNSEEN_INTERVAL,
             away: &AWAY,
             quota_guard: true,
             ceiling: Some(CEILING_PER_HOUR),
             interval_jitter: INTERVAL_JITTER,
-            ..Self::today()
+            retry_jitter: RETRY_JITTER,
         }
     }
 
     /// Whether a lease of `class` keeps its units current.
     pub fn counts(&self, class: u8) -> bool {
         class <= self.counted
-    }
-
-    /// Whether anything loads in a window that looks like `presence`.
-    pub(super) fn may_load(&self, presence: Presence) -> bool {
-        match self.unseen {
-            Unseen::Stop => presence.visible && presence.focused,
-            Unseen::Slow(_) => true,
-        }
     }
 
     /// The interval of a connection's units before the idle ceiling.
@@ -126,10 +96,8 @@ impl Schedule {
         mono: Duration,
     ) -> Duration {
         let mut interval = if has_token { self.interval } else { self.anonymous_interval };
-        if let Unseen::Slow(slow) = self.unseen
-            && !presence.visible
-        {
-            interval = interval.max(slow);
+        if !presence.visible {
+            interval = interval.max(self.unseen_interval);
         }
         let idle = mono.saturating_sub(presence.last_input);
         for away in self.away.iter().filter(|away| idle >= away.after) {

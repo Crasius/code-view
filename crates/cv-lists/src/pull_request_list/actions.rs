@@ -11,7 +11,7 @@
 //!   Authorize the host's page, "Open repositories" the repositories; Remove star unstars; a
 //!   source's Retry and "Retry all" ask those units alone, by the owner.
 //! - **Expanding a card or the lane**: the owner asks for what has no fresh answer.
-//! - **The return to the window**: the leased cards load now, as the schedule's own loads do.
+//! - **A click on the navigation entry of the list shown**: as Refresh (F5).
 
 use cv_runtime::intents;
 use cv_runtime::route::{Navigator, Route};

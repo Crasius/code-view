@@ -14,7 +14,8 @@
 //! - Motion, for cv-base's theme only: `prefers_reduced_motion`.
 //! - The window: [`integrate_title_bar`] and [`Caption`] (the app's bar as the window's title bar),
 //!   [`PlacedWindow`] (restoring the window's placement), [`FrameHold`] (the frame rate limit's
-//!   wait), [`monitor_refresh_hz`], [`is_window_active`] (whether refreshes and animations run).
+//!   wait), [`monitor_refresh_hz`], [`is_window_active`] (whether refreshes and animations run),
+//!   [`is_window_visible`] (whether the pull request lists keep current).
 //! - Dialogs: [`HAS_SAVE_DIALOG`], [`dialog_owner`], [`ask_save_path`], [`ask_folder`].
 //! - Keys: [`shortcut!`] (a shortcut's label), [`FOCUS_MODE_KEY`], [`DIFF_FIND_KEY`],
 //!   [`BACK_SHORTCUT`] and [`FORWARD_SHORTCUT`], all in `keys`.
@@ -85,7 +86,21 @@ pub fn prepare_environment() {
 /// The window is focused, not minimized and not covered. Unknown counts as active (integrations
 /// without the info). Automatic refreshes and animations pause while it is not.
 pub fn is_window_active(viewport: &egui::ViewportInfo) -> bool {
-    viewport.focused.unwrap_or(true) && viewport.visible().unwrap_or(true)
+    viewport.focused.unwrap_or(true) && is_window_visible(viewport)
+}
+
+/// The window can be seen, focused or not: not minimized and not fully covered. Unknown counts as
+/// visible, as for [`is_window_active`]. The pull request lists, their row statuses, read-ahead
+/// and line counts run while it is.
+///
+/// What each system reports: a minimized window everywhere (`ViewportInfo::minimized`, from
+/// winit's `is_minimized`); a fully covered one only where winit 0.30 sends
+/// `WindowEvent::Occluded`: macOS and X11, not Windows or Wayland \[docs\] (winit's
+/// `WindowEvent::Occluded`, Platform-specific). A covered window on Windows or Wayland therefore
+/// counts as visible \[docs\]; that a covered macOS or X11 window reports itself occluded in
+/// practice is \[untested\].
+pub fn is_window_visible(viewport: &egui::ViewportInfo) -> bool {
+    viewport.visible().unwrap_or(true)
 }
 
 /// The trackpad's two-finger swipe between pages, where the system has it on.
@@ -137,4 +152,26 @@ pub struct SaveRequest<'a> {
     pub kind: &'a str,
     /// Without the dot.
     pub extension: &'a str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_window_active, is_window_visible};
+
+    #[test]
+    fn an_unknown_viewport_counts_as_visible() {
+        let unknown = egui::ViewportInfo::default();
+        assert!(is_window_visible(&unknown));
+        let unfocused = egui::ViewportInfo { focused: Some(false), ..unknown };
+        assert!(is_window_visible(&unfocused), "focus does not hide a window");
+        assert!(!is_window_active(&unfocused));
+    }
+
+    #[test]
+    fn a_minimized_viewport_is_not_visible() {
+        let minimized = egui::ViewportInfo { minimized: Some(true), ..Default::default() };
+        assert!(!is_window_visible(&minimized));
+        let covered = egui::ViewportInfo { occluded: Some(true), ..Default::default() };
+        assert!(!is_window_visible(&covered));
+    }
 }

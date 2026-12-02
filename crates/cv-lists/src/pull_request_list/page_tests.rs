@@ -500,7 +500,7 @@ fn a_scheduled_refresh_shows_no_bar_and_updates_rows_in_place() {
     };
     let answers = UnitAnswers::default().rows(&open, vec![row("acme/app", 1), renamed]);
     host.answer(answers.held(&open, &hold));
-    harness.state().clock.advance(super::LIST_INTERVAL);
+    harness.state().clock.advance(longest_interval());
     step_until(&mut harness, "the scheduled load", |harness| {
         harness.state().card("gl").is_loading()
     });
@@ -891,7 +891,7 @@ fn a_write_elsewhere_leaves_the_next_host_answer_marked() {
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..row("acme/app", 2) };
     one.answer(UnitAnswers::default().rows(&open, vec![renamed, merged]));
     // The schedule's load: no want moves the card's view before the answer does.
-    harness.state().clock.advance(super::LIST_INTERVAL);
+    harness.state().clock.advance(longest_interval());
     step_until(&mut harness, "the renamed row", |harness| has(harness, "Renamed"));
     let card = harness.state().card("gl-1");
     assert!(card.changes().is_changed("acme/app", 1), "the host's change is marked");
@@ -927,7 +927,7 @@ fn a_repository_page_keeps_the_lanes_warm_lease() {
     }
     let before = asked(&host, &a);
 
-    clock.advance(Schedule::today().on_lease + Duration::from_secs(1));
+    clock.advance(Schedule::unseen().on_lease + Duration::from_secs(1));
     overview.warm(services);
     repository.warm(services);
     services.end_frame(&ctx);
@@ -990,7 +990,7 @@ fn a_write_while_hidden_keeps_the_hosts_marks() {
         for _ in 0..2 {
             services.end_frame(&ctx);
         }
-        clock.advance(Schedule::today().on_lease + Duration::from_secs(1));
+        clock.advance(Schedule::unseen().on_lease + Duration::from_secs(1));
         let answers = vec![renamed(row("acme/app", 1)), pushed(row("acme/app", 2))];
         host.answer(UnitAnswers::default().rows(&open, answers));
         assert!(writes::record(services, &pr("gl", 1), Effect::Draft(true), None));
@@ -1023,7 +1023,7 @@ fn a_hidden_page_follows_its_lists_each_frame() {
     let ctx = harness.ctx.clone();
     {
         let scene = harness.state_mut();
-        scene.clock.advance(Schedule::today().on_lease + Duration::from_secs(1));
+        scene.clock.advance(Schedule::unseen().on_lease + Duration::from_secs(1));
         host.answer(
             UnitAnswers::default()
                 .rows(&open, vec![row("acme/app", 1), pushed(renamed(row("acme/app", 2)))]),
@@ -1041,6 +1041,114 @@ fn a_hidden_page_follows_its_lists_each_frame() {
     let card = harness.state().card("gl");
     assert!(card.changes().is_changed("acme/app", 2), "the answer is marked in its frame");
     assert!(!card.changes().is_changed("acme/app", 1), "the write is followed in its own");
+}
+
+/// D9: a card on screen loads in class `Visible`; the same card kept while another page shows
+/// loads at its interval in class `Soon`, as the lists' journal writes it.
+#[test]
+fn a_kept_lease_is_soon_and_a_shown_one_visible() {
+    let open = overview_unit(StateFilter::Open);
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]));
+    let mut harness = page("lists-kept-is-soon", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    let scene = harness.state_mut();
+    scene.clock.advance(longest_interval());
+    hidden_frames(scene, &ctx);
+    assert_eq!(asked(&host, &open), 2, "the kept card loaded at its interval");
+    let services = scene.services.as_ref().expect("made in the first frame");
+    let loaded: Vec<&str> =
+        services.lists.journal().filter(|line| line.contains(" loaded")).collect();
+    assert_eq!(loaded.len(), 2, "{loaded:?}");
+    assert!(loaded[0].contains(" visible loaded"), "shown: {loaded:?}");
+    assert!(loaded[1].contains(" soon loaded"), "kept: {loaded:?}");
+}
+
+/// The unit id of `repository`'s list on its own page, in the default filter.
+fn repository_unit(repository: &str) -> String {
+    let repository = Some(repository.to_owned());
+    let ask = super::queries::ask(PullRequestScope::Repository, StateFilter::Open, repository);
+    ask_unit(&ask).id.to_string()
+}
+
+/// D9: the three repository lists used last stay current while another page shows; a fourth
+/// one pushes out the one used longest ago, which loads no more.
+#[test]
+fn only_three_repository_lists_stay_kept() {
+    let repositories = ["acme/a", "acme/b", "acme/c", "acme/d"];
+    let overview = UnitAnswers::default().rows(&overview_unit(StateFilter::Open), Vec::new());
+    let answers = repositories.iter().fold(overview, |answers, repository| {
+        answers.rows(&repository_unit(repository), vec![row(repository, 1)])
+    });
+    let host = Host::new(answers);
+    let mut harness = page("lists-three-repositories-kept", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    let Scene { services, navigator, clock, .. } = harness.state_mut();
+    let services = services.as_mut().expect("made in the first frame");
+    let own = egui::Context::default();
+    let mut left: Option<PullRequestListPage> = None;
+    for repository in repositories {
+        let source = ListSource::Repository {
+            connection_id: "gl".into(),
+            repository_key: repository.into(),
+        };
+        let mut shown = PullRequestListPage::after(source, left.take());
+        let unit = repository_unit(repository);
+        cv_testkit::poll_until("the repository's first load", || {
+            own.run_ui(egui::RawInput::default(), |ui| shown.show(ui, services, navigator))
+                .drop_without_applying_deltas();
+            services.end_frame(&ctx);
+            asked(&host, &unit) > 0 && services.lists.quiet()
+        });
+        left = Some(shown);
+    }
+    let mut last = left.expect("the last repository page");
+    let count = |repository: &&str| asked(&host, &repository_unit(repository));
+    let before: Vec<usize> = repositories.iter().map(count).collect();
+    clock.advance(longest_interval());
+    // Another page shows: the repository page only keeps its lists, staggered (200 ms, ours).
+    let kept_loaded = || {
+        let mut kept = repositories.iter().zip(&before).skip(1);
+        kept.all(|(repository, before)| count(repository) > *before)
+    };
+    cv_testkit::poll_until("the kept lists' loads", || {
+        clock.advance(Duration::from_millis(250));
+        last.catch_up(services);
+        services.end_frame(&ctx);
+        kept_loaded() && services.lists.quiet()
+    });
+    assert_eq!(count(&repositories[0]), before[0], "the fourth list pushed the first out");
+}
+
+/// Regression (second review of the switch, entry 5, part b): a hidden page leased nothing, so its
+/// units counted against the store's budget for unleased rows (2 MiB, ours) and were evicted:
+/// after a pull request visit its rows vanished and came back. A living page keeps its lists
+/// leased while another page shows, so its rows are there in the first frame it shows again and
+/// none carries a changed edge.
+#[test]
+fn rows_of_a_living_page_survive_a_pull_request_visit() {
+    let open = overview_unit(StateFilter::Open);
+    // About 3 MiB of rows: more than the budget.
+    let heavy = |number| PullRequestSummary { title: "x".repeat(1_000), ..row("acme/app", number) };
+    let rows: Vec<PullRequestSummary> = (1..=3_000).map(heavy).collect();
+    let host = Host::new(UnitAnswers::default().rows(&open, rows));
+    let mut harness = page("lists-living-page-keeps-rows", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    {
+        let scene = harness.state_mut();
+        for _ in 0..3 {
+            scene.clock.advance(Duration::from_secs(5));
+            hidden_frames(scene, &ctx);
+        }
+    }
+    harness.step();
+    let card = harness.state().card("gl");
+    assert_eq!(card.rows().map(<[PullRequestSummary]>::len), Some(3_000), "the rows stayed");
+    let changed = (1..=3_000).filter(|number| card.changes().is_changed("acme/app", *number));
+    assert_eq!(changed.count(), 0, "no row carries a changed edge");
+    assert_eq!(asked(&host, &open), 1, "nothing loaded again");
 }
 
 /// Regression (prl-feeds): the pull request page feeds the lists what its detail read; the push it
@@ -1070,11 +1178,17 @@ fn a_detail_read_on_the_open_pull_request_marks_nothing() {
     assert_eq!(asked(&host, &open), 1, "and no request");
 }
 
+/// The list's interval with its whole jitter (up to 10 %, ours): a load is due after it, whatever
+/// the jitter drew.
+fn longest_interval() -> Duration {
+    super::LIST_INTERVAL.mul_f64(1.0 + Schedule::unseen().interval_jitter)
+}
+
 /// Frames until the overview's list was asked `count` times and settled; the clock moves on by
-/// the list's interval first, so the next scheduled load is due.
+/// the list's longest interval first, so the next scheduled load is due.
 fn next_listing(harness: &mut Harness<'_, Scene>, host: &Host, count: usize) {
     let open = overview_unit(StateFilter::Open);
-    harness.state().clock.advance(super::LIST_INTERVAL);
+    harness.state().clock.advance(longest_interval());
     step_until(harness, "the next listing", |_| asked(host, &open) >= count);
     settle(harness);
 }

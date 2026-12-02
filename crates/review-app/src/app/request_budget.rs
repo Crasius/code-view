@@ -29,11 +29,12 @@ use super::relay::Hold;
 use super::startup;
 use super::walkthrough::{
     self, LIMIT, NeighbourWrites, SharingWindow, click_first, filter_checks, has,
-    long_session_builder, pump, saved_paths, scroll_list, set_focus, wait_idle,
+    long_session_builder, pump, saved_paths, scroll_list, set_focus, set_minimized, wait_idle,
     wait_until_unsettled,
 };
 use cv_lists::pull_request_list::LIST_INTERVAL;
 use cv_runtime::cache::page_cache::REVISIT_FRESH;
+use cv_runtime::lists::policy::UNSEEN_INTERVAL;
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_shell::attention::{Attention, PAUSE};
 use cv_testkit::{Clicks, ScratchDir, fast_import, file_url, git_in, samples};
@@ -96,11 +97,11 @@ fn files_tab_opening_on_the_first_file() {
         Some(1),
         "one live-update probe per 30 s: {hits:?}"
     );
-    assert_eq!(
-        fixture.recorder.count("Files, first file (30 s)"),
-        3,
-        "the diff comes from the git mirror; only the probe asks the API: {hits:?}"
-    );
+    // The overview kept behind the page may refresh at its interval within the window: its list
+    // loads are the lists' (counted in `an_unfocused_visible_window_keeps_its_lists_current_...`).
+    let page_reads: usize =
+        hits.iter().filter(|(endpoint, _)| !is_list_load(endpoint)).map(|(_, hits)| hits).sum();
+    assert_eq!(page_reads, 3, "the diff comes from the git mirror; only the probe asks: {hits:?}");
     assert_eq!(fixture.git_fetches(), fetches, "no git fetch for the first file");
 }
 
@@ -110,26 +111,34 @@ const THREADS: usize = 12;
 /// Each live-update probe asks for the approvals once (with the merge request and its reviewers).
 const PROBE_APPROVALS: &str = "GET /api/v4/projects/:project/merge_requests/:id/approvals";
 
-/// The coordinator's focus rules: nothing while inactive, one catch-up per due item, user actions pass.
+/// The window's rules: an unfocused window that is still visible keeps the lists in use current
+/// (the overview kept behind the merge request page loads at its interval, D10); the pull request
+/// page's pipelines wait for the focus and catch up once; user actions pass.
 #[test]
-fn unfocused_window_is_silent_and_catches_up_once() {
+fn an_unfocused_visible_window_keeps_its_lists_current_and_holds_the_rest() {
     let fixture = Fixture::new("unfocused", 30);
     let mut harness = fixture.harness();
     open_pipelines(&mut harness, &fixture);
+    // From a load of the kept overview on, 300 s hold exactly two more: each 120 s to 132 s after
+    // the one before.
+    wait_for_listing(&mut harness, &fixture, "kept overview");
 
-    // A full live interval passes first, so the pipeline refresh is due while the window is away.
+    // A full live interval passes, so the pipeline refresh is due while the window is unfocused.
     set_focus(&mut harness, false);
     fixture.recorder.enter("unfocused");
     pump(&mut harness, 300.0);
     wait_background_idle_without_frames(&harness);
-    assert_eq!(fixture.recorder.count("unfocused"), 0, "an unfocused window sends nothing");
+    let hits = fixture.recorder.endpoints("unfocused");
+    assert_eq!(hits.get(GROUP_LISTING).copied(), Some(2), "the kept overview: {hits:?}");
+    let pipelines = "GET /api/v4/projects/:project/merge_requests/:id/pipelines".to_owned();
+    assert_eq!(hits.get(&pipelines), None, "the pipelines wait for the focus: {hits:?}");
+    assert_eq!(hits.get(PROBE_APPROVALS), None, "so does the live probe: {hits:?}");
 
     fixture.recorder.enter("refocused");
     set_focus(&mut harness, true);
     pump(&mut harness, 2.0);
     wait_background_idle_without_frames(&harness);
     let hits = fixture.recorder.endpoints("refocused");
-    let pipelines = "GET /api/v4/projects/:project/merge_requests/:id/pipelines".to_owned();
     let jobs = "GET /api/v4/projects/:id/pipelines/:id/jobs".to_owned();
     assert_eq!(
         hits.get(&pipelines).copied(),
@@ -146,9 +155,9 @@ fn unfocused_window_is_silent_and_catches_up_once() {
     // out, although its request starts in an unfocused frame.
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 1.0);
-    // The revisit refreshes the list in the background, and that answer lands before the click
-    // (`wait_idle`), so the Refresh is one listing of its own. A Refresh during a running load
-    // would not join it: it goes out once that load landed (`queries/demand.rs`).
+    // A load of the kept list due at the revisit lands before the click (`wait_idle`), so the
+    // Refresh is one listing of its own. A Refresh during a running load would not join it: it
+    // goes out once that load landed.
     wait_idle(&mut harness);
     fixture.recorder.enter("user refresh");
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
@@ -160,8 +169,125 @@ fn unfocused_window_is_silent_and_catches_up_once() {
     assert_eq!(hits.get("GET /api/v4/groups/group/merge_requests").copied(), Some(1), "{hits:?}");
 }
 
-/// Coming back after a pause on a merge request page: its probe goes out at once, and the overview,
-/// where the user likely goes next, refreshes in the background, so going there asks nothing more.
+/// D10: a minimized window keeps its leased lists current at the slow interval (300 s, ours; the
+/// overview's card here) and nothing sooner; restored, it loads what is older than its normal
+/// interval (120 s, ours) once, staggered, and then keeps the normal interval.
+#[test]
+fn a_minimized_window_refreshes_slowly_and_catches_up_on_return() {
+    let fixture = Fixture::new("minimized", 30);
+    let mut harness = fixture.harness();
+    wait_until_unsettled(&mut harness, "the pull request list", |harness| {
+        has(harness, "Change 27")
+    });
+    wait_idle(&mut harness);
+    // From a load on, the slow interval is 300 s to 330 s.
+    wait_for_listing(&mut harness, &fixture, "shown");
+    set_minimized(&mut harness, true);
+    fixture.recorder.enter("minimized");
+    pump(&mut harness, UNSEEN_INTERVAL.as_secs_f64() - 1.0);
+    wait_background_idle_without_frames(&harness);
+    let early = fixture.recorder.endpoints("minimized");
+    assert_eq!(early.get(GROUP_LISTING), None, "nothing before the slow interval: {early:?}");
+    // 460 s minimized: the slow load at 300 s to 330 s, the next not before 600 s; the card is
+    // older than its normal interval at the return.
+    pump(&mut harness, 161.0);
+    wait_background_idle_without_frames(&harness);
+    let minimized = fixture.recorder.endpoints("minimized");
+    assert_eq!(minimized.get(GROUP_LISTING).copied(), Some(1), "one slow load: {minimized:?}");
+
+    fixture.recorder.enter("restored");
+    set_minimized(&mut harness, false);
+    pump(&mut harness, 60.0);
+    wait_background_idle_without_frames(&harness);
+    let restored = fixture.recorder.endpoints("restored");
+    assert_eq!(restored.get(GROUP_LISTING).copied(), Some(1), "caught up once: {restored:?}");
+}
+
+/// Regression (startup-unfocused-and-cli-hold, the start-up half): an app started behind other
+/// windows (from a terminal, by the browser extension) waited for the focus before its lists
+/// loaded. A visible window loads them focused or not. The window loses the focus after kittest's
+/// first frames, before the saved units are read, so the first decision is an unfocused one
+/// (\[untested\] that the read never lands within those frames).
+#[test]
+fn a_start_in_the_background_loads_the_lists() {
+    let fixture = Fixture::new("background-start", 30);
+    fixture.recorder.enter("started");
+    let mut harness = fixture.loading_harness();
+    set_focus(&mut harness, false);
+    wait_until_unsettled(&mut harness, "the pull request list", |harness| {
+        has(harness, "Change 27")
+    });
+    wait_background_idle_without_frames(&harness);
+    let started = fixture.recorder.endpoints("started");
+    assert_eq!(started.get(GROUP_LISTING).copied(), Some(1), "one listing: {started:?}");
+}
+
+/// The navigation entry of the list shown, clicked again, refreshes it like F5: the owner's load,
+/// at once, also while the list is fresh.
+#[test]
+fn a_click_on_the_shown_lists_entry_refreshes_it() {
+    let fixture = Fixture::new("entry-click", 30);
+    let mut harness = fixture.harness();
+    wait_until_unsettled(&mut harness, "the pull request list", |harness| {
+        has(harness, "Change 27")
+    });
+    wait_idle(&mut harness);
+    wait_background_idle_without_frames(&harness);
+    fixture.recorder.enter("clicked");
+    harness.click_at(harness.get_by_role_and_label(egui::Role::Button, "Pull requests").rect());
+    pump(&mut harness, 2.0);
+    wait_background_idle_without_frames(&harness);
+    let clicked = fixture.recorder.endpoints("clicked");
+    assert_eq!(clicked.get(GROUP_LISTING).copied(), Some(1), "a refresh: {clicked:?}");
+    assert_eq!(harness.state().route, Route::MyPullRequests);
+}
+
+/// D15: our quota guard holds a kept list while the host's quota runs low (below 20 % of it, ours),
+/// and the list says so: "Checked {age} · slowed". A minimized window's shown card loads as a kept
+/// one, so the guard holds it there. A click on the chip checks now, in the owner's class, which
+/// the guard never holds.
+#[test]
+fn a_list_stopped_by_our_budget_says_slowed_and_a_click_checks_now() {
+    let fixture = Fixture::new("slowed", 30);
+    let mut harness = fixture.harness();
+    wait_until_unsettled(&mut harness, "the pull request list", |harness| {
+        has(harness, "Change 27")
+    });
+    wait_idle(&mut harness);
+    // The host's answer to Refresh reports 100 of 2,000 requests left: 5 %.
+    fixture.report_quota(100);
+    harness.click_at(harness.get_by_label("Refresh (F5)").rect());
+    pump(&mut harness, 2.0);
+    wait_background_idle_without_frames(&harness);
+    set_minimized(&mut harness, true);
+    fixture.recorder.enter("minimized");
+    pump(&mut harness, UNSEEN_INTERVAL.as_secs_f64() * 1.2);
+    wait_background_idle_without_frames(&harness);
+    pump(&mut harness, 1.0);
+    let minimized = fixture.recorder.endpoints("minimized");
+    assert_eq!(minimized.get(GROUP_LISTING), None, "the guard holds it: {minimized:?}");
+    // The chip (a status) and the card's header (a button) both say so.
+    let chip = || {
+        harness
+            .query_all_by_label_contains("slowed")
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Status)
+            .expect("the chip says slowed")
+    };
+    let label = chip().accesskit_node().label().unwrap_or_default();
+    assert!(label.contains("Checked") && label.contains("slowed"), "{label}");
+    let at = chip().rect();
+
+    fixture.recorder.enter("clicked");
+    harness.click_at(at);
+    pump(&mut harness, 2.0);
+    wait_background_idle_without_frames(&harness);
+    let clicked = fixture.recorder.endpoints("clicked");
+    assert_eq!(clicked.get(GROUP_LISTING).copied(), Some(1), "checked now: {clicked:?}");
+}
+
+/// Coming back after a pause on a merge request page: its probe goes out at once. The overview,
+/// where the user likely goes next, is kept current behind the page at its interval, so neither
+/// the return nor going there asks for it: the return loads only what is older than its interval.
 #[test]
 fn a_return_after_a_pause_refreshes_ahead() {
     let listing = "GET /api/v4/groups/group/merge_requests";
@@ -174,6 +300,12 @@ fn a_return_after_a_pause_refreshes_ahead() {
     harness.state_mut().navigator.go(Route::PullRequest(fixture.key()));
     wait_until_unsettled(&mut harness, "the overview", |harness| has(harness, "Budget scenario"));
     wait_idle(&mut harness);
+    // The kept overview's beat first: the pause and both returns below fall within its interval.
+    fixture.recorder.enter("kept beat");
+    wait_until_unsettled(&mut harness, "the kept overview's beat", |_| {
+        fixture.recorder.endpoints("kept beat").contains_key(listing)
+    });
+    wait_idle(&mut harness);
     // No input for longer than a pause; the probe goes on meanwhile, the list asks nothing.
     pump(&mut harness, PAUSE.as_secs_f64() + 5.0);
     wait_background_idle_without_frames(&harness);
@@ -184,14 +316,14 @@ fn a_return_after_a_pause_refreshes_ahead() {
     wait_background_idle_without_frames(&harness);
     let hits = fixture.recorder.endpoints("returned");
     assert_eq!(hits.get(PROBE_APPROVALS).copied(), Some(1), "the probe at once: {hits:?}");
-    assert_eq!(hits.get(listing).copied(), Some(1), "the overview ahead: {hits:?}");
+    assert_eq!(hits.get(listing), None, "the kept overview is current: {hits:?}");
 
     fixture.recorder.enter("back to the list");
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 1.0);
     wait_background_idle_without_frames(&harness);
     let hits = fixture.recorder.endpoints("back to the list");
-    assert_eq!(hits.get(listing), None, "the warmed rows are current: {hits:?}");
+    assert_eq!(hits.get(listing), None, "the kept rows are current: {hits:?}");
 }
 
 /// A 429 shows a calm banner with a countdown; "Retry now" sends the queued request at once.
@@ -226,10 +358,12 @@ fn rate_limit_banner_retries_now() {
     harness.click_at(harness.get_by_role_and_label(egui::Role::Tab, "Network activity").rect());
     pump(&mut harness, 1.0);
     // The listing twice (429, then the retry), the user's created and review lists, and the
-    // GraphQL requests for its line counts and its rows' checks.
+    // GraphQL requests for its line counts and its rows' checks. The per-minute figure before
+    // them counts the last minute of real time (`http::traffic`), which a test process paused by
+    // a loaded machine can leave: the totals are what the walkthrough measures.
     assert!(has(
         &harness,
-        "6 per minute now, 6 sent, 0 unchanged (304), 0 shared with an identical request, 1 rate-limited"
+        "6 sent, 0 unchanged (304), 0 shared with an identical request, 1 rate-limited"
     ));
     assert!(
         has(&harness, "GET /api/v4/groups/group/merge_requests")
@@ -561,10 +695,11 @@ fn pipelines_tab_loads_jobs_of_the_head_run_only() {
 }
 
 /// The Favorites card asks nothing while it is collapsed; expanding it (a user action) loads the
-/// starred project once; a revisit's background refresh waits while the window is inactive and
-/// goes out once when it is active again. Idle sends nothing.
+/// starred project once. Behind another page the overview keeps the open lane current, and an
+/// unfocused, visible window keeps it current at its interval too: the focus coming back has
+/// nothing to catch up.
 #[test]
-fn favorites_load_only_while_open_and_focused() {
+fn favorites_load_while_open_and_visible() {
     let fixture = Fixture::new("favorites", 30);
     let mut settings = AppSettings::load(&fixture.paths.settings_file()).expect("no settings yet");
     settings.favorites.toggle(&fixture.connection_id, PROJECT);
@@ -590,22 +725,28 @@ fn favorites_load_only_while_open_and_focused() {
     pump(&mut harness, 60.0);
     assert_eq!(hits("expanded"), 1, "one listing of the starred project, no polling");
 
+    // Behind Settings the lane stays current: its next load comes at its interval. From there on
+    // one interval and a little more holds exactly one more load (each 120 s to 132 s after the
+    // one before).
     harness.state_mut().navigator.go(Route::Settings);
-    pump(&mut harness, REVISIT_FRESH.as_secs_f64() + 5.0);
+    fixture.recorder.enter("kept");
+    wait_until_unsettled(&mut harness, "the kept lane's load", |_| hits("kept") == 1);
+    wait_background_idle_without_frames(&harness);
     set_focus(&mut harness, false);
     fixture.recorder.enter("unfocused revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
-    pump(&mut harness, 60.0);
+    pump(&mut harness, LIST_INTERVAL.as_secs_f64() + 15.0);
+    wait_background_idle_without_frames(&harness);
     assert!(
         has(&harness, "Favorites (1 repository), 30 pull requests, expanded"),
         "the known rows stay"
     );
-    assert_eq!(hits("unfocused revisit"), 0, "an inactive window holds the refresh back");
+    assert_eq!(hits("unfocused revisit"), 1, "a visible window keeps the lane current");
 
     fixture.recorder.enter("refocused");
     set_focus(&mut harness, true);
     pump(&mut harness, 60.0);
-    assert_eq!(hits("refocused"), 1, "the owed refresh goes out once");
+    assert_eq!(hits("refocused"), 0, "nothing waited for the focus");
 }
 
 /// The overview's listings: the fixture's connection card's, and the Favorites card's of the
@@ -615,11 +756,17 @@ const PROJECT_LISTING: &str = "GET /api/v4/projects/:project/merge_requests";
 /// The user's own lists, which "All" asks beside a group's.
 const MINE_LISTING: &str = "GET /api/v4/merge_requests";
 
+/// Whether `endpoint` is one of a list's loads: a listing, or its rows' checks or line counts.
+fn is_list_load(endpoint: &str) -> bool {
+    [GROUP_LISTING, PROJECT_LISTING, MINE_LISTING, GRAPHQL, STATUSES].contains(&endpoint)
+}
+
 /// Only the cards on screen load. The Favorites card's 30 rows fill the window, so the cards of
-/// the three connections below it are off screen: Refresh, a revisit, a warm and the periodic
-/// refresh ask the starred project only (before this was measured: the project and all three
-/// connections on Refresh and on a warm, 4 each). A card that scrolls in loads then; Refresh down
-/// there asks only the cards on screen (before: 4 again).
+/// the three connections below it are off screen: Refresh, the periodic refresh and the overview
+/// kept behind a merge request page ask the starred project only (before this was measured: the
+/// project and all three connections on Refresh and on a warm, 4 each); a revisit asks nothing, the
+/// kept lane is current. A card that scrolls in loads then; Refresh down there asks only the cards
+/// on screen (before: 4 again).
 /// `--nocapture` prints the listings of each phase.
 #[test]
 fn the_overview_asks_only_for_cards_on_screen() {
@@ -665,19 +812,21 @@ fn the_overview_asks_only_for_cards_on_screen() {
     pump(&mut harness, LIST_INTERVAL.as_secs_f64());
     wait_background_idle_without_frames(&harness);
 
-    // A return on a merge request page warms the overview ahead.
+    // Behind a merge request page the overview keeps the cards it showed current.
+    fixture.recorder.enter("kept");
+    let kept_from = harness_time(&harness);
     harness.state_mut().navigator.go(Route::PullRequest(fixture.key()));
     wait_until_unsettled(&mut harness, "the merge request", |harness| {
         has(harness, "Budget scenario")
     });
-    harness.state_mut().attention = Attention::default();
-    pump(&mut harness, PAUSE.as_secs_f64() + 5.0);
+    // Until the kept lane's beat, however long the page took to open: the phases after it fall
+    // within the lane's next interval.
+    wait_until_unsettled(&mut harness, "the kept lane's beat", |_| hits("kept").0 >= 1);
+    wait_idle(&mut harness);
     wait_background_idle_without_frames(&harness);
-    fixture.recorder.enter("warm");
-    harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(400.0, 300.0)));
-    pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
-    harness.state_mut().attention = Attention::without_pauses();
+    // A loaded machine stretches the page's opening over simulated seconds: one beat per interval.
+    let kept_for = Duration::from_secs_f64(harness_time(&harness) - kept_from);
+    let kept_beats = usize::try_from(kept_for.as_secs() / LIST_INTERVAL.as_secs()).expect("beats");
 
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 2.0);
@@ -691,7 +840,7 @@ fn the_overview_asks_only_for_cards_on_screen() {
     pump(&mut harness, 2.0);
     wait_background_idle_without_frames(&harness);
 
-    let phases = ["opened", "refresh", "revisit", "periodic", "warm", "scrolled", "refresh below"];
+    let phases = ["opened", "refresh", "revisit", "periodic", "kept", "scrolled", "refresh below"];
     let mut report = String::from("\n=== Overview listings (starred project, connections) ===\n");
     for phase in phases {
         let (lane, cards) = hits(phase);
@@ -709,9 +858,12 @@ fn the_overview_asks_only_for_cards_on_screen() {
     // loaded depended on which answer came first (1 + 3, or 1 + 2 in 2 of about 10 runs).
     assert_eq!(hits("opened"), (1, 2), "the open asks the cards on screen: {report}");
     assert_eq!(hits("refresh"), (1, 0), "Refresh asks the card on screen: {report}");
-    assert_eq!(hits("revisit"), (1, 0), "a revisit refreshes the card on screen: {report}");
+    assert_eq!(hits("revisit"), (0, 0), "the kept card is current at a revisit: {report}");
     assert_eq!(hits("periodic"), (1, 0), "the card on screen refreshes on its own: {report}");
-    assert_eq!(hits("warm"), (1, 0), "the warm asks the card that was on screen: {report}");
+    let (lane, cards) = hits("kept");
+    assert_eq!(cards, 0, "the overview kept behind a page keeps the cards it showed: {report}");
+    let most = 1 + kept_beats;
+    assert!((1..=most).contains(&lane), "the lane at its interval (at most {most}): {report}");
     // The scroll passes the cards above the last one: each loads its stale answer as it comes on
     // screen, once.
     let (lane, scrolled) = hits("scrolled");
@@ -755,37 +907,56 @@ fn an_answer_that_lands_on_another_page_ages_from_its_arrival() {
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 5.0);
     wait_background_idle_without_frames(&harness);
+    // The list stayed kept behind Settings and took the answer in as it arrived: at the revisit it
+    // is younger than its interval and asks nothing.
     let revisit = fixture.recorder.endpoints("revisit");
-    assert_eq!(revisit.get(GROUP_LISTING).copied(), Some(1), "the revisit asks again: {revisit:?}");
+    assert_eq!(revisit.get(GROUP_LISTING), None, "the kept answer is current: {revisit:?}");
 }
 
-/// Coming back to the window after a minimize, on the overview: its card on screen asks again at
-/// once, however short the minimize, and its rows ask for their checks and votes again, which a
-/// GitLab approval may not show in the listing.
+/// Coming back to the window after a minimize, on the overview: a return asks nothing of its own,
+/// the schedule loads what is older than its interval. The starred project's lane fills the screen
+/// with its 30 rows; the connection's card below it is off screen and leases nothing. After a short
+/// minimize (20 s) the lane is current and nothing goes out; after a long one (200 s, longer than
+/// the interval, shorter than the minimized window's) its listing goes out once, and its rows ask
+/// for their checks and votes again, which a GitLab approval may not show in the listing; the card
+/// off screen still asks nothing. Regression (review of the provider units, entry 13): a return set
+/// the owner's-class want on every unit of every leased list, whatever its age.
 #[test]
-fn a_return_to_the_window_refreshes_the_overview() {
+fn a_return_loads_only_what_is_older_than_its_interval() {
     let fixture = Fixture::new("overview-return", 30);
+    let mut settings = AppSettings::load(&fixture.paths.settings_file()).expect("no settings yet");
+    settings.favorites.toggle(&fixture.connection_id, PROJECT);
+    settings.save(&fixture.paths.settings_file()).expect("save the favorite");
     let mut harness = fixture.harness();
+    harness.state_mut().attention = Attention::default();
     wait_until_unsettled(&mut harness, "the pull request list", |harness| {
         has(harness, "Change 27")
     });
     wait_idle(&mut harness);
     wait_background_idle_without_frames(&harness);
-    harness.state_mut().attention = Attention::default();
-    pump(&mut harness, 5.0);
-    set_focus(&mut harness, false);
-    // eframe runs no frame while minimized: simulated time jumps.
-    harness.input_mut().time = Some(harness_time(&harness) + 20.0);
-    fixture.recorder.enter("restored");
-    set_focus(&mut harness, true);
-    harness.input_mut().time = None;
-    pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
-    pump(&mut harness, 1.0);
-    wait_background_idle_without_frames(&harness);
-    let hits = fixture.recorder.endpoints("restored");
-    assert_eq!(hits.get(GROUP_LISTING).copied(), Some(1), "the listing at once: {hits:?}");
-    assert_eq!(hits.get(STATUSES).copied(), Some(1), "the rows' checks and votes: {hits:?}");
+    let returned = |harness: &mut Harness<'_, ReviewApp>, away: f64, phase: &str| {
+        set_minimized(harness, true);
+        // eframe runs no `ui` while minimized: simulated time jumps.
+        harness.input_mut().time = Some(harness_time(harness) + away);
+        harness.step();
+        fixture.recorder.enter(phase);
+        set_minimized(harness, false);
+        harness.input_mut().time = None;
+        pump(harness, 2.0);
+        wait_background_idle_without_frames(harness);
+        pump(harness, 1.0);
+        wait_background_idle_without_frames(harness);
+        fixture.recorder.endpoints(phase)
+    };
+    let short = returned(&mut harness, 20.0, "short");
+    assert_eq!(short.get(PROJECT_LISTING), None, "the lane is current: {short:?}");
+    assert_eq!(short.get(GROUP_LISTING), None, "the card is off screen: {short:?}");
+    assert_eq!(short.get(STATUSES), None, "no relist, no checks again: {short:?}");
+
+    let long = returned(&mut harness, 200.0, "long");
+    assert_eq!(long.get(PROJECT_LISTING).copied(), Some(1), "the lane's listing once: {long:?}");
+    assert_eq!(long.get(GROUP_LISTING), None, "the card is still off screen: {long:?}");
+    assert_eq!(long.get(STATUSES).copied(), Some(1), "the rows' checks and votes: {long:?}");
 }
 
 const GRAPHQL: &str = "POST /api/graphql";
@@ -793,40 +964,42 @@ const GRAPHQL: &str = "POST /api/graphql";
 const STATUSES: &str = "POST /api/graphql statuses";
 
 /// The size column's line counts: one GraphQL request for every listed merge request of the
-/// project, held back while the window is inactive. Scrolling and a revisit ask nothing more for
-/// merge requests whose head did not move.
+/// project, also in an unfocused window that is still visible, held back while it is minimized.
+/// Scrolling and a revisit ask nothing more for merge requests whose head did not move.
 #[test]
 fn line_counts_are_one_graphql_request_per_project() {
     let fixture = Fixture::new("line-counts", 30);
     let graphql =
         |phase: &str| fixture.recorder.endpoints(phase).get(GRAPHQL).copied().unwrap_or(0);
-    // The rows arrive once the window lost focus.
+    // The rows arrive once the window was minimized.
     fixture.delay_listing(Duration::from_secs(2));
-    fixture.recorder.enter("unfocused");
+    fixture.recorder.enter("minimized");
     let mut harness = fixture.harness();
-    set_focus(&mut harness, false);
+    set_minimized(&mut harness, true);
     wait_until_unsettled(&mut harness, "the pull request list", |harness| {
         has(harness, "Change 27")
     });
     fixture.delay_listing(Duration::ZERO);
     pump(&mut harness, 60.0);
-    assert_eq!(graphql("unfocused"), 0, "an inactive window counts nothing");
+    assert_eq!(graphql("minimized"), 0, "a minimized window counts nothing");
     assert!(has(&harness, "Counting the lines of !27"), "the rows wait, reserving their place");
 
-    fixture.recorder.enter("refocused");
-    set_focus(&mut harness, true);
+    fixture.recorder.enter("unfocused");
+    set_minimized(&mut harness, false);
+    set_focus(&mut harness, false);
     // !27: 270 added, 27 deleted (see `diff_stats_summaries`).
     wait_until_unsettled(&mut harness, "the counted lines", |harness| {
         has(harness, "297 lines changed in 2 files: 270 added, 27 deleted")
     });
     pump(&mut harness, 30.0);
     wait_background_idle_without_frames(&harness);
-    let refocused = fixture.recorder.endpoints("refocused");
+    let unfocused = fixture.recorder.endpoints("unfocused");
     assert_eq!(
-        graphql("refocused"),
+        graphql("unfocused"),
         1,
-        "one request for all 30 merge requests of the project: {refocused:?}"
+        "one request for all 30 merge requests of the project, unfocused: {unfocused:?}"
     );
+    set_focus(&mut harness, true);
 
     fixture.recorder.enter("scrolled");
     scroll_list(&mut harness, 1600.0);
@@ -848,12 +1021,10 @@ fn line_counts_are_one_graphql_request_per_project() {
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 60.0);
     wait_background_idle_without_frames(&harness);
+    // The list stays kept behind Settings: the revisit asks nothing of its own, and its interval
+    // may fall within the minute.
     let revisit = fixture.recorder.endpoints("revisit");
-    assert_eq!(
-        revisit.get("GET /api/v4/groups/group/merge_requests").copied(),
-        Some(1),
-        "{revisit:?}"
-    );
+    assert!(revisit.get(GROUP_LISTING).is_none_or(|&listed| listed == 1), "{revisit:?}");
     assert_eq!(graphql("revisit"), 0, "unchanged heads keep their counts: {revisit:?}");
 }
 
@@ -898,32 +1069,35 @@ fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
         "no mirror for large pull requests"
     );
 
-    set_focus(&mut harness, false);
-    fixture.recorder.enter("unfocused");
+    set_minimized(&mut harness, true);
+    fixture.recorder.enter("minimized");
     scroll_list(&mut harness, 1200.0);
     pump(&mut harness, 30.0);
     assert_eq!(
-        fixture.recorder.count("unfocused"),
+        fixture.recorder.count("minimized"),
         0,
-        "an inactive window asks nothing: {:?}",
-        fixture.recorder.endpoints("unfocused")
+        "a minimized window asks nothing: {:?}",
+        fixture.recorder.endpoints("minimized")
     );
     assert!(has(&harness, "Counting the lines of !"), "rows that scrolled in wait in place");
 
-    fixture.recorder.enter("refocused");
-    set_focus(&mut harness, true);
+    // Visible again, though not focused: the sizes are asked (rule 1 counts a visible window).
+    fixture.recorder.enter("visible");
+    set_minimized(&mut harness, false);
+    set_focus(&mut harness, false);
     pump(&mut harness, 30.0);
     wait_background_idle_without_frames(&harness);
-    let refocused = asked_pull_requests(&fixture.recorder, "refocused");
-    assert!(!refocused.is_empty(), "the rows that scrolled in are asked once the window is active");
+    let visible = asked_pull_requests(&fixture.recorder, "visible");
+    assert!(!visible.is_empty(), "the rows that scrolled in are asked once the window shows");
     assert!(
-        refocused.keys().all(|number| !listed.contains_key(number)),
-        "counted rows are not asked again: {refocused:?}"
+        visible.keys().all(|number| !listed.contains_key(number)),
+        "counted rows are not asked again: {visible:?}"
     );
     assert!(
-        refocused.keys().copied().collect::<BTreeSet<_>>().is_subset(&uncounted_rows(&harness)),
-        "only rows on screen: {refocused:?}"
+        visible.keys().copied().collect::<BTreeSet<_>>().is_subset(&uncounted_rows(&harness)),
+        "only rows on screen: {visible:?}"
     );
+    set_focus(&mut harness, true);
 
     harness.state_mut().navigator.go(Route::Settings);
     pump(&mut harness, REVISIT_FRESH.as_secs_f64() + 5.0);
@@ -931,15 +1105,14 @@ fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 30.0);
     wait_background_idle_without_frames(&harness);
+    // The list stays kept behind Settings: the revisit asks nothing of its own, and its interval
+    // may fall within the half minute; a relist asks no files of unchanged pull requests.
     let revisit = fixture.recorder.endpoints("revisit");
-    assert_eq!(
-        revisit.get("GET /north/_apis/git/pullrequests").copied(),
-        Some(1),
-        "the revisit refreshes the list: {revisit:?}"
-    );
+    let relisted = revisit.get("GET /north/_apis/git/pullrequests").copied().unwrap_or(0);
+    assert!(relisted <= 1, "{revisit:?}");
     assert_eq!(
         fixture.recorder.count("revisit"),
-        1,
+        relisted,
         "unchanged pull requests keep their files: {revisit:?}"
     );
 }
@@ -1134,15 +1307,22 @@ fn assert_list_phases(fixture: &Fixture) {
     assert_eq!(listed.get(MINE_LISTING).copied(), Some(2), "{listed:?}");
     assert_eq!(listed.get(GRAPHQL).copied(), Some(1), "{listed:?}");
     assert_eq!(listed.get(STATUSES).copied(), Some(1), "{listed:?}");
-    // The revisit refreshes the list once; then the card on screen refreshes every interval. Every
-    // relist, the revisit's too, renews its rows' checks and votes (one GraphQL request for the
-    // project's rows).
+    // The overview stayed kept behind the merge request page at its interval, so the revisit finds
+    // it current and asks nothing of its own; the card on screen refreshes every interval (120 s
+    // and up to 10 % jitter, ours): two or three beats in 5 min, as the last kept one fell. Every
+    // relist renews its rows' checks and votes (one GraphQL request for the project's rows), and
+    // the rows that show again ask for theirs once when they are older than their freshness.
     let revisit = fixture.recorder.endpoints("Back to list + idle (5 min)");
-    let beats = usize::try_from(300 / LIST_INTERVAL.as_secs()).expect("a few beats");
-    assert_eq!(revisit.get(GROUP_LISTING).copied(), Some(1 + beats), "{revisit:?}");
-    assert_eq!(revisit.get(STATUSES).copied(), Some(1 + beats), "{revisit:?}");
-    assert_eq!(revisit.get(MINE_LISTING).copied(), Some(2 * (1 + beats)), "{revisit:?}");
-    assert_eq!(count("Back to list + idle (5 min)"), 4 * (1 + beats), "{revisit:?}");
+    // The connection draws one jitter: the group's listing and the two own lists beat together,
+    // 200 ms apart (the stagger, ours), so the phase's end may fall between them.
+    let hits = |endpoint: &str| revisit.get(endpoint).copied().unwrap_or(0);
+    let fewest = usize::try_from(300 / LIST_INTERVAL.mul_f64(1.1).as_secs()).expect("a few beats");
+    let beats = hits(GROUP_LISTING);
+    assert!((fewest..=fewest + 1).contains(&beats), "{revisit:?}");
+    assert!((2 * fewest..=2 * (fewest + 1)).contains(&hits(MINE_LISTING)), "{revisit:?}");
+    assert!((beats..=beats + 1).contains(&hits(STATUSES)), "{revisit:?}");
+    let listed = beats + hits(MINE_LISTING) + hits(STATUSES);
+    assert_eq!(count("Back to list + idle (5 min)"), listed, "nothing else: {revisit:?}");
 }
 
 /// The overview loads the merge request once; the Files tab reads its diffs from the mirror and
@@ -1162,8 +1342,11 @@ fn assert_browsing_reads_the_mirror(
     let browsing = fixture.recorder.endpoints("Files + 20 diffs (60 s)");
     let probes = endpoint(&browsing, "/approvals");
     assert!(probes <= 2, "one live-update probe per 30 s: {browsing:?}");
+    // The overview kept behind the page may refresh at its interval within the phase.
+    let page_reads: usize =
+        browsing.iter().filter(|(endpoint, _)| !is_list_load(endpoint)).map(|(_, hits)| hits).sum();
     assert_eq!(
-        fixture.recorder.count("Files + 20 diffs (60 s)"),
+        page_reads,
         3 * probes,
         "diffs come from the git mirror; only the probe asks the API: {browsing:?}"
     );
@@ -1208,6 +1391,16 @@ fn assert_blob_chunks(file_count: usize, fetches: &ScenarioFetches) {
         "commits and trees, then the changed blobs in chunks of {chunks:?} files: objects per fetch {:?}",
         fetches.before_files
     );
+}
+
+/// Starts `phase` and lets frames pass until the overview's group listing reached the host in it:
+/// a phase that starts after that knows when the list's next load is due.
+fn wait_for_listing(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture, phase: &str) {
+    fixture.recorder.enter(phase);
+    wait_until_unsettled(harness, "the overview's next listing", |_| {
+        fixture.recorder.endpoints(phase).contains_key(GROUP_LISTING)
+    });
+    wait_background_idle_without_frames(harness);
 }
 
 fn open_pipelines(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture) {
@@ -1285,6 +1478,8 @@ struct Fixture {
     connection_id: String,
     /// Real time the group listing takes to answer.
     listing_delay: Arc<Mutex<Duration>>,
+    /// The requests left the group listing reports of [`QUOTA`]; nothing reported while `None`.
+    quota_left: Arc<Mutex<Option<u64>>>,
     /// Holds the merge request read the page's loads share as it opens.
     opening: Arc<OpeningReads>,
     _scratch: ScratchDir,
@@ -1311,6 +1506,7 @@ impl Fixture {
             build_repository(&scratch.path().join("remote.git"), file_count);
         let recorder = Arc::new(Recorder::default());
         let listing_delay = Arc::new(Mutex::new(Duration::ZERO));
+        let quota_left = Arc::new(Mutex::new(None));
         let opening = Arc::new(OpeningReads::default());
         let mock = |base_url: &str| MockGitLab {
             recorder: recorder.clone(),
@@ -1320,6 +1516,7 @@ impl Fixture {
             head,
             older_pipelines,
             listing_delay: listing_delay.clone(),
+            quota_left: quota_left.clone(),
         };
         let host = MockHost::relayed(mock, opening.clone());
         let connection_id = format!("budget-{name}");
@@ -1330,7 +1527,16 @@ impl Fixture {
             ..samples::connection(&connection_id, ProviderKind::GitLab, &host.uri())
         };
         let paths = saved_paths(&scratch, &[connection]);
-        Self { host, recorder, paths, connection_id, listing_delay, opening, _scratch: scratch }
+        Self {
+            host,
+            recorder,
+            paths,
+            connection_id,
+            listing_delay,
+            quota_left,
+            opening,
+            _scratch: scratch,
+        }
     }
 
     /// The app on the fixture. Its phases let simulated minutes pass without a pointer, which
@@ -1370,6 +1576,11 @@ impl Fixture {
                 )
             })
             .expect("store the connection");
+    }
+
+    /// The group listing reports `left` requests of [`QUOTA`] left from now on.
+    fn report_quota(&self, left: u64) {
+        *self.quota_left.lock().unwrap_or_else(PoisonError::into_inner) = Some(left);
     }
 
     /// Lets the group listing answer after `delay` of real time from now on.
@@ -1809,7 +2020,22 @@ struct MockGitLab {
     head: String,
     older_pipelines: u64,
     listing_delay: Arc<Mutex<Duration>>,
+    quota_left: Arc<Mutex<Option<u64>>>,
 }
+
+/// GitLab's quota of `QUOTA` requests reported on `answer` with `left` of them left, resetting in
+/// an hour of real time (`RateLimit-*`, epoch seconds \[docs\]).
+fn with_quota(answer: ResponseTemplate, left: u64) -> ResponseTemplate {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let reset = now.map_or(0, |now| now.as_secs()) + 3_600;
+    answer
+        .insert_header("RateLimit-Limit", QUOTA.to_string().as_str())
+        .insert_header("RateLimit-Remaining", left.to_string().as_str())
+        .insert_header("RateLimit-Reset", reset.to_string().as_str())
+}
+
+/// The quota the mock reports when asked to ([`Fixture::report_quota`]).
+const QUOTA: u64 = 2_000;
 
 impl Respond for MockGitLab {
     fn respond(&self, request: &Request) -> ResponseTemplate {
@@ -1840,7 +2066,12 @@ impl Respond for MockGitLab {
                 let rows =
                     Value::Array((1..=30).rev().map(|iid| self.merge_request(iid)).collect());
                 let delay = *self.listing_delay.lock().unwrap_or_else(PoisonError::into_inner);
-                return ResponseTemplate::new(200).set_body_json(rows).set_delay(delay);
+                let answer = ResponseTemplate::new(200).set_body_json(rows).set_delay(delay);
+                let left = *self.quota_left.lock().unwrap_or_else(PoisonError::into_inner);
+                return match left {
+                    Some(left) => with_quota(answer, left),
+                    None => answer,
+                };
             }
             // The user's own lists: Ada created none of the merge requests and reviews none.
             "/api/v4/merge_requests" => json!([]),

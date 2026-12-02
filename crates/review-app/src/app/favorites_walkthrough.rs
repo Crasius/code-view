@@ -15,7 +15,7 @@ use super::ReviewApp;
 use super::github_mock::GitHubHost;
 use super::mock_host::MockHost;
 use super::walkthrough::{
-    app_with, has, press, pump, saved_paths, saved_settings, secondary_press, set_focus,
+    app_with, has, press, pump, saved_paths, saved_settings, secondary_press, set_minimized,
     wait_until, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::FAVORITES_LANE;
@@ -93,10 +93,10 @@ fn card_mixes_two_platforms_newest_updated_first() {
         &[gitlab.connection("gitlab", "Team GitLab"), github.connection("github", "Acme GitHub")],
         &[("gitlab", "team/app"), ("github", "acme/widgets"), ("github", "acme/tools")],
     );
-    // The counts below are of the card's first load. The window goes to the background once that
-    // load reached both hosts: the list's own refresh (`LIST_INTERVAL`) waits for the focus then,
-    // however many frames a slow machine steps before the count. Coming back is no return that
-    // refreshes the card (`Attention::without_pauses`).
+    // The counts below are of the card's first load. The window is minimized once that load
+    // reached both hosts: the list's own refresh waits for the minimized window's slow interval
+    // then, however many frames a slow machine steps before the count. Coming back is no return
+    // that refreshes the card (`Attention::without_pauses`).
     harness.state_mut().attention = Attention::without_pauses();
     let lists_repositories = |github: &GitHubHost| {
         STARRED.iter().all(|repository| github.count("GET", &pulls_path(repository)) > 0)
@@ -104,7 +104,7 @@ fn card_mixes_two_platforms_newest_updated_first() {
     wait_until_unsettled(&mut harness, "the card's first load at both hosts", |_| {
         gitlab.count(APP_LISTING) > 0 && lists_repositories(&github)
     });
-    set_focus(&mut harness, false);
+    set_minimized(&mut harness, true);
     wait_until_unsettled(&mut harness, "the Favorites card's rows", |harness| {
         has(harness, "Favorites (3 repositories), 4 pull requests, expanded")
     });
@@ -144,7 +144,7 @@ fn card_mixes_two_platforms_newest_updated_first() {
     }
 
     // The overview's state filter applies: merged pull requests are asked for, not filtered here.
-    set_focus(&mut harness, true);
+    set_minimized(&mut harness, false);
     press(&mut harness, "State: Active");
     press(&mut harness, "Merged");
     wait_until_unsettled(&mut harness, "the merged listing", |_| gitlab.count(APP_LISTING) == 2);

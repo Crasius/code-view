@@ -1,11 +1,16 @@
 //! What a page's holder leases, and the refreshes it owes ([`Leasing`]).
 //!
 //! Each frame a page is shown it hands the lists service the keys of its open cards on screen
-//! (`Lists::set_leases`, class [`SHOWN`]); the lease lives for that frame. The owner's refresh
-//! (F5, Refresh, Retry) asks the leased cards at once and owes it to the others: a want in the
-//! store is a fact of the unit, shared with every list that names it, so a want on a card nobody
-//! shows would wait for days and then say "Checking" on another page. An owed card is asked by
-//! the owner when its lease appears; the debt goes with the cards it was owed to.
+//! (`Lists::set_leases`, class [`SHOWN`]); the lease lives for that frame. Every frame, shown or
+//! not, it also sets the lists it keeps current under a holder of their own ([`Leasing::keep`]):
+//! the cards it leased when last shown (or a repository page's lists used last) in class [`KEPT`],
+//! and the cards of the last-used other state filter in class [`BACKGROUND`] (D9, D28).
+//!
+//! The owner's refresh (F5, Refresh, Retry) asks the leased cards at once and owes it to the
+//! others: a want in the store is a fact of the unit, shared with every list that names it, so a
+//! want on a card nobody shows would wait for days and then say "Checking" on another page. An
+//! owed card is asked by the owner when its lease appears; the debt goes with the cards it was
+//! owed to.
 //!
 //! - **An ask that did not land**: the store takes the owner's want back from a unit no lease
 //!   reaches any more (its refresh could not start while the page showed: a pause, a hold, the
@@ -21,7 +26,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cv_runtime::lists::policy::SHOWN;
+use cv_runtime::lists::policy::{BACKGROUND, KEPT, SHOWN};
 use cv_runtime::lists::{Lease, ListKey, Want};
 use cv_services::Services;
 use review_core::WallTime;
@@ -38,6 +43,8 @@ pub(crate) struct Leasing {
     asked: HashMap<ListKey, WallTime>,
     /// Failed cards the page's Retry leases until their load landed.
     retrying: HashSet<ListKey>,
+    /// The cards of the last-used other state filter, kept current in the background.
+    other: Vec<ListKey>,
 }
 
 impl Leasing {
@@ -88,18 +95,35 @@ impl Leasing {
         }
     }
 
-    /// The return to the window: the leased lists load now, as the schedule's own loads do.
-    pub(crate) fn refresh_on_return(&self, services: &Services) {
-        let keys: Vec<ListKey> = self.leased.iter().cloned().collect();
-        if !keys.is_empty() {
-            services.lists.refresh(&keys, Want { by_user: false, class: SHOWN });
+    /// Sets `holder`'s kept lists for this frame: `kept` in class [`KEPT`] and the last-used
+    /// other state's cards in class [`BACKGROUND`] (module doc).
+    pub(crate) fn keep(&self, services: &mut Services, holder: &str, kept: &[ListKey]) {
+        let lease =
+            |key: &ListKey, class| Lease { key: key.clone(), class, repositories: Vec::new() };
+        let kept = kept.iter().map(|key| lease(key, KEPT));
+        let other = self.other.iter().map(|key| lease(key, BACKGROUND));
+        services.lists.set_leases(holder, kept.chain(other).collect());
+    }
+
+    /// The page switched to another state filter: the cards leased last become the other state's,
+    /// kept current in the background, unless none was leased.
+    pub(crate) fn switch_state(&mut self) {
+        if !self.leased.is_empty() {
+            self.other = self.leased.drain().collect();
         }
     }
 
     /// The keys of the last lease set.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn leased(&self) -> impl Iterator<Item = &ListKey> + '_ {
         self.leased.iter()
+    }
+
+    /// A load of the leased cards that is not the owner's, as the schedule's own loads are: what
+    /// a test needs to see the host's next answer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn relist_for_test(&self, services: &Services) {
+        let keys: Vec<ListKey> = self.leased.iter().cloned().collect();
+        services.lists.refresh(&keys, Want { by_user: false, class: SHOWN });
     }
 
     /// The cards were rebuilt: only the debts to cards that are still there stay.

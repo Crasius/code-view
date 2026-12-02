@@ -146,6 +146,11 @@ impl ConnectionResult {
         self.shown.next_try
     }
 
+    /// Until when our quota guard held a unit of the card's list, until its next answer landed.
+    pub(super) fn slowed_until(&self) -> Option<WallTime> {
+        self.shown.slowed
+    }
+
     /// A load of the card's list runs now, the owner's or the schedule's.
     pub(in crate::pull_request_list) fn is_loading(&self) -> bool {
         self.shown.is_loading

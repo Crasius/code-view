@@ -89,7 +89,7 @@ impl World {
         let World { services, list, .. } = self;
         list.poll_for_test(services);
         let caught_up = rows(list);
-        list.refresh_on_return(services);
+        list.relist_for_test(services);
         poll_until("the list's answer", || !list.poll_for_test(services));
         (caught_up, rows(list))
     }

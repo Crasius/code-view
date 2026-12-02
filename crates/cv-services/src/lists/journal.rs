@@ -223,7 +223,6 @@ fn reason_text(reason: Reason) -> &'static str {
         Reason::NotLeased => "not-leased",
         Reason::Held => "held",
         Reason::Fresh => "fresh",
-        Reason::NotVisible => "not-visible",
         Reason::WaitingForHost => "waiting-for-host",
         Reason::Slowed => "slowed",
         Reason::RetryAt => "retry-at",

@@ -7,10 +7,11 @@
 //!   reached), the changed marks and the leaving rows, and the retention of the merged and closed
 //!   rows a new answer lists.
 //! - **Every frame, outside that check**: whether a load of the list runs, whether the page's last
-//!   lease set holds the card, when the engine retries a failed unit, and which marked rows the
-//!   pull request page read. None of them moves a view's version: a load that starts touches only
-//!   the engine's flight, a planned retry only the engine, a read on the page that left the row as
-//!   it was nothing.
+//!   lease set holds the card, when the engine retries a failed unit, whether our quota guard holds
+//!   one, and which marked rows the pull request page read. None of them moves a view's version: a
+//!   load that starts touches only the engine's flight, a planned retry or a guard's hold only the
+//!   engine, a read on the page that left the row as it was nothing. A list the guard held says so
+//!   until its next answer lands: shown again it loads at once, and its rows are still that old.
 //!
 //! Changed marks: every move of the view's rows that no own write explains marks the rows it
 //! changed, whichever list's answer brought it (a push another list's unit answered first is a
@@ -63,6 +64,8 @@ pub(crate) struct Shown {
     pub(super) is_leased: bool,
     /// The engine's earliest planned retry of a unit of the list.
     pub(super) next_try: Option<WallTime>,
+    /// Until when our quota guard held a unit of the list, kept until the next answer (module doc).
+    pub(super) slowed: Option<WallTime>,
     /// The rows shown of the units that stopped at their row limit, added up.
     pub(super) truncated: Option<Truncated>,
     /// Each unit's answer time, in recipe order: a new answer moves one.
@@ -141,6 +144,10 @@ pub(in crate::pull_request_list) fn sync(
     card.shown.is_loading = services.lists.is_loading(&key);
     card.shown.is_leased = is_leased;
     card.shown.next_try = services.lists.next_try(&key);
+    let slowed = services.lists.slowed_until(&key);
+    if slowed.is_some() {
+        card.shown.slowed = slowed;
+    }
     let was_shown = card.shown.synced_at.is_some_and(|at| now - at < f64::from(LEAVE_SECONDS));
     card.shown.synced_at = Some(now);
     // Every sync, also one whose view did not move: a write elsewhere must not make this card's
@@ -191,6 +198,7 @@ pub(in crate::pull_request_list) fn sync(
     }
     if is_answered {
         finish(card, services, &view);
+        card.shown.slowed = slowed;
     }
     take_notes(card, &view, rows.is_some());
     card.shown.rows = rows;

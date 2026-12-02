@@ -4,12 +4,15 @@
 //! never load a list themselves.
 //!
 //! - **The tick**: `Services::end_frame` ticks the engine once per frame with the window's
-//!   [`Presence`]. While nothing is leased and nothing changed, a tick starts no task and sends
-//!   nothing; every load is an ordinary background task (`Background::running`).
+//!   [`Presence`]: visible or not (minimized, or covered where the system says so;
+//!   `cv_base::platform::is_window_visible`), focused or not, and when the owner last gave input.
+//!   While nothing is leased and nothing changed, a tick starts no task and sends nothing; every
+//!   load is an ordinary background task (`Background::running`). The engine asks egui for a frame
+//!   at the next due time; a minimized window gets it too, as `App::logic` (the app's `logic`).
 //! - **Leases live for a frame**: a page sets each of its lease sets ([`Lists::set_leases`]) every
-//!   frame it is shown, after its cards were painted; the tick ends every set its holder did not
-//!   set since the last tick, also while the saved units are still being read. A page that is not
-//!   shown is not called, so its lists stop loading without a call of their own.
+//!   frame, its shown cards while it is shown and its kept lists whether it is shown or not; the
+//!   tick ends every set its holder did not set since the last tick, also while the saved units are
+//!   still being read.
 //! - **Connections** (`fetch.rs`): units load through `Provider::load_units` of their connection,
 //!   inside the provider's request accounting. A connection that is gone fails its units.
 //! - **Writes** (`overlay.rs`): an own write shows on its row at once and asks the units that list
@@ -37,6 +40,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use cv_base::platform::is_window_visible;
 use cv_runtime::background::{Background, Task, TaskPoll};
 use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
@@ -45,6 +49,7 @@ use cv_runtime::lists::{
     Restored, Schedule, Source, UnitKey, Want,
 };
 use cv_runtime::route::PullRequestKey;
+use egui::Event;
 use review_core::listing::{Listed, Window};
 use review_core::{Clock, Connection, Provider, PullRequestSummary, WallTime};
 
@@ -76,6 +81,8 @@ pub struct Lists {
     exit_flush: Duration,
     /// Moves whenever the connections dropped lists ([`Self::epoch`]).
     epoch: u64,
+    /// The monotonic time of the owner's last input: the away steps count from it.
+    last_input: Duration,
 }
 
 impl Lists {
@@ -89,14 +96,14 @@ impl Lists {
     ) -> Self {
         let store = ListStore::new(clock.clone());
         let hosts = Arc::new(Hosts::default());
-        let now = clock.wall();
+        let (now, last_input) = (clock.wall(), clock.mono());
         let engine = Engine::new(Parts {
             store: store.clone(),
             fetcher: hosts.clone(),
             gates: hosts.clone(),
             spawner: background.spawner(),
             clock: clock.clone(),
-            schedule: Schedule::today(),
+            schedule: Schedule::unseen(),
             seed: now.unix_millis().unsigned_abs(),
         });
         let saved = cold.clone();
@@ -116,6 +123,7 @@ impl Lists {
             renewed: HashSet::new(),
             exit_flush: EXIT_FLUSH,
             epoch: 0,
+            last_input,
         }
     }
 
@@ -250,9 +258,20 @@ impl Lists {
     /// The earliest retry the engine planned among the units of the list of `key`: a failed list
     /// says when it tries again. A planned wait moves no view, so a page reads this every frame.
     pub fn next_try(&self, key: &ListKey) -> Option<WallTime> {
+        self.waits(key, Reason::RetryAt)
+    }
+
+    /// Until when our quota guard holds a unit of the list of `key` (`Reason::Slowed`): the list
+    /// says "slowed". Read every frame, as [`Self::next_try`].
+    pub fn slowed_until(&self, key: &ListKey) -> Option<WallTime> {
+        self.waits(key, Reason::Slowed)
+    }
+
+    /// The earliest wait for `reason` the engine planned among the units of the list of `key`.
+    fn waits(&self, key: &ListKey, reason: Reason) -> Option<WallTime> {
         let units = self.store.units_of(key);
         let waits = units.iter().filter_map(|unit| self.engine.waiting(unit));
-        waits.filter(|(_, reason)| *reason == Reason::RetryAt).map(|(at, _)| at).min()
+        waits.filter(|(_, why)| *why == reason).map(|(at, _)| at).min()
     }
 
     /// An own write that succeeded at `written`: `change` shows on the row of `key` in every list
@@ -324,15 +343,19 @@ impl Lists {
         self.hosts.is_held(connection_id)
     }
 
-    /// The window as the schedule reads it: focused and visible, unknown counting as both, as
-    /// `cv_base::platform::is_window_active` reads it. Reads the clock: never inside an egui
-    /// closure.
-    pub fn presence(&self, ctx: &egui::Context) -> Presence {
-        let (visible, focused) = ctx.input(|input| {
+    /// The window as the schedule reads it: visible (`cv_base::platform::is_window_visible`) and
+    /// focused, unknown counting as both, and the owner's last input, noted when this frame has
+    /// some. Reads the clock: never inside an egui closure.
+    pub fn presence(&mut self, ctx: &egui::Context) -> Presence {
+        let (visible, focused, has_input) = ctx.input(|input| {
             let viewport = input.viewport();
-            (viewport.visible().unwrap_or(true), viewport.focused.unwrap_or(true))
+            let has_input = input.events.iter().any(is_owner_input);
+            (is_window_visible(viewport), viewport.focused.unwrap_or(true), has_input)
         });
-        Presence { visible, focused, last_input: self.clock.mono() }
+        if has_input {
+            self.last_input = self.clock.mono();
+        }
+        Presence { visible, focused, last_input: self.last_input }
     }
 
     /// Once per frame: takes in the saved units once they are read, starts what is due, saves
@@ -382,6 +405,21 @@ impl Lists {
         self.restore = None;
         true
     }
+}
+
+/// Input from the owner's hands; window and clipboard notices are not.
+fn is_owner_input(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PointerMoved(_)
+            | Event::PointerButton { .. }
+            | Event::MouseWheel { .. }
+            | Event::Key { .. }
+            | Event::Text(_)
+            | Event::Touch { .. }
+            | Event::Zoom(_)
+            | Event::Paste(_)
+    )
 }
 
 impl Drop for Lists {

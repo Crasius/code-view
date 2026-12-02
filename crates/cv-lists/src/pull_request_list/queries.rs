@@ -2,9 +2,10 @@
 //! service (`Services::lists`), which loads, caches, schedules and merges. A card is the list's key
 //! plus what the page keeps of it ([`view::Shown`], the changed marks, the leaving rows); its recipe
 //! is set once, when the card is built. Each frame the page leases the open cards on screen
-//! ([`leases`]) and syncs every card with its view ([`view::sync`]), also while it is hidden; the
-//! owner's refresh asks the leased ones and owes it to the others, and the page's Retry leases the
-//! failed ones until their load landed.
+//! ([`leases`]) while it is shown, keeps its lists current whether shown or not, and syncs every
+//! card with its view ([`view::sync`]), also while it is hidden; the owner's refresh asks the
+//! leased ones and owes it to the others, and the page's Retry leases the failed ones until their
+//! load landed.
 //!
 //! A card's key names its connection by the stamp the lists hold (`Lists::stamp`): an edited host,
 //! organisation or token presence lists under a key of its own. [`cache_stamp`] is the same idea for
@@ -112,6 +113,9 @@ impl ConnectionQueries {
         if self.key.as_ref() == Some(&key) {
             return;
         }
+        if self.key.as_ref().is_some_and(|old| old.state != key.state) {
+            self.leasing.switch_state();
+        }
         self.key = Some(key);
         self.results.clear();
         self.collapsible = source.is_overview();
@@ -165,11 +169,6 @@ impl ConnectionQueries {
         self.leasing.refresh(services, card.and_then(|card| card.key().cloned()));
     }
 
-    /// The return to the window: the leased cards load now.
-    pub(crate) fn refresh_on_return(&self, services: &Services) {
-        self.leasing.refresh_on_return(services);
-    }
-
     /// After the frame's cards were painted: leases the open cards in `on_screen` (connection ids)
     /// for this frame.
     pub(crate) fn lease(&mut self, services: &mut Services, on_screen: &BTreeSet<String>) {
@@ -181,8 +180,7 @@ impl ConnectionQueries {
         self.leasing.set(services, self.holder, keys);
     }
 
-    /// The leasing, for a test's frame.
-    #[cfg(any(test, feature = "test-support"))]
+    /// The cards' leases and what they keep (`leases`).
     pub(crate) fn leasing(&self) -> &Leasing {
         &self.leasing
     }
@@ -234,7 +232,7 @@ pub(super) fn failed_keys(results: &[ConnectionResult]) -> Vec<ListKey> {
 /// A card shows no answer, a saved copy, or one older than a lease that appears loads: the owner
 /// expanding it asks for a load.
 pub(super) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
-    let on_lease = Schedule::today().on_lease;
+    let on_lease = Schedule::unseen().on_lease;
     card.is_saved()
         || card.answered_wall().is_none_or(|at| services.wall_now().since(at) > on_lease)
 }

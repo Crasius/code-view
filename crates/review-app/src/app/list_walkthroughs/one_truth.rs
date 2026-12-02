@@ -180,7 +180,7 @@ fn a_failed_listing_recovers_without_a_click() {
     let failed = frames_until(&mut harness, "the refresh", |_| log.count(START, LISTING) >= 3);
     let interval = LIST_INTERVAL.as_secs_f64();
     assert!(failed >= interval, "nothing within the interval, refreshed at {failed} s: {log}");
-    let longest = interval * (1.0 + Schedule::today().interval_jitter);
+    let longest = interval * (1.0 + Schedule::unseen().interval_jitter);
     assert!(
         failed < shown + longest + STEP,
         "refreshed {failed} s after the ask at {shown}: {log}"

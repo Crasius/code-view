@@ -31,9 +31,9 @@ struct Rig {
 }
 
 impl Rig {
-    /// An engine on today's schedule.
+    /// An engine on the app's schedule without the interval jitter, for exact times.
     fn new(fetcher: Arc<Scripted>) -> Self {
-        Self::with(fetcher, Schedule::today())
+        Self::with(fetcher, Schedule { interval_jitter: 0.0, ..Schedule::unseen() })
     }
 
     fn with(fetcher: Arc<Scripted>, schedule: Schedule) -> Self {
@@ -546,19 +546,19 @@ fn found_units_are_loaded_on_the_next_tick() {
     assert!(rig.store.facts().iter().all(|facts| facts.answered_at.is_some()));
 }
 
-/// Wave 4 switches the schedule by handing the engine another value: a hidden window loads
-/// nothing today and loads on the unseen schedule.
+/// The engine takes another schedule as a value: a schedule that counts no shown lease loads
+/// nothing, and the app's schedule loads the shown unit at the next tick.
 #[test]
 fn a_new_schedule_takes_effect_at_the_next_tick() {
     let fetcher = Scripted::new(rows);
     let mut rig = Rig::new(fetcher.clone());
+    rig.engine.set_schedule(Schedule { counted: 0, ..Schedule::unseen() });
     rig.shown(vec![unit("repo:a")]);
-    let hidden = Presence { visible: false, focused: false, last_input: Duration::ZERO };
 
-    rig.engine.tick(hidden, &rig.ctx);
-    assert!(rig.engine.quiet(), "today nothing loads in a hidden window");
+    rig.tick();
+    assert!(rig.engine.quiet(), "no counted lease, no load");
     rig.engine.set_schedule(Schedule::unseen());
-    rig.engine.tick(hidden, &rig.ctx);
+    rig.tick();
     sent(&fetcher, 1);
 }
 
