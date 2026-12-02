@@ -177,7 +177,9 @@ impl LiveUpdates {
         let interval = self.interval(session.has_token);
         let is_busy =
             self.probe.is_loading() || self.staging.is_loading() || session.detail.is_loading();
-        if !is_busy && services.refresh.due(ctx, &key, interval, WhenInactive::Pause) {
+        let connection_id = &session.key.connection_id;
+        if !is_busy && services.refresh.due(ctx, connection_id, &key, interval, WhenInactive::Pause)
+        {
             self.start_probe(session, services);
         }
     }

@@ -11,13 +11,17 @@
 //! ([`RefreshScheduler::wake`], `cv_shell::attention`) catches up the same way, before the interval.
 //! User actions (clicks, Retry, posting) never go through here and are never paused.
 //!
+//! Each item names the connection it loads from. While a token renewal runs for a connection
+//! ([`RefreshScheduler::hold`] until [`RefreshScheduler::release`]), that connection's paused
+//! items wait; the items of every other connection go on at their interval.
+//!
 //! The clock is egui's input time, so tests drive it with simulated frames.
 //!
 //! Running pipelines are polled ([`pipeline_poll_due`]): GitHub, GitLab and Azure DevOps offer no
 //! push channel a desktop client can subscribe to without a webhook on a server of its own, so
 //! polling is the only way to follow a run live.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -25,6 +29,11 @@ use cv_base::platform::is_window_active;
 use review_core::PipelineRun;
 
 use super::load::Live;
+use super::route::PullRequestKey;
+
+/// The connection of an item that asks no host (local work such as the CLI token renewal): no
+/// hold matches it.
+pub const NO_CONNECTION: &str = "";
 
 /// Gap between catch-up refreshes after the window became active again.
 pub const CATCH_UP_STAGGER: Duration = Duration::from_millis(200);
@@ -62,8 +71,8 @@ struct Inner {
     was_active: bool,
     /// Earliest time the next catch-up refresh may fire.
     next_slot: f64,
-    /// Pass in which a holder (a token renewal in flight) asked paused items to wait.
-    held_in_pass: Option<u64>,
+    /// Connections whose paused items wait: a token renewal of each is in flight.
+    held: HashSet<String>,
     /// The pass and input time of the latest ask: stale entries are judged against it.
     last_pass: u64,
     last_time: f64,
@@ -79,11 +88,12 @@ struct Entry {
 }
 
 impl RefreshScheduler {
-    /// True when the item `key` is due now. The first call only starts its timer: whatever was just
-    /// loaded on opening counts as the first refresh.
+    /// True when the item `key`, which loads from connection `connection_id`, is due now. The first
+    /// call only starts its timer: whatever was just loaded on opening counts as the first refresh.
     pub fn due(
         &self,
         ctx: &egui::Context,
+        connection_id: &str,
         key: &str,
         interval: Duration,
         policy: WhenInactive,
@@ -92,7 +102,7 @@ impl RefreshScheduler {
         let pass = ctx.cumulative_pass_nr();
         let mut inner = self.lock();
         inner.observe_activity(is_active, now);
-        let is_held = inner.held_in_pass.is_some_and(|held| held + 1 >= pass);
+        let is_held = inner.held.contains(connection_id);
         inner.forget_stale(pass, now);
         let Inner { entries, next_slot, .. } = &mut *inner;
         if !entries.contains_key(key) {
@@ -168,9 +178,15 @@ impl RefreshScheduler {
         self.lock().entries.remove(key);
     }
 
-    /// Paused items wait while this is called each frame (a token renewal they would need is running).
-    pub fn hold(&self, ctx: &egui::Context) {
-        self.lock().held_in_pass = Some(ctx.cumulative_pass_nr());
+    /// The paused items of connection `connection_id` wait until [`Self::release`] (a renewal of
+    /// its token is running); a due one fires on the first ask after the release.
+    pub fn hold(&self, connection_id: &str) {
+        self.lock().held.insert(connection_id.to_owned());
+    }
+
+    /// The items of connection `connection_id` go on: what came due while held fires on its next ask.
+    pub fn release(&self, connection_id: &str) {
+        self.lock().held.remove(connection_id);
     }
 
     /// Items waiting for the window to become active again.
@@ -207,25 +223,27 @@ impl Inner {
 }
 
 /// The live refresh of a pull request's pipelines, asked by whichever screen shows them (the
-/// Overview, the Pipelines tab) under one `key` per pull request, so switching between them keeps
+/// Overview, the Pipelines tab) under one key per pull request, so switching between them keeps
 /// the schedule. Due only while a run is unfinished and no reload of the runs is on its way,
 /// every [`PIPELINE_INTERVAL`] ([`ANONYMOUS_PIPELINE_INTERVAL`] without a token); once every run
 /// finished, the key is dropped and nothing is polled.
 pub fn pipeline_poll_due(
     ctx: &egui::Context,
     scheduler: &RefreshScheduler,
-    key: &str,
+    pull_request: &PullRequestKey,
     runs: &Live<Arc<[PipelineRun]>>,
     has_token: bool,
 ) -> bool {
+    let PullRequestKey { connection_id, repository_key, number } = pull_request;
+    let key = format!("pipelines/{connection_id}/{repository_key}/{number}");
     let is_running =
         runs.ready().is_some_and(|runs| runs.iter().any(|run| !run.status.is_finished()));
     if !is_running {
-        scheduler.forget(key);
+        scheduler.forget(&key);
         return false;
     }
     let interval = if has_token { PIPELINE_INTERVAL } else { ANONYMOUS_PIPELINE_INTERVAL };
-    !runs.is_loading() && scheduler.due(ctx, key, interval, WhenInactive::Pause)
+    !runs.is_loading() && scheduler.due(ctx, connection_id, &key, interval, WhenInactive::Pause)
 }
 
 #[cfg(test)]
@@ -243,7 +261,8 @@ mod tests {
             Self { ctx: egui::Context::default(), time: 0.0, focused: true }
         }
 
-        /// Runs one frame at `self.time`; the keys that fired.
+        /// Runs one frame at `self.time`; the keys that fired. A key `connection/item` loads from
+        /// `connection`, a key without a slash from a connection of its own name.
         fn frame(
             &mut self,
             scheduler: &RefreshScheduler,
@@ -256,7 +275,9 @@ mod tests {
             self.ctx
                 .run_ui(input, |ui| {
                     for key in keys {
-                        if scheduler.due(ui.ctx(), key, interval, WhenInactive::Pause) {
+                        let connection =
+                            key.split_once('/').map_or(*key, |(connection, _)| connection);
+                        if scheduler.due(ui.ctx(), connection, key, interval, WhenInactive::Pause) {
                             fired.push((*key).to_owned());
                         }
                     }
@@ -398,5 +419,41 @@ mod tests {
         assert_eq!(rest.len(), 1, "each item fired exactly once");
         let resumed = clock.run(&scheduler, &keys, Duration::from_secs(30), 28.0);
         assert_eq!(resumed, Vec::<String>::new(), "the schedule resumes from the wake");
+    }
+
+    /// A token renewal holds its own connection: that connection's items wait past their interval
+    /// while another connection's item fires at each of its own.
+    #[test]
+    fn a_hold_keeps_only_its_connections_items_waiting() {
+        let scheduler = RefreshScheduler::default();
+        let mut clock = Clock::new();
+        let keys = ["ado/list", "ado/live", "gh/list"];
+        let interval = Duration::from_secs(15);
+        clock.frame(&scheduler, &keys, interval);
+        scheduler.hold("ado");
+
+        let fired = clock.run(&scheduler, &keys, interval, 61.0);
+
+        assert_eq!(fired, ["gh/list"; 4], "only the other connection's item, every interval");
+    }
+
+    /// A renewal that ended lets its connection's items that came due meanwhile fire on the first
+    /// frame after the release; from there they keep their interval.
+    #[test]
+    fn a_hold_that_ended_lets_its_items_fire_on_the_next_frame() {
+        let scheduler = RefreshScheduler::default();
+        let mut clock = Clock::new();
+        let keys = ["ado/list", "gh/list"];
+        let interval = Duration::from_secs(15);
+        clock.frame(&scheduler, &keys, interval);
+        scheduler.hold("ado");
+        assert_eq!(clock.run(&scheduler, &keys, interval, 16.0), ["gh/list"]);
+
+        scheduler.release("ado");
+        clock.time += 0.05;
+
+        assert_eq!(clock.frame(&scheduler, &keys, interval), ["ado/list"], "the next frame");
+        let resumed = clock.run(&scheduler, &keys, interval, 15.5);
+        assert_eq!(resumed, ["gh/list", "ado/list"], "each at its interval again");
     }
 }

@@ -655,11 +655,8 @@ impl PipelinesTab {
 /// loads its stages once more where they are shown ([`PullRequestSession::want_stages`]), so its
 /// final state shows; then nothing more is asked.
 pub fn follow_running(ctx: &egui::Context, session: &mut PullRequestSession, services: &Services) {
-    let key = format!(
-        "pipelines/{}/{}/{}",
-        session.key.connection_id, session.key.repository_key, session.key.number
-    );
-    if refresh::pipeline_poll_due(ctx, &services.refresh, &key, &session.runs, session.has_token) {
+    let scheduler = &services.refresh;
+    if refresh::pipeline_poll_due(ctx, scheduler, &session.key, &session.runs, session.has_token) {
         session.refresh_running_runs(services);
         // Stages of finished runs do not change any more; the answer loaded last stays.
         session.reload_running_stages(services);

@@ -113,7 +113,7 @@ impl LogFetch {
                 let asks_again = matches!(missing, Some(Missing::NotYet | Missing::Publishing));
                 if !asks_again {
                     self.stop_polling(services);
-                } else if self.is_due(ctx, &key, services) {
+                } else if self.is_due(ctx, &key, session, services) {
                     self.missing = missing;
                     self.start_fetch(log_id, is_live, session, services);
                 }
@@ -125,7 +125,7 @@ impl LogFetch {
             return;
         }
         if is_live {
-            if self.is_due(ctx, &key, services) {
+            if self.is_due(ctx, &key, session, services) {
                 self.start_grow(log_id, loaded, session, services);
             }
             return;
@@ -197,11 +197,18 @@ impl LogFetch {
     }
 
     /// True when the next fetch of the open log is due; the first ask starts the clock.
-    fn is_due(&mut self, ctx: &egui::Context, key: &str, services: &Services) -> bool {
+    fn is_due(
+        &mut self,
+        ctx: &egui::Context,
+        key: &str,
+        session: &PullRequestSession,
+        services: &Services,
+    ) -> bool {
         if self.poll_key.as_deref() != Some(key) {
             self.stop_polling(services);
             self.poll_key = Some(key.to_owned());
         }
-        services.refresh.due(ctx, key, LIVE_LOG_INTERVAL, WhenInactive::Pause)
+        let connection_id = &session.key.connection_id;
+        services.refresh.due(ctx, connection_id, key, LIVE_LOG_INTERVAL, WhenInactive::Pause)
     }
 }
