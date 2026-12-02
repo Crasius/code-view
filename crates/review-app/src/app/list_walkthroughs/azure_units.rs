@@ -10,6 +10,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use reqwest::RequestBuilder;
+use reqwest::header::HeaderMap;
 use review_core::{PullRequestScope, PullRequestState, StateFilter, WallTime};
 use review_store::{AppPaths, AppSettings};
 use serde_json::Value;
@@ -39,14 +40,19 @@ struct Client {
     origin: String,
 }
 
-/// An answer's status, its `Retry-After` and its body.
+/// An answer's status, its headers and its body.
 struct Answer {
     status: u16,
-    retry_after: Option<String>,
+    headers: HeaderMap,
     body: Value,
 }
 
 impl Answer {
+    /// The header `name`'s value, empty without one.
+    fn header(&self, name: &str) -> &str {
+        self.headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default()
+    }
+
     /// The pull request numbers of a list answer.
     fn numbers(&self) -> Vec<u64> {
         let rows = self.body["value"].as_array().cloned().unwrap_or_default();
@@ -75,14 +81,9 @@ impl Client {
 
 async fn answer(request: RequestBuilder) -> Answer {
     let response = request.send().await.expect("the host answers");
-    let status = response.status().as_u16();
-    let retry_after = response
-        .headers()
-        .get("retry-after")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let (status, headers) = (response.status().as_u16(), response.headers().clone());
     let bytes = response.bytes().await.expect("the answer's body");
-    Answer { status, retry_after, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
+    Answer { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
 }
 
 #[test]
@@ -123,12 +124,19 @@ fn a_held_project_answers_after_release() {
 fn a_limit_answer_carries_retry_after() {
     let host = AzureListHost::start(World::generated(1, 1, 1));
     let client = Client::to(host.uri());
-    // Azure DevOps blocks with 429 and `Retry-After` in seconds ([docs] rate limits); the
-    // script's GitLab answer has that shape.
-    let limit = LimitAnswer::GitLab { retry_after: Duration::from_secs(30) };
+    // Azure DevOps blocks with 429, `Retry-After` in seconds and its `X-RateLimit-*` headers
+    // ([docs] rate limits).
+    let limit = LimitAnswer::AzureDevOps { retry_after: Duration::from_secs(30) };
     host.script().limit(&project_listing("org-01"), limit, 1);
     let limited = client.get(&project_listing("org-01"));
-    assert_eq!((limited.status, limited.retry_after.as_deref()), (429, Some("30")));
+    assert_eq!((limited.status, limited.header("Retry-After")), (429, "30"));
+    let quota = ["X-RateLimit-Resource", "X-RateLimit-Limit", "X-RateLimit-Remaining"];
+    assert_eq!(quota.map(|name| limited.header(name)), ["Core", "200", "0"]);
+    let reset: u64 = limited.header("X-RateLimit-Reset").parse().expect("Unix seconds");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    assert!(reset >= now.expect("after 1970").as_secs() + 25, "reset in 30 s: {reset}");
+    let message = limited.body["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("TF400733: "), "Azure DevOps' message: {message}");
     assert_eq!(client.get(&project_listing("org-01")).status, 200, "one answer only");
 }
 

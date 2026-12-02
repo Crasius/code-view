@@ -1,6 +1,7 @@
 //! The host-neutral script of the list hosts: the world they serve (owners, repositories, pull
 //! requests, who "me" is, which organisations SSO blocks, which repositories are gone), the rules
-//! a test sets by path pattern (a failure, a limit answer, a delay, a hold) and the mutations
+//! a test sets by path pattern (a failure, a limit answer, a delay, a hold, a quota reading on the
+//! usual answers) and the mutations
 //! between two reads (merge, close, push, add). The GitHub and GitLab hosts read the same world
 //! and turn it into their own answers; everything here is the same for both.
 //!
@@ -230,6 +231,11 @@ pub(crate) enum LimitAnswer {
     /// GitLab: 429 with `Retry-After` and `RateLimit-Limit`, `-Observed`, `-Remaining: 0`,
     /// `-Reset` (Unix seconds) and `-ResetTime` (an HTTP date).
     GitLab { retry_after: Duration },
+    /// Azure DevOps blocking a request: 429 with `Retry-After` (seconds), `X-RateLimit-Resource`,
+    /// `-Remaining: 0` and its TF400733 message, as the provider's own tests answer
+    /// (`provider-azure/tests/api/rate_limits.rs`), and `-Limit` and `-Reset` (Unix seconds) as
+    /// Azure DevOps' documentation of its rate limits names them.
+    AzureDevOps { retry_after: Duration },
 }
 
 impl LimitAnswer {
@@ -264,7 +270,32 @@ impl LimitAnswer {
                     .insert_header("RateLimit-ResetTime", reset_time)
                     .set_body_string("Retry later")
             }
+            Self::AzureDevOps { retry_after } => ResponseTemplate::new(429)
+                .insert_header("Retry-After", retry_after.as_secs().to_string())
+                .insert_header("X-RateLimit-Resource", "Core")
+                .insert_header("X-RateLimit-Limit", "200")
+                .insert_header("X-RateLimit-Remaining", "0")
+                .insert_header("X-RateLimit-Reset", unix_seconds(retry_after).to_string())
+                .set_body_json(json!({ "message": "TF400733: The request has been canceled: Request was blocked due to exceeding usage of resource 'Core'." })),
         }
+    }
+}
+
+/// GitLab's quota headers on an answer the host gave as usual: `limit` requests, `remaining` of
+/// them left, reset `reset_in` from now (`RateLimit-*`, Unix seconds) [docs].
+#[derive(Clone, Copy, Debug)]
+struct GitLabQuota {
+    limit: u64,
+    remaining: u64,
+    reset_in: Duration,
+}
+
+impl GitLabQuota {
+    fn on(self, answer: ResponseTemplate) -> ResponseTemplate {
+        answer
+            .insert_header("RateLimit-Limit", self.limit.to_string())
+            .insert_header("RateLimit-Remaining", self.remaining.to_string())
+            .insert_header("RateLimit-Reset", unix_seconds(self.reset_in).to_string())
     }
 }
 
@@ -303,6 +334,8 @@ struct Rules {
     answers: Vec<Rule>,
     /// (pattern, delay), the newest first.
     delays: Vec<(String, Duration)>,
+    /// (pattern, quota), the newest first.
+    quotas: Vec<(String, GitLabQuota)>,
 }
 
 /// The script a host answers by: its world, the rules, the hold and the request log. Shared
@@ -363,6 +396,23 @@ impl Script {
         }
     }
 
+    /// From now on the answers the host gives as usual to the requests `pattern` names carry
+    /// GitLab's quota headers: `limit` requests an hour, `remaining` left, reset `reset_in` from
+    /// now. A host's quota is otherwise only ever seen spent ([`LimitAnswer`]); a low reading on a
+    /// normal answer is what holds a list back by our own budget. The answers of a rule
+    /// ([`Self::fail`], [`Self::limit`]) carry their own headers.
+    pub(crate) fn gitlab_quota(
+        &self,
+        pattern: &str,
+        limit: u64,
+        remaining: u64,
+        reset_in: Duration,
+    ) {
+        let mut rules = self.rules();
+        rules.quotas.retain(|(known, _)| known != pattern);
+        rules.quotas.insert(0, (pattern.to_owned(), GitLabQuota { limit, remaining, reset_in }));
+    }
+
     /// From now on the answers to the requests to paths `pattern` names wait until the returned
     /// [`Held`] is released or dropped. One hold at a time; the pattern names a path, no unit.
     pub(crate) fn hold(&self, pattern: &str) -> Held {
@@ -390,7 +440,7 @@ impl Script {
     ) -> ResponseTemplate {
         let method = ask.request.method.as_str();
         self.log.record(method, ask.path, ask.query_text(), unit);
-        let (ruled, delay) = {
+        let (ruled, delay, quota) = {
             let mut rules = self.rules();
             let ruled = rules
                 .answers
@@ -400,18 +450,22 @@ impl Script {
                     rule.left -= 1;
                     rule.answer
                 });
-            let delay = rules
-                .delays
-                .iter()
-                .find(|(pattern, _)| matches(pattern, ask.path, unit))
-                .map(|(_, delay)| *delay);
-            (ruled, delay)
+            let named = |pattern: &String| matches(pattern, ask.path, unit);
+            let delay = rules.delays.iter().find(|(pattern, _)| named(pattern)).map(|rule| rule.1);
+            let quota = rules.quotas.iter().find(|(pattern, _)| named(pattern)).map(|rule| rule.1);
+            (ruled, delay, quota)
         };
         let template = match ruled {
             Some(Ruled::Fail(status)) => ResponseTemplate::new(status)
                 .set_body_json(json!({ "message": format!("{status} scripted failure") })),
             Some(Ruled::Limit(limit)) => limit.answer(),
-            None => answer(&self.world()),
+            None => {
+                let answer = answer(&self.world());
+                match quota {
+                    Some(quota) => quota.on(answer),
+                    None => answer,
+                }
+            }
         };
         template.set_delay(delay.unwrap_or_default())
     }
