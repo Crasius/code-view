@@ -13,13 +13,16 @@
 //! macOS sleep, and the Azure CLI may hand out a sign-in with less than the timer left. Such a
 //! renewal starts no sooner than a floor after the last start, whatever started that one (the
 //! timer or a lapse), so a failing Azure CLI is not started in every pass. The floor is
-//! `LAPSE_FLOOR` and doubles whenever the renewals end without a sign-in, up to `RENEW_EVERY`;
-//! one that brings a sign-in sets it back (our own numbers): a signed-out or offline Azure CLI is
-//! not started, nor a minimized window woken for it, every minute without end. A renewal brings a
-//! sign-in only when, its answer saved, the stored sign-in outlasts `TRUST_MARGIN` or its expiry
-//! cannot be read: one that failed, was lost, handed back the stored sign-in that is about to
-//! lapse (a clock running ahead of the host's), or gave a new one that could not be saved or
-//! lapses as soon, ends without one. An expiry that cannot be read is due only with the timer.
+//! `LAPSE_FLOOR` and moves once per round, the renewals one pass started, when the last of them
+//! ended: it doubles, up to `RENEW_EVERY`, when none of them brought a sign-in, and is set back
+//! when any did (our own numbers). One sign-in proves the Azure CLI works, so a connection that
+//! got none is asked again soon; the floor is one for all connections, as the Azure CLI is one
+//! program. A signed-out or offline Azure CLI is not started, nor a minimized window woken for
+//! it, every minute without end. A renewal brings a sign-in only when, its answer saved, the
+//! stored sign-in outlasts `TRUST_MARGIN` or its expiry cannot be read: one that failed, was lost,
+//! handed back the stored sign-in that is about to lapse (a clock running ahead of the host's),
+//! or gave a new one that could not be saved or lapses as soon, ends without one. An expiry that
+//! cannot be read is due only with the timer.
 //! A renewal makes its own connection wait only when the stored sign-in cannot be trusted to
 //! outlast it: its expiry (the JWT's `exp`, `provider_azure::setup::token_expiry`) is unreadable
 //! or no more than `TRUST_MARGIN` away. Then the scheduled refreshes of that connection
@@ -54,7 +57,8 @@ const RENEW_EVERY: Duration = Duration::from_mins(40);
 const TRUST_MARGIN: Duration = Duration::from_mins(2);
 /// The least time from one renewal's start to that of one for a sign-in that no longer outlasts
 /// `TRUST_MARGIN` (ours), while the renewals succeed: an Azure CLI that keeps failing is not
-/// started in every pass. Renewals that end without a sign-in double it, up to `RENEW_EVERY`.
+/// started in every pass. A round of renewals that ends without a sign-in doubles it, once, up to
+/// `RENEW_EVERY`.
 const LAPSE_FLOOR: Duration = Duration::from_mins(1);
 
 /// One ask of the Azure CLI for a sign-in: the tool itself, or a test's script.
@@ -65,9 +69,11 @@ pub(crate) struct CliRenewal {
     /// When the last renewal started, on the services' monotonic clock; `None` before the first.
     last_started: Option<Duration>,
     /// How long after `last_started` a renewal for a lapsing sign-in may start: `LAPSE_FLOOR`,
-    /// doubled by each renewal since the last that brought a sign-in (module doc).
+    /// doubled once per round since the last round that brought a sign-in (module doc).
     floor: Duration,
-    /// The renewals in flight.
+    /// Whether a renewal of the round in flight brought a sign-in so far.
+    round_brought: bool,
+    /// The renewals in flight: one round, the ones a single pass started.
     running: Vec<Running>,
     ask: AskCli,
 }
@@ -89,7 +95,13 @@ impl CliRenewal {
     /// Renewals that ask `ask` for a sign-in: the Azure CLI itself ([`Default`]), or a test's
     /// script (`SettingsPage::script_azure_cli`).
     pub(crate) fn asking(ask: AskCli) -> Self {
-        Self { last_started: None, floor: LAPSE_FLOOR, running: Vec::new(), ask }
+        Self {
+            last_started: None,
+            floor: LAPSE_FLOOR,
+            round_brought: false,
+            running: Vec::new(),
+            ask,
+        }
     }
 
     pub(crate) fn update(&mut self, ctx: &egui::Context, services: &mut Services, tools: CliTools) {
@@ -151,9 +163,10 @@ impl CliRenewal {
     }
 
     /// Lands the renewals that ended and releases the connections they hold: a done one after its
-    /// token was saved, a lost one (the task panicked) as it is. Renewals that brought a sign-in
-    /// set the floor back to `LAPSE_FLOOR`; ending without one doubles it, up to `RENEW_EVERY`
-    /// (module doc).
+    /// token was saved, a lost one (the task panicked) as it is. When the round's last renewal
+    /// ended, the floor moves once: back to `LAPSE_FLOOR` when any renewal of the round brought a
+    /// sign-in, otherwise doubled, up to `RENEW_EVERY` (module doc). The answers of one round may
+    /// land in different passes.
     fn collect(&mut self, services: &mut Services) {
         let mut ended = Vec::new();
         self.running.retain_mut(|running| {
@@ -183,13 +196,19 @@ impl CliRenewal {
         }
         // Read after the answers were saved: what the connections hold now.
         let now = services.wall_now();
-        let brought = answered.iter().any(|connection_id| {
+        self.round_brought |= answered.iter().any(|connection_id| {
             services
                 .connection(connection_id)
                 .is_some_and(|connection| holds_a_sign_in(connection, now))
         });
-        self.floor =
-            if brought { LAPSE_FLOOR } else { self.floor.saturating_mul(2).min(RENEW_EVERY) };
+        if self.running.is_empty() {
+            self.floor = if self.round_brought {
+                LAPSE_FLOOR
+            } else {
+                self.floor.saturating_mul(2).min(RENEW_EVERY)
+            };
+            self.round_brought = false;
+        }
     }
 }
 
@@ -255,8 +274,8 @@ fn apply(services: &mut Services, connection_id: &str, result: Result<String, St
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
     use cv_runtime::lists::policy::SHOWN;
@@ -362,11 +381,14 @@ mod tests {
 
     /// An Azure CLI connection `ado` that stores `sign_in` and a GitHub connection `gh` on scripted
     /// providers and a manual clock, each with one shown list and one scheduled beat, and the
-    /// renewal asking a scripted Azure CLI that answers only when the test says so.
+    /// renewal asking a scripted Azure CLI that answers only when the test says so: every ask at
+    /// once through `cli`, or one ask alone through its own answer in `alone`.
     struct Rig {
         services: Services,
         renewal: CliRenewal,
         cli: Option<CliAnswer>,
+        /// Each ask's own answer, in the order of the asks.
+        alone: Arc<Mutex<Vec<CliAnswer>>>,
         /// How often the scripted Azure CLI was asked.
         asks: Arc<AtomicUsize>,
         clock: ManualClock,
@@ -378,17 +400,28 @@ mod tests {
 
     impl Rig {
         fn new(dir: &ScratchDir, sign_in: &str) -> Self {
+            Self::with_azure(dir, &[sign_in])
+        }
+
+        /// One Azure CLI connection per sign-in, `ado` the first; only `ado` has a list.
+        fn with_azure(dir: &ScratchDir, sign_ins: &[&str]) -> Self {
             let ctx = egui::Context::default();
             let factory = |_: Connection, _| -> Arc<dyn Provider> { Arc::new(Scripted(NoRows)) };
             let mut services = Services::new(ctx.clone(), dir.app_paths(), factory);
-            let azure = Connection {
-                id: "ado".into(),
-                name: "Contoso".into(),
-                kind: ProviderKind::AzureDevOps,
-                base_url: ProviderKind::AzureDevOps.default_base_url().into(),
-                organizations: vec!["contoso".into()],
-                token: Some(sign_in.into()),
-            };
+            let azure = sign_ins.iter().enumerate().map(|(index, sign_in)| {
+                let (id, organization) = match index {
+                    0 => ("ado".to_owned(), "contoso".to_owned()),
+                    _ => (format!("ado{}", index + 1), format!("fabrikam{}", index + 1)),
+                };
+                Connection {
+                    id,
+                    name: "Contoso".into(),
+                    kind: ProviderKind::AzureDevOps,
+                    base_url: ProviderKind::AzureDevOps.default_base_url().into(),
+                    organizations: vec![organization],
+                    token: Some((*sign_in).into()),
+                }
+            });
             let github = Connection {
                 id: "gh".into(),
                 name: "Work".into(),
@@ -398,19 +431,26 @@ mod tests {
                 organizations: Vec::new(),
                 token: Some("personal-access-token".into()),
             };
-            for connection in [azure, github] {
+            for connection in azure.chain([github]) {
                 services.connections.upsert(connection).expect("the test profile keeps tokens");
             }
             let clock = ManualClock::new(START);
             services.set_clock(Arc::new(clock.clone()));
             let (answer, asked) = watch::channel(None);
+            let alone = Arc::new(Mutex::new(Vec::new()));
+            let answers = Arc::clone(&alone);
             let asks = Arc::new(AtomicUsize::new(0));
             let counter = Arc::clone(&asks);
             let renewal = CliRenewal::asking(Arc::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
+                let (own, mut mine) = watch::channel(None);
+                answers.lock().unwrap_or_else(PoisonError::into_inner).push(own);
                 let mut asked = asked.clone();
                 Box::pin(async move {
-                    let answer = asked.wait_for(Option::is_some).await.map(|answer| answer.clone());
+                    let answer = tokio::select! {
+                        all = asked.wait_for(Option::is_some) => all.map(|answer| answer.clone()),
+                        own = mine.wait_for(Option::is_some) => own.map(|answer| answer.clone()),
+                    };
                     answer.ok().flatten().expect("the scripted Azure CLI answered or was dropped")
                 })
             }));
@@ -418,6 +458,7 @@ mod tests {
                 services,
                 renewal,
                 cli: Some(answer),
+                alone,
                 asks,
                 clock,
                 ctx,
@@ -506,6 +547,20 @@ mod tests {
 
         fn token(&self) -> Option<&str> {
             self.services.connection("ado").and_then(Connection::token)
+        }
+
+        /// Answers the `ask`th ask of the scripted Azure CLI alone, waits until its run ended and
+        /// collects it in a hidden pass, while the renewals not answered yet keep running.
+        fn answer_alone(&mut self, ask: usize, answer: Result<String, String>) {
+            let alone = self.alone.lock().unwrap_or_else(PoisonError::into_inner);
+            alone[ask].send_replace(Some(answer));
+            drop(alone);
+            let left = self.renewal.running.len() - 1;
+            cv_testkit::poll_until("the answered renewal to end", || {
+                self.services.background.running() == left
+            });
+            self.hidden_frame();
+            assert_eq!(self.renewal.running.len(), left, "collected in a pass of its own");
         }
     }
 
@@ -826,6 +881,52 @@ mod tests {
             assert_eq!(asks(&rig), count, "renewed after {floor} minutes");
             rig.idle();
             rig.hidden_frame();
+        }
+    }
+
+    /// Regression (final review of prl-schedule-followups, entry 3): the floor was decided in every
+    /// pass that collected an ended renewal, so two Azure CLI connections whose renewals failed and
+    /// were collected in two passes doubled it twice, to four minutes. A round doubles it once.
+    #[test]
+    fn renewals_of_two_connections_ending_apart_double_the_floor_once() {
+        let dir = ScratchDir::new("renewal-two-fail-apart");
+        let lapsing = sign_in_expiring(60);
+        let mut rig = Rig::with_azure(&dir, &[&lapsing, &lapsing]);
+        let asks = |rig: &Rig| rig.asks.load(Ordering::SeqCst);
+        rig.hidden_frame();
+        assert_eq!(asks(&rig), 2, "both lapsing sign-ins renew at once");
+        rig.answer_alone(0, Err("az: the refresh token expired".into()));
+        rig.answer_alone(1, Err("az: the refresh token expired".into()));
+
+        rig.clock.advance(Duration::from_mins(1));
+        rig.hidden_frame();
+        assert_eq!(asks(&rig), 2, "the failed round doubled the floor to two minutes");
+        rig.clock.advance(Duration::from_mins(1));
+        rig.hidden_frame();
+        assert_eq!(asks(&rig), 4, "renewed after two minutes, not four");
+    }
+
+    /// The same review: a round in which one connection got a sign-in and the other did not was
+    /// decided by the answer collected last. Any sign-in of the round sets the floor back, in
+    /// either order: one sign-in proves the Azure CLI works.
+    #[test]
+    fn one_sign_in_of_a_round_sets_the_floor_back_in_either_order() {
+        for signed_in_first in [true, false] {
+            let dir = ScratchDir::new(&format!("renewal-sign-in-first-{signed_in_first}"));
+            let lapsing = sign_in_expiring(60);
+            let mut rig = Rig::with_azure(&dir, &[&lapsing, &lapsing]);
+            rig.hidden_frame();
+            let failed = Err("az: the refresh token expired".to_owned());
+            let signed_in = Ok(sign_in_expiring(30 * 60));
+            let (first, last) =
+                if signed_in_first { (signed_in, failed) } else { (failed, signed_in) };
+            rig.answer_alone(0, first);
+            rig.answer_alone(1, last);
+
+            rig.clock.advance(Duration::from_mins(1));
+            rig.hidden_frame();
+            let asks = rig.asks.load(Ordering::SeqCst);
+            assert_eq!(asks, 4, "renewed after one minute, signed in first: {signed_in_first}");
         }
     }
 
