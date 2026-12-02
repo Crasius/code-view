@@ -65,13 +65,17 @@ use super::statuses::{RowStatuses, StatusRow};
 use super::warm::AheadRow;
 
 const ROW_HEIGHT: f32 = 72.0;
-const HEADER_HEIGHT: f32 = 48.0;
-const EMPTY_HEIGHT: f32 = 56.0;
+pub(super) const HEADER_HEIGHT: f32 = 48.0;
+pub(super) const EMPTY_HEIGHT: f32 = 56.0;
 const MESSAGE_HEIGHT: f32 = 112.0;
-const GROUP_GAP: f32 = 16.0;
+pub(super) const GROUP_GAP: f32 = 16.0;
 /// Left of the cards; on the right the scroll gutter comes on top (see [`style::SCROLL_GUTTER`]).
 pub(super) const SIDE_MARGIN: f32 = 24.0;
+/// The placeholder rows of a card whose list has not answered yet: our number. A card never draws
+/// shorter than these while a unit of its list has not answered ([`cards`]), so nothing below it
+/// moves up before its list is complete.
 const SKELETON_ROWS: usize = 4;
+pub(super) const SKELETON_HEIGHT: f32 = SKELETON_ROWS as f32 * ROW_HEIGHT;
 /// Inner padding of a row, left and right.
 const ROW_PADDING: f32 = 20.0;
 const COLUMN_GAP: f32 = 20.0;
@@ -150,6 +154,9 @@ enum Row<'a> {
     /// The first answer waits for the host's rate limit to lift (the banner above has the actions).
     Waiting(ProviderKind),
     Skeleton(usize),
+    /// A skeleton row held still: the rest of the skeleton's height under a card's note while a
+    /// pause holds a unit of its list. A pause can last minutes; a sweep would say it loads.
+    Held(usize),
     Item(&'a ConnectionResult, &'a PullRequestSummary),
     /// A row a write of the user's moved out of the list, and how far it is gone ([`leaving`]).
     Leaving(&'a ConnectionResult, &'a PullRequestSummary, f32),
@@ -471,6 +478,9 @@ fn paint_body(
             }
             Row::Waiting(kind) => notes::paint_waiting(ui, rect, *kind),
             Row::Skeleton(seed) => notes::paint_skeleton(ui, rect, *seed),
+            Row::Held(seed) => {
+                cv_widgets::skeleton::still(ui, |ui| notes::paint_skeleton(ui, rect, *seed));
+            }
             Row::NoFavorites => {
                 if notes::paint_no_favorites(ui, rect) {
                     drawn.navigator.go(Route::Repositories);
@@ -604,7 +614,7 @@ fn row_height(row: &Row<'_>) -> f32 {
         | Row::HiddenFavorites(_)
         | Row::Footer(_) => EMPTY_HEIGHT,
         Row::Message(_) => MESSAGE_HEIGHT,
-        Row::Item(..) | Row::Skeleton(_) => ROW_HEIGHT,
+        Row::Item(..) | Row::Skeleton(_) | Row::Held(_) => ROW_HEIGHT,
         Row::Leaving(.., gone) => leaving::height(*gone),
         Row::Section(section) => section.height(),
     }

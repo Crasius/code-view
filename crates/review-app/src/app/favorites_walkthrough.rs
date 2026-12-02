@@ -180,8 +180,14 @@ fn card_follows_the_role_filter() {
         has(harness, "Favorites (3 repositories), 2 pull requests, expanded")
     });
     assert!(!has(&harness, "App: retry uploads"), "rows of others leave the card");
-    let listed = gitlab.queries(APP_LISTING);
-    assert!(listed.last().is_some_and(|query| query.contains("scope=created_by_me")), "{listed:?}");
+    // The card says "2 pull requests" from the GitHub rows alone, before GitLab's listing of the
+    // user's own merge requests is sent: wait for that request itself, not for the count.
+    wait_until_unsettled(&mut harness, "the listing of the user's own merge requests", |_| {
+        gitlab
+            .queries(APP_LISTING)
+            .last()
+            .is_some_and(|query| query.contains("scope=created_by_me"))
+    });
     assert!(has(&harness, "Widgets: faster startup"), "the user's own GitHub rows stay");
     let listed_after: Vec<usize> =
         STARRED.iter().map(|repository| github.count("GET", &pulls_path(repository))).collect();

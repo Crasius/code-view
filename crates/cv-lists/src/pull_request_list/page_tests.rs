@@ -14,7 +14,7 @@ use cv_testkit::clock::ManualClock;
 use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, ask_unit, unit};
 use cv_testkit::{ScratchDir, samples};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::listing::{Keep, ListAsk, Listed, UnitRequest, UnitRows};
 use review_core::{
     Connection, ProviderError, ProviderKind, PullRequestDetail, PullRequestScope, PullRequestState,
@@ -669,6 +669,138 @@ fn a_units_first_rows_after_anothers_are_not_marked() {
     step_until(&mut harness, "the second unit's rows", |harness| has(harness, "Change 2"));
     harness.run_steps(2);
     assert!(!harness.state().card("gl").changes().is_changed("acme/b", 2), "first rows");
+}
+
+/// Regression (seen as a flaky `request_budget::the_overview_asks_only_for_cards_on_screen`): a
+/// card of two units whose first one answered empty drew shorter than its skeleton while the second
+/// was on its way; the cards below moved up, and one that came on screen for that moment was leased
+/// and loaded. The card keeps its skeleton's height until the last unit answered, then changes its
+/// height once. The window is as tall as puts the third card just below the fold with every card
+/// in its skeleton, and on screen once the first card's list is complete and empty.
+#[test]
+fn a_card_keeps_its_skeleton_height_until_every_unit_answered() {
+    use super::list_rows::{EMPTY_HEIGHT, GROUP_GAP, HEADER_HEIGHT, SKELETON_HEIGHT};
+    const HEIGHT: f32 = 800.0;
+    let open = overview_unit(StateFilter::Open);
+    let hold = Hold::default();
+    let answers = UnitAnswers::default().rows("mine:a", Vec::new()).rows("mine:b", Vec::new());
+    let first = Host { is_split: true, ..Host::new(answers.held("mine:b", &hold)) };
+    let second = Host::new(UnitAnswers::default().rows(&open, Vec::new()).held(&open, &hold));
+    let third = Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 3)]));
+    let setup = Setup::new(&[("gl-1", &first), ("gl-2", &second), ("gl-3", &third)]);
+    let dir = Arc::new(ScratchDir::new("lists-skeleton-height"));
+    let mut harness = page_in(dir, setup, [1280.0, HEIGHT]);
+    step_until(&mut harness, "the first unit's empty answer", |harness| {
+        harness.state().services.is_some() && harness.state().card("gl-1").rows().is_some()
+    });
+    harness.run_steps(3);
+    let top = |harness: &Harness<'_, Scene>, name: &str| {
+        harness.get_by_label_contains(&format!("{name}, ")).rect().top()
+    };
+    let (first_top, second_top) = (top(&harness, "gl-1"), top(&harness, "gl-2"));
+    let skeleton_card = HEADER_HEIGHT + SKELETON_HEIGHT + GROUP_GAP;
+    // Where the third card's header lies while every card above it keeps its skeleton.
+    let third_top = first_top + 2.0 * skeleton_card;
+    let shrunk = SKELETON_HEIGHT - EMPTY_HEIGHT;
+    assert!(
+        third_top > HEIGHT && third_top - shrunk < HEIGHT,
+        "the third card is below the fold only while the first keeps its height: {third_top}"
+    );
+    assert!(
+        second_top - first_top >= skeleton_card,
+        "the first card is not shorter than its skeleton: {first_top} {second_top}"
+    );
+    let third_key = harness.state().card("gl-3").key().cloned().expect("a key");
+    let is_leased =
+        |harness: &Harness<'_, Scene>, key| harness.state().page.queries.leasing().is_leased(key);
+    assert!(!is_leased(&harness, &third_key), "the card below the fold holds no lease");
+    assert!(third.asked().is_empty(), "and loads nothing");
+
+    hold.release();
+    step_until(&mut harness, "the first card's whole list", |harness| {
+        !harness.state().card("gl-1").is_unanswered()
+    });
+    harness.run_steps(3);
+    let first_card = HEADER_HEIGHT + EMPTY_HEIGHT + GROUP_GAP;
+    let moved = top(&harness, "gl-2") - top(&harness, "gl-1");
+    assert!((moved - first_card).abs() < 0.5, "then it changes its height once: {moved}");
+    step_until(&mut harness, "the third card on screen loads", |_| !third.asked().is_empty());
+}
+
+/// Regression (review of the fix above): a card whose first unit failed while the second was on
+/// its way drew its note alone, shorter than its skeleton, and the card below the fold came on
+/// screen and loaded. The note now stands above placeholder rows until the last unit answered.
+#[test]
+fn a_card_with_a_failed_unit_keeps_its_skeleton_height_until_every_unit_answered() {
+    use super::list_rows::{GROUP_GAP, HEADER_HEIGHT, SKELETON_HEIGHT};
+    const HEIGHT: f32 = 800.0;
+    let open = overview_unit(StateFilter::Open);
+    let hold = Hold::default();
+    let server = ProviderError::Status { status: 500, path: "/list".into(), body: String::new() };
+    let answers = UnitAnswers::default().failing("mine:a", server).rows("mine:b", Vec::new());
+    let first = Host { is_split: true, ..Host::new(answers.held("mine:b", &hold)) };
+    let second = Host::new(UnitAnswers::default().rows(&open, Vec::new()).held(&open, &hold));
+    let third = Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 3)]));
+    let setup = Setup::new(&[("gl-1", &first), ("gl-2", &second), ("gl-3", &third)]);
+    let dir = Arc::new(ScratchDir::new("lists-skeleton-height-failed"));
+    let mut harness = page_in(dir, setup, [1280.0, HEIGHT]);
+    step_until(&mut harness, "the first unit's failure", |harness| {
+        harness.state().services.is_some() && harness.state().card("gl-1").error().is_some()
+    });
+    harness.run_steps(3);
+    assert!(harness.state().card("gl-1").is_unanswered(), "the second unit is on its way");
+    let top = |harness: &Harness<'_, Scene>, name: &str| {
+        harness.get_by_label_contains(&format!("{name}, ")).rect().top()
+    };
+    let (first_top, second_top) = (top(&harness, "gl-1"), top(&harness, "gl-2"));
+    let skeleton_card = HEADER_HEIGHT + SKELETON_HEIGHT + GROUP_GAP;
+    assert!(
+        second_top - first_top >= skeleton_card,
+        "the failed card is not shorter than its skeleton: {first_top} {second_top}"
+    );
+    let third_key = harness.state().card("gl-3").key().cloned().expect("a key");
+    let is_leased = harness.state().page.queries.leasing().is_leased(&third_key);
+    assert!(!is_leased, "the card below the fold holds no lease");
+    assert!(third.asked().is_empty(), "and loads nothing");
+
+    hold.release();
+    step_until(&mut harness, "the first card's whole list", |harness| {
+        !harness.state().card("gl-1").is_unanswered()
+    });
+}
+
+/// The Favorites lane does the same: one starred repository answered with one row, the other is
+/// on its way; the lane keeps its skeleton's height, so the card below it stays where it was.
+#[test]
+fn the_favorites_lane_keeps_its_skeleton_height_until_every_repository_answered() {
+    use super::list_rows::{GROUP_GAP, HEADER_HEIGHT, SKELETON_HEIGHT};
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 9)])
+        .rows(&favorite_unit("acme/a"), vec![row("acme/a", 1)])
+        .rows(&favorite_unit("acme/b"), vec![row("acme/b", 2)])
+        .held(&favorite_unit("acme/b"), &hold);
+    let host = Host::new(answers);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/a", "acme/b"]);
+    let mut harness = page("lists-lane-skeleton-height", setup);
+    step_until(&mut harness, "the first repository's row", |harness| has(harness, "Change 1"));
+    harness.run_steps(3);
+    let top = |harness: &Harness<'_, Scene>, label: &str| {
+        harness.get_by_label_contains(label).rect().top()
+    };
+    let lane = top(&harness, "Favorites (2 repositories)");
+    // The card's header, not the section header "acme/a on gl, ...".
+    let below = harness
+        .query_all_by_label_contains("gl, 1 pull request, expanded")
+        .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("gl, ")))
+        .expect("the connection card's header")
+        .rect()
+        .top();
+    let skeleton_card = HEADER_HEIGHT + SKELETON_HEIGHT + GROUP_GAP;
+    assert!(below - lane >= skeleton_card, "not shorter than its skeleton: {lane} {below}");
+
+    hold.release();
+    step_until(&mut harness, "the second repository's row", |harness| has(harness, "Change 2"));
 }
 
 /// A collapsed card without rows is expanded: its first load, the owner's, draws no refresh bar
