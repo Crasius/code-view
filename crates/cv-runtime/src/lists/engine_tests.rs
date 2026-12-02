@@ -403,8 +403,10 @@ fn every_load_and_every_skip_gives_a_journal_line() {
         "the hold is written once although two ticks decided it"
     );
 
-    rig.host
-        .set_pause(Some(http::Pause { resumes_in: Duration::from_secs(600), is_probing: false }));
+    rig.host.set_pause(Some(http::Pause {
+        resumes_in: Duration::from_secs(600),
+        probe: http::ProbeState::None,
+    }));
     rig.clock.advance(Duration::from_secs(200));
     let lines = rig.tick();
     assert_eq!(held_by(&lines, Reason::WaitingForHost), ["repo:ok"]);

@@ -275,7 +275,7 @@ impl Engine {
         for (connection, api) in gates {
             let pause = self.gates.pause(connection, api).map(|pause| Paused {
                 until: now.plus(pause.resumes_in),
-                is_probing: pause.is_probing,
+                is_probing: pause.probe != http::ProbeState::None,
             });
             let quota = self.gates.quota(connection, api).map(|reading| Quota {
                 remaining: reading.remaining,
