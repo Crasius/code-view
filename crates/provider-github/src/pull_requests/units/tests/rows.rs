@@ -149,9 +149,10 @@ async fn each_unit_says_what_its_rows_report() {
 }
 
 /// The fields of `row` that differ from `fullest`'s, among those its unit `reports`: the author
-/// by its account alone where the unit does not report the name, the reviewers only where it
-/// reports every one; the commits only where both name them (the list store keeps the commits a row
-/// does not name).
+/// by its account alone where the unit does not report the name; the reviewers as the report
+/// names them (every one with votes, every one by account, the pending requests alone: the
+/// fullest row's reviewers without a vote, or none); the commits only where both name them (the
+/// list store keeps the commits a row does not name).
 fn differences(
     row: &PullRequestSummary,
     fullest: &PullRequestSummary,
@@ -162,13 +163,24 @@ fn differences(
     } else {
         row.author.id == fullest.author.id
     };
-    let asked = |row: &PullRequestSummary| -> Vec<String> {
-        row.reviewers.iter().map(|reviewer| reviewer.identity.id.clone()).collect()
+    let ids = |row: &PullRequestSummary, pending: bool| -> Vec<String> {
+        let named = row.reviewers.iter();
+        let mut ids: Vec<String> = named
+            .filter(|reviewer| !pending || reviewer.vote == ReviewVote::None)
+            .map(|reviewer| reviewer.identity.id.clone())
+            .collect();
+        ids.sort();
+        ids
     };
     let reviewers = match reports.reviewers {
         ReviewerReport::WithVotes => row.reviewers == fullest.reviewers,
-        ReviewerReport::Asked => asked(row) == asked(fullest),
-        ReviewerReport::Requested | ReviewerReport::Unreported => true,
+        ReviewerReport::Asked => ids(row, false) == ids(fullest, false),
+        // The pending requests: the fullest row's reviewers without a vote, and no vote.
+        ReviewerReport::Requested => {
+            ids(row, false) == ids(fullest, true)
+                && row.reviewers.iter().all(|reviewer| reviewer.vote == ReviewVote::None)
+        }
+        ReviewerReport::Unreported => row.reviewers.is_empty(),
     };
     let commit = |one: &Option<String>, other: &Option<String>| {
         one.is_none() || other.is_none() || one == other
@@ -205,7 +217,8 @@ fn differences(
 }
 
 /// Pull request acme/app#7 as the REST listing names it: the author `ann` by login with `avatar`,
-/// the pending request of cy, both commits, no line counts (the listing has none).
+/// the pending request of cy, the labels bug and ui in that order, both commits, no line counts
+/// (the listing has none).
 fn listed_as_rest(avatar: &str) -> Value {
     let repo = json!({ "full_name": "acme/app", "name": "app" });
     let mut listed = fixture("pull_request");
@@ -219,6 +232,13 @@ fn listed_as_rest(avatar: &str) -> Value {
         ("updated_at", json!("2026-10-01T10:00:00Z")),
         ("requested_reviewers", json!([{ "id": 3, "login": "cy" }])),
         ("requested_teams", json!([])),
+        (
+            "labels",
+            json!([
+                { "id": 5, "name": "bug", "color": "d73a4a", "description": "Something is broken" },
+                { "id": 6, "name": "ui", "color": "0e8a16", "description": null }
+            ]),
+        ),
         ("head", json!({ "ref": "feature/7", "sha": "h7", "repo": repo })),
         ("base", json!({ "ref": "main", "sha": "b7", "repo": repo })),
     ] {
@@ -236,7 +256,8 @@ fn listed_as_rest(avatar: &str) -> Value {
 /// full search node, the repository role search, the slim owner node and the REST repository
 /// listing name it in their APIs' shapes, maps to rows that agree with the full node's in every
 /// field each unit says it reports. The REST listing's user object has no profile name, so its
-/// unit leaves the author's name out of its report.
+/// unit leaves the author's name out of its report; the two APIs name the labels in opposite
+/// orders, and both mappings sort them by name.
 #[tokio::test]
 async fn one_pull_request_maps_alike_through_every_unit_kind() {
     let server = MockServer::start().await;
@@ -245,7 +266,9 @@ async fn one_pull_request_maps_alike_through_every_unit_kind() {
     let mut searched = node("acme/app", 7, "2026-10-01T10:00:00Z", Some("SUCCESS"));
     searched["author"] =
         json!({ "login": "ann", "databaseId": 1, "name": "Ann Lee", "avatarUrl": avatar });
+    // The two APIs name the labels in opposite orders.
     searched["labels"] = json!({ "nodes": [
+        { "name": "ui", "color": "0e8a16", "description": null },
         { "name": "bug", "color": "d73a4a", "description": "Something is broken" } ] });
     searched["reviewRequests"] = json!({ "nodes": [{ "requestedReviewer": {
         "__typename": "User", "login": "cy", "databaseId": 3 } }] });

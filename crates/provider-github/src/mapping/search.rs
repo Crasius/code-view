@@ -38,7 +38,10 @@ fn row(
         "CLOSED" => PullRequestState::Closed,
         _ => PullRequestState::Open,
     };
-    let labels = dto.labels.map(|labels| labels.into_nodes().1).unwrap_or_default();
+    let named = dto.labels.map(|labels| labels.into_nodes().1).unwrap_or_default();
+    let mut labels: Vec<_> = named.into_iter().map(identity::label).collect();
+    // By name, as the REST mapping does: the two APIs need not name them in one order.
+    labels.sort_by(|one, other| one.name.cmp(&other.name));
     let requests = dto.review_requests.map(|requests| requests.into_nodes().1).unwrap_or_default();
     let opinions =
         dto.latest_opinionated_reviews.map(|reviews| reviews.into_nodes().1).unwrap_or_default();
@@ -56,7 +59,7 @@ fn row(
         created_at: dto.created_at,
         updated_at: dto.updated_at,
         web_url: dto.url,
-        labels: labels.into_iter().map(identity::label).collect(),
+        labels,
         reviewers: if has_reviews {
             reviewers::from_search(requests, opinions, latest)
         } else {

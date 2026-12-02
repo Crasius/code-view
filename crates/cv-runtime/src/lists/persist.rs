@@ -47,7 +47,10 @@
 //!   whose row copy the guard refused (a lagging answer) or of one asked before the wall clock was
 //!   set back can outrank a later table state another file holds, and at one update time and one
 //!   ask time the order the answers arrived (to the millisecond, then the recipe's) decides; the
-//!   restart then shows the older copy until the first live answer. An entry whose unit files were
+//!   restart then shows the older copy until the first live answer. Whichever copy stands, an
+//!   adopted unit whose file holds another copy of a row than the table took (or another
+//!   `named_for`) is marked for saving, also when another unit's live answer landed first, so
+//!   the first save after the restart makes the files agree again. An entry whose unit files were
 //!   skipped comes back without their records and counts as having no recipe
 //!   (`ListStore::has_recipe`), so the page plans it again and its units load.
 
@@ -231,6 +234,8 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
     // In the order the units' answers arrived (stable): at one update time and one ask time the
     // file of the unit that answered later holds the later table state (module doc).
     units.sort_by_key(|(form, _)| form.answered_at);
+    // Each adopted unit with the copies its file holds, checked against the table below.
+    let mut adopted = Vec::new();
     for (form, weights) in units {
         if !state.is_current(&form.connection) {
             continue;
@@ -244,11 +249,14 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
         }
         let asked = form.asked_at.unwrap_or(form.answered_at);
         record.ids.clear();
+        let mut copies = Vec::with_capacity(form.rows.len());
         for (saved, weight) in form.rows.into_iter().zip(weights) {
             let key = key_of(&form.connection, saved.row());
+            copies.push((key.clone(), saved.clone()));
             rows.observe(&key, Incoming::Saved(saved), asked, weight, now);
             record.ids.push(key);
         }
+        adopted.push((form.connection.clone(), form.unit.id.clone(), copies));
         record.weigh(rows);
         record.asked_at = form.asked_at;
         record.answered_at = Some(form.answered_at);
@@ -262,6 +270,17 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
             answered_at: Some(form.answered_at),
             at: Some(form.answered_at),
         };
+    }
+    // A file whose copy of a row is not the table's (the guard refused it, or another file's copy
+    // or a live answer replaced it) is written again at the first save (module doc).
+    let State { units, rows, .. } = &mut *state;
+    for (connection, id, copies) in adopted {
+        let is_stale = copies.into_iter().any(|(key, saved)| rows.saved(&key) != Some(saved));
+        if is_stale
+            && let Some(record) = units.get_mut(&connection).and_then(|held| held.get_mut(&id))
+        {
+            record.content += 1;
+        }
     }
     for form in entries {
         if !state.is_current(&form.key.connection) {

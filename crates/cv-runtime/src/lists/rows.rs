@@ -81,9 +81,9 @@
 //!     answers again or the time moves \[untested on the host\].
 //!   - A GitHub row without an update time (the field is optional, the host sends it) takes each
 //!     full and each REST answer as it comes.
-//!   - GitHub's searches ask a pull request's first 20 labels, its REST listing names all of them,
-//!     each in the order its API gives \[untested\]: a pull request with more than 20 labels, or one
-//!     whose two APIs order them apart, changes its labels at every other answer of the two kinds.
+//!   - GitHub's searches ask a pull request's first 20 labels, its REST listing names all of them
+//!     (both mappings sort them by name, so the order the APIs give decides nothing): a pull
+//!     request with more than 20 labels changes its labels at every other answer of the two kinds.
 //!     An author the search's actor fragment names without a database id (a mannequin) carries
 //!     its login as its id there and the account's number in the REST listing, so the REST
 //!     listing's copy of that author stands.

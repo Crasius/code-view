@@ -1100,6 +1100,41 @@ fn every_unit_file_that_lists_a_row_holds_the_tables_copy() {
     }
 }
 
+/// Regression (review of the lane's fifth round, should-fix 1): adoption marked every restored unit
+/// saved, also one whose file held an older copy than the table took from another file (a save
+/// that broke off between two files). The stale file was never written again while the row stayed
+/// unchanged. The first save after the restart writes it with the table's copy, in both orders.
+#[test]
+fn a_file_of_an_older_age_is_written_again_after_a_restart() {
+    let open = key(StateFilter::Open);
+    let [search, _, rest] = github_units();
+    let ann_and_cy = [reviewer("ann", ReviewVote::Approved), reviewer("cy", ReviewVote::None)];
+    for (order, units) in both_orders(&[search, rest]).iter().enumerate() {
+        let file = super::unit_file(&open.connection, &unit_key("rest").unit);
+        let steps = [rest_at(1, &[reviewer("cy", ReviewVote::None)])];
+        let run = saved_after(&format!("lists-two-ages-{order}"), units, &steps);
+        let older = run.cold.read(super::UNIT_KIND, super::UNIT_VERSION, &file);
+        assert!(older.is_some(), "order {order}: the REST file of minute 1");
+        play(&run.store, &run.clock, &full_at(2, &ann_and_cy), 20);
+        run.store.save(&run.cold);
+        run.cold.flush();
+        // The save broke off before the REST file: it holds the copy of minute 1.
+        run.cold.write(super::UNIT_KIND, super::UNIT_VERSION, file, move || older);
+        run.cold.flush();
+
+        let restarted = next_run(&run.cold, &run.clock);
+        let table = named_row(&restarted);
+        assert_eq!(table.0.updated_at, minute(2), "order {order}: the newer copy stands");
+        restarted.save(&run.cold);
+        run.cold.flush();
+        let copies = saved_copies(&run.cold, &run.clock);
+        assert_eq!(copies.len(), 2, "order {order}: {copies:?}");
+        for (unit, saved, named_for) in copies {
+            assert_eq!((saved, named_for), table.clone(), "order {order}: the file of {unit}");
+        }
+    }
+}
+
 /// Regression (review of the built lane, entry 1): after the wall clock was set back between two
 /// units' answers, the file of the unit asked before the step kept its older copy with the larger
 /// ask time, and a restart showed the copy the live run had overruled. Both files hold the copy
