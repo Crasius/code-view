@@ -1,7 +1,7 @@
 //! `Link`-header paging against a mock GitLab: a repository's merge requests follow the links
-//! to the unit's row limit, and a unit cut there names the host's `x-total`; on the label catalog (`GET /projects/:id/labels`) the next page is
-//! asked on the configured host whatever host the link names, and a link whose path leaves the
-//! API root stops the list with an error.
+//! to the unit's row limit, and a unit cut there names the host's `x-total`; on the label catalog
+//! (`GET /projects/:id/labels`) the next page is asked on the configured host whatever host the
+//! link names, and a link whose path leaves the API root stops the list with an error.
 
 use review_core::listing::{ListAsk, Truncated};
 use review_core::{Connection, Provider, ProviderError, PullRequestScope, StateFilter};
@@ -73,6 +73,68 @@ async fn a_cut_unit_names_the_hosts_total() {
 #[tokio::test]
 async fn a_cut_unit_without_a_total_leaves_it_unknown() {
     assert_eq!(group_cut(None).await, Some(Truncated { shown: 300, total: None }));
+}
+
+/// A second load of a cut unit names the total again. Its first page, which carries `x-total`, is
+/// read past the shared answer cache (it keeps no header), so it is asked again in full without
+/// `If-None-Match` although it sent an `ETag`; the pages after it are revalidated. This pins that
+/// known cost: a cache that keeps the total turns the first assertion on the requests around.
+#[tokio::test]
+async fn a_second_load_keeps_the_total_and_revalidates_only_the_later_pages() {
+    let server = MockServer::start().await;
+    let route = "/api/v4/groups/acme/merge_requests";
+    for number in 1..=4_u64 {
+        let rows: Vec<serde_json::Value> = (1..=support::PAGE)
+            .map(|row| support::merge_request("acme/cli", 7, (number - 1) * support::PAGE + row, 1))
+            .collect();
+        let next =
+            format!("{}{route}?page={}&per_page={}", server.uri(), number + 1, support::PAGE);
+        let answer = ResponseTemplate::new(200)
+            .set_body_json(serde_json::Value::Array(rows))
+            .insert_header("ETag", format!("\"p{number}\"").as_str())
+            .insert_header("x-total", "5357")
+            .insert_header("Link", format!("<{next}>; rel=\"next\"").as_str());
+        let mock = Mock::given(method("GET")).and(path(route));
+        let mock = if number == 1 {
+            mock.and(query_param_is_missing("page"))
+        } else {
+            mock.and(query_param("page", number.to_string()))
+        };
+        mock.respond_with(answer).mount(&server).await;
+    }
+    let connection = Connection {
+        organizations: vec!["acme".to_owned()],
+        ..support::connection(&server, Some(TOKEN))
+    };
+    let provider = support::provider_on(connection);
+    let ask = ListAsk {
+        scope: PullRequestScope::Visible,
+        state: StateFilter::Open,
+        repository: None,
+        repositories: Vec::new(),
+        window: None,
+    };
+
+    for load in 1..=2 {
+        let answers = support::load(&provider, &ask).await;
+        let [answer] = answers.as_slice() else { panic!("one unit: {answers:?}") };
+        let cut = answer.outcome.as_ref().expect("the group's rows").truncated;
+        assert_eq!(cut, Some(Truncated { shown: 300, total: Some(5357) }), "load {load}");
+    }
+
+    let requests = server.received_requests().await.expect("recorded");
+    let asked = |page: Option<&str>| -> Vec<bool> {
+        requests
+            .iter()
+            .filter(|request| {
+                let number = request.url.query_pairs().find(|(key, _)| key == "page");
+                number.map(|(_, value)| value.into_owned()) == page.map(str::to_owned)
+            })
+            .map(|request| request.headers.contains_key("if-none-match"))
+            .collect()
+    };
+    assert_eq!(asked(None), [false, false], "the first page, read in full on both loads");
+    assert_eq!(asked(Some("2")), [false, true], "the second page, revalidated on the second load");
 }
 
 const REPO: &str = "group/app";

@@ -11,7 +11,9 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# provider-github is a dev-dependency for its `test-support` feature alone; no test names it.
+# provider-github is a dev-dependency for its `test-support` feature alone; no test names it. The
+# ignore goes when that dev-dependency goes or a test names `provider_github`: until then shear
+# cannot see whether review-app uses provider-github.
 [package.metadata.cargo-shear]
 ignored = ["provider-github"]
 
