@@ -1,3 +1,4 @@
+mod list_feed;
 mod repository;
 
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use review_core::{
 use review_git::{ChangedFile, CommitInfo, GitMirror};
 use review_store::retention::{Lease, MirrorUse};
 
+use self::list_feed::ListFeed;
 use self::repository::Repository;
 use crate::prepare_progress::{SharedProgress, Step};
 
@@ -33,13 +35,6 @@ pub enum CompareRange {
     SinceSeen { seen: String, head: String },
     /// What the pull request changed before the latest push came in.
     Previous { base: String, head: String },
-}
-
-/// Hands the list row a pull request is opened from to its page: called before the navigation, so
-/// the page that opens at the end of the frame reads it from the page cache.
-pub fn hand_over_row(services: &mut Services, key: &PullRequestKey, row: PullRequestSummary) {
-    let now = services.now();
-    services.cache.put(&cache_key(&key.storage_key(), "summary"), row, now);
 }
 
 #[derive(Clone)]
@@ -66,8 +61,8 @@ pub struct PullRequestSession {
     pub provider: Arc<dyn Provider>,
     pub capabilities: Capabilities,
     pub detail: Live<PullRequestDetail>,
-    /// The list row the page was opened from, while no detail is known: the header shows its
-    /// title, number and branches, never as final (detail-only parts keep their skeletons).
+    /// The lists' row of the pull request while no detail is known (`list_feed.rs`): the header
+    /// shows its title, number and branches, never as final (detail-only parts keep skeletons).
     pub listed: Option<PullRequestSummary>,
     pub threads: Live<Vec<ReviewThread>>,
     /// Pipeline runs and status checks (Overview checks and Pipelines tab): the head commit's, and
@@ -98,6 +93,8 @@ pub struct PullRequestSession {
     threads_asked_at: f64,
     /// The last write of the user's the detail and threads show; seeded ones catch up at once.
     writes_seen: u64,
+    /// What the lists learn from the detail (`list_feed.rs`).
+    feed: ListFeed,
     /// Keeps retention off this pull request's data (and its drafts) while the page lives.
     _open: Lease<String>,
 }
@@ -112,20 +109,17 @@ impl PullRequestSession {
             .provider(&key.connection_id)
             .ok_or_else(|| unknown_connection(&key.connection_id))?;
         let capabilities = provider.capabilities().clone();
-        let now = services.now();
+        let opened = list_feed::opened(services, &key);
         let cache = &mut services.cache;
         let storage_key = key.storage_key();
         let part = |name: &str| cache_key(&storage_key, name);
-        let detail: Option<PullRequestDetail> = cache.get(&part("detail"));
-        let is_detail_fresh = !cache.is_stale(&part("detail"), now);
-        let listed = if detail.is_none() { cache.get(&part("summary")) } else { None };
         let mut session = Self {
             kind: connection.kind,
             has_token: connection.token().is_some(),
             provider,
             capabilities,
-            detail: Live::seeded(detail),
-            listed,
+            detail: Live::seeded(opened.detail),
+            listed: opened.listed,
             threads: Live::seeded(cache.get(&part("threads"))),
             runs: Live::seeded(cache.get::<Arc<[PipelineRun]>>(&part("runs"))),
             stages: HashMap::new(),
@@ -143,11 +137,12 @@ impl PullRequestSession {
             detail_asked_at: f64::NEG_INFINITY,
             threads_asked_at: f64::NEG_INFINITY,
             writes_seen: 0,
+            feed: ListFeed::default(),
             _open: services.retention.hold_pull_request(&storage_key),
             key,
         };
         session.open_repository(services);
-        if is_detail_fresh {
+        if opened.is_fresh {
             // Answered moments ago (the list warmed it on a resting pointer, or the page was just
             // closed): not asked again, as a revisit would not ask.
             session.reload_threads(services);
@@ -218,6 +213,7 @@ impl PullRequestSession {
         let repository = self.key.repository_key.clone();
         let number = self.key.number;
         self.detail_asked_at = services.now();
+        self.feed.asked(services);
         self.detail.start(&services.background, async move {
             provider.pull_request(&repository, number).await
         });
@@ -384,9 +380,10 @@ impl PullRequestSession {
     pub fn poll(&mut self, services: &mut Services) {
         let now = services.now();
         let storage_key = self.key.storage_key();
+        let is_answered = self.feed.poll(&mut self.detail, services, &self.key);
         let (writes, key) = (&mut services.writes, &self.key);
         let answer = Answer::Host { asked_at: self.detail_asked_at };
-        if self.detail.poll()
+        if is_answered
             && let Some(detail) =
                 settled(&mut self.detail, |detail| writes.settle_detail(key, detail, answer, now))
         {
@@ -538,6 +535,7 @@ impl PullRequestSession {
     ) {
         let storage_key = self.key.storage_key();
         let now = services.now();
+        list_feed::learn(services, &self.key, &detail, services.wall_now());
         // Read ahead moments ago; when exactly is the live update's to know.
         let answer = Answer::Host { asked_at: now };
         services.writes.settle_detail(&self.key, &mut detail, answer, now);

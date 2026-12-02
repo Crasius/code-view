@@ -16,7 +16,8 @@
 //! change of the host's here too). The rows written since the card last looked
 //! ([`cv_services::writes::Writes::keys_since`]) are followed, not marked, also when a write and a
 //! host answer meet in one sync, and a row a write moved out of the card's filter leaves eased
-//! ([`Leaving`]). A unit whose rows the store evicted, one that comes back after that and a unit's
+//! ([`Leaving`]). A row whose last copy the pull request page read (`Lists::is_from_page`) was
+//! seen there: a head, update or state the page read marks nothing. A unit whose rows the store evicted, one that comes back after that and a unit's
 //! first rows (another unit of the list answered before it) are followed: a reload of unchanged
 //! rows marks nothing, and first rows are the baseline. A page syncs its cards every frame, also
 //! while it is hidden (`PullRequestListPage::catch_up`, a read that does not count as showing the
@@ -26,6 +27,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use review_core::http::Api;
 use review_core::listing::{ErrorKind, Truncated, UnitId};
@@ -114,7 +116,7 @@ impl Shown {
     }
 
     /// A copy holding `rows` of its own, for a card of no list.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn of_rows_for_test(rows: Vec<PullRequestSummary>) -> Self {
         Self { rows: Some(rows), ..Self::default() }
     }
@@ -177,6 +179,15 @@ pub(in crate::pull_request_list) fn sync(
             for (repository, number) in &written {
                 card.changes.seen(repository, *number);
             }
+            let connection = &card.connection_id;
+            card.changes.seen_where(|repository, number| {
+                let key = PullRequestKey {
+                    connection_id: connection.clone(),
+                    repository_key: repository.to_owned(),
+                    number,
+                };
+                services.lists.is_from_page(&key)
+            });
         }
         if is_own_write && was_shown {
             leave(card, services, rows, now);

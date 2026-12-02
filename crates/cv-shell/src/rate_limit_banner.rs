@@ -117,15 +117,15 @@ fn texts(notice: &RateLimited, platform: &str, probe: ProbeState) -> (String, St
                 notice.connection.name
             ),
         ),
-        // GraphQL is metered apart from REST; only what it adds (a pipeline graph's job
-        // dependencies) waits or is left out meanwhile.
+        // GraphQL is metered apart from REST; the lists and details it reads (GitHub's lists, a
+        // pipeline graph's job dependencies) wait meanwhile, and the rest loads as usual.
         Api::GraphQl => (
             format!(
                 "{platform} is rate-limiting this connection's GraphQL requests — retrying in {}",
                 time_text::countdown(notice.resumes_in)
             ),
             format!(
-                "{}: everything else loads as usual; details read through GraphQL wait or are left out until then.",
+                "{}: lists and details read through GraphQL wait and go out on their own when {platform} accepts them again.",
                 notice.connection.name
             ),
         ),
@@ -164,8 +164,43 @@ fn actions(ui: &mut Ui, notice: &RateLimited, platform: &str, is_probing: bool) 
 
 #[cfg(test)]
 mod tests {
+    use cv_services::connection::traffic::RateLimited;
     use cv_widgets::time_text::{self, countdown_changes_in};
+    use review_core::http::{Api, ProbeState};
+    use review_core::{Connection, ProviderKind};
     use std::time::Duration;
+
+    /// Regression (rate-limit-hold-display-wrong): the GraphQL line said everything else loads as
+    /// usual, while the lists, read through GraphQL, waited too. It names what waits.
+    #[test]
+    fn the_graphql_banner_says_lists_wait() {
+        let notice = RateLimited {
+            connection: Connection {
+                id: "gh".to_owned(),
+                name: "Work GitHub".to_owned(),
+                kind: ProviderKind::GitHub,
+                base_url: "https://api.github.com".to_owned(),
+                organizations: Vec::new(),
+                token: Some("mock-only".to_owned()),
+            },
+            origin: "https://api.github.com".to_owned(),
+            api: Api::GraphQl,
+            resumes_in: Duration::from_secs(90),
+        };
+        let (headline, detail) = super::texts(&notice, "GitHub", ProbeState::None);
+        assert_eq!(
+            detail,
+            "Work GitHub: lists and details read through GraphQL wait and go out on their own when GitHub accepts them again."
+        );
+        assert!(headline.contains("GraphQL requests"), "{headline}");
+        let rest = RateLimited { api: Api::Rest, ..notice };
+        let (_, detail) = super::texts(&rest, "GitHub", ProbeState::None);
+        assert_eq!(
+            detail,
+            "Work GitHub: requests wait and go out on their own when GitHub accepts them again.",
+            "the REST line stays"
+        );
+    }
 
     /// The page wakes when the banner's text changes, not before: once a minute while it counts
     /// minutes. The wake times themselves are `time_text`'s test.

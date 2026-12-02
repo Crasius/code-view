@@ -268,7 +268,11 @@ fn the_repository_picker_lists_each_repository_of_a_connection_once() {
     };
     let queries = ConnectionQueries::of_cards_for_test(vec![named("gh-1"), named("gh-2")]);
     let favorites = FavoriteQueries::loaded_for_test(vec![named("gh-1")]);
-    let page = PullRequestListPage::new_for_test(queries, favorites);
+    let page = PullRequestListPage {
+        queries,
+        favorites,
+        ..PullRequestListPage::new(ListSource::Overview)
+    };
     let listed: Vec<(String, String, String)> = super::loaded::known_repositories(&page);
     let ids: Vec<&str> = listed.iter().map(|(id, _, _)| id.as_str()).collect();
     assert_eq!(ids, ["gh-1", "gh-2"], "{listed:?}");
@@ -899,16 +903,39 @@ fn a_hidden_page_follows_its_lists_each_frame() {
         overview.warm(services.as_mut().expect("made"));
         hidden_frames(scene, &ctx);
     }
-    let page = &harness.state().page;
-    let found: Vec<&str> = page
-        .loaded_matching("Renamed")
-        .iter()
-        .map(|loaded| loaded.pull_request.title.as_str())
-        .collect();
-    assert_eq!(found, ["Renamed"], "the jump box reads the current rows");
+    let rows = harness.state().page.rows_for_test();
+    let found: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
+    assert!(found.contains(&"Renamed"), "the hidden page's cards hold the current rows: {found:?}");
     let card = harness.state().card("gl");
     assert!(card.changes().is_changed("acme/app", 2), "the answer is marked in its frame");
     assert!(!card.changes().is_changed("acme/app", 1), "the write is followed in its own");
+}
+
+/// Regression (prl-feeds): the pull request page feeds the lists what its detail read; the push it
+/// read moved the row of the pull request the user has open, and the card marked it as a change
+/// of the host's. A change the page read is followed, not marked.
+#[test]
+fn a_detail_read_on_the_open_pull_request_marks_nothing() {
+    let open = overview_unit(StateFilter::Open);
+    let rows = vec![row("acme/app", 1), row("acme/app", 2)];
+    let host = Host::new(UnitAnswers::default().rows(&open, rows));
+    let mut harness = page("lists-detail-read-unmarked", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    {
+        let services = harness.state_mut().services();
+        let asked = services.wall_now();
+        services.lists.learn_detail(&pr("gl", 1), pushed(row("acme/app", 1)), asked);
+    }
+    step_until(&mut harness, "the read on the card", |harness| {
+        let rows = harness.state().card("gl").rows().unwrap_or_default();
+        rows.iter().any(|row| row.number == 1 && row.head_sha.as_deref() == Some("pushed"))
+    });
+    harness.run_steps(2);
+    let card = harness.state().card("gl");
+    assert!(!card.changes().is_changed("acme/app", 1), "the page's own read");
+    assert_eq!(asked(&host, &open), 1, "and no request");
 }
 
 /// Regression (review of prl-switch, finding 4): a push reached the overview's card through the

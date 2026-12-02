@@ -3,8 +3,8 @@
 
 use review_core::WallTime;
 
-/// When an answer was asked for and arrived, what changed it since, and whether a write outdated
-/// it.
+/// When an answer was asked for and arrived, when a write changed it since, and whether that
+/// outdated it.
 #[derive(Clone, Copy)]
 pub(super) struct Stamps {
     /// Input time (seconds) the answer was asked for from the host: no answer asked for earlier
@@ -14,13 +14,8 @@ pub(super) struct Stamps {
     pub(super) stored_at: f64,
     /// Input time (seconds) of the last write of the user's that changed it.
     pub(super) written_at: f64,
-    /// Input time (seconds) the last answer that patched it was asked for
-    /// ([`super::PageCache::patch`]).
-    pub(super) patched_at: f64,
-    /// Wall-clock time the answer arrived, also in this run's absence (saved with it).
+    /// Wall-clock time the answer arrived, saved with it.
     pub(super) answered: WallTime,
-    /// Restored from an earlier run and not answered in this one.
-    pub(super) is_saved: bool,
     /// A write of the user's changed what the host would answer now: stale whatever its age.
     pub(super) is_outdated: bool,
 }
@@ -32,9 +27,7 @@ impl Stamps {
             asked_at,
             stored_at: now,
             written_at: f64::NEG_INFINITY,
-            patched_at: f64::NEG_INFINITY,
             answered,
-            is_saved: false,
             is_outdated: false,
         }
     }
@@ -42,12 +35,7 @@ impl Stamps {
     /// An answer saved by an earlier run at `answered`: stale, and replaced by any answer.
     pub(super) fn saved(answered: WallTime) -> Self {
         let never = f64::NEG_INFINITY;
-        Self { is_saved: true, ..Self::answer(never, never, answered) }
-    }
-
-    /// When a write or another list's answer last changed the value.
-    pub(super) fn touched_at(self) -> f64 {
-        self.written_at.max(self.patched_at)
+        Self::answer(never, never, answered)
     }
 }
 

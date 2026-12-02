@@ -1,7 +1,8 @@
 //! The overview kept while a pull request shows: a write and the list answer it brings land while
 //! the overview is hidden, and the app catches the overview up every frame before the title bar
 //! (`App::catch_up_lists`). The title bar's search lists the host's new rows in the frame after
-//! the answer landed, and back on the overview the host's change is marked, the own write is not.
+//! the answer landed (it reads the lists' rows), the hidden overview's cards hold them, and back on
+//! the overview the host's change is marked, the own write is not.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,7 +97,8 @@ fn a_hidden_overview_catches_up_before_the_title_bar() {
     });
     harness.step();
     assert!(has_search_row(&harness, CHANGED_TITLE), "the search lists the answer's rows at once");
-    let found = harness.state().my_pull_requests.loaded_matching(CHANGED_TITLE).len();
+    let rows = harness.state().my_pull_requests.rows_for_test();
+    let found = rows.iter().filter(|row| row.title == CHANGED_TITLE).count();
     assert_eq!(found, 1, "the hidden overview holds the answer's rows");
 
     harness.key_press(egui::Key::Escape);

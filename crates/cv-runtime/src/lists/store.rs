@@ -215,22 +215,20 @@ impl ListStore {
         self.expired().rows.observation(key)
     }
 
-    /// Up to `limit` rows whose title contains `text` (any case) or whose number is `text`, one per
-    /// pull request, the newest created first.
+    /// Up to `limit` rows, one per pull request, the newest created first, where `text` (any
+    /// case) is in the title, author, repository or a label, or is the number (with or without
+    /// `#`/`!`).
     pub fn search(
         &self,
         text: &str,
         limit: usize,
     ) -> Vec<(PullRequestKey, Arc<PullRequestSummary>)> {
         let needle = text.trim().to_lowercase();
-        let number = needle.trim_start_matches('#').parse::<u64>().ok();
         let state = self.expired();
         let mut found: Vec<(PullRequestKey, Arc<PullRequestSummary>)> = state
             .rows
             .iter()
-            .filter(|(_, row)| {
-                Some(row.number) == number || row.title.to_lowercase().contains(&needle)
-            })
+            .filter(|(_, row)| matches_search(row, &needle))
             .map(|(key, row)| (key.clone(), row.clone()))
             .collect();
         drop(state);
@@ -485,6 +483,17 @@ impl ListStore {
         state.expire(now);
         state
     }
+}
+
+/// True when `needle` (trimmed and lowercased) is in the title, author, repository or a label of
+/// `row`, or is its number (with or without `#`/`!`); every row matches an empty one.
+fn matches_search(row: &PullRequestSummary, needle: &str) -> bool {
+    let contains = |text: &str| text.to_lowercase().contains(needle);
+    contains(&row.title)
+        || contains(&row.author.display_name)
+        || contains(&row.repository_key)
+        || row.labels.iter().any(|label| contains(&label.name))
+        || row.number.to_string() == needle.trim_start_matches(['#', '!'])
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 //!   Its task lands it, and [`land`] records the success in the frame it lands, whatever page
 //!   shows, also when the write's page is hidden or gone.
 //! - [`record`] logs a write where it succeeded, with its [`Effect`], and changes the page cache
-//!   at once: the pull request's detail, summary and threads, marked outdated, so the next visit
+//!   at once: the pull request's detail and threads, marked outdated, so the next visit
 //!   still asks the host for what the effect does not model (the merge commit, the timeline,
 //!   policies). The lists take it as an overlay on the row (`Lists::apply_write`): every list
 //!   shows it at once, the units that list the row are asked for a later answer, and the overlay
@@ -286,7 +286,7 @@ pub fn land(services: &mut Services) -> bool {
 }
 
 /// Logs a write of the user's on `key` that just succeeded, changes what the page cache remembers
-/// of the pull request (its detail, summary and threads, outdated from now on) and lays the write
+/// of the pull request (its detail and threads, outdated from now on) and lays the write
 /// over the row in every list (`Lists::apply_write`), unless lists leave it out (a typed reviewer
 /// name, the platform resolves it its own way). False when the write was not logged ("me" unknown).
 pub fn record(
@@ -308,9 +308,6 @@ pub fn record(
         now,
         |detail: &mut PullRequestDetail| change.apply_detail(detail) == Outcome::Changed,
     );
-    cache.update(&pull_request_part(&storage_key, "summary"), now, |summary| {
-        change.apply_summary(summary) == Outcome::Changed
-    });
     cache.update(
         &pull_request_part(&storage_key, "threads"),
         now,

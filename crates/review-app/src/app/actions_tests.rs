@@ -44,8 +44,6 @@ impl World {
     fn new(name: &str) -> Self {
         let dir = ScratchDir::new(&format!("writes-{name}"));
         let mut services = scripted_services(&dir, egui::Context::default());
-        let row_key = pull_request_part(&key().storage_key(), "summary");
-        services.cache.put(&row_key, summary(), 0.0);
         let mut session = PullRequestSession::open(key(), &mut services).expect("the page opens");
         poll_until("the page's first answers", || {
             session.poll(&mut services);
@@ -126,7 +124,7 @@ fn scripted_services(dir: &ScratchDir, ctx: egui::Context) -> Services {
 }
 
 fn rows(list: &PullRequestListPage) -> Vec<PullRequestSummary> {
-    list.loaded_matching("").into_iter().map(|row| row.pull_request.clone()).collect()
+    list.rows_for_test()
 }
 
 #[test]
@@ -144,9 +142,6 @@ fn a_merge_shows_at_once_and_stays_while_the_host_says_open() {
     });
     assert_eq!(world.detail().summary.state, PullRequestState::Merged, "in the same frame");
     assert_eq!(world.cached_detail().summary.state, PullRequestState::Merged);
-    let summary_key = pull_request_part(&key().storage_key(), "summary");
-    let row: PullRequestSummary = world.services.cache.get(&summary_key).unwrap();
-    assert_eq!(row.state, PullRequestState::Merged, "the row the page was opened from");
 
     world.reload(refresh);
     assert_eq!(world.detail().summary.state, PullRequestState::Merged, "the refresh said open");

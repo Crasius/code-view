@@ -1,14 +1,14 @@
 //! The title bar's search box (Ctrl+K, or the search button of a list's header): jumps to a pull
-//! request from the lists loaded so far, by number, title, author, repository or label. Every
-//! match is listed (the results scroll), a pull request URL opens that pull request, a number in a
-//! repository opens it there, and a search that finds nothing offers the full list, so it never
-//! ends without a way forward.
+//! request from the rows the lists hold (`Lists::search`: one row per pull request, as current as
+//! any list or page read it), by number, title, author, repository or label. Every match is listed
+//! (the results scroll), a pull request URL opens that pull request, a number in a repository
+//! opens it there, and a search that finds nothing offers the full list, so it never ends without
+//! a way forward. The page that opens reads its row from the lists too.
 
 use std::ops::Range;
 
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, Palette, icons, style};
-use cv_lists::pull_request_list::{LoadedPullRequest, PullRequestListPage};
 use cv_runtime::intents;
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_services::Services;
@@ -53,9 +53,8 @@ const FOCUS_COMMAND: &str = "Toggle focus mode";
 /// What picking a result asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum JumpAction {
-    /// A pull request. `listed` is its loaded list row, which the page's header paints until the
-    /// detail is in; none for a number typed in a repository whose row no list loaded.
-    Open { key: PullRequestKey, listed: Option<Box<PullRequestSummary>> },
+    /// A pull request.
+    Open { key: PullRequestKey },
     /// A pasted pull request URL.
     Link(String),
     /// Show the list of the user's pull requests.
@@ -128,7 +127,6 @@ impl JumpBox {
         &mut self,
         ui: &mut Ui,
         rect: Rect,
-        lists: &[&PullRequestListPage],
         route: &Route,
         services: &Services,
     ) -> Option<JumpAction> {
@@ -157,7 +155,7 @@ impl JumpBox {
             self.popup_rect = None;
             return None;
         }
-        let entries = entries(&self.query, lists, route, services, focus_mode::is_available(&ctx));
+        let entries = entries(&self.query, route, services, focus_mode::is_available(&ctx));
         // Every opening starts at the first result, scrolled to the top, whatever was highlighted
         // or scrolled to when the results closed.
         let is_opening = self.popup_rect.is_none();
@@ -173,7 +171,7 @@ impl JumpBox {
             .then(|| entries.get(self.selected).map(|entry| entry.action.clone()))
             .flatten();
         let clicked = self.show_results(&ctx, rect, &entries, is_opening, moves, &palette);
-        let picked = clicked.or(entered).map(|action| with_listed_row(action, lists));
+        let picked = clicked.or(entered);
         if picked.is_some() {
             self.query.clear();
             self.popup_rect = None;
@@ -441,51 +439,33 @@ fn result_row(ui: &mut Ui, entry: &Entry, is_selected: bool) -> egui::Response {
     response
 }
 
-/// The results for `query`: loaded pull requests that match (exact number first, then titles
-/// that start with the text), then what can still be done with the text. "Toggle focus mode"
+/// The results for `query`: the lists' rows that match (exact number first, then titles that
+/// start with the text), then what can still be done with the text. "Toggle focus mode"
 /// leads while `can_focus` (a view that can take over the window is on screen) and the text names it.
-fn entries(
-    query: &str,
-    lists: &[&PullRequestListPage],
-    route: &Route,
-    services: &Services,
-    can_focus: bool,
-) -> Vec<Entry> {
+fn entries(query: &str, route: &Route, services: &Services, can_focus: bool) -> Vec<Entry> {
     let query = query.trim();
     if query.starts_with("https://") || query.starts_with("http://") {
         return vec![action("Open this link", JumpAction::Link(query.to_owned()))];
     }
-    let mut found: Vec<LoadedPullRequest<'_>> = Vec::new();
-    for list in lists {
-        for loaded in list.loaded_matching(query) {
-            let is_known = found.iter().any(|other| {
-                other.connection_id == loaded.connection_id
-                    && other.pull_request.repository_key == loaded.pull_request.repository_key
-                    && other.pull_request.number == loaded.pull_request.number
-            });
-            if !is_known {
-                found.push(loaded);
-            }
-        }
-    }
+    let mut found = services.lists.search(query, usize::MAX);
     let number = query.trim_start_matches(['#', '!']).parse::<u64>().ok();
     let lower = query.to_lowercase();
-    // Stable sort: list order (newest first) within each rank.
-    found.sort_by_key(|loaded| {
-        if Some(loaded.pull_request.number) == number {
+    // Stable sort: the lists' order (newest first) within each rank.
+    found.sort_by_key(|(_, row)| {
+        if Some(row.number) == number {
             0
-        } else if loaded.pull_request.title.to_lowercase().starts_with(&lower) {
+        } else if row.title.to_lowercase().starts_with(&lower) {
             1
         } else {
             2
         }
     });
-    let mut entries: Vec<Entry> = found.iter().map(loaded_entry).collect();
+    let mut entries: Vec<Entry> =
+        found.iter().map(|(key, row)| row_entry(services, key, row)).collect();
     if let (Some(number), Some((connection_id, repository_key))) = (number, repository_of(route)) {
-        let is_listed = found.iter().any(|loaded| {
-            loaded.pull_request.number == number
-                && loaded.pull_request.repository_key == repository_key
-        });
+        let is_listed = found
+            .iter()
+            .any(|(key, _)| key.number == number && key.repository_key == repository_key);
         if !is_listed {
             let prefix = services
                 .connection(connection_id)
@@ -499,7 +479,7 @@ fn entries(
                 0,
                 action(
                     &format!("Open pull request {prefix}{number} in {repository_key}"),
-                    JumpAction::Open { key, listed: None },
+                    JumpAction::Open { key },
                 ),
             );
         }
@@ -522,41 +502,14 @@ fn entries(
     entries
 }
 
-/// A loaded pull request's result; [`with_listed_row`] hands its row to the page once picked.
-fn loaded_entry(loaded: &LoadedPullRequest<'_>) -> Entry {
-    let pull_request = loaded.pull_request;
+/// The result of `row`, the one the lists hold for `key`.
+fn row_entry(services: &Services, key: &PullRequestKey, row: &PullRequestSummary) -> Entry {
+    let kind = services.connection(&key.connection_id).map(|connection| connection.kind);
     Entry {
-        badge: format!("{}{}", number_prefix(loaded.kind), pull_request.number),
-        title: pull_request.title.clone(),
-        detail: pull_request.repository_key.clone(),
-        action: JumpAction::Open {
-            key: PullRequestKey {
-                connection_id: loaded.connection_id.to_owned(),
-                repository_key: pull_request.repository_key.clone(),
-                number: pull_request.number,
-            },
-            listed: None,
-        },
-    }
-}
-
-/// `action` with the loaded list row of the pull request it opens, which the page's header paints
-/// until the detail is in. Looked up once, for the picked result, so the results copy no row.
-fn with_listed_row(action: JumpAction, lists: &[&PullRequestListPage]) -> JumpAction {
-    match action {
-        JumpAction::Open { key, listed: None } => {
-            let listed = lists
-                .iter()
-                .flat_map(|list| list.loaded_matching(""))
-                .find(|loaded| {
-                    loaded.connection_id == key.connection_id
-                        && loaded.pull_request.repository_key == key.repository_key
-                        && loaded.pull_request.number == key.number
-                })
-                .map(|loaded| Box::new(loaded.pull_request.clone()));
-            JumpAction::Open { key, listed }
-        }
-        other => other,
+        badge: format!("{}{}", kind.map_or("#", number_prefix), row.number),
+        title: row.title.clone(),
+        detail: row.repository_key.clone(),
+        action: JumpAction::Open { key: key.clone() },
     }
 }
 
@@ -581,13 +534,14 @@ mod tests {
     use egui::{Key, Rect, Role, pos2, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
-    use review_core::{PullRequestSummary, UserIdentity};
+    use std::time::Duration;
+
+    use review_core::{PullRequestSummary, UserIdentity, WallTime};
     use review_store::ThemePreference;
 
     use cv_base::theme::{self, style};
-    use cv_lists::pull_request_list::PullRequestListPage;
     use cv_runtime::intents::open_search;
-    use cv_runtime::route::Route;
+    use cv_runtime::route::{PullRequestKey, Route};
     use cv_services::Services;
     use cv_testkit::{ScratchDir, samples};
 
@@ -595,7 +549,6 @@ mod tests {
 
     struct Scene {
         jump: JumpBox,
-        page: PullRequestListPage,
         services: Services,
         picked: Option<JumpAction>,
         /// The services' data folders; declared last so it drops after them.
@@ -606,19 +559,31 @@ mod tests {
         Rect::from_min_size(pos2(120.0, 6.0), vec2(420.0, BOX_HEIGHT))
     }
 
+    /// Pull request `number`, created `number` minutes after the sample: a higher number is newer.
     fn row(number: u64) -> PullRequestSummary {
+        let summary = samples::summary("acme/shop", number);
         PullRequestSummary {
             author: UserIdentity::default(),
-            ..samples::summary("acme/shop", number)
+            created_at: summary.created_at + Duration::from_secs(60 * number),
+            ..summary
         }
     }
 
-    /// `count` loaded rows, newest (highest number) first like the lists.
-    fn page(count: u64) -> PullRequestListPage {
-        PullRequestListPage::loaded_for_test(
-            "gh",
-            (0..count).map(|index| row(500 - index)).collect(),
-        )
+    fn key(number: u64) -> PullRequestKey {
+        PullRequestKey { connection_id: "gh".into(), repository_key: "acme/shop".into(), number }
+    }
+
+    /// The lists learn `rows`, each read at `asked` seconds.
+    fn hold(services: &Services, rows: impl IntoIterator<Item = PullRequestSummary>, asked: i64) {
+        let asked = WallTime::from_unix_millis(1_700_000_000_000 + 1000 * asked);
+        for row in rows {
+            services.lists.learn_detail(&key(row.number), row, asked);
+        }
+    }
+
+    /// The lists hold `count` rows, #500 the newest and downwards.
+    fn hold_count(services: &Services, count: u64) {
+        hold(services, (0..count).map(|index| row(500 - index)), 0);
     }
 
     fn scene(name: &str, rows: u64, height: f32) -> Harness<'static, Scene> {
@@ -628,13 +593,8 @@ mod tests {
             scratch.app_paths(),
             cv_providers::create_provider,
         );
-        let scene = Scene {
-            jump: JumpBox::default(),
-            page: page(rows),
-            services,
-            picked: None,
-            _scratch: scratch,
-        };
+        hold_count(&services, rows);
+        let scene = Scene { jump: JumpBox::default(), services, picked: None, _scratch: scratch };
         let builder = Harness::builder()
             .with_size([900.0, height])
             .with_max_steps(240)
@@ -643,9 +603,8 @@ mod tests {
             |ui, scene: &mut Scene| {
                 theme::activate(ui.ctx(), ThemePreference::Light);
                 scene.jump.take_open_request(ui.ctx());
-                let lists = [&scene.page];
                 if let Some(action) =
-                    scene.jump.show(ui, box_rect(), &lists, &Route::MyPullRequests, &scene.services)
+                    scene.jump.show(ui, box_rect(), &Route::MyPullRequests, &scene.services)
                 {
                     scene.picked = Some(action);
                 }
@@ -720,7 +679,7 @@ mod tests {
         close_box(&mut harness);
 
         // The list loaded three pull requests meanwhile; all three show, the first one selected.
-        harness.state_mut().page = page(3);
+        hold_count(&harness.state().services, 3);
         open_box(&mut harness);
         assert_eq!(visible(&harness), ["#500 Change 500", "#499 Change 499", "#498 Change 498"]);
         assert_eq!(selected(&harness), "#500 Change 500");
@@ -734,7 +693,7 @@ mod tests {
         open_box(&mut harness);
         assert_height(&harness, 2);
 
-        harness.state_mut().page = page(30);
+        hold_count(&harness.state().services, 30);
         harness.step();
         assert_height(&harness, MAX_VISIBLE_RESULTS);
         let shown = visible(&harness);
@@ -772,57 +731,43 @@ mod tests {
         assert_height(&harness, MAX_VISIBLE_RESULTS);
     }
 
+    /// Regression (title-bar-jump-first-copy): the Favorites card held an older copy of a pull
+    /// request than the overview's card, and the results showed the first copy found. They list
+    /// the one row the lists hold per pull request, as current as the lists know it.
     #[test]
-    fn results_list_a_pull_request_once_when_favorites_list_it_too() {
-        let mut harness = scene("favorites", 0, 900.0);
-        // #499 is in a starred repository: the Favorites card and the connection's card both list it.
-        let favorites = vec![row(499), row(42)];
-        harness.state_mut().page = PullRequestListPage::loaded_with_favorites_for_test(
-            "gh",
-            vec![row(500), row(499)],
-            favorites,
-        );
+    fn the_jump_box_finds_one_current_row_per_pull_request() {
+        let mut harness = scene("one-row", 0, 900.0);
+        let current = PullRequestSummary { title: "Current title".into(), ..row(499) };
+        hold(&harness.state().services, [row(499), row(42)], 0);
+        hold(&harness.state().services, [current], 1);
         open_box(&mut harness);
         let labels: Vec<String> = rows(&harness).into_iter().map(|(label, ..)| label).collect();
-        assert_eq!(
-            labels,
-            ["#499 Change 499", "#42 Change 42", "#500 Change 500"],
-            "the Favorites card's rows lead, each pull request once"
-        );
-        assert_height(&harness, 3);
+        assert_eq!(labels, ["#499 Current title", "#42 Change 42"], "one current row each");
+        assert_height(&harness, 2);
     }
 
     #[test]
-    fn hands_the_picked_pull_request_its_loaded_row() {
+    fn opens_the_picked_pull_request() {
         let mut harness = scene("pick", 3, 900.0);
         open_box(&mut harness);
         harness.key_press(Key::ArrowDown);
         harness.run();
         harness.key_press(Key::Enter);
         harness.run();
-        let Some(JumpAction::Open { key, listed }) = &harness.state().picked else {
-            panic!("Enter opens a pull request: {:?}", harness.state().picked);
-        };
-        assert_eq!(key.number, 499, "the highlighted row is the one opened");
-        assert_eq!(listed.as_deref(), Some(&row(499)), "the page gets the row the list loaded");
+        let picked = &harness.state().picked;
+        assert_eq!(picked, &Some(JumpAction::Open { key: key(499) }), "the highlighted row");
     }
 
     /// Self-hosted platforms on plain http are pasted too; their links open, not a failed search.
     #[test]
     fn offers_to_open_pasted_http_and_https_links() {
         let harness = scene("links", 0, 900.0);
-        let lists = [&harness.state().page];
         for url in [
             "https://gitlab.local/a/b/-/merge_requests/1",
             "http://gitlab.local/a/b/-/merge_requests/1",
         ] {
-            let found = super::entries(
-                url,
-                &lists,
-                &Route::MyPullRequests,
-                &harness.state().services,
-                false,
-            );
+            let found =
+                super::entries(url, &Route::MyPullRequests, &harness.state().services, false);
             let actions: Vec<&JumpAction> = found.iter().map(|entry| &entry.action).collect();
             assert_eq!(actions, [&JumpAction::Link(url.to_owned())], "{url}");
         }

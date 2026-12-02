@@ -42,7 +42,7 @@ use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
     Apply, ConnectionStamp, Engine, Lease, ListKey, ListStore, ListView, Parts, Presence, Reason,
-    Restored, Schedule, UnitKey, Want,
+    Restored, Schedule, Source, UnitKey, Want,
 };
 use cv_runtime::route::PullRequestKey;
 use review_core::listing::{Listed, Window};
@@ -208,7 +208,8 @@ impl Lists {
         self.store.row(key)
     }
 
-    /// Up to `limit` rows whose title contains `text` or whose number is `text`.
+    /// Up to `limit` rows, one per pull request, that match `text` by title, author, repository,
+    /// label or number (`ListStore::search`).
     pub fn search(
         &self,
         text: &str,
@@ -259,6 +260,12 @@ impl Lists {
     /// A row the pull request page read, asked for at `asked`.
     pub fn learn_detail(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
         self.store.learn_row(key, row, asked);
+    }
+
+    /// The row of `key` the lists show is the one the pull request page read last: the user saw
+    /// it there, so a list does not mark it changed.
+    pub fn is_from_page(&self, key: &PullRequestKey) -> bool {
+        self.store.observation(key).is_some_and(|seen| seen.source == Source::Detail)
     }
 
     /// The owner reloaded by hand: every row takes the host's word.

@@ -56,6 +56,12 @@ impl RowChanges {
         self.changed
             .retain(|(repository, marked)| *marked != number || repository != repository_key);
     }
+
+    /// The user saw the marked rows `is_seen` names (repository, number): they are no longer
+    /// marked.
+    pub(crate) fn seen_where(&mut self, is_seen: impl Fn(&str, u64) -> bool) {
+        self.changed.retain(|(repository, marked)| !is_seen(repository, *marked));
+    }
 }
 
 fn fingerprints(rows: &[PullRequestSummary]) -> HashMap<RowKey, u64> {

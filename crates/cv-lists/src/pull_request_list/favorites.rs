@@ -217,7 +217,7 @@ impl FavoriteQueries {
     }
 
     /// Results as if they had loaded, for tests of what reads them.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(crate) fn loaded_for_test(results: Vec<ConnectionResult>) -> Self {
         Self { results, ..Self::default() }
     }

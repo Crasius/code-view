@@ -51,7 +51,6 @@ use self::cards::sections::{self, Section};
 use self::chip::{chip_width, paint_chip};
 use self::column::{Column, Columns};
 pub(crate) use self::filter::RowFilter;
-pub(super) use self::filter::matches_search;
 use self::freshness::edge;
 use self::freshness::refresh_bar::{self, CardRefresh};
 use self::item::{ItemRow, RepositoryName, RowPick};
@@ -265,8 +264,8 @@ impl Hosts<'_> {
 #[derive(Default)]
 pub(crate) struct Painted {
     pub statuses: Vec<StatusRow>,
-    /// The row a click opened this frame: its page paints the header from it until the detail is in.
-    pub opened: Option<(PullRequestKey, PullRequestSummary)>,
+    /// The pull request a click opened this frame.
+    pub opened: Option<PullRequestKey>,
     /// The rows painted, in order, with how likely each is opened: the list reads ahead around
     /// the row the pointer rests on.
     pub ahead: Vec<AheadRow>,
@@ -569,7 +568,7 @@ fn paint_pull_request(
     match picked {
         Some(RowPick::Open(landing)) => {
             let key = key_of(connection_id, pull_request);
-            drawn.painted.opened = Some((key.clone(), pull_request.clone()));
+            drawn.painted.opened = Some(key.clone());
             match landing {
                 Landing::Files => drawn.navigator.open_files(key),
                 Landing::Default => drawn.navigator.go(Route::PullRequest(key)),

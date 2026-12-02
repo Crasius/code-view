@@ -6,7 +6,7 @@ use std::time::Duration;
 use review_core::http::Api;
 use review_core::listing::{AnswerKind, ErrorKind, Keep, ListUnit, Listed, Rank, UnitId, UnitRows};
 use review_core::{
-    AccessProblem, ProviderError, PullRequestScope, PullRequestState, PullRequestSummary,
+    AccessProblem, Label, ProviderError, PullRequestScope, PullRequestState, PullRequestSummary,
     ReviewVote, Reviewer, StateFilter, UserIdentity,
 };
 
@@ -360,13 +360,17 @@ fn the_list_state_names_the_first_thing_to_act_on() {
     assert_eq!(state(&store, &alone), ListState::Failed);
 }
 
-/// The title bar's search finds each pull request once, by title in any case or by number.
+/// The title bar's search finds each pull request once, by title in any case, author, repository,
+/// label or number.
 #[test]
 fn search_finds_one_row_per_pull_request() {
     let (store, _clock) = store();
     planned(&store, &key(StateFilter::Open), &["search", "repo:acme/app"]);
     let fix = PullRequestSummary { title: "Fix the Parser".into(), ..row(1) };
-    store.merge_answer(&unit_key("search"), at(0), full(vec![fix.clone(), row(2)]));
+    let mut labelled = PullRequestSummary { repository_key: "acme/web".into(), ..row(4) };
+    labelled.author.display_name = "Grace Hopper".into();
+    labelled.labels = vec![Label { name: "Urgent".into(), color: None, description: None }];
+    store.merge_answer(&unit_key("search"), at(0), full(vec![fix.clone(), row(2), labelled]));
     store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![fix, row(3)]));
 
     let numbers = |text: &str| {
@@ -374,7 +378,11 @@ fn search_finds_one_row_per_pull_request() {
     };
     assert_eq!(numbers("parser"), [1]);
     assert_eq!(numbers("#3"), [3]);
-    assert_eq!(numbers("change"), [2, 3]);
+    assert_eq!(numbers("!3"), [3]);
+    assert_eq!(numbers("change"), [2, 3, 4]);
+    assert_eq!(numbers("hopper"), [4], "by author");
+    assert_eq!(numbers("acme/web"), [4], "by repository");
+    assert_eq!(numbers("urgent"), [4], "by label");
     assert_eq!(store.search("change", 1).len(), 1);
 }
 

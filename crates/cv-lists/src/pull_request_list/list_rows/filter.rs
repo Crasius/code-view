@@ -1,6 +1,6 @@
 //! Which loaded rows a list shows and in what order: the overview's repository choice and a
-//! repository list's person ([`RowFilter`]), the starred repositories first ([`favorites_first`]) and the title bar's search
-//! ([`matches_search`]).
+//! repository list's person ([`RowFilter`]) and the starred repositories first
+//! ([`favorites_first`]).
 
 use cv_base::theme::icons;
 use review_core::PullRequestSummary;
@@ -54,24 +54,6 @@ pub(super) fn favorites_first(
     favorites: &Favorites,
 ) {
     rows.sort_by_key(|row| !favorites.contains(connection_id, &row.repository_key));
-}
-
-/// True when `query` (already trimmed and lowercased) is in the title, author, repository or a
-/// label, or is the number (with or without `#`/`!`). The search of the title bar finds rows by this.
-pub(in crate::pull_request_list) fn matches_search(
-    pull_request: &PullRequestSummary,
-    query: &str,
-) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    let in_title = pull_request.title.to_lowercase().contains(query);
-    let in_author = pull_request.author.display_name.to_lowercase().contains(query);
-    let in_repository = pull_request.repository_key.to_lowercase().contains(query);
-    let in_labels =
-        pull_request.labels.iter().any(|label| label.name.to_lowercase().contains(query));
-    let in_number = pull_request.number.to_string() == query.trim_start_matches(['!', '#']);
-    in_title || in_author || in_repository || in_labels || in_number
 }
 
 #[cfg(test)]

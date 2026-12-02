@@ -16,7 +16,6 @@ use egui::{Rect, Stroke, Ui, pos2, vec2};
 
 use cv_base::platform;
 use cv_base::theme::{self, style};
-use cv_lists::pull_request_list::PullRequestListPage;
 use cv_runtime::history::History;
 use cv_runtime::route::{Navigator, Route};
 use cv_runtime::trail::Trail;
@@ -83,7 +82,6 @@ impl TitleBar {
         ui: &mut Ui,
         navigation: Navigation<'_>,
         services: &Services,
-        lists: &[&PullRequestListPage],
     ) -> Option<JumpAction> {
         self.follow_theme(ui.ctx(), services);
         let palette = theme::palette(ui.ctx());
@@ -112,15 +110,8 @@ impl TitleBar {
                 let trail_left = arrows.right();
                 let shown =
                     self.show_trail(ui, bar, trail_left, free.max, trail, services, navigator);
-                let (search, action) = self.show_jump(
-                    ui,
-                    bar,
-                    shown.right(),
-                    free.max,
-                    trail.route(),
-                    services,
-                    lists,
-                );
+                let (search, action) =
+                    self.show_jump(ui, bar, shown.right(), free.max, trail.route(), services);
                 let after = search.map_or(shown.right(), |search| search.right()) + style::SPACE_M;
                 let (chips, chip) =
                     checkouts::show(ui, bar, after, free.max - style::SPACE_M, services);
@@ -171,10 +162,6 @@ impl TitleBar {
     /// The search box, centered on the window when the trail leaves room, else right after it.
     /// Narrower than [`jump::MIN_WIDTH`] it rests hidden; opened (Ctrl+K, a search button) it then
     /// lies over the end of the trail until it closes. Returns its rect and the picked action.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the bar's layout bounds plus the page state the results come from"
-    )]
     fn show_jump(
         &mut self,
         ui: &mut Ui,
@@ -183,7 +170,6 @@ impl TitleBar {
         before: f32,
         route: &Route,
         services: &Services,
-        lists: &[&PullRequestListPage],
     ) -> (Option<Rect>, Option<JumpAction>) {
         let is_open = self.jump.take_open_request(ui.ctx());
         let (mut from, to) = (after + style::SPACE_M, before - style::SPACE_M);
@@ -202,7 +188,7 @@ impl TitleBar {
             pos2(left, bar.center().y - jump::BOX_HEIGHT / 2.0),
             vec2(width, jump::BOX_HEIGHT),
         );
-        (Some(rect), self.jump.show(ui, rect, lists, route, services))
+        (Some(rect), self.jump.show(ui, rect, route, services))
     }
 
     /// Light or dark window frame (Windows 11 border, system menu) to match the app's theme.
