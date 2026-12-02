@@ -129,8 +129,10 @@ pub(crate) enum CardFreshness {
         age: Option<Duration>,
         origin: String,
     },
-    /// First rows of `of` sources; `pending` names those still loading when there are several.
+    /// First rows: `done` of `of` sources answered; `pending` names those still loading when there
+    /// are several.
     Loading {
+        done: usize,
         of: usize,
         pending: Vec<String>,
     },
@@ -181,9 +183,7 @@ impl CardFreshness {
             Self::Waiting { host, until, at, age, .. } => {
                 Freshness::Waiting { host, until: *until, at, age: *age }
             }
-            Self::Loading { of, .. } => {
-                Freshness::Loading { done: of.saturating_sub(pending.len()), of: *of, pending }
-            }
+            Self::Loading { done, of, .. } => Freshness::Loading { done: *done, of: *of, pending },
             Self::Checking { host } => Freshness::Checking { host },
             Self::Saved { age, exact, is_checking } => {
                 let next = if *is_checking { Next::CheckingNow } else { Next::WhenShown };
@@ -248,9 +248,9 @@ pub(crate) fn roll_up<'a>(
     }
     let mut states: Vec<CardFreshness> = quiet.into_iter().filter_map(|(_, state)| state).collect();
     states.sort_by_key(|state| Reverse(state.age()));
-    let ranks: Vec<u8> =
-        states.iter().map(|state| state.with_chip(freshness::precedence)).collect();
-    let index = (0..ranks.len()).max_by_key(|index| (ranks[*index], Reverse(*index)))?;
+    // A quiet state carries no failed source and no pending name: its chip borrows nothing.
+    let chips: Vec<Freshness<'_>> = states.iter().map(|state| state.chip(&[], &[])).collect();
+    let index = freshness::roll_up(&chips)?;
     Some(match states.swap_remove(index) {
         CardFreshness::Loading { .. } => sources::loading(&counted),
         state => state,
@@ -272,7 +272,7 @@ fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
             origin: hold.origin.clone(),
         });
     }
-    let loading = CardFreshness::Loading { of: 1, pending: Vec::new() };
+    let loading = CardFreshness::Loading { done: 0, of: 1, pending: Vec::new() };
     if card.rows().is_none() {
         // Only a load that runs is loading: a collapsed card, one off screen or one without a
         // provider has no rows and asks for none, and has nothing to say yet.

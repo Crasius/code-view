@@ -4,8 +4,9 @@
 //! A source failed when its last load failed for a reason other than a host's limit (the gate's
 //! pause says that as "Waiting"), or when its answer left an organisation out until the token is
 //! authorized for single sign-on. A header's sources are the units of the cards under it. Exactly
-//! one failed source shows its own state; several of one kind, or every source failed, show that
-//! kind's state; otherwise the header says how many failed, each with its own way out.
+//! one failed source shows its own state, several of one kind that kind's state; failures of
+//! different kinds, also when every source failed, make the header say how many failed, each
+//! with its own way out (plan section 3 keeps "Partly failed" for sources of different kinds).
 //!
 //! A source that is gone ("Repository not found") is a starred repository's or the repository
 //! page's own; a gone unit of a connection's listing says "Not updated" or "Not loaded" with Retry,
@@ -13,7 +14,7 @@
 
 use std::time::Duration;
 
-use cv_runtime::lists::{Origin, UnitKey, UnitNote};
+use cv_runtime::lists::{ListKey, Origin, UnitKey, UnitNote};
 use cv_widgets::freshness::{ChipAction, FailedSource, SourceAction};
 use review_core::listing::{ErrorKind, Truncated, UnitId};
 use review_core::{AccessProblem, WallTime};
@@ -24,8 +25,7 @@ use super::card_freshness::{CardFreshness, Moment};
 /// One unit of a card's view (module doc).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Source {
-    /// The unit; `None` on a test card.
-    pub(crate) unit: Option<UnitId>,
+    pub(crate) unit: UnitId,
     pub(crate) label: String,
     /// The kind and text of the last failure, a host's limit aside.
     pub(crate) error: Option<(ErrorKind, String)>,
@@ -42,7 +42,7 @@ impl Source {
     pub(super) fn of(note: &UnitNote) -> Self {
         let error = note.error.as_ref().filter(|error| error.kind != ErrorKind::RateLimited);
         Self {
-            unit: Some(note.id.clone()),
+            unit: note.id.clone(),
             label: note.label.clone(),
             error: error.map(|error| (error.kind, error.error.to_string())),
             access: note.access.clone(),
@@ -158,12 +158,8 @@ pub(super) fn trouble(cards: &[&ConnectionResult], moment: &Moment) -> Option<Ca
         })
         .collect();
     let first = failed.first()?;
-    let is_one_kind = failed.iter().all(|failure| failure.trouble == first.trouble);
-    if failed.len() == 1 || is_one_kind || failed.len() == of {
-        let kind = failed.iter().map(|failure| failure.trouble).min()?;
-        let alike: Vec<&Failure<'_>> =
-            failed.iter().filter(|failure| failure.trouble == kind).collect();
-        return Some(state(&alike, of > 1, moment));
+    if failed.iter().all(|failure| failure.trouble == first.trouble) {
+        return Some(state(&failed, of > 1, moment));
     }
     let lines = failed.iter().map(|failure| line(failure, moment)).collect();
     Some(CardFreshness::PartlyFailed { of, lines })
@@ -171,8 +167,8 @@ pub(super) fn trouble(cards: &[&ConnectionResult], moment: &Moment) -> Option<Ca
 
 /// The state of failed sources of one kind, after the first of them; `named`: the header has more
 /// than one source, so the message names the source.
-fn state(alike: &[&Failure<'_>], named: bool, moment: &Moment) -> CardFreshness {
-    let Failure { card, source, trouble } = *alike[0];
+fn state(alike: &[Failure<'_>], named: bool, moment: &Moment) -> CardFreshness {
+    let (card, source, trouble) = (alike[0].card, alike[0].source, alike[0].trouble);
     let host = card.kind.label();
     let age = |card: &ConnectionResult| card.answered_wall().map(|at| moment.now().since(at));
     let message = if named {
@@ -216,13 +212,16 @@ fn state(alike: &[&Failure<'_>], named: bool, moment: &Moment) -> CardFreshness 
     }
 }
 
-/// The line of `failure` in the list behind "Show".
+/// The line of `failure` in the list behind "Show". A line with nothing to act on (a source of a
+/// card without a list) shows no button: `SourceAction::None`.
 fn line(failure: &Failure<'_>, moment: &Moment) -> Line {
     let Failure { card, source, trouble } = *failure;
     let retry = || {
-        let unit = card.key().zip(source.unit.clone());
-        let units = unit.map(|(key, unit)| UnitKey { connection: key.connection.clone(), unit });
-        (SourceAction::Retry, units.map(|unit| WayOut::Retry(vec![unit])))
+        let unit = |key: &ListKey| UnitKey {
+            connection: key.connection.clone(),
+            unit: source.unit.clone(),
+        };
+        (SourceAction::Retry, card.key().map(|key| WayOut::Retry(vec![unit(key)])))
     };
     let (action, way) = match trouble {
         Trouble::Sso => {
@@ -241,23 +240,29 @@ fn line(failure: &Failure<'_>, moment: &Moment) -> Line {
         name: source.label.clone(),
         message: source.message().to_owned(),
         age: source.answered_at.map(|at| moment.now().since(at)),
-        action,
+        action: if way.is_some() { action } else { SourceAction::None },
         way,
     }
 }
 
 /// "Loading {k} of {n}" over `cards`: the sources still on their first load in the cards whose
-/// load runs, named when the header has more than one source.
+/// load runs, named when the header has more than one source. A loading card whose view names no
+/// source yet is one source on its first load, named by its connection.
 pub(super) fn loading(cards: &[&ConnectionResult]) -> CardFreshness {
     let of: usize = cards.iter().map(|card| card.sources().len().max(1)).sum();
     let loading = cards.iter().filter(|card| card.is_loading());
     let pending: Vec<String> = loading
-        .flat_map(|card| card.sources().iter())
-        .filter(|source| source.is_unanswered)
-        .map(|source| source.label.clone())
+        .flat_map(|card| match card.sources() {
+            [] => vec![card.connection_name.clone()],
+            sources => {
+                let unanswered = sources.iter().filter(|source| source.is_unanswered);
+                unanswered.map(|source| source.label.clone()).collect()
+            }
+        })
         .collect();
+    let done = of.saturating_sub(pending.len());
     let pending = if of > 1 { pending } else { Vec::new() };
-    CardFreshness::Loading { of, pending }
+    CardFreshness::Loading { done, of, pending }
 }
 
 /// What `action` on the chip of `state` asks for, where it is a way out (module doc of

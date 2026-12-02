@@ -370,6 +370,26 @@ fn the_failed_sources_list_names_each_source_and_its_action() {
     assert_eq!(host.asked(&favorite_unit("acme/b")), 1);
 }
 
+/// Regression: when every source failed in a different way, the lane showed the most pressing
+/// kind alone and hid the others' ways out. Two starred repositories, one gone and one offline,
+/// say "2 of 2 not updated", and each keeps its own action.
+#[test]
+fn every_source_failed_in_different_ways_keeps_each_way_out() {
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(), Vec::new())
+        .failing(&favorite_unit("acme/b"), status(404))
+        .failing(&favorite_unit("acme/c"), network());
+    let host = Host::new(answers);
+    let stars = ["acme/b", "acme/c"];
+    let mut harness = page("sources-all-failed", ListSource::Overview, &host, &stars);
+    settle(&mut harness);
+    assert!(has(&harness, "Favorites: 2 of 2 not updated"));
+    harness.click_at(button(&harness, "Show Favorites"));
+    harness.run_steps(2);
+    assert!(harness.query_by_role_and_label(Role::Button, "Remove star acme/b").is_some());
+    assert!(harness.query_by_role_and_label(Role::Button, "Retry acme/c").is_some());
+}
+
 /// A card of three units of which one answered says "Loading 1 of 3" and names the two still
 /// loading; after them it says when it was checked.
 #[test]
@@ -389,7 +409,7 @@ fn several_sources_loading_say_k_of_n() {
     });
     assert!(has(&harness, "gl: Loading 1 of 3"));
     let pending = vec!["mine:b".to_owned(), "mine:c".to_owned()];
-    assert_eq!(card_state(&harness), Some(CardFreshness::Loading { of: 3, pending }));
+    assert_eq!(card_state(&harness), Some(CardFreshness::Loading { done: 1, of: 3, pending }));
 
     hold.release();
     settle(&mut harness);

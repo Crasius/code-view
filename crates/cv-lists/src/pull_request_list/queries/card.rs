@@ -246,7 +246,7 @@ impl ConnectionResult {
         self.shown.notes.failure = Some(message.to_owned());
         let error = Some((review_core::listing::ErrorKind::Server, message.to_owned()));
         let source = Source {
-            unit: None,
+            unit: review_core::listing::UnitId::new("test"),
             label: self.connection_id.clone(),
             error,
             access: None,

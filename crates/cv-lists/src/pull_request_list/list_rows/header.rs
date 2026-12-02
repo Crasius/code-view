@@ -37,7 +37,8 @@ pub(crate) fn paint(
     ui: &mut Ui,
     rect: Rect,
     group: &Group<'_>,
-    (is_collapsible, navigator): (bool, &mut Navigator),
+    is_collapsible: bool,
+    navigator: &mut Navigator,
 ) -> Option<ListAction> {
     let palette = theme::palette(ui.ctx());
     let key = group.key();
@@ -68,7 +69,7 @@ pub(crate) fn paint(
         }
     }
     let right = paint_count(&painter, &palette, rect, group.count);
-    let (right, picked) = freshness_chip(ui, (rect, right), group, &name, navigator);
+    let (right, picked) = freshness_chip(ui, rect, right, group, &name, navigator);
     let title_left = left + MARK_TO_TITLE;
     // Over the header's toggle a title of its own would not get the pointer: the toggle names it.
     let hover_key = toggle.is_none().then_some(key);
@@ -84,7 +85,8 @@ pub(crate) fn paint(
 /// window or the `navigator` is taken here.
 fn freshness_chip(
     ui: &mut Ui,
-    (rect, right): (Rect, f32),
+    rect: Rect,
+    right: f32,
     group: &Group<'_>,
     name: &str,
     navigator: &mut Navigator,
@@ -331,12 +333,8 @@ mod tests {
                     freshness: card_freshness::of(&result, &moment),
                 };
                 let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 56.0));
-                super::paint(
-                    ui,
-                    rect,
-                    &group,
-                    (true, &mut cv_runtime::route::Navigator::default()),
-                );
+                let mut navigator = cv_runtime::route::Navigator::default();
+                super::paint(ui, rect, &group, true, &mut navigator);
             });
         harness.run();
         harness.query_by_role_and_label(Role::Button, name).is_some()

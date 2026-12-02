@@ -13,7 +13,7 @@ use review_core::ProviderKind;
 
 use super::super::actions::way_out;
 use super::super::favorites::HiddenFavorites;
-use super::super::queries::{CardFreshness, ConnectionResult, Moment, card_freshness};
+use super::super::queries::{CardFreshness, ConnectionResult};
 use super::indicators::{self, REVIEWER_SIZE};
 use super::{
     AVATAR_SIZE, Columns, EmptyOffer, LINE_OFFSET, ListAction, META_MARK_GAP, ROW_PADDING,
@@ -24,20 +24,20 @@ use super::{
 /// Authorize for single sign-on, Remove star and "Open repositories" for a starred repository that
 /// is gone ("Open repositories" alone on the repository's page), else Retry and the connection's
 /// setup. Where the request named repositories (the Favorites card mixes several), the message
-/// says which.
+/// says which. `state` is the card's own state, the one its header built this frame.
 pub(crate) fn paint_message(
     ui: &mut Ui,
     rect: Rect,
     result: &ConnectionResult,
-    (moment, navigator): (&Moment, &mut Navigator),
+    state: Option<&CardFreshness>,
+    navigator: &mut Navigator,
 ) -> Option<ListAction> {
     let message = result.error()?;
     let message = match result.repositories_label() {
         Some(repositories) => format!("{repositories} on {}: {message}", result.connection_name),
         None => message.to_owned(),
     };
-    let state = card_freshness::of(result, moment);
-    let offers = offers(state.as_ref());
+    let offers = offers(state);
     let mut picked = None;
     ui.scope_builder(
         egui::UiBuilder::new().max_rect(rect.shrink2(vec2(ROW_PADDING, style::SPACE_M))),

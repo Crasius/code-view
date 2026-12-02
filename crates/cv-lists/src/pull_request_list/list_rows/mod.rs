@@ -59,7 +59,9 @@ use self::keys::RowKeys;
 use super::favorites::{FavoriteQueries, HiddenFavorites};
 use super::interest::Interest;
 use super::pauses::Pauses;
-use super::queries::{CardFreshness, ConnectionQueries, ConnectionResult, Moment, key_of};
+use super::queries::{
+    CardFreshness, ConnectionQueries, ConnectionResult, Moment, card_freshness, key_of,
+};
 use super::statuses::{RowStatuses, StatusRow};
 use super::warm::AheadRow;
 
@@ -363,8 +365,8 @@ pub(crate) fn show(
                 let header = Rect::from_min_size(card.min, vec2(card.width(), HEADER_HEIGHT));
                 let is_collapsible =
                     queries.is_collapsible() || matches!(group.header, Header::Favorites { .. });
-                let header_ask = (is_collapsible, &mut *drawn.navigator);
-                action = action.take().or(header::paint(ui, header, group, header_ask));
+                let picked = header::paint(ui, header, group, is_collapsible, drawn.navigator);
+                action = action.take().or(picked);
                 if group.opening > 0.0 {
                     ui.painter().hline(
                         card.x_range(),
@@ -447,7 +449,17 @@ fn paint_body(
         let is_last = index + 1 == group.body.len();
         match row {
             Row::Message(result) => {
-                let note = notes::paint_message(ui, rect, result, (hosts.moment, drawn.navigator));
+                // A connection's card is its header's state; a starred repository's note in the
+                // Favorites card has a state of its own, which the lane's roll-up does not keep.
+                let own;
+                let state = match group.header {
+                    Header::Connection(_) => group.freshness.as_ref(),
+                    Header::Favorites { .. } => {
+                        own = card_freshness::of(result, hosts.moment);
+                        own.as_ref()
+                    }
+                };
+                let note = notes::paint_message(ui, rect, result, state, drawn.navigator);
                 action = action.take().or(note);
             }
             Row::Empty { is_filtered } => {

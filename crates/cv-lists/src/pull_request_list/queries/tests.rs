@@ -113,3 +113,23 @@ fn a_card_without_a_connection_leases_nothing() {
     assert_eq!(card_freshness::of(card, &moment), None, "no state");
     assert!(services.lists.quiet(), "nothing loads");
 }
+
+/// Regression: a card on its first load before its view named a source counted as answered, so
+/// two connections loading for the first time said "Loading 2 of 2". Neither is done.
+#[test]
+fn cards_on_their_first_load_count_none_done() {
+    let card = |id| {
+        let mut card =
+            ConnectionResult::loaded_for_test(id, ProviderKind::GitLab, Vec::new()).without_rows();
+        card.loading_for_test(false);
+        card
+    };
+    let cards = [card("a"), card("b")];
+    let moment = Moment::at(review_core::WallTime::from_unix_millis(1_700_000_000_000));
+    let state = card_freshness::roll_up(&cards, &moment).expect("both load");
+    let counts = state.with_chip(|chip| match chip {
+        cv_widgets::freshness::Freshness::Loading { done, of, .. } => Some((*done, *of)),
+        _ => None,
+    });
+    assert_eq!(counts, Some((0, 2)), "{state:?}");
+}
