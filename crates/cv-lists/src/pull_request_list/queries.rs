@@ -10,7 +10,6 @@
 //! the page cache keys of the repository picker.
 
 use std::collections::{BTreeSet, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 use cv_runtime::lists::policy::Schedule;
 use cv_runtime::lists::{ConnectionStamp, ListKey};
@@ -21,12 +20,16 @@ use review_core::listing::ListAsk;
 use review_core::{Connection, ProviderKind, PullRequestScope, PullRequestSummary, StateFilter};
 
 pub(crate) use self::card_freshness::{CardFreshness, Moment};
+pub(crate) use self::connections::cache_stamp;
+use self::connections::takes_part;
+pub(super) use self::connections::{knows_me, signature};
 use self::leases::Leasing;
 use super::ListSource;
 use super::changes::RowChanges;
 
 mod card;
 pub(crate) mod card_freshness;
+mod connections;
 pub(crate) mod leases;
 pub(crate) mod view;
 
@@ -238,40 +241,6 @@ pub(super) fn ask(
     repository: Option<String>,
 ) -> ListAsk {
     ListAsk { scope, state, repository, repositories: Vec::new(), window: None }
-}
-
-/// The part of a page cache key that names the connection as it lists: its id and a digest of its
-/// [`signature`]. An edited host, organization or token presence lists other rows, so the answers
-/// remembered before the edit are not shown as fresh ones after it.
-pub(crate) fn cache_stamp(connection: &Connection) -> String {
-    let mut hasher = DefaultHasher::new();
-    signature(connection).hash(&mut hasher);
-    format!("{}|{:016x}", connection.id, hasher.finish())
-}
-
-/// Connections with a token list every scope. Anonymous ones only list "everything" in the
-/// organizations they name (public groups and projects); "mine" needs to know who "me" is.
-fn takes_part(connection: &Connection, scope: PullRequestScope) -> bool {
-    knows_me(connection, scope)
-        && (connection.token().is_some() || !connection.organizations.is_empty())
-}
-
-/// The connection can tell the user's part of `scope`: every connection for everything, only one
-/// with a token for "mine". The Favorites card keeps an anonymous connection's starred
-/// repositories out of a "mine" view by this, as the connection's own card is kept out.
-pub(super) fn knows_me(connection: &Connection, scope: PullRequestScope) -> bool {
-    scope == PullRequestScope::Visible || connection.token().is_some()
-}
-
-pub(super) fn signature(connection: &Connection) -> String {
-    format!(
-        "{}|{:?}|{}|{}|{}",
-        connection.id,
-        connection.kind,
-        connection.base_url,
-        connection.organizations.join(","),
-        connection.token().is_some()
-    )
 }
 
 /// The key of `summary`, listed by the connection `connection_id`.
