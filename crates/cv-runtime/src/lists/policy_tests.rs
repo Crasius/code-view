@@ -40,7 +40,6 @@ fn facts(id: &str) -> UnitFacts {
         key: unit_key(id),
         unit: unit(id),
         class: Some(SHOWN),
-        repositories: Vec::new(),
         asked_at: Some(at(0)),
         answered_at: Some(at(0)),
         full_at: Some(at(0)),

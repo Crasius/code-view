@@ -2,6 +2,7 @@
 //! overview's Favorites card.
 
 use cv_base::theme::{self, icons, motion, style};
+use cv_runtime::cache::page_cache::PageCache;
 use cv_runtime::intents;
 use cv_runtime::load::Live;
 use cv_runtime::route::{Navigator, Route};
@@ -55,9 +56,28 @@ struct Searched {
 }
 
 impl Searched {
+    /// `connection`'s answer to `search`: the one place the page and the overview's repository
+    /// picker ([`unsearched_key`]) build it, so both name one page cache entry.
+    fn of(connection: &Connection, search: String) -> Self {
+        let stamp = pull_request_list::cache_stamp(connection);
+        Self { connection_id: connection.id.clone(), search, stamp }
+    }
+
     fn cache_key(&self) -> String {
         format!("repositories|{}|{}", self.stamp, self.search)
     }
+}
+
+/// The repositories of `connection` the page cached for the empty search: the host's first page,
+/// read from the page cache without a request; none while nothing is cached. The overview's
+/// repository picker offers them.
+pub(crate) fn cached(cache: &mut PageCache, connection: &Connection) -> Vec<RepositoryInfo> {
+    cache.get(&unsearched_key(connection)).unwrap_or_default()
+}
+
+/// The page cache key of `connection`'s answer to the empty search.
+pub(crate) fn unsearched_key(connection: &Connection) -> String {
+    Searched::of(connection, String::new()).cache_key()
 }
 
 impl RepositoriesPage {
@@ -193,11 +213,7 @@ impl RepositoriesPage {
         let Some(connection) = services.connection(connection_id) else {
             return;
         };
-        let query = Searched {
-            connection_id: connection_id.to_owned(),
-            search: self.submitted.clone(),
-            stamp: pull_request_list::cache_stamp(connection),
-        };
+        let query = Searched::of(connection, self.submitted.clone());
         if self.searched.as_ref() != Some(&query) {
             self.cache_key = query.cache_key();
             self.repositories = Live::seeded(services.cache.get(&self.cache_key));

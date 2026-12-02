@@ -52,6 +52,7 @@ front):
 ```sh
 docker run --rm --cpus 6 -v "$PWD:/src:ro" -v codeview-linux-target:/target   -v codeview-linux-cargo:/usr/local/cargo/registry "$(sed -n 's/^ *RUST_IMAGE: //p' ci/checks.yml)" bash -c '
   cd /src && export CARGO_TARGET_DIR=/target RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
+  cargo clean -q $(sed -s -n "0,/^name = /s/^name = \"\(.*\)\"/-p \1/p" crates/*/Cargo.toml tools/*/Cargo.toml) &&
   cargo clippy -j 6 --workspace --all-targets -- -D warnings &&
   RUSTDOCFLAGS="-D warnings" cargo doc -j 6 --workspace --no-deps --document-private-items &&
   cargo test -j 6 --workspace --no-fail-fast'
@@ -68,6 +69,7 @@ what the crates above it measure. `sh scripts/affected-tests.sh origin/main` nam
 ```sh
 docker run --rm --cpus 6 -v "$PWD:/src:ro" -v codeview-linux-target:/target   -v codeview-linux-cargo:/usr/local/cargo/registry "$(sed -n 's/^ *RUST_IMAGE: //p' ci/checks.yml)" bash -c '
   cd /src && export CARGO_TARGET_DIR=/target RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
+  cargo clean -q $(sed -s -n "0,/^name = /s/^name = \"\(.*\)\"/-p \1/p" crates/*/Cargo.toml tools/*/Cargo.toml) &&
   cargo test -j 6 -p review-app -p <crate> --no-fail-fast'
 ```
 
@@ -77,7 +79,10 @@ For a change to the freshness chip, for example, the crates are `cv-widgets` and
 The recipe runs the tests with `cargo test`, which the image has; CI runs them with
 cargo-nextest through `sh ci/run-tests.sh 'all()'` after `sh ci/install-build-deps.sh
 cargo-nextest` (`docs/release.md`, Tests). The two volumes keep the build and the crates between
-runs; the empty `RUSTC_WRAPPER` turns off the Windows sccache that `.cargo/config.toml` names. No test reaches for a GPU, a display, a
+runs, for every checkout: cargo takes a crate as built when its sources are older than the last
+build, also when that build read another worktree, so the `cargo clean` line forgets the
+workspace's own crates first and each run compiles them from the mounted sources (the
+dependencies stay built); the empty `RUSTC_WRAPPER` turns off the Windows sccache that `.cargo/config.toml` names. No test reaches for a GPU, a display, a
 keyring or the network. What depends on the machine is kept out of the tests:
 
 - **Fonts.** The app takes the desktop's fonts; tests that assert what fits beside what in a row
