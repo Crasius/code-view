@@ -85,11 +85,11 @@ impl Provider for GitLabProvider {
     }
 
     fn list_units(&self, ask: &ListAsk) -> Listed {
-        units::list(&self.organizations, ask)
+        units::list(&self.organizations, self.client.token().is_some(), ask)
     }
 
     async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
-        units::load(&self.client, requests).await
+        units::load(&self.client, &self.organizations, requests).await
     }
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {

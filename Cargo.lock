@@ -3965,6 +3965,7 @@ version = "0.1.11"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "futures-util",
  "reqwest",
  "review-core",
  "serde",

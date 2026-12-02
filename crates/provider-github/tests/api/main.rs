@@ -6,7 +6,6 @@ mod images;
 mod linked;
 mod live_updates;
 mod merge_policy;
-mod overview;
 mod pipelines;
 mod rate_limits;
 mod support;

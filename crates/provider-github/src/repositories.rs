@@ -18,6 +18,7 @@ const MAX_SEARCH_PAGES: usize = 10;
 pub(crate) async fn current_user(client: &GitHubClient) -> Result<UserIdentity> {
     client.require_token("Reading the current user")?;
     let user: UserDto = client.get_json("/user").await?;
+    client.remember_login(&user.login);
     Ok(identity::user(user))
 }
 

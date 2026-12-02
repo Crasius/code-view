@@ -117,7 +117,10 @@ impl Respond for Answers {
             Some((iid, "")) if iid <= self.count => self.merge_request(iid),
             Some((_, "approvals")) => json!({ "approved_by": [] }),
             Some(_) => json!([]),
-            None if path == format!("/api/v4/groups/{GROUP}/merge_requests") => {
+            // The group's listing, and the user's own lists across GitLab (the role lists).
+            None if path == format!("/api/v4/groups/{GROUP}/merge_requests")
+                || path == "/api/v4/merge_requests" =>
+            {
                 Value::Array((1..=self.count).rev().map(|iid| self.merge_request(iid)).collect())
             }
             None if path == "/api/v4/user" => {

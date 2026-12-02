@@ -24,6 +24,7 @@ sha1_smol.workspace = true
 time.workspace = true
 tokio.workspace = true
 urlencoding.workspace = true
+futures-util.workspace = true
 
 [dev-dependencies]
 wiremock.workspace = true
