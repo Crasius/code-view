@@ -245,10 +245,7 @@ async fn a_fine_grained_token_says_it_cannot_list_organizations() {
 
     let found = answer(&provider, UnitRequest::full(reach)).await.expect("the reach");
     let problem = found.access.expect("the organizations are unknown");
-    assert_eq!(
-        problem.title,
-        "A fine-grained token can't list your organizations: only your own account is listed."
-    );
+    assert_eq!(problem.title, "A fine-grained token can't list your organizations.");
     assert_eq!(problem.fix, "Name the token's organization in the connection's owners with Fix.");
     assert_eq!(found.kind, AnswerKind::Delta, "the empty list names no organization");
 }
