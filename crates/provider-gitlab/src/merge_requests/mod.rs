@@ -1,5 +1,6 @@
-//! Merge request listing and detail, plus their DTO → domain mapping. The submodules act on one
-//! merge request: its lifecycle, reviews, labels, merge policy and change detection.
+//! Merge request detail and the DTO → domain mapping of a merge request. The listing is
+//! [`units`]; the other submodules act on one merge request: its lifecycle, reviews, labels,
+//! merge policy and change detection.
 
 pub(crate) mod labels;
 pub(crate) mod lifecycle;
@@ -11,7 +12,7 @@ pub(crate) mod units;
 
 use review_core::{
     AutoComplete, DiffStat, MergeStatus, MergeStrategy, ProviderError, PullRequestDetail,
-    PullRequestState, PullRequestSummary, Result, StateFilter,
+    PullRequestState, PullRequestSummary, Result,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -22,33 +23,6 @@ use crate::graphql::Nodes;
 
 use self::labels::to_label;
 use self::reviews::combine_reviewers;
-
-/// One listing of merge requests in `state`: `path` with the filter `extra`, newest created
-/// first, at most `top`.
-pub(crate) async fn listing(
-    client: &ApiClient,
-    path: &str,
-    state: StateFilter,
-    extra: &[(&'static str, String)],
-    top: usize,
-) -> Result<Vec<PullRequestSummary>> {
-    let base = [
-        ("state", state_param(state).to_owned()),
-        ("order_by", "created_at".to_owned()),
-        ("sort", "desc".to_owned()),
-        ("with_labels_details", "true".to_owned()),
-    ];
-    let params = [base.as_slice(), extra].concat();
-    let merge_requests = client.get_pages::<MergeRequestDto>(path, &params, top).await?;
-    let web_root = client.web_root();
-    Ok(merge_requests
-        .into_iter()
-        .map(|merge_request| {
-            let key = repository_key(&merge_request, web_root);
-            to_summary(merge_request, key)
-        })
-        .collect())
-}
 
 /// Reviewers one merge request lists at most.
 const MAX_REVIEWERS: usize = 100;
@@ -80,15 +54,6 @@ pub(crate) async fn with_votes(
 /// The merge request without reviewers' votes; enough for writes that need ids, SHAs or the title.
 pub(crate) async fn fetch(client: &ApiClient, repo: &str, iid: u64) -> Result<MergeRequestDto> {
     client.get(&merge_request_path(repo, iid), &[]).await
-}
-
-fn state_param(state: StateFilter) -> &'static str {
-    match state {
-        StateFilter::Open => "opened",
-        StateFilter::Merged => "merged",
-        StateFilter::Closed => "closed",
-        StateFilter::All => "all",
-    }
 }
 
 /// `references.full` is `group/sub/project!iid`; older hosts lack it, so the web URL

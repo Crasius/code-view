@@ -123,7 +123,10 @@ pub(super) struct GitHubHost {
 }
 
 impl GitHubHost {
-    /// A host whose "mine" search lists `rows` (see [`search_row`]) for the organization `owner`.
+    /// A host for the organization `owner` whose every search lists `rows` (see [`search_row`]),
+    /// whose repositories list their part of them through REST (`GET /repos/{o}/{r}/pulls`), and
+    /// whose token belongs to "me" with no organizations of its own (`GET /user`, `GET /user/orgs`)
+    /// until a test signs in as someone else. The rows' statuses answer without checks or votes.
     pub(super) fn start(owner: &str, rows: &[Value]) -> Self {
         let server = RUNTIME.block_on(MockServer::start());
         cv_testkit::fresh_origin(&server.uri());
@@ -141,6 +144,19 @@ impl GitHubHost {
         );
         let search = json!({ "data": { "search": { "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": rows } } });
         host.mount(graphql("search(type: ISSUE").respond_with(ok(search)));
+        // Below every answer a test mounts (wiremock prefers the lower number; 5 is the default).
+        let fallback = 10;
+        let me = json!({ "id": 9, "login": "me", "name": "Me" });
+        host.mount(api("GET", "/user").respond_with(ok(me)).with_priority(fallback));
+        host.mount(api("GET", "/user/orgs").respond_with(ok(json!([]))).with_priority(fallback));
+        host.mount(
+            api_regex("GET", r"/repos/[^/]+/[^/]+/pulls")
+                .respond_with(RepositoryPulls(rows.to_vec()))
+                .with_priority(fallback),
+        );
+        host.mount(
+            graphql(": pullRequest(number: ").respond_with(PlainStatuses).with_priority(fallback),
+        );
         host
     }
 
@@ -749,6 +765,14 @@ fn api(verb: &str, api_path: &str) -> MockBuilder {
         .and(header("accept", "application/vnd.github+json"))
 }
 
+/// REST v3 call whose path below `/api/v3` matches `pattern` whole.
+fn api_regex(verb: &str, pattern: &str) -> MockBuilder {
+    Mock::given(method(verb))
+        .and(path_regex(format!("^/api/v3{pattern}$")))
+        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
+        .and(header("accept", "application/vnd.github+json"))
+}
+
 fn repository_api(verb: &str, repository_path: &str) -> MockBuilder {
     api(verb, &format!("/repos/{REPOSITORY}{repository_path}"))
 }
@@ -770,6 +794,85 @@ fn graphql(needle: &str) -> MockBuilder {
 
 fn ok(body: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(body)
+}
+
+/// `GET /repos/{o}/{r}/pulls`: the search rows of that repository in the asked `state`, as the
+/// REST list writes them, in one page.
+struct RepositoryPulls(Vec<Value>);
+
+impl Respond for RepositoryPulls {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let repository = request
+            .url
+            .path()
+            .trim_start_matches("/api/v3/repos/")
+            .trim_end_matches("/pulls")
+            .to_owned();
+        let state = request
+            .url
+            .query_pairs()
+            .find(|(name, _)| name == "state")
+            .map_or_else(|| "open".to_owned(), |(_, value)| value.into_owned());
+        let listed = self.0.iter().filter(|row| {
+            let is_open = row["state"] == "OPEN";
+            row["repository"]["nameWithOwner"] == repository.as_str()
+                && match state.as_str() {
+                    "all" => true,
+                    "closed" => !is_open,
+                    _ => is_open,
+                }
+        });
+        ok(Value::Array(listed.map(rest_row).collect()))
+    }
+}
+
+/// A search row (see [`search_row`]) as `GET /repos/{o}/{r}/pulls` lists it.
+fn rest_row(row: &Value) -> Value {
+    let repository = json!({
+        "full_name": row["repository"]["nameWithOwner"], "name": row["repository"]["name"]
+    });
+    let ended = (row["state"] != "OPEN").then(|| row["updatedAt"].clone());
+    let merged = (row["state"] == "MERGED").then(|| row["updatedAt"].clone());
+    json!({
+        "number": row["number"], "title": row["title"], "body": null,
+        "state": if row["state"] == "OPEN" { "open" } else { "closed" },
+        "draft": row["isDraft"], "html_url": row["url"],
+        "user": { "id": row["author"]["databaseId"], "login": row["author"]["login"] },
+        "created_at": row["createdAt"], "updated_at": row["updatedAt"],
+        "closed_at": ended, "merged_at": merged, "labels": [],
+        "requested_reviewers": [], "requested_teams": [],
+        "head": { "ref": row["headRefName"], "sha": "a".repeat(40), "repo": repository },
+        "base": { "ref": row["baseRefName"], "sha": "b".repeat(40), "repo": repository },
+        "mergeable": null, "mergeable_state": null
+    })
+}
+
+/// The GraphQL row statuses (`pr{n}: pullRequest(number: n)`): every asked pull request without
+/// checks, votes or review requests.
+struct PlainStatuses;
+
+impl Respond for PlainStatuses {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let body = request.body_json::<Value>().unwrap_or_default();
+        let document = body["query"].as_str().unwrap_or_default();
+        let aliases: serde_json::Map<String, Value> = document
+            .split("pullRequest(number: ")
+            .skip(1)
+            .filter_map(|rest| {
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                rest.get(..digits)?.parse::<u64>().ok()
+            })
+            .map(|number| {
+                (
+                    format!("pr{number}"),
+                    json!({ "number": number, "reviewDecision": null,
+                    "reviewRequests": { "nodes": [] }, "latestOpinionatedReviews": { "nodes": [] },
+                    "latestReviews": { "nodes": [] }, "commits": { "nodes": [] } }),
+                )
+            })
+            .collect();
+        ok(json!({ "data": { "repository": aliases } }))
+    }
 }
 
 /// Answers git's smart HTTP protocol through `git http-backend`, the CGI program git ships for

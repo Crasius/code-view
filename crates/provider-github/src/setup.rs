@@ -187,11 +187,14 @@ fn scoped_checks(scopes: &[String]) -> Vec<FeatureCheck> {
 
 fn scoped_notes(scopes: &[String]) -> Vec<String> {
     let mut notes = Vec::new();
-    let has_org_read =
-        scopes.iter().any(|scope| matches!(scope.as_str(), "read:org" | "write:org" | "admin:org"));
+    // `GET /user/orgs` needs `read:org` or `user` and refuses the token without (`owners.rs`).
+    let has_org_read = scopes
+        .iter()
+        .any(|scope| matches!(scope.as_str(), "read:org" | "write:org" | "admin:org" | "user"));
     if !has_org_read {
         notes.push(
-            "Without read:org, organizations where your membership is private are not listed."
+            "Without read:org, your organizations can't be listed: \"Everything this token can see\" \
+             lists only your own account. Add read:org, or name the organizations in the connection."
                 .to_owned(),
         );
     }

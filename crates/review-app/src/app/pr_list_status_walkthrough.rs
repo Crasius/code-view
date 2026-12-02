@@ -93,8 +93,9 @@ fn github_search_rows_bring_their_checks_and_votes() {
         "a click opens the checks on GitHub"
     );
 
+    // One search per unit of "All": the user's two roles and the owner `acme`.
     let listed = host.endpoints("listed");
-    assert_eq!(listed.get("POST /api/graphql search"), Some(&1), "{listed:?}");
+    assert_eq!(listed.get("POST /api/graphql search"), Some(&3), "{listed:?}");
     assert!(
         !listed.keys().any(|endpoint| endpoint.contains("statuses")),
         "search rows cost no request for their checks: {listed:?}"
@@ -110,8 +111,8 @@ fn github_search_rows_bring_their_checks_and_votes() {
     let refreshed = host.endpoints("refresh");
     assert_eq!(
         refreshed,
-        BTreeMap::from([("POST /api/graphql search".to_owned(), 1)]),
-        "a refresh is the listing alone"
+        BTreeMap::from([("POST /api/graphql search".to_owned(), 3)]),
+        "a refresh is the three searches alone: the login is known"
     );
     host.report(&["listed", "refresh"]);
 }

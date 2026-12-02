@@ -1,6 +1,7 @@
 //! GET answers shared and revalidated: identical requests in flight at the same time send once,
 //! and an answer that carried an `ETag` is asked for again with `If-None-Match`, so an unchanged
-//! resource costs a `304` without a body.
+//! resource costs a `304` without a body. The answer is kept whole ([`Fetched`]): a 304 hands out
+//! the body, the next page link and the listing's total (`x-total`) of the 200 it repeats.
 //!
 //! GitHub documents conditional requests (304s do not count against the primary rate limit when
 //! the request is authorized): <https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api>.
@@ -362,6 +363,7 @@ mod tests {
         Fetched {
             bytes: Bytes::from(vec![0; bytes]),
             next_link: None,
+            total: None,
             url: Url::parse("https://cache.test/x").expect("url"),
         }
     }
