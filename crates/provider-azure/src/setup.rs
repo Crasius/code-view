@@ -12,9 +12,8 @@ use review_core::setup::{
     Access, AccessProblem, AccessReport, Feature, FeatureCheck, ScopeCandidate, ScopeKind,
     TOKEN_NAME, TokenGuide, TokenRecipe, TokenSetting, generic_denial,
 };
-use review_core::{ProviderError, Result};
+use review_core::{ProviderError, Result, WallTime};
 use serde::Deserialize;
-use time::OffsetDateTime;
 use time::macros::format_description;
 
 use crate::client::{Client, RepoKey, is_services_host};
@@ -131,12 +130,20 @@ fn is_entra_token(token: &str) -> bool {
     token.starts_with("eyJ") && token.split('.').count() == 3
 }
 
-/// The `exp` claim of a JWT as `2026-10-18 21:40 UTC`. The signature is not checked; this is display only.
-fn jwt_expiry(token: &str) -> Option<String> {
+/// When a JWT expires, read from its `exp` claim (seconds since the Unix epoch). `None` for a token
+/// that is no JWT, has no numeric `exp` or does not decode. The signature is not checked: the
+/// answer only tells whether the token is worth trying, never whether it is genuine.
+pub fn token_expiry(token: &str) -> Option<WallTime> {
     let payload = token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
     let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let expiry = OffsetDateTime::from_unix_timestamp(claims.get("exp")?.as_i64()?).ok()?;
+    let seconds = claims.get("exp")?.as_i64()?;
+    Some(WallTime::from_unix_millis(seconds.checked_mul(1000)?))
+}
+
+/// The expiry of a JWT (`token_expiry`) as `2026-10-18 21:40 UTC`, for display.
+fn jwt_expiry(token: &str) -> Option<String> {
+    let expiry = token_expiry(token)?.to_date_time()?;
     expiry.format(format_description!("[year]-[month]-[day] [hour]:[minute] UTC")).ok()
 }
 
@@ -564,6 +571,27 @@ mod tests {
         assert!(is_entra_token(&token));
         assert!(!is_entra_token("plain-personal-access-token"));
         assert_eq!(jwt_expiry(&token).as_deref(), Some("2026-10-18 21:40 UTC"));
+    }
+
+    /// A made-up JWT whose payload is `claims`; header and signature are dummies.
+    fn jwt(claims: &str) -> String {
+        format!("eyJhbGciOiJSUzI1NiJ9.{}.signature", URL_SAFE_NO_PAD.encode(claims))
+    }
+
+    #[test]
+    fn an_expiry_is_read_as_a_point_in_time() {
+        let token = jwt(r#"{"exp":1792359600,"aud":"499b84ac"}"#);
+        assert_eq!(token_expiry(&token), Some(WallTime::from_unix_millis(1_792_359_600_000)));
+    }
+
+    #[test]
+    fn a_token_without_exp_has_no_expiry() {
+        assert_eq!(token_expiry(&jwt(r#"{"aud":"499b84ac"}"#)), None, "no exp claim");
+        assert_eq!(token_expiry(&jwt(r#"{"exp":"soon"}"#)), None, "exp is no number");
+        assert_eq!(token_expiry(&jwt(&format!(r#"{{"exp":{}}}"#, i64::MAX))), None, "out of range");
+        assert_eq!(token_expiry("eyJhead.!!not-base64!!.signature"), None, "payload not base64");
+        assert_eq!(token_expiry(&jwt("not json")), None, "payload not JSON");
+        assert_eq!(token_expiry("plain-personal-access-token"), None, "no JWT");
     }
 
     #[test]
