@@ -2,8 +2,6 @@
 //! queued requests go out on their own, and the ways forward (retry now, read the platform's
 //! limits, and add a token to an anonymous connection).
 
-use std::time::Duration;
-
 use egui::{Align, Frame, Layout, Margin, RichText, Stroke, Ui};
 use review_core::http::{self, Api};
 
@@ -23,7 +21,9 @@ pub fn show(ui: &mut Ui, services: &Services) {
         return;
     }
     // The countdowns' next change, also of a notice not shown yet: it ends, and the next moves up.
-    if let Some(next) = limited.iter().map(|notice| until_next_tick(notice.resumes_in)).min() {
+    if let Some(next) =
+        limited.iter().map(|notice| time_text::countdown_changes_in(notice.resumes_in)).min()
+    {
         ui.ctx().request_repaint_after(next);
     }
     let palette = theme::palette(ui.ctx());
@@ -115,7 +115,7 @@ fn actions(ui: &mut Ui, notice: &RateLimited, platform: &str) {
         ui.ctx().open_url(egui::OpenUrl::new_tab(docs));
     }
     if buttons::secondary_icon(ui, icons::ARROW_CLOCKWISE, "Retry now").clicked() {
-        http::resume(&notice.origin);
+        http::probe(&notice.origin);
     }
     // Anonymous limits are the tightest; a token is the lasting way out.
     if notice.connection.token().is_none()
@@ -127,39 +127,25 @@ fn actions(ui: &mut Ui, notice: &RateLimited, platform: &str) {
     }
 }
 
-/// How long [`time_text::countdown`] of `remaining` keeps its text: the time to wake the page that
-/// shows it. A pause lasts up to an hour and mostly counts in minutes, so a tick every second would
-/// draw sixty frames for each change.
-pub fn until_next_tick(remaining: Duration) -> Duration {
-    let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
-    // The whole seconds left once the text changes: one less below ten minutes, where it shows
-    // seconds or changes to them; above, where the next minute starts or the seconds show again.
-    let changes_at = match seconds {
-        0..=599 => seconds.saturating_sub(1),
-        _ => ((seconds.div_ceil(60) - 1) * 60).max(599),
-    };
-    remaining.saturating_sub(Duration::from_secs(changes_at))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::until_next_tick;
-    use cv_widgets::time_text;
+    use cv_widgets::time_text::{self, countdown_changes_in};
     use std::time::Duration;
 
-    /// The page wakes when the text changes, not before: once a minute while it counts minutes.
+    /// The page wakes when the banner's text changes, not before: once a minute while it counts
+    /// minutes. The wake times themselves are `time_text`'s test.
     #[test]
     fn wakes_when_the_text_changes() {
-        for (remaining, wake) in [
-            (Duration::from_millis(2_390_400), Duration::from_millis(50_400)),
-            (Duration::from_mins(11), Duration::from_mins(1)),
-            (Duration::from_secs(600), Duration::from_secs(1)),
-            (Duration::from_millis(185_500), Duration::from_millis(500)),
-            (Duration::from_secs(120), Duration::from_secs(1)),
-            (Duration::from_millis(41_200), Duration::from_millis(200)),
-            (Duration::from_millis(400), Duration::from_millis(400)),
+        for remaining in [
+            Duration::from_millis(2_390_400),
+            Duration::from_mins(11),
+            Duration::from_secs(600),
+            Duration::from_millis(185_500),
+            Duration::from_secs(120),
+            Duration::from_millis(41_200),
+            Duration::from_millis(400),
         ] {
-            assert_eq!(until_next_tick(remaining), wake, "{remaining:?}");
+            let wake = countdown_changes_in(remaining);
             let text = time_text::countdown(remaining);
             let at_wake = remaining.saturating_sub(wake);
             let before = at_wake + Duration::from_millis(1);

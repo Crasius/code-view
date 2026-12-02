@@ -25,6 +25,11 @@
 //! as it would in the app. A test that drives the app or a provider cannot hand it a cache: an
 //! exact request count there that rests on a join still loses its premise to a neighbour's write,
 //! and [`write_epoch`] tells it whether one finished.
+//!
+//! The request runs on a task of its own, which carries the caller's scopes: its connection,
+//! whether it waits out pauses and its class at the host's gate. A caller that joins with a higher
+//! class raises the request's class, also while it still waits in the gate's queue: a click must
+//! not wait behind the read-ahead it joined.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
@@ -35,7 +40,8 @@ use reqwest::header::{ETAG, HeaderValue, IF_NONE_MATCH};
 use reqwest::{Client, Request, Response, StatusCode};
 use tokio::sync::watch;
 
-use super::{Fetched, budget, traffic};
+use super::budget::{self, Priority};
+use super::{Fetched, traffic};
 use crate::error::{ProviderError, Result};
 
 const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
@@ -71,11 +77,13 @@ impl Drop for Write {
     }
 }
 
-/// One request in flight: the epoch it started in and the answer its callers wait for.
+/// One request in flight: the epoch it started in, the answer its callers wait for and its class
+/// at the gate, which a caller that joins with a higher class raises (also while it still queues).
 struct Flight {
     id: u64,
     epoch: u64,
     receiver: watch::Receiver<Shared>,
+    priority: Priority,
 }
 
 impl Cache {
@@ -97,23 +105,32 @@ impl Cache {
     pub(crate) async fn fetch(&self, client: Client, request: Request) -> Result<Fetched> {
         // A caller that waits out rate limits never shares the answer of one that does not.
         let may_wait = budget::may_wait();
+        let priority = budget::priority();
         let key = key_of(&request, may_wait);
         let label = traffic::current_connection().unwrap_or_else(|| super::origin(request.url()));
-        let (mut receiver, is_shared) = {
+        let (mut receiver, joined) = {
             let mut in_flight = self.in_flight();
             let epoch = self.0.write_epoch.load(Ordering::SeqCst);
             if let Some(flight) = in_flight.get(&key).filter(|flight| flight.epoch == epoch) {
-                (flight.receiver.clone(), true)
+                (flight.receiver.clone(), Some(flight.priority.clone()))
             } else {
                 let (sender, receiver) = watch::channel(None);
                 let id = self.0.next_flight.fetch_add(1, Ordering::Relaxed);
-                in_flight.insert(key, Flight { id, epoch, receiver: receiver.clone() });
-                let scope = Scope { connection: traffic::current_connection(), may_wait };
+                let flight =
+                    Flight { id, epoch, receiver: receiver.clone(), priority: priority.clone() };
+                in_flight.insert(key, flight);
+                let connection = traffic::current_connection();
+                let scope = Scope { connection, may_wait, priority: priority.clone() };
                 let leader = Leader { cache: self.clone(), key, id };
                 tokio::spawn(send(client, request, leader, sender, scope));
-                (receiver, false)
+                (receiver, None)
             }
         };
+        // Outside the lock: raising wakes the gates.
+        let is_shared = joined.is_some();
+        if let Some(leader) = joined {
+            leader.raise(priority.class());
+        }
         match receiver.wait_for(Option::is_some).await {
             Ok(answer) => {
                 if is_shared {
@@ -137,10 +154,12 @@ impl Cache {
     }
 }
 
-/// The caller's task-local scopes, carried onto the task that sends.
+/// The caller's task-local scopes, carried onto the task that sends: its connection, whether it
+/// waits out pauses and its class at the gate.
 struct Scope {
     connection: Option<String>,
     may_wait: bool,
+    priority: Priority,
 }
 
 /// Sends the request in the caller's scopes and hands the answer to every waiting caller.
@@ -155,13 +174,13 @@ async fn send(
     let key = leader.key;
     // Boxed: the request future holds the whole budget and revalidation state (about 17 KB),
     // which would otherwise sit inline in every task this spawns and move with it.
-    let request = Box::pin(async {
+    let request = Box::pin(budget::with_priority(scope.priority, async {
         if scope.may_wait {
             revalidate(cache, &client, request, key).await
         } else {
             budget::without_waiting(revalidate(cache, &client, request, key)).await
         }
-    });
+    }));
     let result = match scope.connection {
         Some(connection) => traffic::for_connection(&connection, request).await,
         None => request.await,
@@ -317,7 +336,7 @@ mod tests {
 
     use super::{Cache, Fetched, MAX_CACHED_BYTES, MAX_ENTRY_BYTES, Store};
     use crate::error::Result;
-    use crate::http;
+    use crate::http::{self, Api, Class, budget};
 
     fn fetched(bytes: usize) -> Fetched {
         Fetched {
@@ -465,5 +484,77 @@ mod tests {
         let (started, waited) = (starter.await, waiter.await);
         started.expect("ran").expect("answer");
         waited.expect("ran").expect("answer");
+    }
+
+    /// Waits in real time until `server` received `count` requests.
+    async fn received(server: &MockServer, count: usize) {
+        let started = std::time::Instant::now();
+        while server.received_requests().await.unwrap_or_default().len() < count {
+            assert!(started.elapsed() < Duration::from_secs(10), "{count} requests arrive");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Regression: the task that sends a shared GET started without the caller's class, so a
+    /// read-ahead counted as a click at the gate.
+    #[tokio::test]
+    async fn the_class_travels_to_the_sending_task() {
+        let server = slow_pipelines_once().await;
+        let cache = Cache::default();
+        let client = Client::new();
+        let request = client.get(format!("{}/pipelines", server.uri())).build().expect("request");
+        let fetch = tokio::spawn(http::in_class(Class::Background, {
+            let cache = cache.clone();
+            async move { cache.fetch(client, request).await }
+        }));
+        received(&server, 1).await;
+        assert_eq!(
+            budget::held(&server.uri(), Api::Rest),
+            [1, 0, 0, 0],
+            "the request holds a background slot"
+        );
+        fetch.await.expect("ran").expect("answer");
+    }
+
+    /// Regression: a read-ahead queued behind the background room kept a click that asked the same
+    /// waiting with it, because a join did not raise the request's class.
+    #[tokio::test]
+    async fn a_join_raises_the_leaders_class() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/pulls/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("detail"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let origin = server.uri();
+        let room = [
+            budget::take_slot(&origin, Api::Rest, Class::Background).await,
+            budget::take_slot(&origin, Api::Rest, Class::Background).await,
+        ];
+        let cache = Cache::default();
+        let client = Client::new();
+        let url = format!("{origin}/pulls/1");
+        let fetch_in = |class| {
+            let cache = cache.clone();
+            let client = client.clone();
+            let request = client.get(&url).build().expect("request");
+            tokio::spawn(http::in_class(class, async move { cache.fetch(client, request).await }))
+        };
+        let read_ahead = fetch_in(Class::Background);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            server.received_requests().await.unwrap_or_default().is_empty(),
+            "the read-ahead queues: the background room is full"
+        );
+        let click = fetch_in(Class::User);
+        let answer = tokio::time::timeout(Duration::from_secs(10), click)
+            .await
+            .expect("the click raised the shared request past the full room")
+            .expect("ran")
+            .expect("answer");
+        assert_eq!(&answer.bytes[..], b"detail");
+        read_ahead.await.expect("ran").expect("the read-ahead shares the answer");
+        drop(room);
     }
 }

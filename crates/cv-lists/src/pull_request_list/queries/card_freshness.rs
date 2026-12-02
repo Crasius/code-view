@@ -15,6 +15,7 @@ use cv_widgets::time_text;
 use review_core::WallTime;
 use review_core::http::Api;
 
+use super::super::pauses::Pauses;
 use super::ConnectionResult;
 
 /// What the chips read besides the cards: now on the wall clock, and the rate-limit pauses in
@@ -50,6 +51,11 @@ impl Moment {
         self.now
     }
 
+    /// The same pauses for the rows and the refresh bar: one read a frame (`pauses.rs`).
+    pub(crate) fn pauses(&self) -> Pauses {
+        Pauses::of_holds(self.holds.iter().map(|hold| (hold.connection_id.clone(), hold.api)))
+    }
+
     /// `now` without a pause, for tests of what reads it.
     #[cfg(test)]
     pub(crate) fn at(now: WallTime) -> Self {
@@ -77,7 +83,7 @@ pub(crate) enum CardFreshness {
         message: String,
         age: Option<Duration>,
     },
-    /// The pause on the listing's API; "Retry now" resumes `origin`.
+    /// The pause on the listing's API; "Retry now" sends a probe to `origin`.
     Waiting {
         host: &'static str,
         until: Duration,
@@ -120,7 +126,7 @@ impl CardFreshness {
         }
     }
 
-    /// The origin "Retry now" lets go of: the waiting card's.
+    /// The origin "Retry now" probes: the waiting card's.
     pub(crate) fn origin(&self) -> Option<&str> {
         match self {
             Self::Waiting { origin, .. } => Some(origin),

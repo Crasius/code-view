@@ -38,6 +38,7 @@ use cv_base::platform::is_window_active;
 use cv_runtime::load::Load;
 use cv_services::Services;
 use cv_services::writes::Writes;
+use review_core::http::{self, Class};
 use review_core::{
     Check, CheckState, ProviderKind, PullRequestSummary, ReviewVote, Reviewer, RowStatus,
     RunStatus, WallTime,
@@ -386,9 +387,13 @@ pub(crate) fn want(statuses: &mut RowStatuses, services: &mut Services, visible:
         let repository = row.repository_key.clone();
         let numbers: Vec<u64> = rows.iter().map(|row| row.number).collect();
         let mut load = Load::Idle;
-        load.start(&services.background, async move {
-            provider.row_statuses(&repository, &numbers).await
-        });
+        // The rows are on screen: they go before read-ahead and line counts at the host's gate.
+        load.start(
+            &services.background,
+            http::in_class(Class::Visible, async move {
+                provider.row_statuses(&repository, &numbers).await
+            }),
+        );
         statuses.start(&rows, now, load);
     }
 }

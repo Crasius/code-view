@@ -322,8 +322,9 @@ impl PullRequestListPage {
             self.favorites = FavoriteQueries::default();
         }
         self.poll_requests(services);
-        let pauses = Pauses::of(services);
+        // One read of the pauses for the bar and the chips alike.
         let moment = Moment::of(services);
+        let pauses = moment.pauses();
         let cards = self.queries.cards().iter().chain(self.favorites.cards());
         let slot = card_freshness::roll_up(cards, &moment);
         let me = self.me(services);
@@ -332,7 +333,7 @@ impl PullRequestListPage {
             self.reload_by_hand(services);
         }
         if let Some(origin) = &asks.resume {
-            review_core::http::resume(origin);
+            review_core::http::probe(origin);
         }
         if asks.toggles_sections {
             let sections = &mut services.settings.repository_sections;
@@ -589,7 +590,7 @@ impl PullRequestListPage {
                 }
                 self.load_owed(services, true);
             }
-            ListAction::RetryNow(origin) => review_core::http::resume(&origin),
+            ListAction::RetryNow(origin) => review_core::http::probe(&origin),
             ListAction::ClearFilters => {
                 let filters = &mut services.settings.list_filters;
                 let defaults = ListFilters::default();

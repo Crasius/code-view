@@ -260,9 +260,13 @@ fn graphql_limit_does_not_hold_back_the_pipelines() {
     assert!(has(&harness, "everything else loads as usual"));
     assert!(has(&harness, "Add a token"), "an anonymous connection is offered a token");
     harness.click_at(harness.get_by_label("Retry now").rect());
-    wait_until_unsettled(&mut harness, "the banner gone after Retry now", |harness| {
-        !has(harness, "is rate-limiting")
-    });
+    pump(&mut harness, 1.0);
+    // "Retry now" arms one probe (plan D29): only a GraphQL request that the host answers ends the
+    // pause. The tab's GraphQL reads were left out already and none goes out here, so the probe
+    // waits for the next one and the banner stays; before, Retry now ended the pause unasked.
+    let origin = fixture.host.uri().trim_end_matches('/').to_owned();
+    let pause = review_core::http::pause_of(&origin, review_core::http::Api::GraphQl);
+    assert!(pause.is_some_and(|pause| pause.is_probing), "a probe is armed: {pause:?}");
     assert!(has(&harness, "test-3-1"), "the jobs stay on screen");
 }
 

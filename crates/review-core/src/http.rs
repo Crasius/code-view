@@ -1,11 +1,12 @@
 //! Shared HTTP plumbing. One pooled [`reqwest::Client`] serves every connection;
 //! auth headers go on each request, never on the client.
 //!
-//! Every request goes through the per-host `budget`: at most six requests (`budget::MAX_IN_FLIGHT`)
-//! wait for an answer per host and API kind (REST, GraphQL), a 429 (or GitHub's rate-limit 403)
-//! pauses that host's REST or GraphQL requests until its `Retry-After` / reset time and the
-//! request is retried once, and the [`traffic`] counters record
-//! it per connection. GETs read through [`fetch`] additionally share identical in-flight requests
+//! Every request goes through the per-host `budget`: at most six requests (`MAX_IN_FLIGHT` in
+//! `budget/gate.rs`) wait for an answer per host and API kind (REST, GraphQL), taken in the order
+//! of their [`Class`] ([`in_class`]); a 429 (or GitHub's rate-limit 403, or a spent quota) pauses
+//! that host's REST or GraphQL requests until its `Retry-After` / reset time and the request is
+//! retried once; "Retry now" sends one [`probe`]; and the [`traffic`] counters record it per
+//! connection. GETs read through [`fetch`] additionally share identical in-flight requests
 //! and revalidate with `If-None-Match` when the host sent an `ETag` before; a write that finished
 //! since an in-flight GET started ends its sharing (see `cache`). A write is any request but a GET
 //! and a GraphQL query, which GraphQL sends as a POST too ([`is_write`]).
@@ -29,7 +30,10 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::error::Result;
 
-pub use budget::{Api, RateLimitNotice, rate_limits, resume, without_waiting};
+pub use budget::{
+    Api, Class, Pause, QuotaReading, RateLimitNotice, in_class, pause_of, probe, quota,
+    rate_limits, report_limit, resume, without_waiting,
+};
 pub use cache::{cached_bytes, write_epoch};
 pub use traffic::{ConnectionTraffic, for_connection};
 

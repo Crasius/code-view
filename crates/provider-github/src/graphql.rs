@@ -1,5 +1,7 @@
 //! GraphQL transport. GitHub answers GraphQL failures with HTTP 200 and an `errors` array;
-//! those become [`ProviderError::Status`] with the closest REST status. Batches that name several
+//! those become [`ProviderError::Status`] with the closest REST status, except a spent quota
+//! (`RATE_LIMITED`), which pauses the host's GraphQL requests and becomes
+//! [`ProviderError::RateLimited`] (`http::report_limit`). Batches that name several
 //! objects under aliases ([`execute_found`]) get `null` and a `NOT_FOUND` error for each one
 //! GitHub does not know, next to the data of the others; only those errors are dropped there.
 //! A check run the token may not read (a fine-grained token without the Checks permission) comes
@@ -36,6 +38,16 @@ struct GraphQlError {
 }
 
 impl<T> Envelope<T> {
+    /// A `RATE_LIMITED` error means the GraphQL quota is spent although the status was 200: the
+    /// answer pauses the GraphQL gate of `url`'s host and fails as the limit it is, never as a
+    /// status a screen would read as a permission problem.
+    fn limited_at(self, url: &str) -> Result<Self> {
+        if self.errors.iter().any(|error| error.kind.as_deref() == Some("RATE_LIMITED")) {
+            return Err(http::report_limit(url));
+        }
+        Ok(self)
+    }
+
     /// Drops the errors of check contexts hidden from the token when the data came with them.
     fn without_hidden_contexts(mut self) -> Self {
         if self.data.is_some() {
@@ -101,7 +113,7 @@ async fn send<T: DeserializeOwned>(
     variables: Value,
 ) -> Result<Envelope<T>> {
     let envelope: Envelope<T> = http::json(post(client, action, query, &variables)?).await?;
-    Ok(envelope.without_hidden_contexts())
+    Ok(envelope.limited_at(client.graphql_url())?.without_hidden_contexts())
 }
 
 /// The POST of one query or mutation; GraphQL always needs a token on GitHub.
@@ -150,7 +162,7 @@ pub(crate) async fn execute_partial<T: DeserializeOwned>(
     let blocked_ids = sso::left_out_organizations(response.headers());
     let bytes = response.bytes().await?;
     let envelope: Envelope<T> = serde_json::from_slice(&bytes)?;
-    into_partial(envelope.without_hidden_contexts(), blocked_ids)
+    into_partial(envelope.limited_at(client.graphql_url())?.without_hidden_contexts(), blocked_ids)
 }
 
 fn into_partial<T>(envelope: Envelope<T>, blocked_ids: Vec<u64>) -> Result<Partial<T>> {
@@ -195,7 +207,6 @@ fn status_for(kind: Option<&str>) -> u16 {
     match kind {
         Some("NOT_FOUND") => 404,
         Some("FORBIDDEN") => 403,
-        Some("RATE_LIMITED") => 429,
         _ => 422,
     }
 }
@@ -205,6 +216,7 @@ mod tests {
     use super::{Connection, Envelope, into_data, into_found, into_partial};
     use crate::mapping::fixtures::parse;
     use review_core::ProviderError;
+    use review_core::http::{self, Api};
     use serde_json::Value;
 
     #[test]
@@ -278,6 +290,23 @@ mod tests {
             ),
             "a pull request itself denied still fails"
         );
+    }
+
+    /// Regression: a spent GraphQL quota became a plain status 429, paused nothing, and every list
+    /// beat asked again at full cost until the hour was over.
+    #[test]
+    fn a_rate_limited_body_is_a_rate_limit() {
+        let origin = "https://rate-limited-body.test";
+        let envelope: Envelope<Value> = parse(
+            r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#,
+        );
+        let error = envelope.limited_at(&format!("{origin}/api/graphql")).expect_err("limited");
+        assert!(matches!(error, ProviderError::RateLimited { .. }), "{error:?}");
+        assert!(http::pause_of(origin, Api::GraphQl).is_some(), "GraphQL waits");
+        assert!(http::pause_of(origin, Api::Rest).is_none(), "REST goes on");
+        http::resume(origin);
+        let fine: Envelope<Value> = parse(r#"{"data":{"x":1}}"#);
+        assert!(fine.limited_at(&format!("{origin}/api/graphql")).is_ok());
     }
 
     #[test]

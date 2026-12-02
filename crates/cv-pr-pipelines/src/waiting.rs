@@ -7,11 +7,10 @@ use cv_pr_session::session::PullRequestSession;
 use cv_runtime::intents;
 use cv_runtime::load::Live;
 use cv_services::Services;
-use cv_shell::rate_limit_banner::until_next_tick;
 use cv_widgets::provider_icon;
 use cv_widgets::skeleton;
 use cv_widgets::states::{self, Action};
-use cv_widgets::time_text::countdown;
+use cv_widgets::time_text::{countdown, countdown_changes_in};
 use egui::Ui;
 use review_core::ProviderKind;
 use review_core::http::{self, Api};
@@ -38,7 +37,7 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
         return false;
     };
     // The countdown wakes the page when its text changes: once a minute while it counts minutes.
-    ui.ctx().request_repaint_after(until_next_tick(limit.resumes_in));
+    ui.ctx().request_repaint_after(countdown_changes_in(limit.resumes_in));
     let platform = session.kind.label();
     let open_label = states::open_on_platform(session.kind);
     let web_url = session.detail.ready().map(|detail| detail.summary.web_url.clone());
@@ -71,7 +70,7 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
         .inner;
     match picked.map(|index| &choices[index].1) {
         Some(WaitChoice::AddToken) => intents::request_fix(ui.ctx(), &session.key.connection_id),
-        Some(WaitChoice::RetryNow) => http::resume(&limit.origin),
+        Some(WaitChoice::RetryNow) => http::probe(&limit.origin),
         Some(WaitChoice::Open(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(*url)),
         None => {}
     }

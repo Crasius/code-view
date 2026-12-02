@@ -109,10 +109,13 @@ async fn retry_now_ends_the_pause_early() {
     let call = tokio::spawn(async move { provider.current_user().await });
     paused(&server).await;
 
-    http::resume(&server.uri());
+    // "Retry now" sends the waiting request as the probe; its success ends the pause.
+    http::probe(&server.uri());
     let user = tokio::time::timeout(Duration::from_secs(5), call)
         .await
-        .expect("woken by resume")
+        .expect("woken by the probe")
         .expect("task");
     user.expect("retried");
+    assert_eq!(server.received_requests().await.expect("recorded").len(), 2, "one probe");
+    assert!(http::pause_of(&server.uri(), http::Api::Rest).is_none(), "the pause is over");
 }

@@ -26,6 +26,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use review_core::http::{self, Class};
 use review_core::{
     DiffStat, LineCounts, Provider, ProviderError, ProviderKind, PullRequestDetail,
     PullRequestSummary,
@@ -376,9 +377,12 @@ fn start_batch(
     let numbers: Vec<u64> = rows.iter().map(|row| row.number).collect();
     let repository = row.repository_key.clone();
     let mut load = Load::Idle;
-    load.start(&services.background, async move {
-        Ok(Outcome::counted(provider.diff_stats(&repository, &numbers).await?))
-    });
+    load.start(
+        &services.background,
+        http::in_class(class(is_automatic), async move {
+            Ok(Outcome::counted(provider.diff_stats(&repository, &numbers).await?))
+        }),
+    );
     let asked_at = services.now();
     services.diff_stats.start(&rows, is_automatic, asked_at, load);
 }
@@ -393,17 +397,26 @@ fn start_single(services: &mut Services, row: &StatRow, force: bool) {
     let task_row = row.clone();
     let whatever_the_size = force || row.is_favorite;
     let mut load = Load::Idle;
-    load.start(&services.background, async move {
-        if task_row.kind == ProviderKind::AzureDevOps {
-            count_from_git(provider.as_ref(), &mirrors, &task_row, whatever_the_size).await
-        } else {
-            Ok(Outcome::counted(
-                provider.diff_stats(&task_row.repository_key, &[task_row.number]).await?,
-            ))
-        }
-    });
+    load.start(
+        &services.background,
+        http::in_class(class(!force), async move {
+            if task_row.kind == ProviderKind::AzureDevOps {
+                count_from_git(provider.as_ref(), &mirrors, &task_row, whatever_the_size).await
+            } else {
+                Ok(Outcome::counted(
+                    provider.diff_stats(&task_row.repository_key, &[task_row.number]).await?,
+                ))
+            }
+        }),
+    );
     let asked_at = services.now();
     services.diff_stats.start(&[row], !force, asked_at, load);
+}
+
+/// Counts nobody asked for wait behind everything else at the host's gate; "Count lines" is a
+/// click.
+fn class(is_automatic: bool) -> Class {
+    if is_automatic { Class::Background } else { Class::User }
 }
 
 async fn count_from_git(
