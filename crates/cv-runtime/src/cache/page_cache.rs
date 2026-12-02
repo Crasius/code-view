@@ -1,6 +1,6 @@
 //! Stale-while-revalidate memory for pages: the last answer of every pull request part and
-//! repository list a page showed, so revisiting it (or a page that was dropped to free memory) paints that answer at
-//! once while a background refresh brings the current one.
+//! repository list a page showed, so revisiting it (or a page that was dropped to free memory)
+//! paints that answer at once while a background refresh brings the current one.
 //!
 //! A [`BoundedCache`] of an estimated byte budget, evicted least recently used first; values are
 //! weighed by [`memory::debug_weight`].

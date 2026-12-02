@@ -3,6 +3,7 @@
 //! limits, and add a token to an anonymous connection).
 
 use egui::{Align, Frame, Layout, Margin, RichText, Stroke, Ui};
+use review_core::ProviderKind;
 use review_core::http::{self, Api, ProbeState};
 
 use cv_base::theme::{self, Palette, icons, style};
@@ -117,18 +118,25 @@ fn texts(notice: &RateLimited, platform: &str, probe: ProbeState) -> (String, St
                 notice.connection.name
             ),
         ),
-        // GraphQL is metered apart from REST; the lists and details it reads (GitHub's lists, a
-        // pipeline graph's job dependencies) wait meanwhile, and the rest loads as usual.
-        Api::GraphQl => (
-            format!(
-                "{platform} is rate-limiting this connection's GraphQL requests — retrying in {}",
-                time_text::countdown(notice.resumes_in)
-            ),
-            format!(
-                "{}: lists and details read through GraphQL wait and go out on their own when {platform} accepts them again.",
-                notice.connection.name
-            ),
-        ),
+        // GraphQL is metered apart from REST; what a platform reads through it waits meanwhile
+        // (GitHub: the lists and details; GitLab, which lists through REST: the rows' statuses,
+        // line counts and a pipeline graph's job dependencies), and the rest loads as usual.
+        Api::GraphQl => {
+            let what = match notice.connection.kind {
+                ProviderKind::GitLab => "row statuses, line counts and pipeline job dependencies",
+                ProviderKind::GitHub | ProviderKind::AzureDevOps => "lists and details",
+            };
+            (
+                format!(
+                    "{platform} is rate-limiting this connection's GraphQL requests — retrying in {}",
+                    time_text::countdown(notice.resumes_in)
+                ),
+                format!(
+                    "{}: {what} read through GraphQL wait and go out on their own when {platform} accepts them again.",
+                    notice.connection.name
+                ),
+            )
+        }
     }
 }
 
@@ -193,6 +201,21 @@ mod tests {
             "Work GitHub: lists and details read through GraphQL wait and go out on their own when GitHub accepts them again."
         );
         assert!(headline.contains("GraphQL requests"), "{headline}");
+        // GitLab lists through REST; the rows' statuses, line counts and job dependencies read
+        // GraphQL.
+        let gitlab = RateLimited {
+            connection: Connection {
+                name: "Work GitLab".to_owned(),
+                kind: ProviderKind::GitLab,
+                ..notice.connection.clone()
+            },
+            ..notice.clone()
+        };
+        let (_, detail) = super::texts(&gitlab, "GitLab", ProbeState::None);
+        assert_eq!(
+            detail,
+            "Work GitLab: row statuses, line counts and pipeline job dependencies read through GraphQL wait and go out on their own when GitLab accepts them again."
+        );
         let rest = RateLimited { api: Api::Rest, ..notice };
         let (_, detail) = super::texts(&rest, "GitHub", ProbeState::None);
         assert_eq!(

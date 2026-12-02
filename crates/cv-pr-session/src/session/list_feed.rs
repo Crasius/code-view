@@ -55,8 +55,7 @@ pub(super) fn learn(
     detail: &PullRequestDetail,
     asked: WallTime,
 ) {
-    let held = services.lists.row(key);
-    services.lists.learn_detail(key, learned_row(held.as_deref(), detail), asked);
+    services.lists.learn_detail(key, learned_row(detail), asked);
 }
 
 /// What a page opens with ([`opened`]).
@@ -90,27 +89,20 @@ fn is_newer(row: &PullRequestSummary, than: &PullRequestSummary) -> bool {
     matches!((row.updated_at, than.updated_at), (Some(row), Some(than)) if row > than)
 }
 
-/// The row the lists learn from `detail`: the `held` row (the detail's own summary when the lists
-/// hold none) with the fields a detail reads. Checks and votes are not fed; checks and line counts
-/// of another head go, as a listing of a new head drops them.
-fn learned_row(
-    held: Option<&PullRequestSummary>,
-    detail: &PullRequestDetail,
-) -> PullRequestSummary {
-    let mut row = held.cloned().unwrap_or_else(|| PullRequestSummary {
+/// The row the lists learn from `detail`: its summary as the host answered it, never the row the
+/// lists show (that one carries the user's overlays, which must not become an observation), with
+/// its head and target commits. Checks, reviewers and line counts go unreported: the table keeps
+/// the reviewers, and the checks and line counts of the same head, from its own observed copy
+/// (`rows.rs`, `with_unreported`).
+fn learned_row(detail: &PullRequestDetail) -> PullRequestSummary {
+    PullRequestSummary {
         checks: None,
         reviewers: Vec::new(),
+        diff_stat: DiffStat::default(),
+        head_sha: Some(detail.head_sha.clone()),
+        target_sha: Some(detail.target_sha.clone()),
         ..detail.summary.clone()
-    });
-    let head = Some(detail.head_sha.clone());
-    if row.head_sha.is_some() && row.head_sha != head {
-        row.checks = None;
-        row.diff_stat = DiffStat::default();
     }
-    take_shared(&mut row, &detail.summary);
-    row.head_sha = head;
-    row.target_sha = Some(detail.target_sha.clone());
-    row
 }
 
 /// `from`'s fields a listing and a detail both read, and that the page's header shows: state,

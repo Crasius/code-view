@@ -1,7 +1,8 @@
 //! The title bar's search box (Ctrl+K, or the search button of a list's header): jumps to a pull
 //! request from the rows the lists hold (`Lists::search`: one row per pull request, as current as
-//! any list or page read it), by number, title, author, repository or label. Every match is listed
-//! (the results scroll), a pull request URL opens that pull request, a number in a repository
+//! any list or page read it), by number, title, author, repository or label. The newest
+//! [`JUMP_ROWS`] matches are listed (the results scroll; the search runs every frame the box is
+//! open, so it stays bounded), a pull request URL opens that pull request, a number in a repository
 //! opens it there, and a search that finds nothing offers the full list, so it never ends without
 //! a way forward. The page that opens reads its row from the lists too.
 
@@ -49,6 +50,9 @@ const SHORT_HINT: &str = "Search…";
 const SHORTCUT_CAPS: [&str; 2] = [shortcut!(command), "K"];
 const SHORTCUT: &str = shortcut!(command "K");
 const FOCUS_COMMAND: &str = "Toggle focus mode";
+/// The matches the results list at most, the newest first: our own number. Far more than anyone
+/// scrolls through, and few enough that the per-frame search copies and ranks little.
+const JUMP_ROWS: usize = 200;
 
 /// What picking a result asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -447,7 +451,7 @@ fn entries(query: &str, route: &Route, services: &Services, can_focus: bool) -> 
     if query.starts_with("https://") || query.starts_with("http://") {
         return vec![action("Open this link", JumpAction::Link(query.to_owned()))];
     }
-    let mut found = services.lists.search(query, usize::MAX);
+    let mut found = services.lists.search(query, JUMP_ROWS);
     let number = query.trim_start_matches(['#', '!']).parse::<u64>().ok();
     let lower = query.to_lowercase();
     // Stable sort: the lists' order (newest first) within each rank.

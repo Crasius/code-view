@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use cv_runtime::cache::page_cache::pull_request_part;
 use cv_runtime::lists::policy::SHOWN;
-use cv_runtime::lists::{Lease, ListKey, Want};
+use cv_runtime::lists::{Apply, Lease, ListKey, Want};
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use cv_testkit::clock::ManualClock;
@@ -18,7 +18,7 @@ use cv_testkit::{ScratchDir, poll_until, samples};
 use review_core::listing::{Keep, Listed, UnitRequest, UnitRows};
 use review_core::{
     Connection, Provider, ProviderKind, PullRequestDetail, PullRequestScope, PullRequestState,
-    PullRequestSummary, StateFilter, WallTime,
+    PullRequestSummary, ReviewVote, Reviewer, StateFilter, WallTime,
 };
 
 use super::super::PullRequestSession;
@@ -60,6 +60,11 @@ impl Host {
 
     fn loads(&self) -> usize {
         self.with(|state| state.loads)
+    }
+
+    /// From now on the host lists `row` instead.
+    fn list(&self, row: PullRequestSummary) {
+        self.with(|state| state.listed = vec![row]);
     }
 }
 
@@ -223,6 +228,69 @@ fn a_lagging_list_answer_does_not_reopen_what_the_page_saw_merged() {
     rig.settle();
     assert_eq!(host.loads(), loads + 1, "the list answered again, still open");
     assert_eq!(rig.shown(), Vec::<u64>::new(), "the older answer does not bring it back");
+}
+
+/// Regression: a live update held on the page (a draft, "Later") reached the lists stamped with the
+/// time it was applied. Azure DevOps rows carry no update time, so the later ask wins: a listing
+/// asked after the update's read that saw the pull request merged was overwritten by the update's
+/// stale open state. The update goes with the time its detail was asked for.
+#[test]
+fn a_held_live_update_does_not_win_over_a_listing_asked_after_its_read() {
+    let unstamped = PullRequestSummary { updated_at: None, ..row(0) };
+    let host = Host::new(unstamped.clone(), unstamped.clone());
+    let mut rig = Rig::new("feed-held-update", &host);
+    let mut session = rig.open_until_answered();
+    rig.frame();
+    assert_eq!(rig.shown(), [NUMBER]);
+
+    rig.clock.advance(Duration::from_secs(1));
+    let read_at = rig.services.wall_now();
+    let staged =
+        PullRequestDetail { summary: unstamped.clone(), ..samples::detail(REPOSITORY, NUMBER) };
+
+    rig.clock.advance(Duration::from_secs(10));
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..unstamped };
+    host.list(merged);
+    let keys = [rig.key.clone()];
+    rig.services.lists.refresh(&keys, Want { by_user: true, class: SHOWN });
+    rig.settle();
+    assert_eq!(rig.shown(), Vec::<u64>::new(), "the later listing saw the merge");
+
+    rig.clock.advance(Duration::from_secs(120));
+    session.apply_update(&mut rig.services, read_at, staged, Vec::new(), None);
+    rig.frame();
+    assert_eq!(rig.shown(), Vec::<u64>::new(), "the older read does not list it open again");
+}
+
+/// Regression: the detail's row was built on the copy the lists show, which carries the user's
+/// overlays, so an overlay's vote became the observed copy and outlived the overlay. The detail
+/// goes as the host answered it.
+#[test]
+fn a_detail_read_does_not_keep_an_overlay_vote_after_the_overlay_ends() {
+    let host = Host::new(row(0), row(0));
+    let mut rig = Rig::new("feed-overlay", &host);
+    let approve: Apply = Arc::new(|row: &mut PullRequestSummary| {
+        let reviewer = Reviewer {
+            identity: samples::author(),
+            vote: ReviewVote::Approved,
+            is_required: false,
+            is_group: false,
+        };
+        row.reviewers.push(reviewer);
+        true
+    });
+    rig.services.lists.apply_write(pr(), rig.services.wall_now(), approve);
+    rig.frame();
+    let voted = rig.services.lists.row(&pr()).expect("the listed row");
+    assert_eq!(voted.reviewers.len(), 1, "the overlay shows the vote");
+
+    rig.clock.advance(Duration::from_secs(1));
+    let _session = rig.open_until_answered();
+    rig.frame();
+    rig.services.lists.retire_overlays();
+    rig.frame();
+    let row = rig.services.lists.row(&pr()).expect("the listed row");
+    assert!(row.reviewers.is_empty(), "the vote ended with its overlay: {:?}", row.reviewers);
 }
 
 /// Regression (pr-page-and-lists-disconnected): a page opened over a cached detail painted the

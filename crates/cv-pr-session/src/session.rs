@@ -15,7 +15,7 @@ use cv_services::writes::Answer;
 use review_core::PullRequestState;
 use review_core::{
     Capabilities, PipelineJob, PipelineRun, Provider, ProviderError, ProviderKind,
-    PullRequestDetail, PullRequestSummary, ReviewThread, RunStatus, Timestamp, short_sha,
+    PullRequestDetail, PullRequestSummary, ReviewThread, RunStatus, Timestamp, WallTime, short_sha,
 };
 use review_git::{ChangedFile, CommitInfo, GitMirror};
 use review_store::retention::{Lease, MirrorUse};
@@ -525,17 +525,18 @@ impl PullRequestSession {
     /// Puts a live update that was read ahead on screen at once: detail and threads are replaced
     /// (with the user's writes the host may not show yet applied), git data switches to the mirror
     /// prepared for the new commits, and the file lists and commits follow, each keeping its older
-    /// value on screen until the newer one is there.
+    /// value on screen until the newer one is there. The lists learn it as asked at `asked`.
     pub fn apply_update(
         &mut self,
         services: &mut Services,
+        asked: WallTime,
         mut detail: PullRequestDetail,
         mut threads: Vec<ReviewThread>,
         mirror: Option<Mirror>,
     ) {
         let storage_key = self.key.storage_key();
         let now = services.now();
-        list_feed::learn(services, &self.key, &detail, services.wall_now());
+        list_feed::learn(services, &self.key, &detail, asked);
         // Read ahead moments ago; when exactly is the live update's to know.
         let answer = Answer::Host { asked_at: now };
         services.writes.settle_detail(&self.key, &mut detail, answer, now);

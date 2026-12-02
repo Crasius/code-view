@@ -17,8 +17,9 @@
 //! ([`cv_services::writes::Writes::keys_since`]) are followed, not marked, also when a write and a
 //! host answer meet in one sync, and a row a write moved out of the card's filter leaves eased
 //! ([`Leaving`]). A row whose last copy the pull request page read (`Lists::is_from_page`) was
-//! seen there: a head, update or state the page read marks nothing. A unit whose rows the store evicted, one that comes back after that and a unit's
-//! first rows (another unit of the list answered before it) are followed: a reload of unchanged
+//! seen there: a head, update or state the page read marks nothing. A unit whose rows the store
+//! evicted, one that comes back after that and a unit's first rows (another unit of the list
+//! answered before it) are followed: a reload of unchanged
 //! rows marks nothing, and first rows are the baseline. A page syncs its cards every frame, also
 //! while it is hidden (`PullRequestListPage::catch_up`, a read that does not count as showing the
 //! lists: [`Reader::Kept`]), so a write is followed in its own frame;

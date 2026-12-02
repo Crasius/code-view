@@ -232,7 +232,7 @@ impl LiveUpdates {
         let Pending { staged, summary, .. } = self.pending.take()?;
         let seen = session.mirror.ready().map(|mirror| mirror.head.clone());
         let pushed_head = staged.mirror.as_ref().map(|mirror| mirror.head.clone());
-        session.apply_update(services, staged.detail, staged.threads, staged.mirror);
+        session.apply_update(services, staged.asked, staged.detail, staged.threads, staged.mirror);
         self.generation = Some(session.generation);
         self.shown = Some(staged.revision);
         self.postponed = None;
