@@ -15,7 +15,8 @@
 # reads. With sccache on PATH it first writes a git-ignored .cargo/config.toml that compiles through it, so cacheable
 # dependencies come from the shared cache; our own crates build incrementally as before. Its log is tmp/warm.log, tmp/warm.done marks the end. Cargo's lock
 # on the target folder makes a lane's own cargo command wait for the warm-up instead of building twice.
-# WORKTREE_WARM=0 skips the warm-up. 'done' stops a warm-up that still runs (tmp/warm.pid), because on Windows its
+# WORKTREE_WARM=0 skips the warm-up. The warm-up inherits CARGO_BUILD_JOBS from the call; give it a bound when other
+# builds run beside it. 'done' stops a warm-up that still runs (tmp/warm.pid), because on Windows its
 # open files make the removal fail. One script for macOS, Linux and Windows (Git Bash).
 
 set -u
