@@ -340,6 +340,100 @@ async fn a_probe_that_succeeds_lifts_the_pause() {
     assert!(budget::pause_of(&origin, Api::Rest).is_none(), "the pause is over");
 }
 
+/// A host whose `/low` answers a REST quota of 10 of 60 and whose `/high` answers 4,900 of 5,000,
+/// both resetting in 50 minutes. A server of its own, outside wiremock's pool: a pooled server
+/// comes back with its port, and so with the readings an earlier test left on its origin's gate.
+async fn quota_host() -> MockServer {
+    let server = MockServer::builder().start().await;
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs()
+        + 3_000;
+    for (path, limit, remaining) in [("/low", 60, 10), ("/high", 5_000, 4_900)] {
+        let answer = ResponseTemplate::new(200)
+            .insert_header("x-ratelimit-limit", limit.to_string())
+            .insert_header("x-ratelimit-remaining", remaining.to_string())
+            .insert_header("x-ratelimit-reset", reset.to_string())
+            .insert_header("x-ratelimit-resource", "core");
+        Mock::given(wiremock::matchers::path(path)).respond_with(answer).mount(&server).await;
+    }
+    server
+}
+
+/// Regression: the gate kept one quota reading per host and API, whichever connection's answer
+/// came last, so a connection's quota guard read another token's quota. Each connection keeps
+/// the reading its own answers brought, in either order of the answers.
+#[tokio::test]
+async fn a_quota_reading_belongs_to_the_connection_that_got_it() {
+    for low_last in [true, false] {
+        let server = quota_host().await;
+        let origin = server.uri();
+        let get = |connection: &'static str, path: &'static str| {
+            let request = Client::new().get(format!("{origin}{path}")).build().expect("request");
+            http::for_connection(connection, async move {
+                budget::execute(&Client::new(), request).await.map(drop)
+            })
+        };
+        let order = if low_last {
+            [("high", "/high"), ("low", "/low")]
+        } else {
+            [("low", "/low"), ("high", "/high")]
+        };
+        for (connection, path) in order {
+            get(connection, path).await.expect("answered");
+        }
+        let remaining = |connection| {
+            budget::quota(&origin, Api::Rest, connection).map(|reading| reading.remaining)
+        };
+        assert_eq!(remaining(Some("low")), Some(10), "low last: {low_last}");
+        assert_eq!(remaining(Some("high")), Some(4_900), "low last: {low_last}");
+        assert_eq!(remaining(None), None, "no request went out without a connection");
+        let low = budget::quota(&origin, Api::Rest, Some("low")).expect("a reading");
+        assert_eq!(low.limit, Some(60));
+    }
+}
+
+/// A request outside any connection keeps its reading under `None`, beside a connection's own.
+#[tokio::test]
+async fn a_reading_outside_a_connection_is_kept_under_none() {
+    let server = quota_host().await;
+    let origin = server.uri();
+    let request =
+        |path: &str| Client::new().get(format!("{origin}{path}")).build().expect("request");
+    let low = request("/low");
+    http::for_connection(
+        "low",
+        async move { budget::execute(&Client::new(), low).await.map(drop) },
+    )
+    .await
+    .expect("answered");
+    budget::execute(&Client::new(), request("/high")).await.expect("answered");
+
+    let remaining =
+        |connection| budget::quota(&origin, Api::Rest, connection).map(|reading| reading.remaining);
+    assert_eq!(remaining(None), Some(4_900), "the request outside a connection");
+    assert_eq!(remaining(Some("low")), Some(10), "the connection keeps its own");
+}
+
+/// A reading whose window reset since leaves the gate when the next reading is kept, so readings
+/// of connections that are gone do not pile up.
+#[tokio::test(start_paused = true)]
+async fn a_reading_whose_window_reset_leaves_the_gate() {
+    let gate = gate();
+    let reading = super::QuotaReading {
+        remaining: 10,
+        limit: Some(60),
+        resets_in: Some(Duration::from_secs(60)),
+    };
+    gate.keep_quota(Some("a"), reading);
+    tokio::time::advance(Duration::from_secs(61)).await;
+    gate.keep_quota(Some("b"), reading);
+
+    let kept: Vec<Option<String>> = gate.lock().quota.keys().cloned().collect();
+    assert_eq!(kept, [Some("b".to_owned())]);
+}
+
 /// Waits in real time until `count` requests wait out `gate`'s pause.
 async fn waiting_open(gate: &Gate, count: usize) {
     let started = std::time::Instant::now();

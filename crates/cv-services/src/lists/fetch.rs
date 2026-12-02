@@ -115,8 +115,9 @@ impl Gates for Hosts {
         http::pause_of(&self.host(connection)?.origin?, api)
     }
 
+    /// The connection's own quota: the gate keeps one reading per connection of its host.
     fn quota(&self, connection: &ConnectionStamp, api: Api) -> Option<http::QuotaReading> {
-        http::quota(&self.host(connection)?.origin?, api)
+        http::quota(&self.host(connection)?.origin?, api, Some(&connection.id))
     }
 }
 

@@ -17,7 +17,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::decode::{decode, decode_raster, full_pixels, spawn_frames};
 use super::{
-    Entry, Fetch, ImageStore, Inner, MAX_TEXTURE_EDGE, Natural, Phase, Target, disk, evict, upload,
+    Entry, Fetch, ImageStore, Inner, MAX_BYTES, MAX_TEXTURE_EDGE, Natural, Phase, Target, disk,
+    evict, upload,
 };
 use crate::image_state::ImageState;
 use crate::picture::Picture;
@@ -216,6 +217,49 @@ fn failures_say_why_and_retry_loads_again() {
     });
     fixture.settled(&missing);
     assert_eq!(fixture.requests(), before + 1);
+}
+
+/// A loopback host that answers every request with the headers of a 1,000-byte PNG and a few of
+/// its bytes, then closes the connection.
+fn cut_off_host() -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = listener.local_addr().expect("bound address");
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let mut head = Vec::new();
+            let mut buffer = [0; 1024];
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => head.extend_from_slice(buffer.get(..read).unwrap_or_default()),
+                }
+            }
+            let cut = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: image/png\r\nContent-Length: 1000\r\n\r\n",
+                "PNG",
+            );
+            // The test reads what the client made of it; a write the client cut short is fine.
+            let _sent = stream.write_all(cut.as_bytes()).and_then(|()| stream.flush());
+        }
+    });
+    address
+}
+
+/// Regression (review of prl-gate-truth, finding 1): a body that broke off after the headers is
+/// a network failure since that lane, and its card said "Could not reach the host" although the
+/// host had answered. The text holds for a host never reached and for a download that broke off.
+#[test]
+fn a_download_that_breaks_off_does_not_say_the_host_was_unreachable() {
+    let address = cut_off_host();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let url = format!("http://{address}/shot.png");
+    let fetched =
+        runtime.block_on(super::fetch_remote(&url, None, None, &Validators::NONE, MAX_BYTES));
+    let Err(failure) = fetched else { panic!("the body broke off") };
+    assert_eq!(failure.reason, "The connection to the host failed or timed out");
+    assert!(failure.can_retry);
 }
 
 #[test]

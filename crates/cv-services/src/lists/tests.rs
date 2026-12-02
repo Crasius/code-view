@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cv_runtime::lists::policy::SHOWN;
+use cv_runtime::lists::policy::{KEPT, SHOWN};
 use cv_runtime::lists::{ConnectionStamp, Fetcher, Lease, ListKey, ListState, Want};
 use cv_runtime::route::PullRequestKey;
 use cv_testkit::ScratchDir;
@@ -697,6 +697,65 @@ fn the_gate_is_read_at_the_origin_of_the_connections_api() {
     let azure = origin(ProviderKind::AzureDevOps, "https://dev.azure.com/org");
     assert_eq!(azure.as_deref(), Some("https://dev.azure.com"));
     assert_eq!(origin(ProviderKind::GitLab, "not an address"), None);
+}
+
+/// Regression: the quota guard read one quota per host and API, whichever connection's answer
+/// came last, so one token's low quota held another connection's kept list (or a connection
+/// that ran low was not held). Two connections on one host: only the low one's kept list waits.
+#[test]
+fn a_low_quota_of_one_connection_does_not_hold_anothers_kept_list() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    for low_last in [true, false] {
+        let dir = ScratchDir::new("lists-quota-per-connection");
+        let answers = || Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+        let (low, high) = (answers(), answers());
+        let mut rig = Rig::new(&dir, &[("low", &low), ("high", &high)]);
+        let server = runtime.block_on(MockServer::start());
+        let reset = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_secs()
+            + 3_000;
+        for (path, limit, remaining) in [("/low", 60, 10), ("/high", 5_000, 4_900)] {
+            let answer = ResponseTemplate::new(200)
+                .insert_header("x-ratelimit-limit", limit.to_string())
+                .insert_header("x-ratelimit-remaining", remaining.to_string())
+                .insert_header("x-ratelimit-reset", reset.to_string())
+                .insert_header("x-ratelimit-resource", "core");
+            runtime.block_on(Mock::given(matchers::path(path)).respond_with(answer).mount(&server));
+        }
+        for id in ["low", "high"] {
+            let on_host = Connection { base_url: server.uri(), ..connection(id) };
+            rig.services.connections.upsert(on_host).expect("the test profile keeps tokens");
+        }
+        rig.frame();
+        let order = if low_last { ["high", "low"] } else { ["low", "high"] };
+        for id in order {
+            let request = reqwest::Client::new().get(format!("{}/{id}", server.uri()));
+            let sent = review_core::http::for_connection(id, review_core::http::send(request));
+            runtime.block_on(sent).expect("answered");
+        }
+        rig.services.lists.engine.set_schedule(cv_runtime::lists::Schedule::unseen());
+        for id in ["low", "high"] {
+            let key = rig.key(id);
+            let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
+            rig.services.lists.set_recipe(&key, listed, None);
+            let lease = Lease { key, class: KEPT, repositories: Vec::new() };
+            rig.leases.insert(format!("kept {id}"), vec![lease]);
+        }
+
+        rig.frame();
+        rig.settle();
+
+        assert_eq!(low.asked(), Vec::<String>::new(), "low last: {low_last}");
+        assert_eq!(high.asked(), ["mine:open"], "low last: {low_last}");
+        let slowed = |id: &str| {
+            let host = format!(" Host_{id} ");
+            rig.journal().iter().any(|line| line.contains(&host) && line.contains("held:slowed"))
+        };
+        assert!(slowed("low") && !slowed("high"), "{:#?}", rig.journal());
+    }
 }
 
 /// A load for a connection that is gone, or changed since its load was decided, fails each unit

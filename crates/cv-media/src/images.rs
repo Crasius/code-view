@@ -641,7 +641,8 @@ fn reason_of(error: &ProviderError) -> String {
         ProviderError::Status { status, .. } => format!("The host answered {status}"),
         ProviderError::RateLimited { .. } => "Rate-limited; try again in a moment".to_owned(),
         ProviderError::HeadMoved => error.to_string(),
-        ProviderError::Network(_) => "Could not reach the host".to_owned(),
+        // Never reached, or the download broke off or timed out after the headers.
+        ProviderError::Network(_) => "The connection to the host failed or timed out".to_owned(),
         ProviderError::Decode(_) => "The host's answer could not be read".to_owned(),
         ProviderError::Unsupported(message) | ProviderError::Local(message) => message.clone(),
     }

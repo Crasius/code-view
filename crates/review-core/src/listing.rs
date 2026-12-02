@@ -260,7 +260,8 @@ pub enum ErrorKind {
     /// The connection cannot list this (no token, a feature the host lacks, a request the host
     /// rejects, a local failure): tried again when the owner asks.
     Unsupported,
-    /// The answer did not have the expected shape: tried again when the owner asks.
+    /// The answer arrived whole and did not have the expected shape: asked again at the unit's
+    /// interval, so a proxy's page in place of the list heals without a click.
     Decode,
 }
 
