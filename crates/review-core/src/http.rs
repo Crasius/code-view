@@ -186,13 +186,16 @@ pub async fn copy_body(
     Ok(())
 }
 
-/// Parses the `rel="next"` target out of an RFC 8288 `Link` header (GitHub, GitLab).
+/// The `rel="next"` target of `response`'s `Link` header ([`parse_next_link`]).
 fn next_link(response: &Response) -> Option<String> {
     let header = response.headers().get(reqwest::header::LINK)?.to_str().ok()?;
     parse_next_link(header)
 }
 
-fn parse_next_link(header: &str) -> Option<String> {
+/// The target of the link whose `rel` is `"next"` in the value of an RFC 8288 `Link` header, as
+/// GitHub and GitLab page their lists: the URL between `<` and `>` as the host wrote it, absolute
+/// or not. `None` when no link of the header is `rel="next"`.
+pub fn parse_next_link(header: &str) -> Option<String> {
     header.split(',').find_map(|part| {
         let (target, params) = part.split_once(';')?;
         let is_next = params.split(';').any(|param| param.trim() == "rel=\"next\"");

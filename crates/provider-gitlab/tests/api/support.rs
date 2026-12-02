@@ -75,18 +75,23 @@ pub(crate) const PAGE: u64 = 100;
 
 /// `pages` pages of [`PAGE`] merge requests of `project` at `route`, each asked once and linking
 /// the next by its `Link` header, as GitLab pages. With `more` the last page links one further
-/// page, which must never be asked.
+/// page, which must never be asked. With `total` every page names the host's row count in
+/// `x-total`, as GitLab does up to 10,000 rows.
 pub(crate) async fn mount_pages(
     server: &MockServer,
     route: &str,
     project: &str,
     pages: u64,
     more: bool,
+    total: Option<u64>,
 ) {
     for number in 1..=pages + u64::from(more) {
         let rows: Vec<Value> =
             (1..=PAGE).map(|row| merge_request(project, 7, (number - 1) * PAGE + row, 1)).collect();
         let mut answer = ResponseTemplate::new(200).set_body_json(Value::Array(rows));
+        if let Some(total) = total {
+            answer = answer.insert_header("x-total", total.to_string().as_str());
+        }
         if number < pages || (more && number == pages) {
             let next = format!("{}{route}?page={}&per_page={PAGE}", server.uri(), number + 1);
             answer = answer.insert_header("Link", format!("<{next}>; rel=\"next\"").as_str());

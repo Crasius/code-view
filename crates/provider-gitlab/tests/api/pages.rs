@@ -1,10 +1,10 @@
 //! `Link`-header paging against a mock GitLab: a repository's merge requests follow the links
-//! to the unit's row limit; on the label catalog (`GET /projects/:id/labels`) the next page is
+//! to the unit's row limit, and a unit cut there names the host's `x-total`; on the label catalog (`GET /projects/:id/labels`) the next page is
 //! asked on the configured host whatever host the link names, and a link whose path leaves the
 //! API root stops the list with an error.
 
 use review_core::listing::{ListAsk, Truncated};
-use review_core::{Provider, ProviderError, PullRequestScope, StateFilter};
+use review_core::{Connection, Provider, ProviderError, PullRequestScope, StateFilter};
 use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -18,7 +18,7 @@ use crate::support::{self, TOKEN};
 async fn pages_follow_the_link_header_to_the_row_limit() {
     let server = MockServer::start().await;
     let route = "/api/v4/projects/acme%2Fcli/merge_requests";
-    support::mount_pages(&server, route, "acme/cli", 10, true).await;
+    support::mount_pages(&server, route, "acme/cli", 10, true, None).await;
     let ask = ListAsk {
         scope: PullRequestScope::Repository,
         state: StateFilter::Open,
@@ -34,6 +34,45 @@ async fn pages_follow_the_link_header_to_the_row_limit() {
     let numbers: Vec<u64> = rows.rows.iter().map(|row| row.number).collect();
     assert_eq!(numbers, (1..=1000).collect::<Vec<_>>(), "every page in its order");
     assert_eq!(rows.truncated, Some(Truncated { shown: 1000, total: None }));
+}
+
+/// How the group unit `acme` was cut at its row limit (300, ours) when its host names `total` rows
+/// in `x-total`, or names none.
+async fn group_cut(total: Option<u64>) -> Option<Truncated> {
+    let server = MockServer::start().await;
+    let route = "/api/v4/groups/acme/merge_requests";
+    support::mount_pages(&server, route, "acme/cli", 3, true, total).await;
+    let connection = Connection {
+        organizations: vec!["acme".to_owned()],
+        ..support::connection(&server, Some(TOKEN))
+    };
+    let ask = ListAsk {
+        scope: PullRequestScope::Visible,
+        state: StateFilter::Open,
+        repository: None,
+        repositories: Vec::new(),
+        window: None,
+    };
+
+    let answers = support::load(&support::provider_on(connection), &ask).await;
+
+    assert_eq!(answers.len(), 1, "one unit: {answers:?}");
+    let answer = answers.into_iter().next().expect("the group's answer");
+    answer.outcome.expect("the group's rows").truncated
+}
+
+/// A cut unit says how many rows the host has in all when the host says so. The bug: the total
+/// stayed unknown although the listing's first page named it.
+#[tokio::test]
+async fn a_cut_unit_names_the_hosts_total() {
+    assert_eq!(group_cut(Some(5357)).await, Some(Truncated { shown: 300, total: Some(5357) }));
+}
+
+/// Without `x-total` (GitLab leaves it out above 10,000 rows) the total stays unknown; the unit
+/// still says it was cut.
+#[tokio::test]
+async fn a_cut_unit_without_a_total_leaves_it_unknown() {
+    assert_eq!(group_cut(None).await, Some(Truncated { shown: 300, total: None }));
 }
 
 const REPO: &str = "group/app";

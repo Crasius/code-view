@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use reqwest::Method;
-use reqwest::header::{HeaderMap, LINK};
+use reqwest::header::LINK;
 use review_core::{ProviderError, Result, http};
 use serde::Deserialize;
 use urlencoding::encode;
@@ -142,7 +142,11 @@ async fn organizations(client: &GitHubClient) -> Result<(Vec<String>, Vec<u64>)>
                 blocked_ids.push(id);
             }
         }
-        let next = next_page(response.headers());
+        let next = response
+            .headers()
+            .get(LINK)
+            .and_then(|value| value.to_str().ok())
+            .and_then(http::parse_next_link);
         let bytes = response.bytes().await?;
         let page: Vec<OrganizationDto> = serde_json::from_slice(&bytes)?;
         logins.extend(page.into_iter().map(|organization| organization.login));
@@ -152,17 +156,6 @@ async fn organizations(client: &GitHubClient) -> Result<(Vec<String>, Vec<u64>)>
         request = client.request(Method::GET, client.same_origin(&next)?);
     }
     Ok((logins, blocked_ids))
-}
-
-/// The `rel="next"` target of a `Link` header (RFC 8288), as GitHub pages its lists. The same
-/// reading as `review_core::http`'s, which keeps it private.
-fn next_page(headers: &HeaderMap) -> Option<String> {
-    let header = headers.get(LINK)?.to_str().ok()?;
-    header.split(',').find_map(|part| {
-        let (target, params) = part.split_once(';')?;
-        let is_next = params.split(';').any(|param| param.trim() == "rel=\"next\"");
-        is_next.then(|| target.trim().trim_start_matches('<').trim_end_matches('>').to_owned())
-    })
 }
 
 #[cfg(test)]

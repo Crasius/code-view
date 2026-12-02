@@ -11,6 +11,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+# provider-github is a dev-dependency for its `test-support` feature alone; no test names it.
+[package.metadata.cargo-shear]
+ignored = ["provider-github"]
+
 [[bin]]
 name = "CodeView"
 path = "src/main.rs"
@@ -73,6 +77,8 @@ review-agent = { workspace = true, features = ["test-support"] }
 # The request budget counts the mirror's fetches against the chunk plan.
 review-git = { workspace = true, features = ["test-support"] }
 provider-gitlab.workspace = true
+# Spaces GitHub's owner searches by nothing, so no walkthrough waits the app's spacing out.
+provider-github = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
 # Also the icon renderer (examples/render_icon.rs).
 image.workspace = true

@@ -15,30 +15,30 @@
 //! (`scope=assigned_to_me`) or `review`. On `/merge_requests` "review" is
 //! `scope=reviews_for_me`, \[docs\] "`reviews_for_me` returns merge requests where the current
 //! user is assigned as a reviewer", which needs no `/user` lookup. Its row is in the docs of
-//! GitLab 18.4 and later, not 18.3 (the `doc/api/merge_requests.md` of each release tag), and the
-//! app takes older self-managed hosts: one that answers the scope with 400 (\[untested\]: the
-//! status an older host gives) is asked by `reviewer_id` of `/user` from then on, as every host
-//! was before. A project's or group's "review" stays `scope=all&reviewer_id`, documented on every
-//! version.
+//! GitLab 18.4 and later, not 18.3 (the `doc/api/merge_requests.md` of each release tag), and a
+//! host of version 19.6 answered it with 200 \[observed\] (2026-12-02). The app takes older
+//! self-managed hosts: one that answers the scope with 400 (\[untested\]: the status an older host
+//! gives; no older host was asked) is asked by `reviewer_id` of `/user` from then on, as every
+//! host was before. A project's or group's "review" stays `scope=all&reviewer_id`, documented on
+//! every version.
 //!
 //! Every listing asks `order_by=updated_at&sort=desc&per_page=100`: \[docs\] "Returns merge
 //! requests ordered by `created_at`, `updated_at`, `merged_at` … Default is `created_at`.",
 //! documented on the three endpoints since GitLab 14.0 at least, and `per_page` "(default: `20`,
 //! max: `100`)" (<https://docs.gitlab.com/api/rest/>). Newest activity first, so a unit cut at
 //! its row limit keeps an old merge request with new activity. Pages follow the `Link` header,
-//! \[docs\] "Be sure to use these links instead of generating your own URLs." A unit that reached
-//! its limit while the host links a further page answers [`Truncated`]; its `total` is unknown,
-//! as `x-total` is left out above 10,000 rows and may be left out on GitLab.com \[docs\], and the
-//! answer's headers stop at the client. Every answer is the whole unit ([`UnitRows::full`]).
+//! \[docs\] "Be sure to use these links instead of generating your own URLs." GitLab.com sends it
+//! \[observed\] (2026-12-02: an anonymous read of a public group's merge requests answered a `Link`
+//! header with `rel="next"`, `x-next-page: 2` and `x-total: 5357`). A unit that reached its limit
+//! while the host links a further page answers [`Truncated`]; its `total` is the first page's
+//! `x-total`, unknown where the host leaves the header out, as it does above 10,000 rows
+//! \[docs\]. Every answer is the whole unit ([`UnitRows::full`]).
 //!
 //! A role list does not share the group units ([`Keep::All`]): keeping the user's rows needs the
 //! user's login, which only `/user` gives, and the groups do not hold the user's merge requests
 //! in other places.
 
-use std::future::{Future, poll_fn};
-use std::pin::Pin;
-use std::task::Poll;
-
+use futures_util::future::join_all;
 use review_core::http::Api;
 use review_core::listing::{
     Keep, ListAsk, ListUnit, Listed, Rank, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest,
@@ -240,7 +240,7 @@ pub(crate) async fn load(client: &ApiClient, requests: &[UnitRequest]) -> Vec<Un
         };
         UnitAnswer { unit: request.unit.id.clone(), outcome }
     });
-    join_all(loads.collect()).await
+    join_all(loads).await
 }
 
 /// The whole unit `spec` names. A host that rejects `scope=reviews_for_me` is asked again by the
@@ -255,7 +255,7 @@ async fn answer(client: &ApiClient, spec: &Spec) -> Result<UnitRows> {
         pages => pages?,
     };
     let shown = pages.items.len();
-    let truncated = pages.has_more.then_some(Truncated { shown, total: None });
+    let truncated = pages.has_more.then_some(Truncated { shown, total: pages.total });
     Ok(UnitRows { truncated, ..UnitRows::full(pages.items) })
 }
 
@@ -274,7 +274,7 @@ async fn rows(client: &ApiClient, spec: &Spec) -> Result<Pages<PullRequestSummar
         let key = repository_key(&merge_request, web_root);
         to_summary(merge_request, key)
     });
-    Ok(Pages { items: items.collect(), has_more: pages.has_more })
+    Ok(Pages { items: items.collect(), has_more: pages.has_more, total: pages.total })
 }
 
 fn state_param(state: StateFilter) -> &'static str {
@@ -284,26 +284,6 @@ fn state_param(state: StateFilter) -> &'static str {
         StateFilter::Closed => "closed",
         StateFilter::All => "all",
     }
-}
-
-/// Runs `futures` at the same time on the calling task and gives their outputs in their order.
-async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
-    let mut running: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
-    let mut outputs: Vec<Option<F::Output>> = running.iter().map(|_| None).collect();
-    poll_fn(|context| {
-        let mut is_done = true;
-        for (future, output) in running.iter_mut().zip(outputs.iter_mut()) {
-            if output.is_none() {
-                match future.as_mut().poll(context) {
-                    Poll::Ready(value) => *output = Some(value),
-                    Poll::Pending => is_done = false,
-                }
-            }
-        }
-        if is_done { Poll::Ready(()) } else { Poll::Pending }
-    })
-    .await;
-    outputs.into_iter().flatten().collect()
 }
 
 #[cfg(test)]

@@ -146,8 +146,10 @@ async fn lists_by_last_update() {
 #[tokio::test]
 async fn a_group_over_its_row_limit_says_truncated() {
     let server = MockServer::start().await;
-    support::mount_pages(&server, "/api/v4/groups/acme/merge_requests", "acme/cli", 3, true).await;
-    support::mount_pages(&server, "/api/v4/groups/tidy/merge_requests", "tidy/app", 3, false).await;
+    for (group, project, more) in [("acme", "acme/cli", true), ("tidy", "tidy/app", false)] {
+        let route = format!("/api/v4/groups/{group}/merge_requests");
+        support::mount_pages(&server, &route, project, 3, more, None).await;
+    }
     let provider = provider(&server, &["acme", "tidy"], Some(TOKEN));
 
     let answers = load(&provider, &query(PullRequestScope::Visible)).await;

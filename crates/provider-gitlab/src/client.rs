@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use reqwest::header::LINK;
 use reqwest::{Method, RequestBuilder, Response, Url};
 use review_core::{Connection, ProviderError, Result, http};
 use serde::de::DeserializeOwned;
@@ -196,40 +197,65 @@ impl ApiClient {
         query: &Query<'_>,
         limit: usize,
     ) -> Result<Vec<T>> {
-        Ok(self.get_pages_to(path, query, limit).await?.items)
+        let fetched = self.fetch(self.first_page(path, query, limit)).await?;
+        let first = Page { items: fetched.json()?, next_link: fetched.next_link };
+        Ok(self.follow(first, limit).await?.items)
     }
 
-    /// [`ApiClient::get_pages`] that also tells whether the host has items beyond `limit`: the
-    /// last page held more, or it links a further one.
+    /// [`ApiClient::get_pages`] that also tells whether the host has items beyond `limit` (the
+    /// last page held more, or it links a further one) and how many it has in all, where its
+    /// first page says so in `x-total`. That page is read past the shared answer cache, which
+    /// keeps no header: it is neither revalidated with `If-None-Match` nor shared with an
+    /// identical request in flight. The pages after it are.
     pub(crate) async fn get_pages_to<T: DeserializeOwned>(
         &self,
         path: &str,
         query: &Query<'_>,
         limit: usize,
     ) -> Result<Pages<T>> {
+        let request = self.first_page(path, query, limit);
+        let read = http::read_checked(request, |headers, body| {
+            let next_link = headers
+                .get(LINK)
+                .and_then(|value| value.to_str().ok())
+                .and_then(http::parse_next_link);
+            let total = headers
+                .get("x-total")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok());
+            Ok((Page { items: serde_json::from_slice(body)?, next_link }, total))
+        });
+        let (first, total) = self.explain_anonymous(read.await)?;
+        let pages = self.follow(first, limit).await?;
+        Ok(Pages { total, ..pages })
+    }
+
+    /// The first page of `path`, as many items per page as `limit` takes up to the host's most.
+    fn first_page(&self, path: &str, query: &Query<'_>, limit: usize) -> RequestBuilder {
         let per_page = limit.clamp(1, MAX_PER_PAGE).to_string();
-        let first = self.request(Method::GET, path).query(query).query(&[("per_page", per_page)]);
+        self.request(Method::GET, path).query(query).query(&[("per_page", per_page)])
+    }
+
+    /// `first` and the pages its `rel="next"` links lead to, up to `limit` items; the total
+    /// stays unknown.
+    async fn follow<T: DeserializeOwned>(&self, first: Page<T>, limit: usize) -> Result<Pages<T>> {
         let mut items = Vec::new();
-        let mut request = Some(first);
-        let mut has_more = false;
-        while let Some(current) = request.take() {
-            let fetched = self.fetch(current).await?;
-            let page: Vec<T> = fetched.json()?;
-            let is_empty = page.is_empty();
-            items.extend(page);
+        let mut page = first;
+        loop {
+            let is_empty = page.items.is_empty();
+            items.extend(page.items);
             if items.len() >= limit || is_empty {
-                has_more = items.len() > limit || (!is_empty && fetched.next_link.is_some());
-                break;
+                let has_more = items.len() > limit || (!is_empty && page.next_link.is_some());
+                items.truncate(limit);
+                return Ok(Pages { items, has_more, total: None });
             }
-            request = match fetched.next_link {
-                Some(link) => {
-                    Some(self.request_url(Method::GET, self.on_api_origin(&link)?.as_str()))
-                }
-                None => None,
+            let Some(link) = page.next_link else {
+                return Ok(Pages { items, has_more: false, total: None });
             };
+            let next = self.request_url(Method::GET, self.on_api_origin(&link)?.as_str());
+            let fetched = self.fetch(next).await?;
+            page = Page { items: fetched.json()?, next_link: fetched.next_link };
         }
-        items.truncate(limit);
-        Ok(Pages { items, has_more })
     }
 
     /// `link`'s path and query on the origin of the API root: a page link is followed on the
@@ -259,6 +285,14 @@ pub(crate) struct Pages<T> {
     pub(crate) items: Vec<T>,
     /// The host has items beyond the limit.
     pub(crate) has_more: bool,
+    /// The items the host has in all, where it says (`x-total`).
+    pub(crate) total: Option<u64>,
+}
+
+/// One page read: its items and the page it links next.
+struct Page<T> {
+    items: Vec<T>,
+    next_link: Option<String>,
 }
 
 /// `/projects/:id` with the `path_with_namespace` repository key URL-encoded as `:id`.
