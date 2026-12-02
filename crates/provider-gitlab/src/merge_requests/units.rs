@@ -77,8 +77,9 @@
 //! list pages) moves every row after it up by one, so one row of a later page can be skipped
 //! until the next load; and more than a page of updates during one walk.
 //!
-//! A row names its reviewers without a vote and carries no pipeline and no line counts
-//! ([`Reports`]): the votes and line counts of rows on screen come through the row statuses.
+//! A row names every reviewer without a vote (`ReviewerReport::Asked`) and carries no pipeline
+//! and no line counts ([`Reports`]): the votes and line counts of rows on screen come through the
+//! row statuses.
 //!
 //! A role list does not share the group units ([`Keep::All`]): keeping the user's rows needs the
 //! user's login, which only `/user` gives, and the groups do not hold the user's merge requests
@@ -505,25 +506,21 @@ mod tests {
         });
         let dto: crate::dto::MergeRequestDto = serde_json::from_value(listed).expect("a row");
         let row = super::to_summary(dto, "acme/cli".to_owned());
-        // The host's reviewers field lists every reviewer: named without a vote is `Asked`.
-        let voted = row.reviewers.iter().any(|it| it.vote != ReviewVote::None);
-        let filled = match (row.reviewers.is_empty(), voted) {
-            (true, _) => ReviewerReport::Unreported,
-            (false, false) => ReviewerReport::Asked,
-            (false, true) => ReviewerReport::WithVotes,
-        };
+        // The host's reviewers field lists every reviewer, named without a vote.
+        let named: Vec<_> = row.reviewers.iter().map(|it| it.vote).collect();
+        assert_eq!(named, [ReviewVote::None], "{:?}", row.reviewers);
         let places = [
-            Place::Project("acme/cli".into()),
-            Place::Group("acme".into()),
-            Place::Mine { in_groups: false },
-            Place::Mine { in_groups: true },
+            (Place::Project("acme/cli".into()), ReviewerReport::Asked),
+            (Place::Group("acme".into()), ReviewerReport::Asked),
+            (Place::Mine { in_groups: false }, ReviewerReport::Asked),
+            (Place::Mine { in_groups: true }, ReviewerReport::Asked),
         ];
-        for place in places {
+        for (place, expected) in places {
             let unit = Spec { place, what: What::All, state: StateFilter::Open }.unit(Rank::Rest);
             let reports = unit.reports;
             assert_eq!(row.checks.is_some(), reports.checks, "{}", unit.id);
             assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{}", unit.id);
-            assert_eq!(reports.reviewers, filled, "{}", unit.id);
+            assert_eq!(reports.reviewers, expected, "{}", unit.id);
         }
     }
 

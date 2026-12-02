@@ -88,7 +88,7 @@ fn assert_reports(unit: &ListUnit, row: &PullRequestSummary) {
     let voted = row.reviewers.iter().any(|reviewer| reviewer.vote != ReviewVote::None);
     let said = match reports.reviewers {
         ReviewerReport::Unreported => (false, false),
-        ReviewerReport::Asked => (true, false),
+        ReviewerReport::Asked | ReviewerReport::Requested => (true, false),
         ReviewerReport::WithVotes => (true, true),
     };
     let id = unit.id.as_str();
@@ -134,7 +134,7 @@ async fn each_unit_says_what_its_rows_report() {
             &mine,
             in_repository("acme/app", PullRequestScope::Repository),
             "repo:acme/app:open",
-            ReviewerReport::Asked,
+            ReviewerReport::Requested,
         ),
     ];
 

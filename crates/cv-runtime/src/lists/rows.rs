@@ -23,33 +23,42 @@
 //!     commit, by the proof a detail uses (below): both name a head, the heads differ, and the
 //!     held copy is older. A GitHub search row names no head, so the held head stays beside the
 //!     search's new checks; a REST row with the new head and the search's update time keeps them.
-//!   - Reviewers with their votes (Azure DevOps, GitHub's full search node) stand, an empty list
-//!     included: a removed reviewer leaves.
-//!   - Who is asked, without votes (GitLab's listings: every reviewer; GitHub's REST listing: the
-//!     pending requests) depends on who lists the row now, which the store works out at each
-//!     merge and at the adoption of saved units (`ListStore::merge_answer`, `persist::adopt`):
-//!     - While another unit of the connection whose rows name every reviewer with their vote
-//!       lists the row, the held reviewers stay as they are and the answer's are not merged in.
-//!       That unit names the whole set; a second source that added to it would change the row
-//!       back and forth with every answer wherever the two map a request differently (a bot's or
-//!       a mannequin's request, which GitHub's full node drops, or more than its page of twenty
-//!       requests). A request the host added shows with that unit's next answer.
-//!     - While none does, the held reviewers whose vote is in stay and the held ones without a
-//!       vote give way to the answer's. A reviewer asked again keeps the vote, as GitHub's full
-//!       row shows them; a request taken back leaves.
-//!   - No reviewers (GitHub's slim owner node): the held list stays when the row names none.
+//!   - The reviewers after a copy takes over depend on three things only: what the answering
+//!     unit reports, the answer's row and the held copy. No other unit, no lease and no mark on
+//!     the record decide them, so an answer cannot be shielded by a unit that never answers
+//!     again, and the order of answers decides no more than the takeover rules above do.
+//!     - Reviewers with their votes (GitHub's full search node, Azure DevOps): the answer
+//!       stands, an empty list included.
+//!     - Every reviewer without votes (GitLab's listings): the answer stands, an empty list
+//!       included; votes come with the row statuses.
+//!     - The pending requests only (GitHub's REST repository listing): when the row and the held
+//!       copy name the same update time, the held reviewers stay. Nothing changed on the host
+//!       since the held copy, and a fuller source may have named more (who voted, who
+//!       commented, a request this listing maps otherwise), so the two sources cannot change the
+//!       row back and forth. When the update times differ or one is missing, the answer stands:
+//!       the requests are the reviewers and the held votes go. The pull request changed and this
+//!       source cannot say what the votes are now; a listing without votes never overrules the
+//!       row status the page shows (`has_other_votes` in `cv-lists`' `statuses.rs`), while a
+//!       kept vote the host withdrew would overrule it at every relist.
+//!     - No reviewers (GitHub's slim owner node): the held list stays when the row names none.
 //!   - The head and target commits a row does not name stay.
 //!
 //!   A unit that reports nothing ([`Reports::NOTHING`]) keeps the held reviewers when it names
 //!   none and the held checks and line counts unless the row proves another commit, and takes
 //!   what it does name.
 //!
-//!   Known and not built: a row that only a unit without a reviewer report lists (GitHub's slim
-//!   owner node) keeps the reviewers it held, whoever brought them; GitHub's full node names at
-//!   most its page of requests and drops a bot's and a mannequin's, so such a request shows on
-//!   a row a full unit lists only once no full unit lists it. A unit with votes whose fetches
-//!   fail keeps its rows (`ListStore::fail_unit`), so the reviewers of the rows it lists wait for
-//!   its next answer, however long it fails: a request taken back stays until then.
+//!   Known and not built:
+//!   - A row that only a unit without a reviewer report lists keeps the reviewers it held.
+//!   - GitHub's full node names at most its page of requests and drops a bot's and a mannequin's.
+//!   - After a push, a listing that names no head brings the new commit's checks while the held
+//!     head stays the old one, and a later listing that names the new head at a newer update time
+//!     then drops those checks and line counts until the first source answers again; the store
+//!     did so before units said what they report.
+//!   - At one update time a copy asked earlier does not take over from one asked later, whatever
+//!     each reports; the store did so before units said what they report.
+//!   - The rule for the pending requests rests on both of GitHub's APIs naming one update time
+//!     for one state of a pull request, which the scripted hosts do and nobody observed on the
+//!     host.
 //! - **A detail** (the pull request page's read) changes only what a detail owns
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
@@ -87,7 +96,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use review_core::listing::{Reports, ReviewerReport};
-use review_core::{DiffStat, PullRequestSummary, ReviewVote, Reviewer, WallTime};
+use review_core::{DiffStat, PullRequestSummary, WallTime};
 
 use super::units::Want;
 use crate::route::PullRequestKey;
@@ -173,11 +182,7 @@ pub(crate) struct Rows {
 
 impl Rows {
     /// Takes `row`, asked for at `asked` and weighing `weight` bytes, in by the merge guard at
-    /// `now`; true when the copy lists show changed. `is_voted_elsewhere`: a unit of the same
-    /// connection other than the answering one, whose rows name every reviewer with their vote,
-    /// lists the row now (the store asks its units; module doc). Only a listing that names who is
-    /// asked reads it; the store passes false for every other (`units::voted_elsewhere`), and a
-    /// detail does not read it.
+    /// `now`; true when the copy lists show changed.
     pub(crate) fn observe(
         &mut self,
         key: &PullRequestKey,
@@ -185,7 +190,6 @@ impl Rows {
         observation: Observation,
         weight: usize,
         now: WallTime,
-        is_voted_elsewhere: bool,
     ) -> bool {
         let Some(held) = self.records.get(key) else {
             let shown = Arc::new(self.overlaid(key, &row));
@@ -196,9 +200,7 @@ impl Rows {
         };
         let held_asked = held.observation.asked;
         let row = match observation.source {
-            Source::Listing(reports) => {
-                listing_over(row, &held.observed, reports, is_voted_elsewhere)
-            }
+            Source::Listing(reports) => listing_over(row, &held.observed, reports),
             Source::Detail => detail_over(&row, &held.observed),
         };
         if !takes_over(&row, observation.asked, &held.observed, held_asked, now) {
@@ -339,24 +341,24 @@ fn takes_over(
 /// A listing's `row` over `held` by what its unit `reports` (module doc): what it reports stands,
 /// what it does not keeps the held value (the reviewers when it names none, the checks and line
 /// counts unless the row proves another commit), and the commits it does not name stay.
-/// `is_voted_elsewhere`: another unit whose rows name every reviewer with their vote lists the row
-/// now ([`Rows::observe`]).
 fn listing_over(
     mut row: PullRequestSummary,
     held: &PullRequestSummary,
     reports: Reports,
-    is_voted_elsewhere: bool,
 ) -> PullRequestSummary {
+    let is_held_state = row.updated_at.is_some() && row.updated_at == held.updated_at;
     match reports.reviewers {
-        // That unit names the whole set; who is asked shows with its next answer.
-        ReviewerReport::Asked if is_voted_elsewhere => row.reviewers.clone_from(&held.reviewers),
-        ReviewerReport::Asked => row.reviewers = asked_over(row.reviewers, &held.reviewers),
+        // Nothing changed on the host since the held copy, which a fuller source may have named.
+        ReviewerReport::Requested if is_held_state => row.reviewers.clone_from(&held.reviewers),
         ReviewerReport::Unreported if row.reviewers.is_empty() => {
             row.reviewers.clone_from(&held.reviewers);
         }
-        // The answer stands: every reviewer with their vote, or the names an unreporting row
-        // still brought.
-        ReviewerReport::WithVotes | ReviewerReport::Unreported => {}
+        // The answer stands: every reviewer with or without their vote, the requests of a changed
+        // pull request, or the names an unreporting row still brought.
+        ReviewerReport::WithVotes
+        | ReviewerReport::Asked
+        | ReviewerReport::Requested
+        | ReviewerReport::Unreported => {}
     }
     if !is_other_commit(&row, held) {
         if !reports.checks {
@@ -389,35 +391,6 @@ fn is_other_commit(incoming: &PullRequestSummary, held: &PullRequestSummary) -> 
         _ => true,
     };
     is_other_head && is_held_older
-}
-
-/// The reviewers after a listing that names who is asked, without votes, over a row no unit with
-/// votes lists now: the `held` reviewers whose vote is in stay, as they were, then everyone asked
-/// who is not among them. A held reviewer without a vote is asked or gone by the answer. A
-/// reviewer asked again keeps the vote, as GitHub's full row shows one (its reviews come first
-/// and a request of the same person adds nothing).
-fn asked_over(asked: Vec<Reviewer>, held: &[Reviewer]) -> Vec<Reviewer> {
-    let mut kept: Vec<Reviewer> =
-        held.iter().filter(|reviewer| reviewer.vote != ReviewVote::None).cloned().collect();
-    for reviewer in asked {
-        if !kept.iter().any(|it| is_same_reviewer(it, &reviewer)) {
-            kept.push(reviewer);
-        }
-    }
-    kept
-}
-
-/// The same person, or the same team: both persons or both teams (a team's login is its slug,
-/// and users and teams name themselves apart), with the same id or the same login (any case)
-/// where both name one.
-fn is_same_reviewer(one: &Reviewer, other: &Reviewer) -> bool {
-    let (one_id, other_id) = (&one.identity, &other.identity);
-    one.is_group == other.is_group
-        && (one_id.id == other_id.id
-            || matches!(
-                (&one_id.login, &other_id.login),
-                (Some(one), Some(other)) if one.eq_ignore_ascii_case(other)
-            ))
 }
 
 /// The held observed copy with what a `detail` owns (module doc): the shared fields

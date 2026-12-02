@@ -25,7 +25,7 @@ const FULL: Reports =
 const ASKED: Reports = Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING };
 
 /// GitHub's REST listing: it names the pending review requests and nothing else.
-const REST: Reports = ASKED;
+const REST: Reports = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
 
 /// GitHub's slim owner node: checks and line counts, no reviewers.
 const SLIM: Reports = Reports { reviewers: ReviewerReport::Unreported, ..FULL };
@@ -268,58 +268,6 @@ fn a_source_with_votes_and_no_reviewer_names_none() {
     assert_eq!(reviewers_of(&store, 1), [], "the last reviewer was removed");
 }
 
-/// The team `slug` as a reviewer without a vote, named as GitHub names a team (`team:<id>`).
-fn team(slug: &str) -> Reviewer {
-    let identity = UserIdentity {
-        id: format!("team:{slug}"),
-        login: Some(slug.into()),
-        ..UserIdentity::default()
-    };
-    Reviewer { identity, vote: ReviewVote::None, is_required: false, is_group: true }
-}
-
-/// Regression (gap of prl-row-status, missed point 2): a source that names who is asked without
-/// votes replaced the whole held list when it named anyone, so the votes another source brought
-/// left. The held votes stay, the held reviewers without one take the answer's; a reviewer asked
-/// again keeps the vote, as GitHub's full row shows it (`reviewers::merge` keeps the voted entry
-/// and skips the request). A team is not the user of its slug's login.
-#[test]
-fn a_source_that_names_who_is_asked_keeps_the_votes() {
-    let (store, _clock) = store();
-    planned_reporting(&store, &key(StateFilter::Open), &[("votes", VOTES), ("asked", ASKED)]);
-    let ann_approved = reviewer("ann", ReviewVote::Approved);
-    let core_approved = reviewer("core", ReviewVote::Approved);
-    let voted = [ann_approved, core_approved, reviewer("bob", ReviewVote::None)];
-    store.merge_answer(
-        &unit_key("votes"),
-        at(10),
-        full(vec![reviewed(updated(row(1), 1), &voted)]),
-    );
-    // The unit with votes stops listing the row: the asked unit's answers decide from now on.
-    store.merge_answer(&unit_key("asked"), at(12), full(vec![updated(row(1), 1)]));
-    store.merge_answer(&unit_key("votes"), at(14), full(Vec::new()));
-
-    let asked = reviewed(updated(row(1), 2), &[reviewer("cy", ReviewVote::None), team("core")]);
-    store.merge_answer(&unit_key("asked"), at(20), full(vec![asked]));
-    let cy = ("cy".to_owned(), ReviewVote::None);
-    let ann = ("ann".to_owned(), ReviewVote::Approved);
-    let core = ("core".to_owned(), ReviewVote::Approved);
-    let core_team = ("team:core".to_owned(), ReviewVote::None);
-    assert_eq!(
-        reviewers_of(&store, 1),
-        [ann.clone(), core.clone(), cy.clone(), core_team.clone()],
-        "bob left, cy and the team core are asked beside the user core"
-    );
-
-    let again = [reviewer("ann", ReviewVote::None), reviewer("cy", ReviewVote::None), team("core")];
-    store.merge_answer(
-        &unit_key("asked"),
-        at(30),
-        full(vec![reviewed(updated(row(1), 3), &again)]),
-    );
-    assert_eq!(reviewers_of(&store, 1), [ann, core, cy, core_team], "ann keeps her approval");
-}
-
 /// ann approved and cy, who commented without a vote: the full row's reviewers.
 fn ann_and_cy() -> [Reviewer; 2] {
     [reviewer("ann", ReviewVote::Approved), reviewer("cy", ReviewVote::None)]
@@ -341,49 +289,87 @@ fn full_row() -> PullRequestSummary {
     reviewed(row, &ann_and_cy())
 }
 
-/// Regression (fix round of prl-row-reports, blocking finding, and second review entry 5): GitHub's
-/// full row names reviewers who are not asked and carry no vote (a commenter), and its REST listing
-/// names only the pending requests, mapped otherwise for a bot or past the full node's twenty
-/// requests. A REST answer that dropped the commenter, or added a request the full row leaves out,
-/// changed the row with every turn of the two. While a unit with votes lists the row, the REST
-/// answer leaves the reviewers as they are.
-#[test]
-fn a_requests_listing_leaves_a_row_a_unit_with_votes_lists() {
-    let (store, _clock) = store();
-    planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", REST)]);
-    let dee = reviewed(updated(row(1), 1), &[reviewer("dee", ReviewVote::None)]);
-    store.merge_answer(&unit_key("search"), at(10), full(vec![full_row()]));
-    let first = store.row(&pr(1)).unwrap();
+/// A listing's observation from a unit that reports `reports`, asked at `seconds`.
+fn from_listing(reports: Reports, seconds: u64) -> Observation {
+    Observation { asked: at(seconds), source: Source::Listing(reports) }
+}
 
-    for (step, unit, asked, row) in [
-        ("REST naming dee", "rest", 20, dee.clone()),
-        ("the full answer again", "search", 30, full_row()),
-        ("REST naming dee again", "rest", 40, dee),
+/// Regression (fix round of prl-row-reports, blocking finding, and the final review, entries 1 and
+/// 7): GitHub's full row names reviewers who are not asked and carry no vote (a commenter), and its
+/// REST listing names only the pending requests, mapped otherwise for a bot or past the full
+/// node's twenty requests. At the update time the held copy names nothing changed on the host: the
+/// held reviewers stay, so the turns of the two sources change nothing.
+#[test]
+fn a_requests_listing_at_the_held_update_time_keeps_the_reviewers() {
+    let mut rows = super::Rows::default();
+    let dee = reviewed(updated(row(1), 1), &[reviewer("dee", ReviewVote::None)]);
+    assert!(
+        rows.observe(&pr(1), full_row(), from_listing(FULL, 10), 100, at(10)),
+        "the first copy"
+    );
+    let first = Arc::clone(rows.shown(&pr(1)).unwrap());
+
+    for (step, reports, asked, row) in [
+        ("REST naming dee", REST, 20, dee.clone()),
+        ("the full answer again", FULL, 30, full_row()),
+        ("REST naming dee again", REST, 40, dee),
     ] {
-        store.merge_answer(&unit_key(unit), at(asked), full(vec![row]));
-        assert_eq!(reviewers_of(&store, 1), ann_and_cy_read(), "{step}");
-        assert!(Arc::ptr_eq(&first, &store.row(&pr(1)).unwrap()), "{step}: the row stays the same");
+        let is_changed = rows.observe(&pr(1), row, from_listing(reports, asked), 100, at(asked));
+        assert!(!is_changed, "{step}: no change reported");
+        let shown = rows.shown(&pr(1)).unwrap();
+        assert!(Arc::ptr_eq(&first, shown), "{step}: the same row: {shown:?}");
+        assert_eq!(rows.observation(&pr(1)).map(|it| it.asked), Some(at(asked)), "{step}: taken");
     }
 }
 
-/// Regression (second review of prl-row-reports, entries 1, 4 and 8): the mark that a full answer
-/// brought the held reviewers was never cleared, so once no full unit listed the row (a request
-/// taken back) the REST answers kept the withdrawn request for the rest of the run. Who lists the
-/// row now decides: with no unit with votes left, the requests stand.
+/// Regression (final review of prl-row-reports, entries 1 and 3): the REST listing kept held votes
+/// and requests while a unit with votes held the row, or kept the votes for good once none did.
+/// At a newer update time the pull request changed and this source cannot say what the votes are
+/// now: its requests are the reviewers, none included.
 #[test]
-fn a_withdrawn_request_leaves_once_no_unit_with_votes_lists_the_row() {
+fn a_requests_listing_at_a_newer_update_time_names_the_requests() {
     let (store, _clock) = store();
     planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", REST)]);
-    let mine = reviewed(updated(row(1), 1), &[reviewer("me", ReviewVote::None)]);
-    store.merge_answer(&unit_key("search"), at(10), full(vec![mine.clone()]));
-    store.merge_answer(&unit_key("rest"), at(15), full(vec![mine]));
-    store.merge_answer(&unit_key("search"), at(20), full(Vec::new()));
+    let held = [reviewer("ann", ReviewVote::Approved), reviewer("me", ReviewVote::None)];
+    let searched = reviewed(updated(row(1), 1), &held);
+    store.merge_answer(&unit_key("search"), at(10), full(vec![searched]));
 
-    store.merge_answer(&unit_key("rest"), at(30), full(vec![updated(row(1), 2)]));
-    assert_eq!(reviewers_of(&store, 1), [], "the request was taken back");
+    store.merge_answer(&unit_key("rest"), at(20), full(vec![updated(row(1), 2)]));
+    assert_eq!(reviewers_of(&store, 1), [], "no request is pending; the approval may be gone");
     let bob = reviewed(updated(row(1), 3), &[reviewer("bob", ReviewVote::None)]);
-    store.merge_answer(&unit_key("rest"), at(40), full(vec![bob]));
+    store.merge_answer(&unit_key("rest"), at(30), full(vec![bob]));
     assert_eq!(reviewers_of(&store, 1), [("bob".to_owned(), ReviewVote::None)], "bob alone");
+}
+
+/// A REST row without an update time cannot show that nothing changed: its requests stand, over a
+/// held copy with an update time and over one without.
+#[test]
+fn a_requests_listing_without_an_update_time_stands() {
+    let (store, _clock) = store();
+    planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", REST)]);
+    store.merge_answer(&unit_key("search"), at(10), full(vec![full_row()]));
+
+    let dee = reviewed(row(1), &[reviewer("dee", ReviewVote::None)]);
+    store.merge_answer(&unit_key("rest"), at(20), full(vec![dee]));
+    assert_eq!(reviewers_of(&store, 1), [("dee".to_owned(), ReviewVote::None)], "over a time");
+    store.merge_answer(&unit_key("rest"), at(30), full(vec![row(1)]));
+    assert_eq!(reviewers_of(&store, 1), [], "over a copy without one");
+}
+
+/// GitLab's listings name every reviewer without votes: each answer stands, an empty list
+/// included, at the held update time too and whichever unit of that kind answers.
+#[test]
+fn a_listing_of_every_reviewer_stands() {
+    let (store, _clock) = store();
+    planned_reporting(&store, &key(StateFilter::Open), &[("mine", ASKED), ("project", ASKED)]);
+    let naming = |login: &str| reviewed(updated(row(1), 1), &[reviewer(login, ReviewVote::None)]);
+    store.merge_answer(&unit_key("mine"), at(10), full(vec![naming("ann")]));
+    assert_eq!(reviewers_of(&store, 1), [("ann".to_owned(), ReviewVote::None)]);
+
+    store.merge_answer(&unit_key("project"), at(20), full(vec![naming("bob")]));
+    assert_eq!(reviewers_of(&store, 1), [("bob".to_owned(), ReviewVote::None)], "another unit");
+    store.merge_answer(&unit_key("mine"), at(30), full(vec![updated(row(1), 1)]));
+    assert_eq!(reviewers_of(&store, 1), [], "the last reviewer was removed");
 }
 
 /// Second review of prl-row-reports, entry 9: a slim owner answer between a full and a REST answer
@@ -428,19 +414,6 @@ fn a_detail_between_a_full_and_a_rest_answer_keeps_the_row() {
         assert_eq!(reviewers_of(&store, 1), ann_and_cy_read(), "{step}");
         assert!(Arc::ptr_eq(&read, &store.row(&pr(1)).unwrap()), "{step}: the row stays the same");
     }
-}
-
-/// A row only GitHub's REST listing names has no full answer's reviewers to keep: its requests
-/// stand, and a request taken back leaves.
-#[test]
-fn a_source_that_names_the_requests_alone_takes_them_back() {
-    let (store, _clock) = store();
-    planned_reporting(&store, &key(StateFilter::Open), &[("rest", REST)]);
-    let asked = [reviewer("ann", ReviewVote::None), reviewer("bob", ReviewVote::None)];
-    store.merge_answer(&unit_key("rest"), at(10), full(vec![reviewed(updated(row(1), 1), &asked)]));
-
-    store.merge_answer(&unit_key("rest"), at(20), full(vec![updated(row(1), 2)]));
-    assert_eq!(reviewers_of(&store, 1), [], "both requests were taken back");
 }
 
 /// A source that does not report reviewers (GitHub's slim owner node) names none: the held list
@@ -513,10 +486,9 @@ fn a_detail_changes_only_what_a_detail_owns() {
 
     // The record's weight: a detail over a held row keeps the held copy's.
     let mut rows = super::Rows::default();
-    let listing = Observation { asked: at(10), source: Source::Listing(FULL) };
     let read = Observation { asked: at(20), source: Source::Detail };
-    rows.observe(&pr(1), searched(), listing, 500, at(10), false);
-    rows.observe(&pr(1), detail_of(updated(searched(), 6)), read, 100, at(20), false);
+    rows.observe(&pr(1), searched(), from_listing(FULL, 10), 500, at(10));
+    rows.observe(&pr(1), detail_of(updated(searched(), 6)), read, 100, at(20));
     assert_eq!(rows.weight(&pr(1)), Some(500), "the held copy's, not the stripped detail's");
 }
 

@@ -19,7 +19,7 @@ use super::persist::{self, Restored};
 use super::policy::SHOWN;
 use super::rows::{Observation, Overlay, Source};
 use super::state::{State, key_of};
-use super::units::{Answered, Origin, Pending, UnitError, Want, voted_elsewhere};
+use super::units::{Answered, Origin, Pending, UnitError, Want};
 use crate::cache::cold::ColdTier;
 use crate::cache::memory::debug_weight;
 use crate::route::PullRequestKey;
@@ -111,9 +111,16 @@ impl ListStore {
     }
 
     /// The list of `key` has a recipe: [`Self::set_recipe`] set one, or the saved units brought
-    /// it, and no change of its connection and no eviction dropped it since.
+    /// it, no change of its connection and no eviction dropped it since, and every unit it names
+    /// has a record. An entry restored without its unit files (skipped as another layout version,
+    /// or damaged) has none until it is planned again: its units would have no record, so nothing
+    /// would ever load them. The cost grows with the list's own units only.
     pub fn has_recipe(&self, key: &ListKey) -> bool {
-        self.lock().entries.contains_key(key)
+        let state = self.lock();
+        let held = state.units.get(&key.connection);
+        state.entries.get(key).is_some_and(|entry| {
+            entry.units().all(|id| held.is_some_and(|held| held.contains_key(id)))
+        })
     }
 
     /// Replaces `holder`'s whole lease set. The owner's wants of the units only the old set reached
@@ -264,17 +271,9 @@ impl ListStore {
         state.expire(now);
         let tick = state.touch();
         let State { units, rows, .. } = &mut *state;
-        let Some(held) = units.get_mut(&unit.connection) else {
-            return Merged::Unknown;
-        };
-        let Some(reviewers) = held.get(&unit.unit).map(|record| record.unit.reports.reviewers)
+        let Some(record) =
+            units.get_mut(&unit.connection).and_then(|units| units.get_mut(&unit.unit))
         else {
-            return Merged::Unknown;
-        };
-        // Who lists each row now, before the answer replaces this unit's ids (`rows.rs`).
-        let voted =
-            voted_elsewhere(held, &unit.unit, reviewers, weighed.iter().map(|(key, ..)| key));
-        let Some(record) = held.get_mut(&unit.unit) else {
             return Merged::Unknown;
         };
         if record.is_older(asked, now) {
@@ -283,8 +282,8 @@ impl ListStore {
         let observation = Observation { asked, source: Source::Listing(record.unit.reports) };
         let mut ids = Vec::with_capacity(weighed.len());
         let mut is_changed = false;
-        for ((key, weight, row), is_voted) in weighed.into_iter().zip(voted) {
-            is_changed |= rows.observe(&key, row, observation, weight, now, is_voted);
+        for (key, weight, row) in weighed {
+            is_changed |= rows.observe(&key, row, observation, weight, now);
             ids.push(key);
         }
         // An answer asked at or after an overlay's expiry ends it, whether the unit still lists
@@ -357,7 +356,7 @@ impl ListStore {
             return;
         };
         let observation = Observation { asked, source: Source::Detail };
-        state.rows.observe(key, row, observation, weight, now, false);
+        state.rows.observe(key, row, observation, weight, now);
         if state.rows.observed(key) != Some(&before) {
             let listing = state.units.values_mut().flat_map(HashMap::values_mut);
             for record in listing.filter(|record| record.ids.contains(key)) {

@@ -326,6 +326,7 @@ fn what_a_unit_reports_survives_a_restart() {
     let units = [
         ("nothing", Reports::NOTHING),
         ("asked", Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING }),
+        ("requested", Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING }),
         ("votes", Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING }),
         ("checks", Reports { checks: true, ..Reports::NOTHING }),
         ("lines", Reports { line_counts: true, ..Reports::NOTHING }),
@@ -450,12 +451,12 @@ fn reviewed_by_ann_and_cy() -> PullRequestSummary {
 /// answering unit's content, so a REST unit's file keeps the copy of a shared row it answered,
 /// while the full unit's file holds the copy the full answer of the same batch brought after it.
 /// At a restart that adopts the full unit first, the REST copy takes over by the merge guard's
-/// equal ask time; while the full unit lists the row, it keeps the full row's reviewers, in both
-/// orders of the recipe, before any answer of this run.
+/// equal ask time; at the full row's update time it keeps the full row's reviewers, in both orders
+/// of the recipe, before any answer of this run.
 #[test]
 fn a_stale_rest_copy_on_disk_keeps_the_full_rows_reviewers() {
     let votes = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
-    let rest = Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING };
+    let rest = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
     let orders: [(&str, [(&str, Reports); 2]); 2] = [
         ("search adopted first", [("search", votes), ("rest", rest)]),
         ("rest adopted first", [("rest", rest), ("search", votes)]),
@@ -487,12 +488,12 @@ fn a_stale_rest_copy_on_disk_keeps_the_full_rows_reviewers() {
 /// Regression (second review of prl-row-reports, entries 2, 6 and 7): which source brought a row's
 /// reviewers was rebuilt at a restore by the order the units were adopted in and their ask times,
 /// so after a restart a REST answer could drop the commenter a full answer brought, and the next
-/// full answer brought them back. Who lists the row decides, in every adoption order and whichever
-/// unit was asked last.
+/// full answer brought them back. At one update time the REST copy keeps the held reviewers, in
+/// every adoption order and whichever unit was asked last.
 #[test]
 fn a_full_rows_reviewers_survive_a_restart() {
     let full = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
-    let rest = Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING };
+    let rest = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
     let orders: [(&str, [(&str, Reports); 2]); 2] = [
         ("search adopted first", [("search", full), ("rest", rest)]),
         ("rest adopted first", [("rest", rest), ("search", full)]),
@@ -531,6 +532,91 @@ fn full_of(unit: &str) -> UnitRows {
     } else {
         full(vec![updated(row(1), 1)])
     }
+}
+
+/// Regression (final review of prl-row-reports, entry 7): at a restart the reviewers depended on
+/// which unit was adopted first and what other units held. The saved copies merge as their
+/// answers did: whether the REST unit's file holds an older copy than the full unit's (minute 0)
+/// or a newer one (minute 2), both adoption orders give the row the live run showed.
+#[test]
+fn a_restart_gives_the_reviewers_the_live_answers_gave() {
+    let full_reports =
+        Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+    let rest = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
+    let dee = |minutes| {
+        let requested = vec![reviewer("dee", ReviewVote::None)];
+        PullRequestSummary { reviewers: requested, ..updated(row(1), minutes) }
+    };
+    let orders: [(&str, [(&str, Reports); 2]); 2] = [
+        ("search adopted first", [("search", full_reports), ("rest", rest)]),
+        ("rest adopted first", [("rest", rest), ("search", full_reports)]),
+    ];
+    // (the REST copy's age, the answers in the order they landed, the reviewers they leave)
+    let cases = [
+        (
+            "older",
+            [("rest", dee(0)), ("search", reviewed_by_ann_and_cy())],
+            ["ann", "cy"].as_slice(),
+        ),
+        ("newer", [("search", reviewed_by_ann_and_cy()), ("rest", dee(2))], ["dee"].as_slice()),
+    ];
+    for (order, units) in orders {
+        for (age, answers, expected) in &cases {
+            let dir = ScratchDir::new(&format!("lists-restart-order-{}-{age}", units[0].0));
+            let cold = ColdTier::new(&dir.app_paths());
+            let (store, clock) = store();
+            // Every ask lies in the past: a held ask after now would give way to any copy.
+            clock.advance(Duration::from_secs(60));
+            let open = key(StateFilter::Open);
+            planned_reporting(&store, &open, &units);
+            assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+            for ((unit, answer), asked) in answers.iter().zip([10, 20]) {
+                store.merge_answer(&unit_key(unit), at(asked), full(vec![answer.clone()]));
+                store.save(&cold);
+                cold.flush();
+            }
+            let live = store.row(&pr(1)).expect("the live row");
+            let named: Vec<&str> =
+                live.reviewers.iter().map(|it| it.identity.id.as_str()).collect();
+            assert_eq!(named, *expected, "{order}, REST copy {age}: the live run");
+
+            let restarted = next_run(&cold, &clock);
+            let after = restarted.row(&pr(1)).expect("the saved row");
+            assert_eq!(
+                after.reviewers, live.reviewers,
+                "{order}, REST copy {age}: after the restart"
+            );
+        }
+    }
+}
+
+/// Regression (final review of prl-row-reports, entry 6): an entry restored without its unit
+/// files (skipped as the old layout) counted as planned, so a kept list that no card plans again
+/// never got its units' records and stayed loading. It has no recipe until it is planned again,
+/// and then its unit is there to load.
+#[test]
+fn an_entry_restored_without_its_unit_files_is_planned_again() {
+    let dir = ScratchDir::new("lists-entry-without-units");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["org"]);
+    store.merge_answer(&unit_key("org"), at(0), full(vec![row(1)]));
+    assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+    store.save(&cold);
+    cold.flush();
+    let file = super::unit_file(&open.connection, &unit_key("org").unit);
+    cold.write(super::UNIT_KIND, 1, file, || Some(b"{}".to_vec()));
+    cold.flush();
+
+    let restarted = next_run(&cold, &clock);
+    assert!(!restarted.has_recipe(&open), "its unit has no record");
+    assert!(restarted.facts().is_empty(), "nothing would load it");
+    planned(&restarted, &open, &["org"]);
+    assert!(restarted.has_recipe(&open));
+    let facts = restarted.facts();
+    let org = facts.iter().find(|facts| facts.key == unit_key("org")).expect("its unit");
+    assert_eq!((org.answered_at, org.origin), (None, None), "never answered in this run: due");
 }
 
 /// A unit is written again at once when its rows changed, and only every five minutes when only

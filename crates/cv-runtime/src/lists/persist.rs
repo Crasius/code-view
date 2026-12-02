@@ -24,12 +24,12 @@
 //!   finder names it again (`State::add_units`), and its saved rows merge by it at adoption, so
 //!   **a build that changes what a unit's rows report raises [`UNIT_VERSION`]**. The entry files
 //!   hold unit ids only (the recipe and the found pairs), never a description.
-//! - At adoption the saved rows merge as an answer of their unit does: the reviewers a listing
-//!   names without votes keep the held ones while another unit with votes lists the row
-//!   (`units::voted_elsewhere` over the units adopted so far; the module doc of `rows.rs`). The
-//!   guard is needed here as at a merge: an answer bumps only the answering unit's content, so
-//!   another unit's file may keep an older copy of a shared row with the same ask time, which
-//!   takes over by the merge guard's rule 3 when it is adopted after.
+//! - At adoption the saved rows merge as an answer of their unit does, by what the unit reported
+//!   when it answered them (the module doc of `rows.rs`). That merge reads only the unit's own
+//!   copy and the held one, so the order in which the files are adopted decides no more than the
+//!   order of live answers would. An entry whose unit files were skipped comes back without
+//!   their records and counts as having no recipe (`ListStore::has_recipe`), so the page plans it
+//!   again and its units load.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 use super::entry::{ConnectionStamp, Entry, ListKey};
 use super::rows::{Observation, Source};
 use super::state::{State, key_of};
-use super::units::{Origin, SavedMark, UnitRecord, voted_elsewhere};
+use super::units::{Origin, SavedMark, UnitRecord};
 use crate::cache::cold::ColdTier;
 use crate::cache::memory::debug_weight;
 
@@ -213,21 +213,18 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
         }
         let State { units, rows, .. } = &mut *state;
         let held = units.entry(form.connection.clone()).or_default();
-        if held.get(&form.unit.id).is_some_and(|record| record.origin.is_some()) {
-            continue;
-        }
-        let keys: Vec<_> = form.rows.iter().map(|row| key_of(&form.connection, row)).collect();
-        let voted = voted_elsewhere(held, &form.unit.id, form.unit.reports.reviewers, keys.iter());
         let record =
             held.entry(form.unit.id.clone()).or_insert_with(|| UnitRecord::new(form.unit.clone()));
+        if record.origin.is_some() {
+            continue;
+        }
         let asked = form.asked_at.unwrap_or(form.answered_at);
         // The saved rows report what the unit that answered them reported then.
         let observation = Observation { asked, source: Source::Listing(form.unit.reports) };
         record.ids.clear();
-        for (((row, weight), key), is_voted) in
-            form.rows.into_iter().zip(weights).zip(keys).zip(voted)
-        {
-            rows.observe(&key, Arc::unwrap_or_clone(row), observation, weight, now, is_voted);
+        for (row, weight) in form.rows.into_iter().zip(weights) {
+            let key = key_of(&form.connection, &row);
+            rows.observe(&key, Arc::unwrap_or_clone(row), observation, weight, now);
             record.ids.push(key);
         }
         record.weigh(rows);

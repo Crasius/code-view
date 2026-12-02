@@ -149,15 +149,20 @@ impl Reports {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewerReport {
-    /// The rows leave the reviewers out: an empty list says nothing.
+    /// The rows leave the reviewers out (GitHub's slim search node): an empty list says nothing,
+    /// and the list store keeps the reviewers it held.
     Unreported,
-    /// The rows name who is asked, without votes: every reviewer (GitLab's listings) or the
-    /// pending review requests (GitHub's REST listing). An empty list means nobody is asked; a
-    /// vote another source brought is not in it, and on GitHub a reviewer by a review or a
-    /// comment is not either. The list store keeps the held reviewers over such a row while a
-    /// unit with votes lists it (`cv_runtime::lists`, `rows.rs`).
+    /// The rows name every reviewer, without votes (GitLab's listings): an empty list means there
+    /// is no reviewer. The list store takes the list as it is; votes come with the row statuses.
     Asked,
-    /// The rows name every reviewer with their vote: an empty list means there is no reviewer.
+    /// The rows name only the pending review requests (GitHub's REST repository listing): an
+    /// empty list means no request is pending, and a reviewer missing from it may still be one by
+    /// a review or a comment the rows leave out. The list store keeps the reviewers it held while
+    /// the row names the held copy's update time, and takes the requests as the reviewers once
+    /// it names another or none (`cv_runtime::lists`, `rows.rs`).
+    Requested,
+    /// The rows name every reviewer with their vote (GitHub's full search node, Azure DevOps): an
+    /// empty list means there is no reviewer.
     WithVotes,
 }
 

@@ -173,24 +173,18 @@ fn each_unit_says_what_its_rows_report() {
     let votes: Vec<ReviewVote> = row.reviewers.iter().map(|reviewer| reviewer.vote).collect();
     assert_eq!(votes, [ReviewVote::Approved, ReviewVote::None]);
     // The host's reviewers field lists every reviewer with their vote.
-    let voted = votes.iter().any(|vote| *vote != ReviewVote::None);
-    let filled = match (votes.is_empty(), voted) {
-        (true, _) => ReviewerReport::Unreported,
-        (false, false) => ReviewerReport::Asked,
-        (false, true) => ReviewerReport::WithVotes,
-    };
-    for id in [
-        "org:north:all:open",
-        "org:north:deep:open",
-        "org:north:review:open",
-        "project:north/Web:all:open",
-        "repo:north/Web/site:repository:open",
-        "repo:north/Web/site:created:open",
+    for (id, expected) in [
+        ("org:north:all:open", ReviewerReport::WithVotes),
+        ("org:north:deep:open", ReviewerReport::WithVotes),
+        ("org:north:review:open", ReviewerReport::WithVotes),
+        ("project:north/Web:all:open", ReviewerReport::WithVotes),
+        ("repo:north/Web/site:repository:open", ReviewerReport::WithVotes),
+        ("repo:north/Web/site:created:open", ReviewerReport::WithVotes),
     ] {
         let spec = Spec::parse(&UnitId::new(id)).unwrap_or_else(|| panic!("{id} parses"));
         let reports = spec.unit(Rank::Mine).reports;
         assert_eq!(row.checks.is_some(), reports.checks, "{id}");
         assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{id}");
-        assert_eq!(reports.reviewers, filled, "{id}");
+        assert_eq!(reports.reviewers, expected, "{id}");
     }
 }
