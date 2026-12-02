@@ -1,11 +1,14 @@
 //! What the page reads from the rows its cards loaded: the pickers' repositories and people, and
-//! the rows a platform counts lines of together.
+//! the rows a platform counts lines of together. The overview's repository picker also offers each
+//! card's connection's repositories the Repositories page cached ([`Cached`]).
 
+use cv_runtime::cache::page_cache::PageCache;
 use cv_services::diff_stats::StatRow;
-use review_core::UserIdentity;
+use review_core::{Connection, UserIdentity};
 
 use super::filters::{Known, KnownRepository};
 use super::{PullRequestListPage, list_rows, person};
+use crate::repositories;
 
 /// Every loaded row of `row`'s repository (each once), whose lines a platform that batches
 /// counts together.
@@ -29,19 +32,32 @@ pub(super) fn project_rows(page: &PullRequestListPage, row: &StatRow) -> Vec<Sta
     rows
 }
 
-/// What the pickers list once opened: the overview's repositories, a repository's people
-/// besides `me`.
+/// What the repository picker reads besides the rows: the Repositories page's cached answer to the
+/// empty search of each connection (`repositories::cached`), the host's first page of its
+/// repositories. Read only while the picker is open; it sends no request.
+pub(super) struct Cached<'a> {
+    pub cache: &'a mut PageCache,
+    pub connections: &'a [Connection],
+}
+
+/// What the pickers list once opened: the overview's repositories (those of the loaded rows and the
+/// cached ones of the cards' connections), a repository's people besides `me`.
 pub(super) fn known<'a>(
     page: &'a PullRequestListPage,
     me: Option<&'a UserIdentity>,
+    cached: &'a mut Cached<'_>,
 ) -> Known<'a, impl FnOnce() -> Vec<KnownRepository>, impl FnOnce() -> Vec<UserIdentity>> {
     let rows = page.queries.cards().iter().flat_map(|result| result.rows().into_iter().flatten());
-    Known { repositories: || known_repositories(page), me, people: move || person::known(rows, me) }
+    Known {
+        repositories: move || with_cached(page, cached),
+        me,
+        people: move || person::known(rows, me),
+    }
 }
 
 /// Repositories in the rows loaded so far: (connection id, connection name, repository key).
-pub(super) fn known_repositories(page: &PullRequestListPage) -> Vec<(String, String, String)> {
-    let mut repositories: Vec<(String, String, String)> = page
+pub(super) fn known_repositories(page: &PullRequestListPage) -> Vec<KnownRepository> {
+    let repositories: Vec<KnownRepository> = page
         .queries
         .cards()
         .iter()
@@ -56,6 +72,31 @@ pub(super) fn known_repositories(page: &PullRequestListPage) -> Vec<(String, Str
             })
         })
         .collect();
+    each_once(repositories)
+}
+
+/// [`known_repositories`] and the cached repositories of each card's connection, each once.
+fn with_cached(page: &PullRequestListPage, cached: &mut Cached<'_>) -> Vec<KnownRepository> {
+    let mut repositories = known_repositories(page);
+    let mut read: Vec<&str> = Vec::new();
+    for card in page.queries.cards() {
+        let Some(connection) = cached.connections.iter().find(|it| it.id == card.connection_id)
+        else {
+            continue;
+        };
+        if read.contains(&connection.id.as_str()) {
+            continue;
+        }
+        read.push(&connection.id);
+        let listed = repositories::cached(cached.cache, connection).into_iter();
+        let name = &card.connection_name;
+        repositories.extend(listed.map(|info| (connection.id.clone(), name.clone(), info.key)));
+    }
+    each_once(repositories)
+}
+
+/// `repositories` sorted by key (any case), connection name and id, each once.
+fn each_once(mut repositories: Vec<KnownRepository>) -> Vec<KnownRepository> {
     // Sorted down to the id and the exact key, so equal entries are neighbours for `dedup`
     // also where two connections share a name.
     repositories.sort_by_cached_key(|(id, name, key)| {

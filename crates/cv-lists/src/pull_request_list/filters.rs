@@ -1,15 +1,25 @@
 //! The list page's filters: the overview's role, state and repository pickers, and a repository
 //! list's state tabs and person filter (`person`). They live in the settings (`ListFilters`), the
 //! same on every visit.
+//!
+//! The repository picker offers the repositories of the loaded rows and those the Repositories page
+//! cached per connection (`loaded`), and ends with "Browse repositories", which opens that page:
+//! the cache holds a host's first page of repositories only, so the picker never claims to list
+//! them all. A repository the rows do not name loads its own list once picked (`queries::listing`).
 
-use cv_base::theme::style;
+use cv_base::theme::{icons, style};
 use cv_widgets::buttons;
 use cv_widgets::tabs::{self, Segment};
 use review_core::{PullRequestScope, StateFilter, UserIdentity};
 use review_store::ListFilters;
 
-use super::toolbar::{choice, picker};
+use super::queries::sources::WayOut;
+use super::toolbar::{HeaderAsks, choice, picker};
 use super::{ListSource, person};
+
+/// The repository picker's last entry: it opens the Repositories page, whose search reaches the
+/// repositories past the first page the picker knows.
+pub(crate) const BROWSE_REPOSITORIES: &str = "Browse repositories";
 
 /// Between a repository's title and its favorite star.
 pub(crate) const STAR_GAP: f32 = style::SPACE_XS;
@@ -89,16 +99,17 @@ pub(crate) struct Known<'a, R, P> {
 }
 
 /// The overview's role, state and repository pickers, the repository one `repository_width` wide,
-/// or a repository list's state tabs and person filter; true when the user changed one. The
-/// pickers cut a long choice with an ellipsis instead of growing.
+/// or a repository list's state tabs and person filter; notes in `asks` whether the user changed
+/// one, and the Repositories page "Browse repositories" asked for. The pickers cut a long choice
+/// with an ellipsis instead of growing.
 pub(crate) fn show<R, P>(
     ui: &mut egui::Ui,
     source: &ListSource,
     filters: &mut ListFilters,
     repository_width: f32,
     known: Known<'_, R, P>,
-) -> bool
-where
+    asks: &mut HeaderAsks,
+) where
     R: FnOnce() -> Vec<KnownRepository>,
     P: FnOnce() -> Vec<UserIdentity>,
 {
@@ -113,7 +124,8 @@ where
             if let Some(index) = picked {
                 filters.repository_state = REPOSITORY_TABS[index].0;
             }
-            person::show(ui, filters, known.me, known.people) || picked.is_some()
+            asks.filters_changed =
+                person::show(ui, filters, known.me, known.people) || picked.is_some();
         }
         ListSource::Overview => {
             let mut scope = overview_scope(filters.scope);
@@ -158,10 +170,16 @@ where
                         )
                         .changed();
                     }
+                    ui.separator();
+                    if buttons::menu_item(ui, icons::BOOKS, BROWSE_REPOSITORIES, None, None)
+                        .clicked()
+                    {
+                        asks.way_out = Some(WayOut::OpenRepositories);
+                    }
                     changed
                 },
             );
-            changed
+            asks.filters_changed = changed;
         }
     }
 }

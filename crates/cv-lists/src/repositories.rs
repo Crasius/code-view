@@ -2,6 +2,7 @@
 //! overview's Favorites card.
 
 use cv_base::theme::{self, icons, motion, style};
+use cv_runtime::cache::page_cache::PageCache;
 use cv_runtime::intents;
 use cv_runtime::load::Live;
 use cv_runtime::route::{Navigator, Route};
@@ -58,6 +59,19 @@ impl Searched {
     fn cache_key(&self) -> String {
         format!("repositories|{}|{}", self.stamp, self.search)
     }
+}
+
+/// The repositories of `connection` the page cached for the empty search: the host's first page,
+/// read from the page cache without a request; none while nothing is cached. The overview's
+/// repository picker offers them.
+pub(crate) fn cached(cache: &mut PageCache, connection: &Connection) -> Vec<RepositoryInfo> {
+    cache.get(&unsearched_key(connection)).unwrap_or_default()
+}
+
+/// The page cache key of `connection`'s answer to the empty search.
+pub(crate) fn unsearched_key(connection: &Connection) -> String {
+    let stamp = pull_request_list::cache_stamp(connection);
+    Searched { connection_id: connection.id.clone(), search: String::new(), stamp }.cache_key()
 }
 
 impl RepositoriesPage {

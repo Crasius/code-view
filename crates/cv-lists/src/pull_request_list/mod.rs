@@ -137,22 +137,6 @@ fn is_same_repository(a: &ListKey, b: &ListKey) -> bool {
     a.connection.id == b.connection.id && a.repository == b.repository
 }
 
-/// Sets the recipe of each kept repository list that has none: a slot in a state no card of it
-/// showed yet has none, and loads nothing without it. The store answers, so a list whose
-/// connection changed or that was evicted gets it again, and one a card set is left alone
-/// (setting a recipe moves the store).
-fn set_recipes<'a>(services: &mut Services, keys: impl Iterator<Item = &'a ListKey>) {
-    for key in keys {
-        if services.lists.has_recipe(key) {
-            continue;
-        }
-        let ask = queries::ask(key.scope, key.state, key.repository.clone());
-        if let Some(provider) = services.provider(&key.connection.id) {
-            services.lists.set_recipe(key, provider.list_units(&ask), None);
-        }
-    }
-}
-
 /// Shows or hides the overview's Favorites lane and saves the choice; the page follows on its next
 /// frame.
 fn show_lane(services: &mut Services, is_shown: bool) {
@@ -320,7 +304,7 @@ impl PullRequestListPage {
         let kept = in_state(state);
         let background = self.former.filter(|former| *former != state).map(in_state);
         let background = background.unwrap_or_default();
-        set_recipes(services, kept.iter().chain(&background));
+        queries::set_recipes(services, kept.iter().chain(&background));
         Leasing::keep(services, KEPT_REPOSITORIES, &kept, &background);
     }
 
@@ -362,7 +346,7 @@ impl PullRequestListPage {
         let cards = self.queries.cards().iter().chain(self.favorites.cards());
         let slot = card_freshness::page_slot(cards, &moment);
         let me = self.me(services);
-        let asks = self.header(ui, &mut services.settings, slot.as_ref(), me.as_ref());
+        let asks = self.header(ui, services, slot.as_ref(), me.as_ref());
         if asks.wants_refresh {
             actions::reload_by_hand(self, services);
         }
@@ -415,10 +399,12 @@ impl PullRequestListPage {
     fn header(
         &self,
         ui: &mut egui::Ui,
-        settings: &mut AppSettings,
+        services: &mut Services,
         slot: Option<&CardFreshness>,
         me: Option<&UserIdentity>,
     ) -> HeaderAsks {
+        let Services { settings, cache, connections, .. } = services;
+        let mut cached = loaded::Cached { cache, connections: connections.all() };
         let palette = theme::palette(ui.ctx());
         let mut asks = HeaderAsks::default();
         egui::Frame::new()
@@ -447,17 +433,18 @@ impl PullRequestListPage {
                 );
                 // One row: title, filters, then the tools from the right edge. Every width is planned
                 // above, so nothing moves while the window keeps its size.
-                asks = self.header_row(ui, settings, (&title, me), layout, slot);
+                asks = self.header_row(ui, (settings, &mut cached), (&title, me), layout, slot);
                 if layout.filters_wrap {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.set_min_height(HEADER_ROW);
-                        asks.filters_changed = filters::show(
+                        filters::show(
                             ui,
                             &self.source,
                             &mut settings.list_filters,
                             layout.repository_width,
-                            loaded::known(self, me),
+                            loaded::known(self, me, &mut cached),
+                            &mut asks,
                         );
                     });
                 }
@@ -478,7 +465,7 @@ impl PullRequestListPage {
     fn header_row(
         &self,
         ui: &mut egui::Ui,
-        settings: &mut AppSettings,
+        (settings, cached): (&mut AppSettings, &mut loaded::Cached<'_>),
         (title, me): (&str, Option<&UserIdentity>),
         layout: HeaderLayout,
         slot: Option<&CardFreshness>,
@@ -504,12 +491,13 @@ impl PullRequestListPage {
             }
             if !layout.filters_wrap {
                 ui.add_space(TITLE_GAP);
-                asks.filters_changed = filters::show(
+                filters::show(
                     ui,
                     &self.source,
                     &mut settings.list_filters,
                     layout.repository_width,
-                    loaded::known(self, me),
+                    loaded::known(self, me, cached),
+                    &mut asks,
                 );
             }
             let overview = self.source.is_overview().then_some(OverviewTools {

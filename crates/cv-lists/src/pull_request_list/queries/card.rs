@@ -4,16 +4,47 @@
 //! it runs, and what each of its sources says ([`Source`]).
 
 use cv_runtime::lists::ListKey;
+use cv_runtime::lists::policy::Schedule;
+use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use review_core::http::Api;
-use review_core::listing::{ListAsk, Truncated};
+use review_core::listing::Truncated;
 use review_core::{Connection, PullRequestSummary, StateFilter, WallTime};
 
 use super::super::changes::RowChanges;
 use super::super::pauses::Pauses;
+use super::listing::Listing;
 use super::sources::{Source, Star};
 use super::view::Shown;
 use super::{ConnectionResult, Leaving};
+
+/// The keys of the cards among `results` whose last load failed: what the page's Retry speaks of.
+pub(in crate::pull_request_list) fn failed_keys(results: &[ConnectionResult]) -> Vec<ListKey> {
+    let failed =
+        results.iter().filter(|card| card.error().is_some() || card.refresh_error().is_some());
+    failed.filter_map(|card| card.key().cloned()).collect()
+}
+
+/// A card shows no answer, a saved copy, or one older than a lease that appears loads: the owner
+/// expanding it asks for a load.
+pub(in crate::pull_request_list) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
+    let on_lease = Schedule::unseen().on_lease;
+    card.is_saved()
+        || card.answered_wall().is_none_or(|at| services.wall_now().since(at) > on_lease)
+}
+
+/// The user saw the row of `pull_request` (the pointer rested on it, or it was opened): wherever
+/// `results` list it, it is no longer marked as changed.
+pub(in crate::pull_request_list) fn seen(
+    results: &mut [ConnectionResult],
+    pull_request: &PullRequestKey,
+) {
+    let lists =
+        results.iter_mut().filter(|result| result.connection_id == pull_request.connection_id);
+    for result in lists {
+        result.changes.seen(&pull_request.repository_key, pull_request.number);
+    }
+}
 
 impl ConnectionResult {
     /// One connection's rows as if they had loaded: a card of no list, whose rows are its own.
@@ -33,6 +64,7 @@ impl ConnectionResult {
             base_url: String::new(),
             key: None,
             ask: super::ask(review_core::PullRequestScope::Visible, StateFilter::Open, None),
+            is_star: false,
             apis: vec![api],
             shown: Shown::of_rows_for_test(rows),
             writes_seen: 0,
@@ -41,23 +73,18 @@ impl ConnectionResult {
         }
     }
 
-    /// A card for `connection` listing `ask`. Its list's key names `repository` (a favorite's key
-    /// names its repository, its ask lists it among `repositories`); a connection the lists hold no
-    /// stamp of gives no key. The recipe is set here, once: setting it moves the store.
+    /// A card for `connection` showing `listing`, whose key and recipe come from one place
+    /// (`listing.rs`); a connection the lists hold no stamp of gives no key. The recipe is set
+    /// here, once: setting it moves the store.
     pub(in crate::pull_request_list) fn new(
         services: &mut Services,
         connection: &Connection,
-        ask: ListAsk,
-        repository: Option<String>,
+        listing: Listing,
     ) -> Self {
-        let listed = services.provider(&connection.id).map(|provider| provider.list_units(&ask));
+        let Listing { ask, .. } = &listing;
+        let listed = services.provider(&connection.id).map(|provider| provider.list_units(ask));
         let apis = listed.iter().flat_map(|listed| &listed.units).map(|unit| unit.api).collect();
-        let key = services.lists.stamp(&connection.id).map(|stamp| ListKey {
-            connection: stamp,
-            scope: ask.scope,
-            state: ask.state,
-            repository,
-        });
+        let key = services.lists.stamp(&connection.id).map(|stamp| listing.key(stamp));
         if let (Some(key), Some(listed)) = (&key, listed) {
             services.lists.set_recipe(key, listed, None);
         }
@@ -69,7 +96,8 @@ impl ConnectionResult {
             has_token: connection.token().is_some(),
             base_url: connection.base_url().to_owned(),
             key,
-            ask,
+            ask: listing.ask,
+            is_star: false,
             apis,
             shown,
             writes_seen: services.writes.last(),
@@ -92,12 +120,19 @@ impl ConnectionResult {
             .or_else(|| (!repositories.is_empty()).then(|| repositories.join(", ")))
     }
 
+    /// The card is the Favorites lane's card of a starred repository ([`Self::star`]).
+    pub(in crate::pull_request_list) fn starred(mut self) -> Self {
+        self.is_star = true;
+        self
+    }
+
     /// The starred repository the card lists: a Favorites card's, whose "Remove star" unstars it.
+    /// The overview's repository filter under a role shows the same list, and offers no star.
     pub(crate) fn star(&self) -> Option<Star> {
         let [repository] = self.ask.repositories.as_slice() else {
             return None;
         };
-        self.ask.repository.is_none().then(|| Star {
+        (self.is_star && self.ask.repository.is_none()).then(|| Star {
             connection_id: self.connection_id.clone(),
             repository_key: repository.clone(),
         })
