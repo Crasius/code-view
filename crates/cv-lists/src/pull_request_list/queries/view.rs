@@ -1,0 +1,213 @@
+//! A card's copy of what the lists service shows for its key ([`Shown`]), and how each frame brings
+//! it up to date ([`sync`]).
+//!
+//! - **When the view's version moved**: the rows (one clone per change, never per frame), what the
+//!   unit notes say (the first failure, the age, a saved copy, the owner's pending refresh, a unit
+//!   on its first load, the APIs), the changed marks and the leaving rows, and the retention of the
+//!   merged and closed rows a new answer lists.
+//! - **Every frame, outside that check**: whether a load of the list runs and whether the page's
+//!   last lease set holds the card. Neither moves a view's version: a load that starts touches only
+//!   the engine's flight.
+//!
+//! An own write is told from a host change by [`cv_services::writes::Writes::last`]: a new answer
+//! marks the rows the host changed, a write only follows them, and a row the write moved out of
+//! the card's filter leaves eased ([`Leaving`]). A card that was not synced for longer than a row
+//! takes to leave (its page was hidden) takes the new rows as they are.
+
+use std::sync::Arc;
+
+use cv_services::Services;
+use review_core::http::Api;
+use review_core::listing::ErrorKind;
+use review_core::{PullRequestState, PullRequestSummary, WallTime};
+
+use super::super::changes::RowChanges;
+use super::{ConnectionResult, LEAVE_SECONDS, Leaving, key_of};
+use cv_runtime::lists::{ListKey, ListView, Origin};
+
+/// The card's copy of its view (module doc).
+#[derive(Debug, Default)]
+pub(crate) struct Shown {
+    /// `Some` once a unit of the list has an origin (answered, or restored from disk).
+    pub(super) rows: Option<Vec<PullRequestSummary>>,
+    /// What the view's unit notes say.
+    pub(super) notes: Notes,
+    /// A load of a unit of the list runs now.
+    pub(super) is_loading: bool,
+    /// The page's last lease set holds the card.
+    pub(super) is_leased: bool,
+    /// Each unit's answer time, in recipe order: a new answer moves one.
+    answers: Vec<Option<WallTime>>,
+    /// The view version this copy was taken at.
+    version: u64,
+    /// When the card was synced last ([`Services::now`]).
+    synced_at: Option<f64>,
+}
+
+/// What a card's unit notes say ([`take_notes`]).
+#[derive(Debug, Default)]
+pub(crate) struct Notes {
+    /// The text of the first unit that failed for a reason other than a host's limit.
+    pub(super) failure: Option<String>,
+    /// The oldest answer among the units that answered.
+    pub(super) age: Option<WallTime>,
+    /// A unit's rows are this computer's copy of an earlier run.
+    pub(super) is_saved: bool,
+    /// The owner asked for a load that has not landed yet.
+    pub(super) is_checking: bool,
+    /// A unit has neither an origin nor an error: it is on its first load.
+    pub(super) is_unanswered: bool,
+}
+
+impl Shown {
+    /// A new card's copy of `key`'s list: the answers the lists hold already count as seen, so a
+    /// card built over a list that answered (a filter switch, a new page) reports no finished rows;
+    /// only a later answer does.
+    pub(super) fn of_list(services: &Services, key: Option<&ListKey>) -> Self {
+        let view = key.and_then(|key| services.lists.view(key));
+        let answers = view.map(|view| view.units.iter().map(|note| note.answered_at).collect());
+        Self { answers: answers.unwrap_or_default(), ..Self::default() }
+    }
+
+    /// A copy holding `rows` of its own, for a card of no list.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn of_rows_for_test(rows: Vec<PullRequestSummary>) -> Self {
+        Self { rows: Some(rows), ..Self::default() }
+    }
+}
+
+/// Brings `card` up to date with its view (module doc); `is_leased`: the page's last lease set
+/// holds it. A card without a key (no stamp, or a test card) keeps what it has.
+pub(in crate::pull_request_list) fn sync(
+    card: &mut ConnectionResult,
+    services: &Services,
+    is_leased: bool,
+) {
+    let now = services.now();
+    card.leaving.retain(|leaving| now - leaving.since < f64::from(LEAVE_SECONDS));
+    let Some(key) = card.key.clone() else {
+        return;
+    };
+    card.shown.is_loading = services.lists.is_loading(&key);
+    card.shown.is_leased = is_leased;
+    let was_shown = card.shown.synced_at.is_some_and(|at| now - at < f64::from(LEAVE_SECONDS));
+    card.shown.synced_at = Some(now);
+    // Every sync, also one whose view did not move: a write elsewhere must not make this card's
+    // next host answer look like its own write.
+    let last_write = services.writes.last();
+    let is_own_write = card.writes_seen != last_write;
+    card.writes_seen = last_write;
+    let Some(view) = services.lists.view(&key) else {
+        return;
+    };
+    if view.version == card.shown.version {
+        return;
+    }
+    let answers: Vec<Option<WallTime>> = view.units.iter().map(|note| note.answered_at).collect();
+    let is_answered = answers != card.shown.answers;
+    let has_origin = view.units.iter().any(|note| note.origin.is_some());
+    let rows: Option<Vec<PullRequestSummary>> =
+        has_origin.then(|| view.rows.iter().map(|row| (**row).clone()).collect());
+    if let Some(rows) = &rows {
+        if card.shown.rows.is_none() {
+            // The first rows are the baseline.
+            card.changes = RowChanges::new(Some(rows));
+        } else if is_answered && !is_own_write {
+            card.changes.answered(rows);
+        } else {
+            card.changes.follow(rows);
+        }
+        if is_own_write && was_shown {
+            leave(card, services, rows, now);
+        }
+    }
+    if is_answered {
+        finish(card, services, &view);
+    }
+    take_notes(card, &view, rows.is_some());
+    card.shown.rows = rows;
+    card.shown.answers = answers;
+    card.shown.version = view.version;
+}
+
+/// The rows of the old copy that `rows` no longer lists and that the lists now show in a state the
+/// card's filter leaves out start to leave, at their old place: a write moved them out.
+fn leave(card: &mut ConnectionResult, services: &Services, rows: &[PullRequestSummary], now: f64) {
+    let Some(old) = &card.shown.rows else {
+        return;
+    };
+    let state = card.state();
+    for (index, row) in old.iter().enumerate() {
+        let is_listed = rows
+            .iter()
+            .any(|new| new.number == row.number && new.repository_key == row.repository_key);
+        if is_listed {
+            continue;
+        }
+        let Some(now_shown) = services.lists.row(&key_of(&card.connection_id, row)) else {
+            continue;
+        };
+        if !state.lists(now_shown.state) {
+            card.leaving.push(Leaving { row: (*now_shown).clone(), index, since: now });
+        }
+    }
+}
+
+/// A new answer lists merged and closed rows: their local data goes now (retention keeps an open
+/// page's data until it closes).
+fn finish(card: &ConnectionResult, services: &Services, view: &ListView) {
+    for key in finished_keys(&card.connection_id, &view.rows) {
+        services.retention.pull_request_finished(&card.connection_id, &key);
+    }
+}
+
+/// Storage keys of the merged and closed rows among `rows`, listed by `connection_id`.
+fn finished_keys(connection_id: &str, rows: &[Arc<PullRequestSummary>]) -> Vec<String> {
+    let finished = rows.iter().filter(|row| row.state != PullRequestState::Open);
+    finished.map(|row| key_of(connection_id, row).storage_key()).collect()
+}
+
+/// What the view's unit notes say about the card. A failure of a list of several units names the
+/// unit when rows show.
+fn take_notes(card: &mut ConnectionResult, view: &ListView, has_rows: bool) {
+    let notes = &view.units;
+    let failed = notes.iter().find_map(|note| {
+        let error = note.error.as_ref().filter(|error| error.kind != ErrorKind::RateLimited)?;
+        Some((note, error.error.to_string()))
+    });
+    card.shown.notes.failure = failed.map(|(note, text)| {
+        if has_rows && notes.len() > 1 { format!("{}: {text}", note.label) } else { text }
+    });
+    card.shown.notes.age = view.age;
+    card.shown.notes.is_saved = notes.iter().any(|note| note.origin == Some(Origin::Restored));
+    card.shown.notes.is_checking = notes.iter().any(|note| note.is_checking);
+    card.shown.notes.is_unanswered =
+        notes.iter().any(|note| note.origin.is_none() && note.error.is_none());
+    let apis: Vec<Api> = notes.iter().filter_map(|note| note.api).collect();
+    if !apis.is_empty() {
+        card.apis = apis;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use review_core::{PullRequestState, PullRequestSummary};
+
+    use super::finished_keys;
+
+    #[test]
+    fn merged_and_closed_rows_are_reported_as_finished() {
+        let row = |number, state| {
+            let row = crate::pull_request_list::list_rows::tests::row(number);
+            Arc::new(PullRequestSummary { state, repository_key: "cli/cli".into(), ..row })
+        };
+        let rows = [
+            row(1, PullRequestState::Open),
+            row(2, PullRequestState::Merged),
+            row(3, PullRequestState::Closed),
+        ];
+        assert_eq!(finished_keys("gh-1", &rows), ["gh-1|cli/cli|2", "gh-1|cli/cli|3"]);
+    }
+}

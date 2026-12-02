@@ -609,7 +609,6 @@ pub(super) fn stat_row(
 pub(super) mod tests {
     use std::collections::BTreeSet;
 
-    use cv_runtime::background::Background;
     use cv_runtime::route::Navigator;
     use cv_runtime::route::Route;
     use cv_services::diff_stats::{DiffStats, StatRow};
@@ -945,8 +944,7 @@ Click to try again";
         assert!(harness.query_by_label(UPDATING).is_none(), "a fresh card has no bar");
         assert!(harness.query_by_label_contains(HELD).is_none());
 
-        let background = Background::new(egui::Context::default());
-        harness.state_mut().queries.cards_mut()[0].loading_for_test(&background, true);
+        harness.state_mut().queries.cards_mut()[0].loading_for_test(true);
         // The light travels on: a few frames, not until it settles.
         harness.run_steps(3);
         assert!(harness.query_by_label(UPDATING).is_some());

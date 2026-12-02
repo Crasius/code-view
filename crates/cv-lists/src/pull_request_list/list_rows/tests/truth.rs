@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use cv_runtime::background::Background;
 use cv_testkit::Clicks;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -85,8 +84,7 @@ fn a_failed_card_shows_while_another_refreshes() {
     let mut failed = card("gl", ProviderKind::GitLab, vec![row(1)], 5 * MINUTE);
     failed.failed_for_test("502 Bad Gateway");
     let mut checking = card("gh", ProviderKind::GitHub, vec![row(2)], MINUTE);
-    let background = Background::new(egui::Context::default());
-    checking.loading_for_test(&background, true);
+    checking.loading_for_test(true);
     let scene = with_cards(vec![checking, failed]);
 
     let slot = card_freshness::roll_up(scene.queries.cards(), &scene.moment);
@@ -143,8 +141,7 @@ fn a_scheduled_refresh_shows_no_bar_and_no_checking() {
         with_cards(vec![card("gl", ProviderKind::GitLab, vec![row(1)], 2 * MINUTE)]),
     );
     harness.run();
-    let background = Background::new(egui::Context::default());
-    harness.state_mut().queries.cards_mut()[0].loading_for_test(&background, false);
+    harness.state_mut().queries.cards_mut()[0].loading_for_test(false);
     // Settles: `run` fails when a frame keeps asking for the next.
     harness.run();
     assert!(has(&harness, "gl: Checked 2 min ago"));
@@ -152,7 +149,7 @@ fn a_scheduled_refresh_shows_no_bar_and_no_checking() {
     assert!(harness.query_by_label_contains("Updating the pull requests").is_none());
     assert!(harness.query_by_label_contains("waits for the list's refresh").is_none());
 
-    harness.state_mut().queries.cards_mut()[0].loading_for_test(&background, true);
+    harness.state_mut().queries.cards_mut()[0].loading_for_test(true);
     harness.run_steps(3);
     assert!(has(&harness, "gl: Checking…"));
     assert!(has(&harness, "Updating the pull requests of gl"));

@@ -5,8 +5,8 @@
 //! their own; a card per host keeps a slow or failing host's skeleton or error inside its card, so
 //! rows of the other hosts never reshuffle when it arrives (a flat list merged across hosts would
 //! jump). Within a card rows are newest first, with the repository in its own column. Above them
-//! the Favorites card mixes the starred repositories of every host (see `favorites`); it shows
-//! its rows once all of them answered, so it never reshuffles either. With the Favorites lane
+//! the Favorites card mixes the starred repositories of every host (see `favorites`), each
+//! repository's rows as it answers. With the Favorites lane
 //! hidden (an option) the card is gone and asks nothing; each card lists the rows of starred
 //! repositories first instead, marked with a star. Another option, on by default, groups each
 //! card's rows by repository under a header per repository (`list_rows::cards::sections`); the
@@ -15,19 +15,21 @@
 //! Each row shows its checks and approvals (`statuses`): what the listing brought at once, the
 //! rest asked for the rows on screen only and asked again when a relist leaves them unsettled.
 //!
-//! Only what is on screen loads. A card's listing goes out only while the card is on screen
-//! (`list_rows::Painted::cards`, remembered from the last frame the page was shown) and open:
-//! every load, automatic (the first one, a revisit, a warm, the scheduler's beat) or the user's
-//! (Refresh, Retry), is owed to the others until they scroll in or are expanded. A page never shown
-//! yet knows no screen, so a warm before its first frame loads nothing. The size column, the
-//! checks and the read-ahead ask for rows on screen only (`statuses`, `warm`,
-//! [`cv_services::diff_stats`]).
+//! The page loads nothing itself: each card is a view of a list of the lists service
+//! (`Services::lists`), which loads, saves and schedules. Each frame the page is shown it leases
+//! the open cards on screen (`list_rows::Painted::cards`) for that frame; only leased lists load,
+//! and a page that is not shown leases nothing. The owner's Refresh and Retry ask the leased cards
+//! at once and are owed to the others until they scroll in or are expanded (`actions`). A warm
+//! leases the cards that were on screen for one frame; a page never shown yet knows no screen, so
+//! a warm before its first frame loads nothing. The size column, the checks and the read-ahead ask
+//! for rows on screen only (`statuses`, `warm`, [`cv_services::diff_stats`]).
 //!
-//! While shown, every open card on screen refreshes through the refresh scheduler
-//! ([`queries::LIST_INTERVAL`]): paused while the window is inactive, caught up once when it is
-//! active again, and at once after a return to the window (the scheduler's wake). Like every relist,
-//! each beat also renews the checks and votes of the rows on screen (`statuses`).
+//! While leased, a list refreshes on the service's schedule ([`LIST_INTERVAL`]): only while the
+//! window is active, once when it is active again, and at once after a return to the window
+//! (`refresh_on_return`). Like every relist, each refresh also renews the checks and votes of the
+//! rows on screen (`statuses`).
 
+mod actions;
 mod changes;
 mod favorites;
 mod filters;
@@ -37,7 +39,6 @@ mod loaded;
 mod pauses;
 mod person;
 mod queries;
-mod spread;
 mod statuses;
 mod toolbar;
 mod warm;
@@ -58,12 +59,13 @@ use egui::RichText;
 use review_core::{ProviderKind, PullRequestScope, PullRequestSummary, StateFilter, UserIdentity};
 use review_store::{AppSettings, ListFilters};
 
+pub use cv_runtime::lists::policy::LIST_INTERVAL;
+
 use self::favorites::FavoriteQueries;
 use self::filters::{STAR_GAP, narrows, overview_scope};
-use self::list_rows::{EmptyOffer, FavoritesLane, ListAction, ListInput, RowFilter, SIDE_MARGIN};
+use self::list_rows::{EmptyOffer, FavoritesLane, ListInput, RowFilter, SIDE_MARGIN};
 use self::pauses::Pauses;
 use self::person::PersonMatch;
-pub use self::queries::LIST_INTERVAL;
 pub(crate) use self::queries::cache_stamp;
 use self::queries::{CardFreshness, ConnectionQueries, Moment, card_freshness};
 use self::statuses::RowStatuses;
@@ -154,108 +156,32 @@ impl PullRequestListPage {
         &self.source
     }
 
-    /// The overview with `rows` loaded from one GitHub connection, `connection_id`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn loaded_for_test(
-        connection_id: &str,
-        rows: Vec<review_core::PullRequestSummary>,
-    ) -> Self {
-        Self::new_for_test(
-            ConnectionQueries::loaded_for_test(
-                connection_id,
-                review_core::ProviderKind::GitHub,
-                rows,
-            ),
-            FavoriteQueries::default(),
-        )
-    }
-
-    /// The overview with `rows` loaded from one GitHub connection and `favorites` loaded in its
-    /// Favorites card.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn loaded_with_favorites_for_test(
-        connection_id: &str,
-        rows: Vec<review_core::PullRequestSummary>,
-        favorites: Vec<review_core::PullRequestSummary>,
-    ) -> Self {
-        let kind = review_core::ProviderKind::GitHub;
-        let favorites =
-            FavoriteQueries::loaded_for_test(vec![queries::ConnectionResult::loaded_for_test(
-                connection_id,
-                kind,
-                favorites,
-            )]);
-        Self::new_for_test(ConnectionQueries::loaded_for_test(connection_id, kind, rows), favorites)
-    }
-
-    /// Every card counts as on screen.
-    #[cfg(any(test, feature = "test-support"))]
-    fn new_for_test(queries: ConnectionQueries, favorites: FavoriteQueries) -> Self {
-        let mut on_screen: BTreeSet<String> =
-            queries.cards().iter().map(|result| result.connection_id.clone()).collect();
-        on_screen.insert(list_rows::FAVORITES_KEY.to_owned());
-        Self {
-            source: ListSource::Overview,
-            queries,
-            favorites,
-            requests: RowRequests::default(),
-            statuses: RowStatuses::default(),
-            warming: Warming::default(),
-            on_screen: Some(on_screen),
-        }
-    }
-
-    /// Polls the cards' loads as a frame does; true while one of them still runs.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn poll_for_test(&mut self, services: &mut Services) -> bool {
-        self.land(services);
-        let mut cards = self.queries.cards().iter().chain(self.favorites.cards());
-        cards.any(queries::ConnectionResult::is_refreshing)
-    }
-
-    /// The rows on their way out of the cards after a write of the user's.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn leaving_for_test(&self) -> usize {
-        let results = self.queries.cards().iter().chain(self.favorites.cards());
-        results.map(|result| result.leaving().len()).sum()
-    }
-
     /// Loaded rows that match `search` by title, author, repository, label or number, in list
     /// order: the Favorites card's first. A pull request listed by two cards counts once.
     pub fn loaded_matching(&self, search: &str) -> Vec<LoadedPullRequest<'_>> {
         loaded::matching(self, search)
     }
 
-    /// Each frame the page is hidden: the cards' answers land as they arrive (a Refresh just
-    /// before the user left, a [`Self::warm`]). A finished load wakes the UI with one frame, so
-    /// that frame's time is the answer's arrival, which the page cache counts its freshness from.
-    /// Taken in only at the revisit, an answer that came 25 s before would count as new, and the
-    /// revisit would not ask again.
-    pub fn land(&mut self, services: &mut Services) {
-        writes::land(services);
-        self.queries.poll(services);
-        self.favorites.poll(services);
-    }
-
-    /// The page is shown again: its rows stay, a background refresh brings newer ones for the cards
-    /// on screen whose answer is older than the page cache's freshness window.
-    pub fn revisit(&mut self, services: &mut Services) {
-        self.land(services);
-        self.queries.revalidate(services, false);
-        self.favorites.revalidate(services, false);
-        self.load_owed(services, false);
-    }
-
-    /// While another page is shown and the user will likely come here next: asks for what is
-    /// stale (or was never listed) on the cards that were on screen, in the background, so the
-    /// rows are current when they arrive; their checks and votes are renewed then.
+    /// While another page is shown and the user will likely come here next: leases the cards
+    /// that were on screen when it was last shown, for this frame, so what is older than a lease
+    /// that appears loads is asked for in the background; the rows are current when the user
+    /// arrives, and their checks and votes are renewed then.
     pub fn warm(&mut self, services: &mut Services) {
         let (scope, state) = self.query(&services.settings.list_filters);
         self.queries.ensure(services, &self.source, scope, state);
         if self.has_lane(services) {
             self.favorites.ensure(services, scope, state);
         }
-        self.revisit(services);
+        if let Some(on_screen) = self.on_screen.clone() {
+            self.lease(services, on_screen);
+        }
+    }
+
+    /// The window became active again after the user was away: the shown page's leased cards
+    /// load now.
+    pub fn refresh_on_return(&self, services: &Services) {
+        self.queries.refresh_on_return(services);
+        self.favorites.refresh_on_return(services);
     }
 
     /// The overview with its Favorites lane shown.
@@ -272,28 +198,23 @@ impl PullRequestListPage {
         services.identities.known(connection_id)
     }
 
-    /// Sends the owed loads of the open cards on screen ([`Self::on_screen`]); automatic ones only
-    /// while the window is active, the user's (`by_user`) always.
-    fn load_owed(&mut self, services: &mut Services, by_user: bool) {
-        let Some(on_screen) = &self.on_screen else {
-            return;
-        };
-        self.queries.load_owed(services, on_screen, by_user);
-        let is_lane_on_screen = on_screen.contains(list_rows::FAVORITES_KEY);
-        self.favorites.load_owed(services, is_lane_on_screen, by_user);
+    /// After the frame's cards were painted: remembers which are on screen and leases the open
+    /// ones for this frame. Only the overview sets the lane's lease set: the holder is shared, and a
+    /// repository page, which has no lane, would end the overview's.
+    fn lease(&mut self, services: &mut Services, cards: BTreeSet<String>) {
+        let has_lane = self.has_lane(services);
+        let on_screen = &*self.on_screen.insert(cards);
+        self.queries.lease(services, on_screen);
+        if self.source.is_overview() {
+            let is_lane_on_screen = has_lane && on_screen.contains(list_rows::FAVORITES_KEY);
+            self.favorites.lease(services, is_lane_on_screen);
+        }
     }
 
-    /// After the frame's cards were painted: remembers which are on screen, lets the ones that
-    /// came on screen and the scheduler's beats owe loads, and sends what is owed.
-    fn follow(&mut self, services: &mut Services, cards: BTreeSet<String>) {
-        let before = self.on_screen.take();
-        let on_screen = &*self.on_screen.insert(cards);
-        self.queries.follow(services, on_screen, before.as_ref());
-        if on_screen.contains(list_rows::FAVORITES_KEY) {
-            let came = before.is_none_or(|before| !before.contains(list_rows::FAVORITES_KEY));
-            self.favorites.follow(services, came);
-        }
-        self.load_owed(services, false);
+    /// Brings every card up to date with its view.
+    fn sync(&mut self, services: &Services) {
+        self.queries.sync(services);
+        self.favorites.sync(services);
     }
 
     fn query(&self, filters: &ListFilters) -> (PullRequestScope, StateFilter) {
@@ -308,15 +229,15 @@ impl PullRequestListPage {
     pub fn show(&mut self, ui: &mut egui::Ui, services: &mut Services, navigator: &mut Navigator) {
         let (scope, state) = self.query(&services.settings.list_filters);
         self.queries.ensure(services, &self.source, scope, state);
-        // A write that landed meanwhile, also one of a page the user left: before the rows poll.
+        // A write that landed meanwhile, also one of a page the user left: before the cards sync.
         writes::land(services);
-        self.queries.poll(services);
+        self.queries.sync(services);
         diff_stats::poll(services);
         self.warming.poll(services);
         self.statuses.poll(&services.writes, services.now());
         if self.has_lane(services) {
             self.favorites.ensure(services, scope, state);
-            self.favorites.poll(services);
+            self.favorites.sync(services);
         } else {
             // A hidden lane keeps no rows: they would still turn up in the search and the pickers.
             self.favorites = FavoriteQueries::default();
@@ -330,10 +251,10 @@ impl PullRequestListPage {
         let me = self.me(services);
         let asks = self.header(ui, &mut services.settings, slot.as_ref(), me.as_ref());
         if asks.wants_refresh {
-            self.reload_by_hand(services);
+            actions::reload_by_hand(self, services);
         }
         if let Some(origin) = &asks.resume {
-            self.retry_now(services, origin);
+            actions::retry_now(self, services, origin);
         }
         if asks.toggles_sections {
             let sections = &mut services.settings.repository_sections;
@@ -368,7 +289,7 @@ impl PullRequestListPage {
             return;
         }
         let cards = self.list(ui, services, navigator, (scope, me), (&pauses, &moment));
-        self.follow(services, cards);
+        self.lease(services, cards);
     }
 
     /// The header: title (with the repository's star), filters and tools, on one row or with the
@@ -539,7 +460,7 @@ impl PullRequestListPage {
         };
         let action = list_rows::show(ui, &input, navigator, &mut visible);
         if let Some(action) = action {
-            self.apply(services, action);
+            actions::apply(self, services, action);
         }
         // The page opens at the end of this frame and reads the row from the page cache.
         if let Some((key, summary)) = visible.opened.take() {
@@ -557,84 +478,6 @@ impl PullRequestListPage {
         visible.cards
     }
 
-    /// Carries out what a card's button asked for.
-    /// "Retry now" on a waiting chip: arms one probe through `origin`'s pauses and loads the page
-    /// again, so a request goes out to take it even where none waited.
-    fn retry_now(&mut self, services: &mut Services, origin: &str) {
-        review_core::http::probe(origin);
-        self.reload_by_hand(services);
-    }
-
-    fn apply(&mut self, services: &mut Services, action: ListAction) {
-        match action {
-            ListAction::ToggleConnectionCard(connection_id) => {
-                let collapsed = &mut services.settings.collapsed_connections;
-                if !collapsed.remove(&connection_id) {
-                    collapsed.insert(connection_id.clone());
-                }
-                services.save_settings();
-                self.queries.expand(services, &connection_id);
-            }
-            ListAction::ToggleFavoritesCard => {
-                let favorites = &mut services.settings.favorites;
-                favorites.is_collapsed = !favorites.is_collapsed;
-                let is_expanded = !favorites.is_collapsed;
-                services.save_settings();
-                if is_expanded {
-                    self.favorites.expand(services);
-                }
-            }
-            ListAction::HideFavoritesLane => show_lane(services, false),
-            ListAction::ToggleStar { connection_id, repository_key } => {
-                toggle_favorite(services, &connection_id, &repository_key);
-            }
-            ListAction::Retry => self.reload_by_hand(services),
-            // Unlike Refresh, the other cards' next answers still show the user's recent writes.
-            ListAction::RefreshCard(key) => {
-                if key == list_rows::FAVORITES_KEY {
-                    self.favorites.revalidate(services, true);
-                } else {
-                    self.queries.refresh(services, &key);
-                }
-                self.load_owed(services, true);
-            }
-            ListAction::RetryNow(origin) => self.retry_now(services, &origin),
-            ListAction::ClearFilters => {
-                let filters = &mut services.settings.list_filters;
-                let defaults = ListFilters::default();
-                filters.scope = defaults.scope;
-                filters.state = defaults.state;
-                filters.repository = None;
-                services.save_settings();
-            }
-            ListAction::ClearPerson => {
-                services.settings.list_filters.repository_person = None;
-                services.save_settings();
-            }
-            ListAction::ShowAll => {
-                services.settings.list_filters.repository_state = StateFilter::All;
-                services.save_settings();
-            }
-            ListAction::CountLines(row) => {
-                diff_stats::count(services, &row, |row| loaded::project_rows(self, row));
-            }
-            ListAction::AddMe(key) => self.requests.start(services, key),
-            ListAction::ToggleSection(key) => {
-                services.settings.repository_sections.toggle(key);
-                services.save_settings();
-            }
-        }
-    }
-
-    /// Refresh and Retry: every open card on screen asks again at once, the others when they come
-    /// on screen, and the rows take the host's word over the user's writes it may not show yet.
-    fn reload_by_hand(&mut self, services: &mut Services) {
-        services.writes.lists_reloaded_by_hand();
-        self.queries.revalidate(services, true);
-        self.favorites.revalidate(services, true);
-        self.load_owed(services, true);
-    }
-
     /// Loads who the user is where a row's menu asked, and logs every "Add me as reviewer" that
     /// worked as a write of the user's, which every card that lists the pull request shows at once.
     fn poll_requests(&mut self, services: &mut Services) {
@@ -646,102 +489,75 @@ impl PullRequestListPage {
         for (key, me) in added {
             writes::record(services, &key, Effect::ReviewerAdded(Added::Me), Some(me));
         }
-        self.queries.poll(services);
-        self.favorites.poll(services);
+        self.sync(services);
         self.statuses.poll(&services.writes, services.now());
+    }
+
+    // The page for tests of what reads it: pages of cards with rows of their own, which read no
+    // store and load nothing, and one frame of a real page without paint.
+
+    /// The overview with `rows` loaded from one GitHub connection, `connection_id`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn loaded_for_test(connection_id: &str, rows: Vec<PullRequestSummary>) -> Self {
+        let queries = ConnectionQueries::loaded_for_test(connection_id, ProviderKind::GitHub, rows);
+        Self::new_for_test(queries, FavoriteQueries::default())
+    }
+
+    /// The overview with `rows` loaded from one GitHub connection and `favorites` loaded in its
+    /// Favorites card.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn loaded_with_favorites_for_test(
+        connection_id: &str,
+        rows: Vec<PullRequestSummary>,
+        favorites: Vec<PullRequestSummary>,
+    ) -> Self {
+        let kind = ProviderKind::GitHub;
+        let lane = queries::ConnectionResult::loaded_for_test(connection_id, kind, favorites);
+        let favorites = FavoriteQueries::loaded_for_test(vec![lane]);
+        Self::new_for_test(ConnectionQueries::loaded_for_test(connection_id, kind, rows), favorites)
+    }
+
+    /// Every card counts as on screen.
+    #[cfg(any(test, feature = "test-support"))]
+    fn new_for_test(queries: ConnectionQueries, favorites: FavoriteQueries) -> Self {
+        let mut on_screen: BTreeSet<String> =
+            queries.cards().iter().map(|result| result.connection_id.clone()).collect();
+        on_screen.insert(list_rows::FAVORITES_KEY.to_owned());
+        Self { queries, favorites, on_screen: Some(on_screen), ..Self::new(ListSource::Overview) }
+    }
+
+    /// One frame of the page as if shown with every card on screen, without paint: the writes that
+    /// landed are recorded, the cards are built as a warm builds them, every open card is leased,
+    /// the frame ends (the lists tick) and the cards sync. True while a leased list still has
+    /// something to do (`Lists::is_settled`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poll_for_test(&mut self, services: &mut Services) -> bool {
+        writes::land(services);
+        let (scope, state) = self.query(&services.settings.list_filters);
+        self.queries.ensure(services, &self.source, scope, state);
+        if self.has_lane(services) {
+            self.favorites.ensure(services, scope, state);
+        }
+        let mut on_screen: BTreeSet<String> =
+            self.queries.cards().iter().map(|card| card.connection_id.clone()).collect();
+        on_screen.insert(list_rows::FAVORITES_KEY.to_owned());
+        self.lease(services, on_screen);
+        let ctx = services.background.ctx();
+        services.end_frame(&ctx);
+        self.sync(services);
+        let leased = self.queries.leasing().leased().chain(self.favorites.leasing().leased());
+        let keys: Vec<cv_runtime::lists::ListKey> = leased.cloned().collect();
+        !services.lists.is_settled(&keys)
+    }
+
+    /// The rows on their way out of the cards after a write of the user's.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn leaving_for_test(&self) -> usize {
+        let results = self.queries.cards().iter().chain(self.favorites.cards());
+        results.map(|result| result.leaving().len()).sum()
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use review_core::{ProviderKind, PullRequestScope, StateFilter};
-    use review_store::ListFilters;
-
-    use super::{ListSource, PullRequestListPage};
-    use crate::pull_request_list::favorites::FavoriteQueries;
-    use crate::pull_request_list::queries::{ConnectionQueries, ConnectionResult};
-
-    #[test]
-    fn the_repository_picker_lists_each_repository_of_a_connection_once() {
-        let rows = || vec![super::list_rows::tests::row(1)];
-        // Two accounts on one platform, both named after it, list the same repository; the first
-        // one's Favorites card lists it again.
-        let named = |connection_id: &str| {
-            let mut result =
-                ConnectionResult::loaded_for_test(connection_id, ProviderKind::GitHub, rows());
-            result.connection_name = "GitHub".into();
-            result
-        };
-        let queries = ConnectionQueries::of_cards_for_test(vec![named("gh-1"), named("gh-2")]);
-        let favorites = FavoriteQueries::loaded_for_test(vec![named("gh-1")]);
-        let page = PullRequestListPage::new_for_test(queries, favorites);
-        let listed: Vec<(String, String, String)> = super::loaded::known_repositories(&page);
-        let ids: Vec<&str> = listed.iter().map(|(id, _, _)| id.as_str()).collect();
-        assert_eq!(ids, ["gh-1", "gh-2"], "{listed:?}");
-    }
-
-    /// One card's Refresh lets that card's answer arrive; the user's write on another card's row
-    /// still shows when that card answers next.
-    #[test]
-    fn a_card_refresh_keeps_the_writes_on_the_other_cards() {
-        use cv_runtime::route::PullRequestKey;
-        use cv_services::writes::Effect;
-        use review_core::PullRequestState;
-
-        let scratch = cv_testkit::ScratchDir::new("lists-card-refresh-keeps-writes");
-        let mut services = crate::pull_request_list::queries::tests::services(&scratch);
-        let row = || super::list_rows::tests::row(1);
-        let card =
-            |id: &str| ConnectionResult::loaded_for_test(id, ProviderKind::GitHub, vec![row()]);
-        let queries = ConnectionQueries::of_cards_for_test(vec![card("gh-1"), card("gh-2")]);
-        let mut page = PullRequestListPage::new_for_test(queries, FavoriteQueries::default());
-        let merged = PullRequestKey {
-            connection_id: "gh-2".into(),
-            repository_key: row().repository_key,
-            number: 1,
-        };
-        let effect = Effect::State(PullRequestState::Merged);
-        assert!(services.writes.logged_for_test(&merged, effect, None, 1.0));
-
-        page.apply(&mut services, super::list_rows::ListAction::RefreshCard("gh-1".into()));
-        let (mut rows, mut dropped) = (vec![row()], Vec::new());
-        assert!(services.writes.settle_rows(
-            "gh-2",
-            StateFilter::Open,
-            &mut rows,
-            &mut dropped,
-            1.0
-        ));
-        assert_eq!(dropped.len(), 1, "the merged row leaves gh-2's open list");
-    }
-
-    #[test]
-    fn every_list_asks_with_the_saved_filters() {
-        let saved = ListFilters {
-            scope: PullRequestScope::CreatedByMe,
-            state: StateFilter::Merged,
-            repository: None,
-            repository_state: StateFilter::Closed,
-            ..ListFilters::default()
-        };
-        // A new page (another visit, a restart) starts from what was picked last.
-        assert_eq!(
-            PullRequestListPage::new(ListSource::Overview).query(&saved),
-            (PullRequestScope::CreatedByMe, StateFilter::Merged)
-        );
-        let repository = ListSource::Repository {
-            connection_id: "ado".into(),
-            repository_key: "Shop/web".into(),
-        };
-        assert_eq!(
-            PullRequestListPage::new(repository).query(&saved),
-            (PullRequestScope::Repository, StateFilter::Closed)
-        );
-        // A saved role the overview does not offer falls back to everything visible.
-        let odd = ListFilters { scope: PullRequestScope::Repository, ..saved };
-        assert_eq!(
-            PullRequestListPage::new(ListSource::Overview).query(&odd).0,
-            PullRequestScope::Visible
-        );
-    }
-}
+#[path = "page_tests.rs"]
+mod tests;

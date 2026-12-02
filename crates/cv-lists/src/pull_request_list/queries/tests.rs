@@ -1,43 +1,14 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
 
-use cv_runtime::background::Background;
-use cv_runtime::cache::page_cache::{self, PageCache};
 use cv_services::Services;
-use cv_testkit::clock::ManualClock;
-use cv_testkit::{ScratchDir, poll_until, samples};
+use cv_testkit::{ScratchDir, samples};
 use review_core::http::Api;
-use review_core::listing::ListUnit;
-use review_core::{
-    Clock, Connection, ProviderError, ProviderKind, PullRequestScope, PullRequestState,
-    PullRequestSummary, StateFilter, WallTime,
-};
+use review_core::{Connection, ProviderKind, PullRequestScope, StateFilter};
 
-use PullRequestScope::Visible;
-use PullRequestState::Open;
-
-use super::landing::catch_up;
-use super::{ConnectionResult, RowChanges, ask, demand, poll_results, query_cache_key};
+use super::{ConnectionQueries, ConnectionResult, Moment, cache_stamp, card_freshness};
+use crate::pull_request_list::ListSource;
 use crate::pull_request_list::pauses::Pauses;
-use crate::pull_request_list::spread::spread;
-
-fn row(number: u64, state: PullRequestState) -> PullRequestSummary {
-    let row = crate::pull_request_list::list_rows::tests::row;
-    PullRequestSummary {
-        state,
-        repository_key: "cli/cli".into(),
-        repository_name: "cli".into(),
-        ..row(number)
-    }
-}
-
-/// A result shown from `rows` that the page cache holds under `key`.
-fn shown(key: &str, rows: Vec<PullRequestSummary>) -> ConnectionResult {
-    let mut result = ConnectionResult::loaded_for_test("gh-1", ProviderKind::GitHub, rows);
-    result.cache_key = key.to_owned();
-    result.changes = RowChanges::new(result.load.ready().map(Vec::as_slice));
-    result
-}
 
 struct NoScript;
 
@@ -50,137 +21,95 @@ pub(in crate::pull_request_list) fn services(scratch: &ScratchDir) -> Services {
     })
 }
 
-#[test]
-fn an_edited_connection_lists_under_a_cache_key_of_its_own() {
-    let connection = Connection {
+fn github(token: Option<&str>) -> Connection {
+    Connection {
         id: "gh-1".into(),
         name: "GitHub".into(),
         kind: ProviderKind::GitHub,
         base_url: ProviderKind::GitHub.default_base_url().into(),
         organizations: vec!["acme".into()],
-        token: None,
-    };
-    let key = |connection: &Connection| {
-        query_cache_key(connection, None, PullRequestScope::Visible, StateFilter::Open)
-    };
+        token: token.map(str::to_owned),
+    }
+}
+
+/// The overview's one card of `services`' connection.
+fn overview_card(services: &mut Services) -> ConnectionResult {
+    let mut queries = ConnectionQueries::default();
+    queries.ensure(services, &ListSource::Overview, PullRequestScope::Visible, StateFilter::Open);
+    let mut cards = std::mem::take(&mut queries.results);
+    assert_eq!(cards.len(), 1);
+    cards.remove(0)
+}
+
+#[test]
+fn an_edited_connection_lists_under_a_cache_key_of_its_own() {
+    let connection = github(None);
     let renamed = Connection { name: "Work".into(), ..connection.clone() };
-    assert_eq!(key(&connection), key(&renamed), "a new name lists the same rows");
+    assert_eq!(cache_stamp(&connection), cache_stamp(&renamed), "a new name lists the same rows");
     let edits = [
         Connection { organizations: vec!["acme".into(), "umbrella".into()], ..connection.clone() },
         Connection { token: Some("token".into()), ..connection.clone() },
         Connection { base_url: "https://github.example.com".into(), ..connection.clone() },
     ];
     for edited in &edits {
-        assert_ne!(key(&connection), key(edited), "{:?}", edited.organizations);
-        assert!(key(edited).starts_with("pulls|gh-1|"), "{}", key(edited));
+        assert_ne!(cache_stamp(&connection), cache_stamp(edited), "{:?}", edited.organizations);
+        assert!(cache_stamp(edited).starts_with("gh-1|"), "{}", cache_stamp(edited));
     }
-}
 
-/// A list kept off screen shows the rows another list's answer updated once it polls again,
-/// marked as changed by the host.
-#[test]
-fn a_shown_list_takes_the_rows_another_answer_patched() {
-    let key = page_cache::list_part("gh-1|00ff", "cli/cli", Visible, StateFilter::Open);
-    let mut cache = PageCache::default();
-    cache.put_answer(&key, vec![row(1, Open), row(2, Open)], 10.0, 11.0);
-    let mut result = shown(&key, vec![row(1, Open), row(2, Open)]);
-    catch_up(&mut result, &mut cache);
-    assert_eq!(result.load.ready().map(Vec::len), Some(2), "nothing patched");
-
-    let overview = page_cache::list_part("gh-1|00ff", "*", Visible, StateFilter::Open);
-    let pushed = PullRequestSummary { head_sha: Some("pushed".into()), ..row(2, Open) };
-    spread(&mut cache, "gh-1", &overview, std::slice::from_ref(&pushed), 20.0);
-    catch_up(&mut result, &mut cache);
-    assert_eq!(result.load.ready(), Some(&vec![row(1, Open), pushed]));
-    assert!(result.changes.is_changed("cli/cli", 2), "pushed on the host");
-    assert!(!result.changes.is_changed("cli/cli", 1));
-}
-
-/// The card's own listing failed; another list's answer patches its rows. They show, and the card
-/// still says its listing failed, with the time of its last own answer.
-#[test]
-fn a_patch_keeps_the_failure_and_the_answer_time() {
-    let key = page_cache::list_part("gh-1|00ff", "cli/cli", Visible, StateFilter::Open);
-    let mut cache = PageCache::default();
-    cache.put_answer(&key, vec![row(1, Open)], 10.0, 11.0);
-    let mut result = shown(&key, vec![row(1, Open)]);
-    catch_up(&mut result, &mut cache);
-    let answered = result.answered_wall();
-    assert_eq!(answered, cache.answered_wall(&key), "seeded from the page cache");
-
-    let background = Background::new(egui::Context::default());
-    result.load.start(&background, async { Err(ProviderError::Local("offline".into())) });
-    poll_until("the failed listing", || {
-        result.load.poll();
-        result.load.refresh_error().is_some()
-    });
-
-    let overview = page_cache::list_part("gh-1|00ff", "*", Visible, StateFilter::Open);
-    let renamed = PullRequestSummary { title: "Renamed".into(), ..row(1, Open) };
-    spread(&mut cache, "gh-1", &overview, std::slice::from_ref(&renamed), 20.0);
-    catch_up(&mut result, &mut cache);
-    assert_eq!(result.load.ready(), Some(&vec![renamed]), "the patched rows show");
-    assert_eq!(result.load.refresh_error(), Some("offline"), "the failure stays");
-    assert_eq!(result.answered_wall(), answered, "a patch is no answer of the card's");
-}
-
-/// A repository's list and the Favorites lane list one repository under one page cache key. The
-/// list's answer shows in the lane at once, with its time, and the lane asks for nothing.
-#[test]
-fn two_pages_on_one_key_show_the_same_rows() {
-    let scratch = ScratchDir::new("lists-two-pages-one-key");
+    // The card's list follows the stamp the lists hold: an added token lists anew.
+    let scratch = ScratchDir::new("lists-edited-connection-key");
     let mut services = services(&scratch);
-    let connection = samples::connection("gl", ProviderKind::GitLab, "https://gitlab.example.com");
-    let scope = Visible.in_repository();
-    let key = query_cache_key(&connection, Some("cli/cli"), scope, StateFilter::Open);
-    let clock = ManualClock::new(WallTime::from_unix_millis(1_700_000_000_000));
-    services.set_clock(Arc::new(clock.clone()));
-    services.cache.put(&key, vec![row(1, Open)], 0.0);
-    let ask = ask(scope, StateFilter::Open, Some("cli/cli".into()));
-    let page = |services: &mut Services| {
-        ConnectionResult::new(services, &connection, key.clone(), ask.clone())
-    };
-    let mut pages = [page(&mut services), page(&mut services)];
-    let seeded = pages[1].answered_wall();
-    clock.advance(Duration::from_secs(90));
-
-    let renamed = PullRequestSummary { title: "Renamed".into(), ..row(1, Open) };
-    let answer = vec![renamed, row(2, Open)];
-    let answered = answer.clone();
-    pages[0].load.start(&services.background, async move { Ok(answered) });
-    poll_until("the repository list's answer", || {
-        poll_results(&mut pages, &mut services);
-        !pages[0].load.is_loading()
-    });
-
-    assert_eq!(pages[0].load.ready(), Some(&answer));
-    assert_eq!(pages[1].load.ready(), Some(&answer), "the lane shows the same rows");
-    let answered = clock.wall();
-    assert_eq!(pages[0].answered_wall(), Some(answered));
-    assert_eq!(pages[1].answered_wall(), Some(answered), "the answer's time, not the seeded one");
-    assert_ne!(pages[1].answered_wall(), seeded);
-    assert!(!demand::is_due(&pages[1], &services), "nothing left to ask");
-    assert!(!pages[1].load.is_loading() && !pages[1].demand.is_wanted());
+    services.connections.upsert(connection).expect("stored");
+    services.end_frame(&services.background.ctx());
+    let before = overview_card(&mut services).key().cloned().expect("a stamp");
+    services.connections.upsert(github(Some("token"))).expect("stored");
+    services.end_frame(&services.background.ctx());
+    let after = overview_card(&mut services).key().cloned().expect("a stamp");
+    assert_eq!(before.connection.id, after.connection.id);
+    assert_ne!(before, after, "a token added lists under a key of its own");
 }
 
 /// A card's listing waits for the pause of an API its units go through (`ListUnit::api`): a
 /// search's for GraphQL, a REST list's for REST; a load under way is held, not spinning.
 #[test]
 fn a_card_is_held_by_the_pause_of_its_units_api() {
-    let background = Background::new(egui::Context::default());
-    let mut search = shown("gh", vec![row(1, Open)]);
-    let mut repository = shown("gh-repo", vec![row(1, Open)]);
-    search.units =
-        vec![ListUnit { api: Api::GraphQl, ..cv_testkit::provider::unit("all:all:open") }];
-    repository.units = vec![cv_testkit::provider::unit("repo:cli/cli:repository:open")];
-    for result in [&mut search, &mut repository] {
-        result.load.start(&background, std::future::pending());
-    }
+    let card = |apis| {
+        let rows = vec![samples::summary("cli/cli", 1)];
+        let mut card = ConnectionResult::loaded_for_test("gh-1", ProviderKind::GitHub, rows)
+            .with_apis_for_test(apis);
+        card.loading_for_test(false);
+        card
+    };
+    let (search, repository) = (card(vec![Api::GraphQl]), card(vec![Api::Rest]));
     let graphql = Pauses::of_test("gh-1", Api::GraphQl);
     let rest = Pauses::of_test("gh-1", Api::Rest);
 
-    assert!(search.is_refreshing(), "under way");
+    assert!(search.is_loading(), "under way");
     assert!(search.is_held(&graphql), "held");
     assert!(!search.is_held(&rest), "not the search's");
     assert!(repository.is_held(&rest) && !repository.is_held(&graphql), "a REST list");
+}
+
+/// A card whose connection the lists hold no stamp of (removed meanwhile) has no key: it leases
+/// nothing, asks nothing and has no state of its own.
+#[test]
+fn a_card_without_a_connection_leases_nothing() {
+    let scratch = ScratchDir::new("lists-card-without-connection");
+    let mut services = services(&scratch);
+    let connection =
+        samples::connection("gone", ProviderKind::GitLab, "https://gitlab.example.com");
+    let ask = super::ask(PullRequestScope::Visible, StateFilter::Open, None);
+    let card = ConnectionResult::new(&mut services, &connection, ask, None);
+    assert!(card.key().is_none(), "no stamp, no list");
+
+    let mut queries = ConnectionQueries::of_cards_for_test(vec![card]);
+    queries.lease(&mut services, &BTreeSet::from(["gone".to_owned()]));
+    assert_eq!(queries.leasing().leased().count(), 0, "no lease");
+    queries.revalidate(&services);
+    queries.sync(&services);
+    let card = &queries.cards()[0];
+    assert!(card.rows().is_none() && card.error().is_none());
+    let moment = Moment::at(review_core::WallTime::from_unix_millis(1_700_000_000_000));
+    assert_eq!(card_freshness::of(card, &moment), None, "no state");
+    assert!(services.lists.quiet(), "nothing loads");
 }

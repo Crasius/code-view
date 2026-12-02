@@ -506,35 +506,20 @@ impl ReviewApp {
         self.page_entered_at = Some(now);
     }
 
-    /// Before the page runs: the page asked for, the answers of the lists not shown, then what to
-    /// refresh ahead of the user.
+    /// Before the page runs: the page asked for, the writes that landed whatever page shows (their
+    /// log, the lists' rows and the attention cue take them in this frame), then what to refresh
+    /// ahead of the user.
     fn prepare_page(&mut self, ctx: &egui::Context) {
         self.enter_requested(ctx);
-        self.land_hidden_lists();
+        cv_services::writes::land(&mut self.services);
         self.anticipate(ctx);
     }
 
-    /// The pull request lists not shown take in their answers in the frame they arrive
-    /// ([`PullRequestListPage::land`]), so a revisit judges their age right; the shown list does
-    /// in its own frame.
-    fn land_hidden_lists(&mut self) {
-        let services = &mut self.services;
-        if self.route != Route::MyPullRequests {
-            self.my_pull_requests.land(services);
-        }
-        let is_repository_shown = matches!(self.route, Route::RepositoryPullRequests { .. });
-        if let Some(page) = self.repository_pull_requests.as_mut()
-            && !is_repository_shown
-        {
-            page.land(services);
-        }
-    }
-
     /// The user came back after a pause or to the window, or wrote to a pull request
-    /// ([`Attention`]): the page shown refreshes now (through the scheduler's wake: on a pull
-    /// request page its live probe and running pipelines, on a pull request list its cards on
-    /// screen with their rows' checks and votes), and the lists the user likely goes to next warm
-    /// in the background.
+    /// ([`Attention`]): the page shown refreshes now (through the scheduler's wake on a pull
+    /// request page its live probe and running pipelines; on a pull request list its leased cards,
+    /// whose rows' checks and votes follow), and the lists the user likely goes to next warm in
+    /// the background.
     fn anticipate(&mut self, ctx: &egui::Context) {
         let Some(cue) = self.attention.update(ctx, self.services.writes.last()) else {
             return;
@@ -542,8 +527,17 @@ impl ReviewApp {
         let services = &mut self.services;
         if cue == Cue::Returned {
             services.refresh.wake(ctx);
-            if matches!(self.route, Route::Repositories | Route::Connection { .. }) {
-                self.repositories.revisit(services);
+            match &self.route {
+                Route::Repositories | Route::Connection { .. } => {
+                    self.repositories.revisit(services);
+                }
+                Route::MyPullRequests => self.my_pull_requests.refresh_on_return(services),
+                Route::RepositoryPullRequests { .. } => {
+                    if let Some(page) = &self.repository_pull_requests {
+                        page.refresh_on_return(services);
+                    }
+                }
+                Route::PullRequest(_) | Route::Settings => {}
             }
         }
         // After reading or acting on a pull request the way leads back to a list: the overview,
@@ -637,21 +631,25 @@ impl ReviewApp {
                     connection_id: connection_id.clone(),
                     repository_key: repository_key.clone(),
                 };
-                match self.repository_pull_requests.as_mut() {
-                    Some(page) if page.source() == &source => page.revisit(&mut self.services),
-                    // A new page paints the remembered rows of its last visit from the page cache.
-                    _ => self.repository_pull_requests = Some(PullRequestListPage::new(source)),
+                // The page kept shows its rows at once; its leases load what is due. A new page
+                // shows what the lists hold for it.
+                if self
+                    .repository_pull_requests
+                    .as_ref()
+                    .is_none_or(|page| page.source() != &source)
+                {
+                    self.repository_pull_requests = Some(PullRequestListPage::new(source));
                 }
             }
             Route::PullRequest(key) => self.open_pull_request(key.clone(), landing),
+            // The overview's leases load what is due once it shows.
+            Route::MyPullRequests | Route::Settings => {}
             // Revisits show the known data at once and refresh it in the background.
-            Route::MyPullRequests => self.my_pull_requests.revisit(&mut self.services),
             Route::Repositories => self.repositories.revisit(&mut self.services),
             Route::Connection { connection_id } => {
                 self.repositories.select_connection(connection_id);
                 self.repositories.revisit(&mut self.services);
             }
-            Route::Settings => {}
         }
         self.route = route;
         self.trail = trail;

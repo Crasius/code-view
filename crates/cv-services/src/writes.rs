@@ -3,20 +3,23 @@
 //! write did at once instead of waiting for the host.
 //!
 //! - A write is logged as on its way when it starts ([`flights`]); lists show its row as pending.
-//!   Its task lands it, and [`land`] records the success wherever a view polls the log first, also
-//!   when the write's page is hidden or gone.
+//!   Its task lands it, and [`land`] records the success in the frame it lands, whatever page
+//!   shows, also when the write's page is hidden or gone.
 //! - [`record`] logs a write where it succeeded, with its [`Effect`], and changes the page cache
-//!   at once: the pull request's detail, summary and threads, and every remembered list that has
-//!   its row. Those answers are marked outdated, so the next visit still asks the host for what the
-//!   effect does not model (the merge commit, the timeline, policies).
-//! - Views catch up by sequence number ([`Writes::last`]): an open page's session and every list
-//!   apply the writes they have not seen yet when they next poll, also after they were hidden.
-//! - Hosts lag: a detail or list answered after the write may still show the old state (GitHub's
-//!   search index trails its REST API). Until an answer confirms an effect, every newly arrived
-//!   detail, thread list and list answer for that pull request gets it applied again
-//!   ([`Writes::settle_detail`], [`Writes::settle_threads`], [`Writes::settle_rows`]). A detail or
-//!   thread list that shows it retires it for its kind; lists come from several endpoints that lag
-//!   apart, so for them only `SETTLE_WINDOW` or a reload by hand retires it.
+//!   at once: the pull request's detail, summary and threads, marked outdated, so the next visit
+//!   still asks the host for what the effect does not model (the merge commit, the timeline,
+//!   policies). The lists take it as an overlay on the row (`Lists::apply_write`): every list
+//!   shows it at once, the units that list the row are asked for a later answer, and the overlay
+//!   lasts until `SETTLE_WINDOW` ends or the owner reloads the lists by hand.
+//! - Views catch up by sequence number ([`Writes::last`]): an open page's session applies the
+//!   writes it has not seen yet when it next polls, also after it was hidden; a list tells a row a
+//!   write moved out of it from one the host changed by it.
+//! - Hosts lag: a detail or thread list answered after the write may still show the old state
+//!   (GitHub's search index trails its REST API). Until an answer confirms an effect, every newly
+//!   arrived detail and thread list for that pull request gets it applied again
+//!   ([`Writes::settle_detail`], [`Writes::settle_threads`]); one that shows it retires it for its
+//!   kind. A row's votes from its checks get the reviewer effects ([`Writes::settle_reviewers`])
+//!   until the window ends or a reload by hand.
 //! - A later write of the same thing (a second vote, reopening after a close) replaces the earlier
 //!   entry. A reload by hand (F5, Refresh) retires the entries it reloads: the user asked for the
 //!   host's word.
@@ -30,14 +33,16 @@ pub mod flights;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use review_core::{
-    AutoComplete, Label, PullRequestDetail, PullRequestState, PullRequestSummary, ReviewThread,
-    ReviewVote, Reviewer, StateFilter, ThreadStatus, UserIdentity,
+    AutoComplete, Label, PullRequestDetail, PullRequestState, ReviewThread, ReviewVote, Reviewer,
+    ThreadStatus, UserIdentity,
 };
 
-use cv_runtime::cache::page_cache::{self, pull_request_part};
+use cv_runtime::cache::page_cache::pull_request_part;
+use cv_runtime::lists::Apply;
 use cv_runtime::route::PullRequestKey;
 
 use self::change::{Change, Outcome};
@@ -188,44 +193,6 @@ impl Writes {
         is_changed
     }
 
-    /// Applies the effects to the rows of a list of `connection_id` filtered by `state`, and moves
-    /// a row an effect moved out of the filter (a merged one from the open list) to `dropped`; true
-    /// when the rows changed.
-    pub fn settle_rows(
-        &self,
-        connection_id: &str,
-        state: StateFilter,
-        rows: &mut Vec<PullRequestSummary>,
-        dropped: &mut Vec<PullRequestSummary>,
-        now: f64,
-    ) -> bool {
-        let active = || {
-            self.log.iter().filter(|written| {
-                written.is_for_lists(now) && written.key.connection_id == connection_id
-            })
-        };
-        if active().next().is_none() {
-            return false;
-        }
-        let mut is_changed = false;
-        rows.retain_mut(|row| {
-            let mut is_touched = false;
-            for written in active() {
-                if written.is_row(row) {
-                    is_touched |= written.change.apply_summary(row) == Outcome::Changed;
-                }
-            }
-            is_changed |= is_touched;
-            let is_kept = !is_touched || state.lists(row.state);
-            if !is_kept {
-                dropped.push(row.clone());
-            }
-            is_changed |= !is_kept;
-            is_kept
-        });
-        is_changed
-    }
-
     /// Applies the reviewer effects on the pull request `storage_key` names to `reviewers`, a
     /// list row's votes that its checks brought; true when they changed.
     pub fn settle_reviewers(
@@ -285,10 +252,6 @@ impl Written {
         !self.is_lists_settled && !is_typed && self.is_active(now)
     }
 
-    fn is_row(&self, row: &PullRequestSummary) -> bool {
-        row.number == self.key.number && row.repository_key == self.key.repository_key
-    }
-
     /// A typed reviewer name resolves on the platform in ways the app cannot tell (an e-mail to a
     /// login), so the first answer asked for after the write is taken as it is.
     fn is_taken_as_answered(&self, answer: Answer) -> bool {
@@ -310,10 +273,10 @@ pub fn land(services: &mut Services) -> bool {
     is_landed
 }
 
-/// Logs a write of the user's on `key` that just succeeded, and changes what the page cache
-/// remembers of the pull request: its detail, summary and threads, and the rows of every list of
-/// its connection. All of them, and every other list of the connection, count as outdated from
-/// now on. False when the write was not logged ("me" unknown).
+/// Logs a write of the user's on `key` that just succeeded, changes what the page cache remembers
+/// of the pull request (its detail, summary and threads, outdated from now on) and lays the write
+/// over the row in every list (`Lists::apply_write`), unless lists leave it out (a typed reviewer
+/// name, the platform resolves it its own way). False when the write was not logged ("me" unknown).
 pub fn record(
     services: &mut Services,
     key: &PullRequestKey,
@@ -321,6 +284,7 @@ pub fn record(
     me: Option<UserIdentity>,
 ) -> bool {
     let now = services.now();
+    let written_wall = services.wall_now();
     let Some(written) = services.writes.record(key, effect, me, now) else {
         return false;
     };
@@ -341,24 +305,10 @@ pub fn record(
         |threads: &mut Vec<ReviewThread>| change.apply_threads(threads) == Outcome::Changed,
     );
     cache.mark_outdated(&pull_request_part(&storage_key, ""));
-    let lists = page_cache::lists_of(&key.connection_id);
-    for list in cache.keys_with_prefix(&lists) {
-        let Some(state) = page_cache::list_state(&list) else {
-            continue;
-        };
-        cache.update(&list, now, |rows: &mut Vec<PullRequestSummary>| {
-            let mut is_changed = false;
-            rows.retain_mut(|row| {
-                let is_touched = written.is_for_lists(now)
-                    && written.is_row(row)
-                    && change.apply_summary(row) == Outcome::Changed;
-                let is_kept = !is_touched || state.lists(row.state);
-                is_changed |= is_touched;
-                is_kept
-            });
-            is_changed
-        });
+    if written.is_for_lists(now) {
+        let change = change.clone();
+        let apply: Apply = Arc::new(move |row| change.apply_summary(row) == Outcome::Changed);
+        services.lists.apply_write(key.clone(), written_wall, apply);
     }
-    cache.mark_outdated(&lists);
     true
 }

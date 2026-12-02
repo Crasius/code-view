@@ -321,12 +321,3 @@ fn a_put_moves_only_its_keys_revision() {
     assert_eq!(cache.revision("a"), a2, "another key's patch");
     assert_ne!(cache.revision("b"), b2);
 }
-
-#[test]
-fn a_list_key_tells_its_state_filter() {
-    let key = list_part("gh|00ff", "acme/app", PullRequestScope::Repository, StateFilter::Merged);
-    assert!(key.starts_with(&lists_of("gh")), "{key}");
-    assert!(!key.starts_with(&lists_of("g")), "another connection's id is no prefix");
-    assert_eq!(list_state(&key), Some(StateFilter::Merged));
-    assert_eq!(list_state(&pull_request_part("gh|acme/app|1", "detail")), None);
-}

@@ -1,0 +1,779 @@
+//! The page as a view of the lists service: real pages over scripted hosts on a manual clock,
+//! painted by kittest frames that end as the app's do (`Services::end_frame` ticks the lists).
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use cv_runtime::lists::policy::Schedule;
+use cv_runtime::route::{Navigator, PullRequestKey};
+use cv_services::Services;
+use cv_services::writes::{self, Effect};
+use cv_testkit::clock::ManualClock;
+use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, ask_unit, unit};
+use cv_testkit::{ScratchDir, samples};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use review_core::listing::{Keep, ListAsk, Listed, UnitRequest, UnitRows};
+use review_core::{
+    Connection, ProviderError, ProviderKind, PullRequestDetail, PullRequestScope, PullRequestState,
+    PullRequestSummary, StateFilter, WallTime,
+};
+use review_store::ListFilters;
+
+use super::favorites::FavoriteQueries;
+use super::list_rows::ListAction;
+use super::queries::{ConnectionQueries, ConnectionResult, Moment, card_freshness};
+use super::{ListSource, PullRequestListPage};
+
+const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
+
+/// A scripted unit's answer, as `async_trait` shapes `Script::load_unit` (this crate does not
+/// depend on the macro).
+type Answer<'a> = Pin<Box<dyn Future<Output = review_core::Result<UnitRows>> + Send + 'a>>;
+
+/// A scripted host: answers per unit that a test may swap, every unit it was asked noted. Its
+/// overview lists one unit per ask, or two (`mine:a`, `mine:b`) when `is_split`.
+#[derive(Clone, Default)]
+struct Host {
+    answers: Arc<Mutex<UnitAnswers>>,
+    asked: Arc<Mutex<Vec<String>>>,
+    is_split: bool,
+}
+
+impl Host {
+    fn new(answers: UnitAnswers) -> Self {
+        Self { answers: Arc::new(Mutex::new(answers)), ..Self::default() }
+    }
+
+    fn answer(&self, answers: UnitAnswers) {
+        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = answers;
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+impl Script for Host {
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        let is_overview = ask.repository.is_none() && ask.repositories.is_empty();
+        let units = if self.is_split && is_overview {
+            vec![unit("mine:a"), unit("mine:b")]
+        } else {
+            vec![ask_unit(ask)]
+        };
+        Listed { units, keep: Keep::All }
+    }
+
+    fn load_unit<'host, 'request, 'async_trait>(
+        &'host self,
+        request: &'request UnitRequest,
+    ) -> Answer<'async_trait>
+    where
+        'host: 'async_trait,
+        'request: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.unit.id.to_string());
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Box::pin(async move { answers.answer(request).await })
+    }
+}
+
+/// The unit id of the overview's list in `state`.
+fn overview_unit(state: StateFilter) -> String {
+    let ask = super::queries::ask(PullRequestScope::Visible, state, None);
+    ask_unit(&ask).id.to_string()
+}
+
+/// The unit id of the starred `repository`'s list in the overview's default filters.
+fn favorite_unit(repository: &str) -> String {
+    let ask = ListAsk {
+        repositories: vec![repository.to_owned()],
+        ..super::queries::ask(PullRequestScope::Visible, StateFilter::Open, None)
+    };
+    ask_unit(&ask).id.to_string()
+}
+
+fn row(repository: &str, number: u64) -> PullRequestSummary {
+    samples::summary(repository, number)
+}
+
+fn network() -> ProviderError {
+    ProviderError::Network("offline".into())
+}
+
+/// What a page's test sets up before its first frame.
+#[derive(Clone)]
+struct Setup {
+    hosts: Vec<(String, Host)>,
+    /// (connection id, repository) of every star.
+    stars: Vec<(String, String)>,
+    collapsed: Vec<String>,
+}
+
+impl Setup {
+    fn new(hosts: &[(&str, &Host)]) -> Self {
+        let hosts = hosts.iter().map(|(id, host)| ((*id).to_owned(), (*host).clone())).collect();
+        Self { hosts, stars: Vec::new(), collapsed: Vec::new() }
+    }
+
+    fn starring(mut self, connection_id: &str, repositories: &[&str]) -> Self {
+        let stars = repositories.iter().map(|key| (connection_id.to_owned(), (*key).to_owned()));
+        self.stars.extend(stars);
+        self
+    }
+
+    /// `Services` on `dir` and `ctx`, each connection a GitLab one answered by its host, on a
+    /// manual clock at [`START`].
+    fn services(&self, dir: &ScratchDir, ctx: egui::Context, clock: &ManualClock) -> Services {
+        let hosts = self.hosts.clone();
+        let factory = move |connection: Connection, _| {
+            let host = hosts.iter().find(|(id, _)| *id == connection.id).expect("a host");
+            let provider: Arc<dyn review_core::Provider> = Arc::new(Scripted(host.1.clone()));
+            provider
+        };
+        let mut services = Services::new(ctx, dir.app_paths(), factory);
+        for (id, _) in &self.hosts {
+            let connection = Connection {
+                name: id.clone(),
+                token: Some("scripted".into()),
+                ..samples::connection(id, ProviderKind::GitLab, "https://gitlab.example.com")
+            };
+            services.connections.upsert(connection).expect("the test profile keeps tokens");
+        }
+        for (connection_id, repository) in &self.stars {
+            services.settings.favorites.toggle(connection_id, repository);
+        }
+        services.settings.collapsed_connections.extend(self.collapsed.iter().cloned());
+        services.set_clock(Arc::new(clock.clone()));
+        services
+    }
+}
+
+/// The overview page and the services it runs on, made in the first frame on the harness's
+/// context.
+struct Scene {
+    services: Option<Services>,
+    page: PullRequestListPage,
+    navigator: Navigator,
+    setup: Setup,
+    clock: ManualClock,
+    dir: Arc<ScratchDir>,
+}
+
+impl Scene {
+    fn services(&mut self) -> &mut Services {
+        self.services.as_mut().expect("made in the first frame")
+    }
+
+    /// The card of connection `id`.
+    fn card(&self, id: &str) -> &ConnectionResult {
+        let cards = self.page.queries.cards().iter();
+        cards.into_iter().find(|card| card.connection_id == id).expect("a card")
+    }
+
+    /// The lane's card of `repository`.
+    fn favorite(&self, repository: &str) -> &ConnectionResult {
+        let cards = self.page.favorites.cards().iter();
+        let label = Some(repository.to_owned());
+        cards.into_iter().find(|card| card.repositories_label() == label).expect("a favorite")
+    }
+
+    fn apply(&mut self, action: ListAction) {
+        let Self { services, page, .. } = self;
+        super::actions::apply(page, services.as_mut().expect("made in the first frame"), action);
+    }
+}
+
+fn page(name: &str, setup: Setup) -> Harness<'static, Scene> {
+    page_in(Arc::new(ScratchDir::new(name)), setup, [1280.0, 900.0])
+}
+
+fn page_in(dir: Arc<ScratchDir>, setup: Setup, size: [f32; 2]) -> Harness<'static, Scene> {
+    let state = Scene {
+        services: None,
+        page: PullRequestListPage::new(ListSource::Overview),
+        navigator: Navigator::default(),
+        setup,
+        clock: ManualClock::new(START),
+        dir,
+    };
+    Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, state: &mut Scene| {
+            let Scene { services, page, navigator, setup, clock, dir } = state;
+            let services = services.get_or_insert_with(|| {
+                cv_base::theme::fonts::install(ui.ctx());
+                setup.services(dir, ui.ctx().clone(), clock)
+            });
+            page.show(ui, services, navigator);
+            services.end_frame(ui.ctx());
+        },
+        state,
+    )
+}
+
+/// Steps the page until `is_done` holds.
+fn step_until(
+    harness: &mut Harness<'_, Scene>,
+    what: &str,
+    mut is_done: impl FnMut(&Harness<'_, Scene>) -> bool,
+) {
+    cv_testkit::poll_until(what, || {
+        harness.step();
+        is_done(harness)
+    });
+}
+
+/// Steps the page until no list it leases has anything left to do, then one frame more: an answer
+/// lands in the frame's end, after the cards synced.
+fn settle(harness: &mut Harness<'_, Scene>) {
+    step_until(harness, "the lists to settle", |harness| {
+        let state = harness.state();
+        let Some(services) = &state.services else {
+            return false;
+        };
+        let leased = state.page.queries.leasing().leased();
+        let keys: Vec<_> = leased.chain(state.page.favorites.leasing().leased()).cloned().collect();
+        !keys.is_empty() && services.lists.is_settled(&keys)
+    });
+    harness.step();
+}
+
+fn has(harness: &Harness<'_, Scene>, label: &str) -> bool {
+    harness.query_by_label_contains(label).is_some()
+}
+
+fn freshness(card: &ConnectionResult) -> Option<card_freshness::CardFreshness> {
+    card_freshness::of(card, &Moment::at(START))
+}
+
+/// How often the host was asked for `unit`.
+fn asked(host: &Host, unit: &str) -> usize {
+    host.asked().iter().filter(|id| *id == unit).count()
+}
+
+#[test]
+fn the_repository_picker_lists_each_repository_of_a_connection_once() {
+    let rows = || vec![super::list_rows::tests::row(1)];
+    // Two accounts on one platform, both named after it, list the same repository; the first
+    // one's Favorites card lists it again.
+    let named = |connection_id: &str| {
+        let mut result =
+            ConnectionResult::loaded_for_test(connection_id, ProviderKind::GitHub, rows());
+        result.connection_name = "GitHub".into();
+        result
+    };
+    let queries = ConnectionQueries::of_cards_for_test(vec![named("gh-1"), named("gh-2")]);
+    let favorites = FavoriteQueries::loaded_for_test(vec![named("gh-1")]);
+    let page = PullRequestListPage::new_for_test(queries, favorites);
+    let listed: Vec<(String, String, String)> = super::loaded::known_repositories(&page);
+    let ids: Vec<&str> = listed.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert_eq!(ids, ["gh-1", "gh-2"], "{listed:?}");
+}
+
+#[test]
+fn every_list_asks_with_the_saved_filters() {
+    let saved = ListFilters {
+        scope: PullRequestScope::CreatedByMe,
+        state: StateFilter::Merged,
+        repository: None,
+        repository_state: StateFilter::Closed,
+        ..ListFilters::default()
+    };
+    // A new page (another visit, a restart) starts from what was picked last.
+    assert_eq!(
+        PullRequestListPage::new(ListSource::Overview).query(&saved),
+        (PullRequestScope::CreatedByMe, StateFilter::Merged)
+    );
+    let repository =
+        ListSource::Repository { connection_id: "ado".into(), repository_key: "Shop/web".into() };
+    assert_eq!(
+        PullRequestListPage::new(repository).query(&saved),
+        (PullRequestScope::Repository, StateFilter::Closed)
+    );
+    // A saved role the overview does not offer falls back to everything visible.
+    let odd = ListFilters { scope: PullRequestScope::Repository, ..saved };
+    assert_eq!(
+        PullRequestListPage::new(ListSource::Overview).query(&odd).0,
+        PullRequestScope::Visible
+    );
+}
+
+/// One card's Refresh takes the host's word for that card only: the user's merge on another
+/// connection's row stays on that card while its host still lists the row open.
+#[test]
+fn a_card_refresh_keeps_the_writes_on_the_other_cards() {
+    let open = overview_unit(StateFilter::Open);
+    let answers = || UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]);
+    let (one, two) = (Host::new(answers()), Host::new(answers()));
+    let mut harness =
+        page("lists-card-refresh-keeps-writes", Setup::new(&[("gl-1", &one), ("gl-2", &two)]));
+    settle(&mut harness);
+    let merged = PullRequestKey {
+        connection_id: "gl-2".into(),
+        repository_key: "acme/app".into(),
+        number: 1,
+    };
+    let effect = Effect::State(PullRequestState::Merged);
+    assert!(writes::record(harness.state_mut().services(), &merged, effect, None));
+    harness.state_mut().apply(ListAction::RefreshCard("gl-1".into()));
+    settle(&mut harness);
+    let rows = |harness: &Harness<'_, Scene>, id: &str| {
+        harness.state().card(id).rows().map(<[PullRequestSummary]>::len)
+    };
+    assert_eq!(rows(&harness, "gl-2"), Some(0), "the merge stays on gl-2's open list");
+    assert_eq!(rows(&harness, "gl-1"), Some(1));
+
+    harness.state_mut().apply(ListAction::Retry);
+    settle(&mut harness);
+    assert_eq!(rows(&harness, "gl-2"), Some(1), "Refresh takes the host's word");
+}
+
+/// Two starred repositories; the second one's refresh fails. The first one's rows show, the failed
+/// one keeps its rows and its age through a second failing load, and the lane says "Not updated"
+/// with Retry.
+#[test]
+fn one_failing_favorite_fails_alone() {
+    let (a, b) = (favorite_unit("acme/a"), favorite_unit("acme/b"));
+    let answered = || {
+        UnitAnswers::default()
+            .rows(&overview_unit(StateFilter::Open), Vec::new())
+            .rows(&a, vec![row("acme/a", 1)])
+    };
+    let host = Host::new(answered().rows(&b, vec![row("acme/b", 2)]));
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/a", "acme/b"]);
+    let mut harness = page("lists-one-failing-favorite", setup);
+    settle(&mut harness);
+    let age = harness.state().favorite("acme/b").answered_wall();
+    assert!(age.is_some());
+
+    host.answer(answered().failing(&b, network()));
+    harness.state().clock.advance(Duration::from_secs(30));
+    for round in ["the failed refresh", "the second failed refresh"] {
+        harness.state_mut().apply(ListAction::Retry);
+        settle(&mut harness);
+        let failed = harness.state().favorite("acme/b");
+        assert!(failed.refresh_error().is_some(), "{round}");
+        assert_eq!(failed.rows().map(<[PullRequestSummary]>::len), Some(1), "{round}: rows stay");
+        assert_eq!(failed.answered_wall(), age, "{round}: so does its age");
+        assert_eq!(harness.state().favorite("acme/a").refresh_error(), None, "{round}");
+    }
+    harness.run_steps(3);
+    assert!(has(&harness, "Change 1") && has(&harness, "Change 2"));
+    assert!(has(&harness, "Favorites: Not updated"));
+    assert!(harness.query_by_label("Retry Favorites").is_some());
+}
+
+/// Two starred repositories, the second one held: the first one's rows show while it loads.
+#[test]
+fn favorite_rows_show_as_each_repository_answers() {
+    let (a, b) = (favorite_unit("acme/a"), favorite_unit("acme/b"));
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&a, vec![row("acme/a", 1)])
+        .rows(&b, vec![row("acme/b", 2)])
+        .held(&b, &hold);
+    let host = Host::new(answers);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/a", "acme/b"]);
+    let mut harness = page("lists-favorites-as-they-answer", setup);
+    step_until(&mut harness, "the first repository's rows", |harness| has(harness, "Change 1"));
+    assert!(!has(&harness, "Change 2"), "the second still loads");
+    assert!(has(&harness, "Favorites: Loading"), "the lane says it loads");
+
+    hold.release();
+    step_until(&mut harness, "the second repository's rows", |harness| has(harness, "Change 2"));
+    assert!(has(&harness, "Change 1"));
+}
+
+/// One starred repository loaded; a second one is starred: only its unit is asked.
+#[test]
+fn a_new_star_loads_one_repository() {
+    let (a, b) = (favorite_unit("acme/a"), favorite_unit("acme/b"));
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&a, vec![row("acme/a", 1)])
+        .rows(&b, vec![row("acme/b", 2)]);
+    let host = Host::new(answers);
+    let mut harness =
+        page("lists-new-star", Setup::new(&[("gl", &host)]).starring("gl", &["acme/a"]));
+    settle(&mut harness);
+    let before = host.asked().len();
+
+    super::toggle_favorite(harness.state_mut().services(), "gl", "acme/b");
+    step_until(&mut harness, "the new star's rows", |harness| has(harness, "Change 2"));
+    settle(&mut harness);
+    assert_eq!(host.asked()[before..], [b], "one load of one unit");
+    assert!(has(&harness, "Change 1"), "the kept card's rows stay");
+}
+
+/// The open list's load is held when the page switches to the merged filter; it lands while the
+/// page shows merged. Back on open, its rows show with the answer's time, and nothing is asked
+/// again.
+#[test]
+fn an_answer_lands_after_its_page_switched_filters() {
+    let (open, merged) = (overview_unit(StateFilter::Open), overview_unit(StateFilter::Merged));
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows(&open, vec![row("acme/app", 1)])
+        .held(&open, &hold)
+        .rows(&merged, Vec::new());
+    let host = Host::new(answers);
+    let mut harness = page("lists-answer-after-switch", Setup::new(&[("gl", &host)]));
+    step_until(&mut harness, "the open list's load", |harness| {
+        harness.state().services.as_ref().is_some_and(|_| harness.state().card("gl").is_loading())
+    });
+    let filters = |harness: &mut Harness<'_, Scene>, state| {
+        harness.state_mut().services().settings.list_filters.state = state;
+    };
+    filters(&mut harness, StateFilter::Merged);
+    settle(&mut harness);
+    hold.release();
+    cv_testkit::poll_until("the open list's answer", || {
+        harness.step();
+        harness.state().services.as_ref().is_some_and(|services| services.lists.quiet())
+    });
+
+    filters(&mut harness, StateFilter::Open);
+    step_until(&mut harness, "the open rows", |harness| has(harness, "Change 1"));
+    settle(&mut harness);
+    assert_eq!(harness.state().card("gl").answered_wall(), Some(START));
+    let asked_open = host.asked().iter().filter(|id| **id == open).count();
+    assert_eq!(asked_open, 1, "the answer that landed meanwhile is current");
+}
+
+/// The open and the merged list are loaded; the merged list's answer shows a row merged. Back on
+/// the open list the row is gone without a request, and the card names the open list's own age.
+#[test]
+fn a_sibling_filter_shows_shared_rows_current_and_its_own_age() {
+    let (open, merged) = (overview_unit(StateFilter::Open), overview_unit(StateFilter::Merged));
+    let answers = |merged_rows| {
+        UnitAnswers::default()
+            .rows(&open, vec![row("acme/app", 1), row("acme/app", 2)])
+            .rows(&merged, merged_rows)
+    };
+    let host = Host::new(answers(Vec::new()));
+    let mut harness = page("lists-sibling-filter", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+
+    let merged_row = PullRequestSummary { state: PullRequestState::Merged, ..row("acme/app", 1) };
+    host.answer(answers(vec![merged_row]));
+    harness.state().clock.advance(Duration::from_secs(10));
+    let filters = |harness: &mut Harness<'_, Scene>, state| {
+        harness.state_mut().services().settings.list_filters.state = state;
+    };
+    filters(&mut harness, StateFilter::Merged);
+    settle(&mut harness);
+    let asked = host.asked().len();
+
+    filters(&mut harness, StateFilter::Open);
+    step_until(&mut harness, "the open list", |harness| has(harness, "Change 2"));
+    harness.run_steps(3);
+    assert!(!has(&harness, "Change 1"), "the row the merged list saw merged left the open list");
+    assert_eq!(host.asked().len(), asked, "without a request");
+    assert_eq!(harness.state().card("gl").answered_wall(), Some(START), "the open list's own age");
+}
+
+/// The interval passes; the host renamed and updated a row. The scheduled load shows no "Checking" and no bar
+/// while it runs; then the row shows its new title in its place, marked as changed.
+#[test]
+fn a_scheduled_refresh_shows_no_bar_and_updates_rows_in_place() {
+    let open = overview_unit(StateFilter::Open);
+    let rows = vec![row("acme/app", 1), row("acme/app", 2)];
+    let host = Host::new(UnitAnswers::default().rows(&open, rows));
+    let mut harness = page("lists-scheduled-refresh", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+
+    let hold = Hold::default();
+    let pushed = row("acme/app", 2);
+    let renamed = PullRequestSummary {
+        title: "Renamed".into(),
+        updated_at: Some(pushed.created_at),
+        ..pushed
+    };
+    let answers = UnitAnswers::default().rows(&open, vec![row("acme/app", 1), renamed]);
+    host.answer(answers.held(&open, &hold));
+    harness.state().clock.advance(super::LIST_INTERVAL);
+    step_until(&mut harness, "the scheduled load", |harness| {
+        harness.state().card("gl").is_loading()
+    });
+    harness.run_steps(3);
+    assert!(!has(&harness, "Checking"), "no Checking for a scheduled load");
+    assert!(!has(&harness, "Updating the pull requests"), "no bar");
+
+    hold.release();
+    step_until(&mut harness, "the renamed row", |harness| has(harness, "Renamed"));
+    let card = harness.state().card("gl");
+    let numbers: Vec<u64> = card.rows().unwrap_or_default().iter().map(|row| row.number).collect();
+    assert_eq!(numbers, [1, 2], "in place");
+    assert!(card.changes().is_changed("acme/app", 2), "marked as changed by the host");
+    assert!(!card.changes().is_changed("acme/app", 1));
+}
+
+/// A merge of the user's moves a shown row out of the open list: it leaves eased. The same merge
+/// seen in the host's answer moves the row out without leaving.
+#[test]
+fn a_row_a_write_moved_out_leaves_eased_and_a_host_merge_does_not() {
+    let open = overview_unit(StateFilter::Open);
+    let rows = vec![row("acme/app", 1), row("acme/app", 2)];
+    let host = Host::new(UnitAnswers::default().rows(&open, rows));
+    let mut harness = page("lists-leaving-rows", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+
+    let key =
+        PullRequestKey { connection_id: "gl".into(), repository_key: "acme/app".into(), number: 1 };
+    let merge = Effect::State(PullRequestState::Merged);
+    assert!(writes::record(harness.state_mut().services(), &key, merge, None));
+    harness.step();
+    assert_eq!(harness.state().page.leaving_for_test(), 1, "the written row leaves eased");
+    step_until(&mut harness, "the row to be gone", |harness| {
+        harness.state().page.leaving_for_test() == 0
+    });
+
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..row("acme/app", 2) };
+    host.answer(UnitAnswers::default().rows(&open, vec![merged]));
+    harness.state_mut().apply(ListAction::RefreshCard("gl".into()));
+    step_until(&mut harness, "the host's merge", |harness| !has(harness, "Change 2"));
+    assert_eq!(harness.state().page.leaving_for_test(), 0, "a host change leaves no row behind");
+}
+
+/// A detail larger than the page cache's budget evicts every list key there; the list's rows live
+/// in the lists service, so a card rebuilt after a filter switch shows them at once and asks
+/// nothing.
+#[test]
+fn a_large_pull_request_does_not_evict_a_list() {
+    let (open, merged) = (overview_unit(StateFilter::Open), overview_unit(StateFilter::Merged));
+    let answers =
+        UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]).rows(&merged, Vec::new());
+    let host = Host::new(answers);
+    let mut harness = page("lists-large-detail", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let filters = |harness: &mut Harness<'_, Scene>, state| {
+        harness.state_mut().services().settings.list_filters.state = state;
+    };
+    filters(&mut harness, StateFilter::Merged);
+    settle(&mut harness);
+    let asked = host.asked().len();
+
+    let large = PullRequestDetail {
+        description: "x".repeat(5 * 1024 * 1024),
+        ..samples::detail("acme/app", 9)
+    };
+    let services = harness.state_mut().services();
+    let now = services.now();
+    services.cache.put("pr|gl|acme/app|9|detail", large, now);
+    filters(&mut harness, StateFilter::Open);
+    harness.step();
+    assert!(has(&harness, "Change 1"), "the rows show in the first frame");
+    settle(&mut harness);
+    assert_eq!(host.asked().len(), asked, "and nothing is asked again");
+}
+
+/// Two cards, the second below the fold once the first one's rows are in. F5 asks the first; the
+/// second owes it and puts no want into the store, so no other page's list of its unit says
+/// "Checking". Scrolled in, the second asks, by the user.
+#[test]
+fn f5_asks_a_card_off_screen_only_when_it_scrolls_in() {
+    let open = overview_unit(StateFilter::Open);
+    let many: Vec<PullRequestSummary> = (1..=30).map(|number| row("acme/app", number)).collect();
+    let first = Host::new(UnitAnswers::default().rows(&open, many));
+    let second = Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 99)]));
+    let setup = Setup::new(&[("gl-1", &first), ("gl-2", &second)]);
+    let dir = Arc::new(ScratchDir::new("lists-f5-off-screen"));
+    let mut harness = page_in(dir, setup, [1280.0, 700.0]);
+    step_until(&mut harness, "the first card's rows", |harness| {
+        harness.state().services.is_some() && harness.state().card("gl-1").rows().is_some()
+    });
+    settle(&mut harness);
+    harness.run_steps(3);
+    let key = harness.state().card("gl-2").key().cloned().expect("a key");
+    let is_leased =
+        |harness: &Harness<'_, Scene>| harness.state().page.queries.leasing().is_leased(&key);
+    assert!(!is_leased(&harness), "the second card is below the fold");
+    let asked = second.asked().len();
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    harness.state_mut().apply(ListAction::Retry);
+    settle(&mut harness);
+    assert_eq!(first.asked().len(), 2, "F5 asks the card on screen");
+    assert_eq!(second.asked().len(), asked, "and owes the one off screen");
+    let view = harness.state().services.as_ref().and_then(|services| services.lists.view(&key));
+    assert!(view.is_some_and(|view| view.units.iter().all(|note| !note.is_checking)), "no want");
+
+    harness.hover_at(egui::pos2(640.0, 400.0));
+    for _ in 0..12 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        harness.step();
+    }
+    step_until(&mut harness, "the second card's load", |_| second.asked().len() > asked);
+    settle(&mut harness);
+    assert_eq!(second.asked().len(), asked + 1);
+    let services = harness.state().services.as_ref().expect("made");
+    let journal: Vec<&str> = services.lists.journal().collect();
+    assert!(
+        journal.iter().any(|line| line.contains("gl-2") && line.contains(" user loaded")),
+        "by the user: {journal:#?}"
+    );
+}
+
+/// A card of two units, the second held: the first one's rows show and the card says "Loading",
+/// not "Checked", until the second answered.
+#[test]
+fn a_card_of_several_units_says_loading_until_the_last_answered() {
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows("mine:a", vec![row("acme/a", 1)])
+        .rows("mine:b", vec![row("acme/b", 2)])
+        .held("mine:b", &hold);
+    let host = Host { is_split: true, ..Host::new(answers) };
+    let mut harness = page("lists-several-units-loading", Setup::new(&[("gl", &host)]));
+    step_until(&mut harness, "the first unit's rows", |harness| has(harness, "Change 1"));
+    harness.run_steps(3);
+    assert!(has(&harness, "gl: Loading"), "loading until the last unit answered");
+    assert!(!has(&harness, "gl: Checked"));
+
+    hold.release();
+    step_until(&mut harness, "the second unit's rows", |harness| has(harness, "Change 2"));
+    harness.run_steps(3);
+    assert!(has(&harness, "gl: Checked"));
+}
+
+/// A collapsed card without rows is expanded: its first load, the owner's, draws no refresh bar
+/// and no waiting edge.
+#[test]
+fn a_first_load_by_the_user_draws_no_refresh_bar() {
+    let open = overview_unit(StateFilter::Open);
+    let hold = Hold::default();
+    let host =
+        Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]).held(&open, &hold));
+    let setup = Setup { collapsed: vec!["gl".into()], ..Setup::new(&[("gl", &host)]) };
+    let mut harness = page("lists-first-load-no-bar", setup);
+    harness.run_steps(5);
+    assert!(host.asked().is_empty(), "a collapsed card leases nothing");
+
+    harness.state_mut().apply(ListAction::ToggleConnectionCard("gl".into()));
+    step_until(&mut harness, "the first load", |harness| harness.state().card("gl").is_loading());
+    harness.run_steps(3);
+    assert!(!has(&harness, "Updating the pull requests"), "no bar over a first load");
+    assert!(!has(&harness, "waits for the list's refresh"));
+    hold.release();
+    step_until(&mut harness, "the rows", |harness| has(harness, "Change 1"));
+}
+
+/// A card's first load is held: the card says "Loading" although no view version moved. After a
+/// restart the saved copy says it is being checked while its load runs.
+#[test]
+fn a_scheduled_load_says_loading_without_a_version_change() {
+    let open = overview_unit(StateFilter::Open);
+    let hold = Hold::default();
+    let answers = UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]);
+    let host = Host::new(answers.clone().held(&open, &hold));
+    let dir = Arc::new(ScratchDir::new("lists-loading-without-version"));
+    {
+        let mut harness = page_in(dir.clone(), Setup::new(&[("gl", &host)]), [1280.0, 900.0]);
+        step_until(&mut harness, "the first load", |harness| {
+            harness.state().services.is_some() && harness.state().card("gl").is_loading()
+        });
+        harness.run_steps(3);
+        assert!(has(&harness, "gl: Loading"));
+        hold.release();
+        step_until(&mut harness, "the rows", |harness| has(harness, "Change 1"));
+        settle(&mut harness);
+    }
+
+    let restarted = Hold::default();
+    host.answer(answers.held(&open, &restarted));
+    let mut harness = page_in(dir, Setup::new(&[("gl", &host)]), [1280.0, 900.0]);
+    step_until(&mut harness, "the saved copy loading again", |harness| {
+        let state = harness.state();
+        state.services.is_some() && state.card("gl").is_saved() && state.card("gl").is_loading()
+    });
+    let saved = freshness(harness.state().card("gl"));
+    assert!(
+        matches!(saved, Some(card_freshness::CardFreshness::Saved { is_checking: true, .. })),
+        "{saved:?}"
+    );
+    restarted.release();
+}
+
+/// The user merges a row of the second connection; the first card's view does not move. Its next
+/// answer, the schedule's, is the host's: the renamed row is marked as changed, and the row the host merged
+/// moves out without leaving.
+#[test]
+fn a_write_elsewhere_leaves_the_next_host_answer_marked() {
+    let open = overview_unit(StateFilter::Open);
+    let rows = || vec![row("acme/app", 1), row("acme/app", 2)];
+    let one = Host::new(UnitAnswers::default().rows(&open, rows()));
+    let two = Host::new(UnitAnswers::default().rows(&open, rows()));
+    let mut harness = page("lists-write-elsewhere", Setup::new(&[("gl-1", &one), ("gl-2", &two)]));
+    settle(&mut harness);
+
+    let key = PullRequestKey {
+        connection_id: "gl-2".into(),
+        repository_key: "acme/app".into(),
+        number: 1,
+    };
+    let merge = Effect::State(PullRequestState::Merged);
+    assert!(writes::record(harness.state_mut().services(), &key, merge, None));
+    harness.step();
+
+    let pushed = row("acme/app", 1);
+    let renamed = PullRequestSummary {
+        title: "Renamed".into(),
+        updated_at: Some(pushed.created_at),
+        ..pushed
+    };
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..row("acme/app", 2) };
+    one.answer(UnitAnswers::default().rows(&open, vec![renamed, merged]));
+    // The schedule's load: no want moves the card's view before the answer does.
+    harness.state().clock.advance(super::LIST_INTERVAL);
+    step_until(&mut harness, "the renamed row", |harness| has(harness, "Renamed"));
+    let card = harness.state().card("gl-1");
+    assert!(card.changes().is_changed("acme/app", 1), "the host's change is marked");
+    // The user's merge leaves eased on gl-2's card; the host's merge on gl-1's leaves nothing.
+    assert!(card.leaving().is_empty(), "the host's merge leaves nothing behind");
+}
+
+/// The overview with a starred repository, then a repository page over the same services. Later,
+/// with both kept, `warm` of the overview and then of the repository page leases the lane: the
+/// repository page, which has no lane, does not end its lease set, so the favorite is asked ahead.
+#[test]
+fn a_repository_page_keeps_the_lanes_warm_lease() {
+    let a = favorite_unit("acme/a");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&a, vec![row("acme/a", 1)]);
+    let host = Host::new(answers);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/a"]);
+    let mut harness = page("lists-repository-keeps-lane-lease", setup);
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    let Scene { services, page: overview, navigator, clock, .. } = harness.state_mut();
+    let services = services.as_mut().expect("made in the first frame");
+    let source =
+        ListSource::Repository { connection_id: "gl".into(), repository_key: "acme/a".into() };
+    let mut repository = PullRequestListPage::new(source);
+    // The repository page is shown: the overview's leases end.
+    let own = egui::Context::default();
+    for _ in 0..3 {
+        own.run_ui(egui::RawInput::default(), |ui| repository.show(ui, services, navigator))
+            .drop_without_applying_deltas();
+        services.end_frame(&ctx);
+    }
+    let before = asked(&host, &a);
+
+    clock.advance(Schedule::today().on_lease + Duration::from_secs(1));
+    overview.warm(services);
+    repository.warm(services);
+    services.end_frame(&ctx);
+    cv_testkit::poll_until("the lane's warm load", || asked(&host, &a) > before);
+}

@@ -1,51 +1,40 @@
-//! The listings of a pull request list: one per connection, loaded through its provider's units
-//! ([`answers`]), whose results arrive independently so fast hosts show first. Each keeps its last answer on screen while a newer one
-//! loads (stale-while-revalidate). The user's own writes ([`cv_services::writes`]) apply to its
-//! rows as they succeed and to every answer that arrives while the host has not caught up; a row a
-//! write moved out of the list leaves it eased ([`Leaving`]). An answer also updates the rows other
-//! lists of the connection show ([`super::spread`]). When a listing goes out is [`demand`]'s
-//! business, how its answer lands [`landing`]'s.
+//! The cards of a pull request list: one per connection, each a view of one list of the lists
+//! service (`Services::lists`), which loads, caches, schedules and merges. A card is the list's key
+//! plus what the page keeps of it ([`view::Shown`], the changed marks, the leaving rows); its recipe
+//! is set once, when the card is built. Each frame the page leases the open cards on screen
+//! ([`leases`]) and syncs every card with its view ([`view::sync`]); the owner's refresh asks the
+//! leased ones and owes it to the others.
 //!
-//! Answers rest in the page cache under a key per connection, repository, role and state
-//! ([`query_cache_key`]); its connection part ([`cache_stamp`]) digests the connection's
-//! [`signature`], so an edited host, organization or token presence lists under a key of its own.
+//! A card's key names its connection by the stamp the lists hold (`Lists::stamp`): an edited host,
+//! organisation or token presence lists under a key of its own. [`cache_stamp`] is the same idea for
+//! the page cache keys of the repository picker.
 
-use std::collections::BTreeSet;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::Duration;
+use std::collections::{BTreeSet, HashSet};
 
-use cv_runtime::cache::page_cache;
-use cv_runtime::load::Live;
-use cv_runtime::refresh::ANONYMOUS_PIPELINE_INTERVAL;
+use cv_runtime::lists::policy::Schedule;
+use cv_runtime::lists::{ConnectionStamp, ListKey};
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
-use review_core::listing::{ListAsk, ListUnit};
+use review_core::http::Api;
+use review_core::listing::ListAsk;
 use review_core::{Connection, ProviderKind, PullRequestScope, PullRequestSummary, StateFilter};
 
 pub(crate) use self::card_freshness::{CardFreshness, Moment};
-use self::demand::Demand;
-pub(super) use self::demand::{By, expand, follow, load_owed, want, want_if_due};
-use self::landing::Answered;
-pub(super) use self::landing::poll_results;
+pub(crate) use self::connections::cache_stamp;
+use self::connections::takes_part;
+pub(super) use self::connections::{knows_me, signature};
+use self::leases::Leasing;
 use super::ListSource;
 use super::changes::RowChanges;
 
-mod answers;
 mod card;
 pub(crate) mod card_freshness;
-mod demand;
-mod landing;
+mod connections;
+pub(crate) mod leases;
+pub(crate) mod view;
 
-/// A card on screen asks its listing again this often with a token. Our number: the page shown
-/// stays current without the user's F5 (a return to the window refreshes it at once anyway), at one
-/// listing per card on screen, plus the checks of its rows on screen where the listing cannot show
-/// a vote (`super::statuses`).
-pub const LIST_INTERVAL: Duration = Duration::from_secs(120);
-/// The same without a token. Our number, the pipelines' anonymous one: GitHub allows 60 anonymous
-/// requests an hour, which the pull request page's probe shares.
-pub(crate) const ANONYMOUS_LIST_INTERVAL: Duration = ANONYMOUS_PIPELINE_INTERVAL;
-
-/// One connection's listing, its answer and the rows on their way out (see the module doc).
+/// One connection's card: the list it shows, the page's copy of it and the rows on their way out
+/// (see the module doc).
 pub(crate) struct ConnectionResult {
     pub connection_id: String,
     pub connection_name: String,
@@ -54,24 +43,17 @@ pub(crate) struct ConnectionResult {
     has_token: bool,
     /// The connection's web root, for the platform mark's host.
     pub base_url: String,
-    load: Live<Vec<PullRequestSummary>>,
-    /// The wall-clock time of the rows' answer ([`Self::answered_wall`], [`Self::is_saved`]).
-    answered: Option<Answered>,
-    pub(super) cache_key: String,
+    /// The list it shows; `None` without its connection's stamp, and for a test card.
+    key: Option<ListKey>,
     /// What the card lists.
     ask: ListAsk,
-    /// The units its provider lists `ask` with, as of the last load or the card's start.
-    units: Vec<ListUnit>,
-    /// When the running (or last) request was asked for ([`Services::now`]).
-    asked_at: f64,
+    /// The APIs its units go through ([`Self::is_held`]).
+    apis: Vec<Api>,
+    shown: view::Shown,
     /// The last write of the user's the rows show ([`cv_services::writes::Writes::last`]).
     writes_seen: u64,
-    /// The page cache's revision of the key the rows show (`PageCache::revision`).
-    revision_seen: u64,
     leaving: Vec<Leaving>,
     changes: RowChanges,
-    /// A wanted load: it goes out once the card is on screen and open ([`demand`]).
-    demand: Demand,
 }
 
 /// A row on its way out of the list: a write of the user's moved it out of the state filter (a
@@ -88,26 +70,29 @@ pub(crate) struct Leaving {
 /// on the way ([`super::list_rows`]).
 pub(crate) const LEAVE_SECONDS: f32 = cv_base::theme::motion::MEDIUM;
 
-/// What the results were built for; a change rebuilds them.
+/// What the cards were built for; a change rebuilds them.
 #[derive(Clone, PartialEq, Eq)]
 struct QueryKey {
     scope: PullRequestScope,
     state: StateFilter,
-    /// Id, platform, host, organizations and whether a token is set, per connection.
-    connections: Vec<String>,
+    /// Id, platform, host, organizations and whether a token is set, per connection, with the
+    /// stamp the lists hold for it.
+    connections: Vec<(String, Option<ConnectionStamp>)>,
 }
 
 #[derive(Default)]
 pub(crate) struct ConnectionQueries {
     key: Option<QueryKey>,
     results: Vec<ConnectionResult>,
-    /// The overview groups can collapse (and then load nothing); a repository list cannot.
+    /// The overview groups can collapse (and then lease nothing); a repository list cannot.
     collapsible: bool,
+    /// The lease holder: the overview's or the repository page's.
+    holder: &'static str,
+    leasing: Leasing,
 }
 
 impl ConnectionQueries {
-    /// Builds the results when the filter or the connections changed. Remembered answers show at
-    /// once; only missing and stale ones want a load.
+    /// Builds the cards when the filter or the connections changed; each sets its list's recipe.
     pub(crate) fn ensure(
         &mut self,
         services: &mut Services,
@@ -115,28 +100,20 @@ impl ConnectionQueries {
         scope: PullRequestScope,
         state: StateFilter,
     ) {
-        let key = QueryKey {
-            scope,
-            state,
-            connections: services.connections.all().iter().map(signature).collect(),
-        };
+        let connections = services.connections.all().iter();
+        let stamped = connections.map(|it| (signature(it), services.lists.stamp(&it.id)));
+        let key = QueryKey { scope, state, connections: stamped.collect() };
         if self.key.as_ref() == Some(&key) {
             return;
         }
         self.key = Some(key);
         self.results.clear();
         self.collapsible = source.is_overview();
-
-        let (connections, repository_key): (Vec<Connection>, Option<String>) = match source {
+        self.holder = if source.is_overview() { "overview" } else { "repository" };
+        let (connections, repository): (Vec<Connection>, Option<String>) = match source {
             ListSource::Overview => {
-                let listed = services
-                    .connections
-                    .all()
-                    .iter()
-                    .filter(|connection| takes_part(connection, scope))
-                    .cloned()
-                    .collect();
-                (listed, None)
+                let all = services.connections.all().iter();
+                (all.filter(|it| takes_part(it, scope)).cloned().collect(), None)
             }
             ListSource::Repository { connection_id, repository_key } => (
                 services.connection(connection_id).cloned().into_iter().collect(),
@@ -144,85 +121,62 @@ impl ConnectionQueries {
             ),
         };
         for connection in connections {
-            let ask = ask(scope, state, repository_key.clone());
-            let cache_key = query_cache_key(&connection, repository_key.as_deref(), scope, state);
-            // A missing or stale answer is wanted: it goes out once the card is on screen and open.
-            let mut result = ConnectionResult::new(services, &connection, cache_key, ask);
-            demand::want_if_due(&mut result, services, By::Schedule);
+            let ask = ask(scope, state, repository.clone());
+            let result = ConnectionResult::new(services, &connection, ask, repository.clone());
             self.results.push(result);
         }
+        let keys: HashSet<&ListKey> = self.results.iter().filter_map(|it| it.key()).collect();
+        self.leasing.keep_owed(&keys);
     }
 
-    /// A group was expanded (a user action): load it unless a fresh answer is on screen or on its
-    /// way.
-    pub(crate) fn expand(&mut self, services: &mut Services, connection_id: &str) {
-        let result = self.results.iter_mut().find(|result| result.connection_id == connection_id);
-        if let Some(result) = result {
-            demand::expand(result, services);
-        }
+    /// A group was expanded (a user action): the owner asks for it unless a fresh answer shows.
+    pub(crate) fn expand(&mut self, services: &Services, connection_id: &str) {
+        let card = self.results.iter().find(|result| result.connection_id == connection_id);
+        let due = card.filter(|card| is_due(card, services)).and_then(|card| card.key().cloned());
+        self.leasing.refresh(services, due);
     }
 
-    /// Moves arrived answers on screen and into the page cache.
-    pub(crate) fn poll(&mut self, services: &mut Services) {
-        poll_results(&mut self.results, services);
-    }
-
-    /// Refreshes in the background, keeping the rows on screen: the user wants a load of every
-    /// card (`force`: Refresh, Retry, also of a card whose load runs: it goes out after it), a
-    /// revisit one of those whose answer is missing or older than the cache's freshness window.
-    /// Only the open cards on screen send it ([`Self::load_owed`]).
-    pub(crate) fn revalidate(&mut self, services: &Services, force: bool) {
+    /// Brings every card up to date with its view.
+    pub(crate) fn sync(&mut self, services: &Services) {
         for result in &mut self.results {
-            if force {
-                demand::want(result, services, By::User);
-            } else {
-                demand::want_if_due(result, services, By::Schedule);
-            }
+            let is_leased = result.key().is_some_and(|key| self.leasing.is_leased(key));
+            view::sync(result, services, is_leased);
         }
     }
 
-    /// Sends the wanted loads of the open cards in `on_screen` (connection ids); the others keep
-    /// theirs until they scroll in or are expanded. `by_user`: also while the window is inactive.
-    pub(crate) fn load_owed(
-        &mut self,
-        services: &mut Services,
-        on_screen: &BTreeSet<String>,
-        by_user: bool,
-    ) {
-        let shown = self.shown(services, on_screen);
-        for (result, is_shown) in self.results.iter_mut().zip(shown) {
-            if is_shown {
-                demand::load_owed(result, services, by_user);
-            }
-        }
+    /// The owner's Refresh or Retry of every card: the leased ones load now, the others once they
+    /// come on screen and open.
+    pub(crate) fn revalidate(&mut self, services: &Services) {
+        let keys = self.results.iter().filter_map(|result| result.key().cloned());
+        self.leasing.refresh(services, keys.collect::<Vec<_>>());
     }
 
-    /// Each frame: an open card in `on_screen` that was not in `before` wants a load when its
-    /// answer is stale, and every open card on screen follows the scheduler's beat.
-    pub(crate) fn follow(
-        &mut self,
-        services: &Services,
-        on_screen: &BTreeSet<String>,
-        before: Option<&BTreeSet<String>>,
-    ) {
-        let shown = self.shown(services, on_screen);
-        for (result, is_shown) in self.results.iter_mut().zip(shown) {
-            if is_shown {
-                let came = before.is_none_or(|before| !before.contains(&result.connection_id));
-                demand::follow(result, services, came);
-            }
-        }
+    /// The owner's Refresh or Retry of one card.
+    pub(crate) fn refresh(&mut self, services: &Services, connection_id: &str) {
+        let card = self.results.iter().find(|result| result.connection_id == connection_id);
+        self.leasing.refresh(services, card.and_then(|card| card.key().cloned()));
     }
 
-    /// Per result: its card is open and in `on_screen`.
-    fn shown(&self, services: &Services, on_screen: &BTreeSet<String>) -> Vec<bool> {
-        let results = self.results.iter();
-        results
-            .map(|result| {
-                !self.is_collapsed(services, &result.connection_id)
-                    && on_screen.contains(&result.connection_id)
-            })
-            .collect()
+    /// The return to the window: the leased cards load now.
+    pub(crate) fn refresh_on_return(&self, services: &Services) {
+        self.leasing.refresh_on_return(services);
+    }
+
+    /// After the frame's cards were painted: leases the open cards in `on_screen` (connection ids)
+    /// for this frame.
+    pub(crate) fn lease(&mut self, services: &mut Services, on_screen: &BTreeSet<String>) {
+        let shown = self.results.iter().filter(|result| {
+            !self.is_collapsed(services, &result.connection_id)
+                && on_screen.contains(&result.connection_id)
+        });
+        let keys = shown.filter_map(|result| result.key().cloned()).collect();
+        self.leasing.set(services, self.holder, keys);
+    }
+
+    /// The leasing, for a test's frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn leasing(&self) -> &Leasing {
+        &self.leasing
     }
 
     /// True for a collapsed overview group.
@@ -232,15 +186,6 @@ impl ConnectionQueries {
 
     pub(crate) fn is_collapsible(&self) -> bool {
         self.collapsible
-    }
-
-    /// The user's Refresh or Retry of one card: it loads at once when open and on screen, also
-    /// while another load of it runs (then after that one).
-    pub(crate) fn refresh(&mut self, services: &Services, connection_id: &str) {
-        let result = self.results.iter_mut().find(|result| result.connection_id == connection_id);
-        if let Some(result) = result {
-            demand::want(result, services, By::User);
-        }
     }
 
     /// Every card, in the order they are drawn.
@@ -256,7 +201,7 @@ impl ConnectionQueries {
     /// The overview's cards, as if built for its filters.
     #[cfg(test)]
     pub(crate) fn of_cards_for_test(results: Vec<ConnectionResult>) -> Self {
-        Self { key: None, results, collapsible: false }
+        Self { results, ..Self::default() }
     }
 
     /// One connection's rows as if they had loaded, for tests of what reads them.
@@ -266,12 +211,17 @@ impl ConnectionQueries {
         kind: ProviderKind,
         rows: Vec<PullRequestSummary>,
     ) -> Self {
-        Self {
-            key: None,
-            results: vec![ConnectionResult::loaded_for_test(connection_id, kind, rows)],
-            collapsible: false,
-        }
+        let results = vec![ConnectionResult::loaded_for_test(connection_id, kind, rows)];
+        Self { results, ..Self::default() }
     }
+}
+
+/// A card shows no answer, a saved copy, or one older than a lease that appears loads: the owner
+/// expanding it asks for a load.
+pub(super) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
+    let on_lease = Schedule::today().on_lease;
+    card.is_saved()
+        || card.answered_wall().is_none_or(|at| services.wall_now().since(at) > on_lease)
 }
 
 /// The user saw the row of `pull_request` (the pointer rested on it, or it was opened): wherever
@@ -291,50 +241,6 @@ pub(super) fn ask(
     repository: Option<String>,
 ) -> ListAsk {
     ListAsk { scope, state, repository, repositories: Vec::new(), window: None }
-}
-
-/// The page cache key of a listing; a repository's list and the Favorites lane share theirs.
-pub(super) fn query_cache_key(
-    connection: &Connection,
-    repository_key: Option<&str>,
-    scope: PullRequestScope,
-    state: StateFilter,
-) -> String {
-    page_cache::list_part(&cache_stamp(connection), repository_key.unwrap_or("*"), scope, state)
-}
-
-/// The part of a page cache key that names the connection as it lists: its id and a digest of its
-/// [`signature`]. An edited host, organization or token presence lists other rows, so the answers
-/// remembered before the edit are not shown as fresh ones after it.
-pub(crate) fn cache_stamp(connection: &Connection) -> String {
-    let mut hasher = DefaultHasher::new();
-    signature(connection).hash(&mut hasher);
-    format!("{}|{:016x}", connection.id, hasher.finish())
-}
-
-/// Connections with a token list every scope. Anonymous ones only list "everything" in the
-/// organizations they name (public groups and projects); "mine" needs to know who "me" is.
-fn takes_part(connection: &Connection, scope: PullRequestScope) -> bool {
-    knows_me(connection, scope)
-        && (connection.token().is_some() || !connection.organizations.is_empty())
-}
-
-/// The connection can tell the user's part of `scope`: every connection for everything, only one
-/// with a token for "mine". The Favorites card keeps an anonymous connection's starred
-/// repositories out of a "mine" view by this, as the connection's own card is kept out.
-pub(super) fn knows_me(connection: &Connection, scope: PullRequestScope) -> bool {
-    scope == PullRequestScope::Visible || connection.token().is_some()
-}
-
-pub(super) fn signature(connection: &Connection) -> String {
-    format!(
-        "{}|{:?}|{}|{}|{}",
-        connection.id,
-        connection.kind,
-        connection.base_url,
-        connection.organizations.join(","),
-        connection.token().is_some()
-    )
 }
 
 /// The key of `summary`, listed by the connection `connection_id`.

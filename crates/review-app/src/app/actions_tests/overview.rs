@@ -46,6 +46,7 @@ fn overview(name: &str) -> Harness<'static, Overview> {
                     scripted_services(dir, ui.ctx().clone())
                 });
                 list.show(ui, services, navigator);
+                services.end_frame(ui.ctx());
             },
             overview,
         );

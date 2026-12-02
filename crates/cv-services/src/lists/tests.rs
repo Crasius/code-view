@@ -730,3 +730,48 @@ fn a_list_is_settled_only_after_its_wanted_load_landed() {
     rig.services.lists.release("gh");
     assert!(!rig.services.lists.is_held("gh"));
 }
+
+/// An own merge reaches every list that shows the row, at once: the open list of its connection
+/// drops it, the list of every state shows it merged, another connection's list keeps its own row.
+/// A typed reviewer name, which the platform resolves its own way, changes no list.
+#[test]
+fn a_write_reaches_every_list_that_shows_the_row() {
+    let dir = ScratchDir::new("lists-write-every-list");
+    let answers = UnitAnswers::default()
+        .rows("mine:open", vec![row(7), row(8)])
+        .rows("mine:all", vec![row(7), row(8)]);
+    let (gh, gl) = (Units::new(answers.clone()), Units::new(answers));
+    let mut rig = Rig::new(&dir, &[("gh", &gh), ("gl", &gl)]);
+    let open = rig.key("gh");
+    let all = ListKey { state: StateFilter::All, ..open.clone() };
+    let other = rig.key("gl");
+    for (holder, key, unit_id) in
+        [("open", &open, "mine:open"), ("all", &all, "mine:all"), ("other", &other, "mine:open")]
+    {
+        let listed = Listed { units: vec![unit(unit_id)], keep: Keep::All };
+        rig.services.lists.set_recipe(key, listed, None);
+        let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
+        rig.leases.insert(holder.to_owned(), vec![lease]);
+    }
+    rig.frame();
+    rig.settle();
+    let shown = |rig: &Rig, key: &ListKey| -> Vec<(u64, PullRequestState)> {
+        let view = rig.services.lists.view(key).expect("planned");
+        view.rows.iter().map(|row| (row.number, row.state)).collect()
+    };
+    let open_rows = [(7, PullRequestState::Open), (8, PullRequestState::Open)];
+    assert_eq!(shown(&rig, &open), open_rows);
+
+    let merge = crate::writes::Effect::State(PullRequestState::Merged);
+    assert!(crate::writes::record(&mut rig.services, &pr("gh", 7), merge, None));
+    assert_eq!(shown(&rig, &open), [(8, PullRequestState::Open)], "dropped from the open list");
+    assert_eq!(shown(&rig, &all), [(7, PullRequestState::Merged), (8, PullRequestState::Open)]);
+    assert_eq!(shown(&rig, &other), open_rows, "another connection's row is its own");
+
+    let version = |rig: &Rig, key: &ListKey| rig.services.lists.view(key).expect("planned").version;
+    let before = [version(&rig, &open), version(&rig, &all)];
+    let typed = crate::writes::Added::Named("cy@example.com".to_owned());
+    let added = crate::writes::Effect::ReviewerAdded(typed);
+    assert!(crate::writes::record(&mut rig.services, &pr("gh", 8), added, None));
+    assert_eq!([version(&rig, &open), version(&rig, &all)], before, "a typed name stays out");
+}

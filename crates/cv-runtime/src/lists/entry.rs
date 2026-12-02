@@ -224,13 +224,8 @@ impl Entry {
                 }
             }
         }
-        shown.sort_by(|a, b| {
-            (b.created_at, &a.repository_key, a.number).cmp(&(
-                a.created_at,
-                &b.repository_key,
-                b.number,
-            ))
-        });
+        // Newest created first; rows created at once keep the order their hosts answered in.
+        shown.sort_by_key(|row| std::cmp::Reverse(row.created_at));
         let units: Vec<UnitNote> = records.iter().map(|(id, record)| note(id, *record)).collect();
         ListView {
             rows: shown.into(),
