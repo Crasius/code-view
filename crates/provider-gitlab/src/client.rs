@@ -27,9 +27,11 @@ pub(crate) struct ApiClient {
     token: Option<String>,
     /// The token's user, read once per connection for listings filtered by user id.
     me: OnceCell<UserDto>,
-    /// The host answered `scope=reviews_for_me` with 400; learned from its answer. The scope is
-    /// documented from GitLab 18.4 on (\[docs\] the merge request API pages of 18.3 and 18.4); that
-    /// an older host answers it with 400 is \[untested\].
+    /// The host answered `scope=reviews_for_me` with 400; learned from its answer. The scope is on
+    /// the 18.4 page and not on the 18.3 page of the archived docs (\[docs\]
+    /// <https://archives.docs.gitlab.com/18.4/api/merge_requests/>,
+    /// <https://archives.docs.gitlab.com/18.3/api/merge_requests/>); that an older host answers it
+    /// with 400 is \[untested\].
     lacks_reviews_scope: AtomicBool,
     /// What the host's GraphQL schema lacks, learned from its answers.
     schema_gaps: SchemaGaps,
@@ -218,7 +220,10 @@ impl ApiClient {
     /// `users` endpoint."), counted in an order that moves while the walk runs: an item updated
     /// meanwhile moves to the top, onto a page already read, and the pages after it shift by one.
     /// So after a walk of more than one page the first page is asked once more: its items lead,
-    /// and an item `key` names twice is kept once, at its first place.
+    /// and an item `key` names twice is kept once, at its first place. A re-ask that fails fails
+    /// the whole listing, although the walk holds every page: the caller retries it soon (a list
+    /// unit after 5 s, ours), its pages then revalidate through the cache, and a fallback to the walk's
+    /// items would hide a host that stopped answering behind rows that can lack one shifted item.
     pub(crate) async fn get_pages_to<T: DeserializeOwned, K: Eq + Hash>(
         &self,
         path: &str,

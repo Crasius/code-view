@@ -234,10 +234,10 @@ mod tests {
     use reqwest::Method;
     use serde_json::json;
     use tokio::io::AsyncWrite;
-    use wiremock::matchers::method;
+    use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{copy_body, is_write, parse_next_link, write_guard};
+    use super::{Fetched, copy_body, is_write, parse_next_link, write_guard};
     use crate::ProviderError;
 
     /// A sink whose every write fails, as a full disk does.
@@ -327,6 +327,34 @@ mod tests {
                 .is_some(),
             "a mutation is one"
         );
+    }
+
+    /// `x-total` reads as the listing's total where it is a number and as unknown where it is
+    /// not; either way the body is read.
+    #[tokio::test]
+    async fn reads_the_listing_total_only_where_it_is_a_number() {
+        let server = MockServer::start().await;
+        for (total, route) in [("42", "/number"), ("many", "/words")] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("x-total", total)
+                        .set_body_string("[]"),
+                )
+                .mount(&server)
+                .await;
+        }
+        let client = reqwest::Client::new();
+        let read = |route: &'static str| {
+            let request = client.get(format!("{}{route}", server.uri()));
+            async move { Fetched::read(request.send().await.expect("answer")).await.expect("read") }
+        };
+
+        assert_eq!(read("/number").await.total, Some(42));
+        let words = read("/words").await;
+        assert_eq!(words.total, None);
+        assert_eq!(words.bytes.as_ref(), b"[]", "the body is read all the same");
     }
 
     #[test]

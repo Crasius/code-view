@@ -180,6 +180,33 @@ async fn a_role_list_on_a_connection_with_groups_keeps_their_merge_requests() {
     );
 }
 
+/// Groups are saved as typed. The bug: a group typed `Team` or `ops/infra/` matched no row's
+/// canonical project path, so its connection's role lists were empty, with no error and no cut.
+#[tokio::test]
+async fn a_group_typed_in_another_case_keeps_its_merge_requests() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("scope", "created_by_me"))
+        .respond_with(listing(vec![
+            merge_request("team/app", 4, 1, 4),
+            merge_request("teamwork/site", 6, 3, 4),
+            merge_request("ops/infra/db", 7, 4, 4),
+        ]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["Team", "OPS/infra/"], Some(TOKEN));
+
+    let answers = load(&provider, &query(PullRequestScope::CreatedByMe)).await;
+
+    let key = |key: &str, number| (key.to_owned(), number);
+    assert_eq!(
+        by_unit(&answers),
+        [("mine:groups:created:open".to_owned(), vec![key("team/app", 1), key("ops/infra/db", 4)])]
+    );
+}
+
 /// "All" on a connection with groups also names the user's own created and review lists, narrowed
 /// to the groups, so the user's merge requests come first (rank Mine) however many groups follow.
 /// Without a token it names the groups only: the user's own lists need one.

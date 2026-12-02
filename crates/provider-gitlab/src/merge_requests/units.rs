@@ -1,19 +1,21 @@
 //! The units of a GitLab merge request list ([`review_core::listing`]): one per host listing, all
 //! of one load asked at the same time, each answering or failing alone.
 //!
-//! | List | Filter | Groups chosen | Unit ids | Endpoint |
-//! |---|---|---|---|---|
-//! | overview | All | no | `mine:created:{s}`, `mine:assigned:{s}`, `mine:review:{s}` | `GET /merge_requests` |
-//! | overview | All | yes | `mine:groups:created:{s}`, `mine:groups:review:{s}` (only with a token), then `group:{g}:all:{s}` per group | `GET /merge_requests`, `GET /groups/:id/merge_requests` |
-//! | overview | Created by me, Review requested | no | `mine:created:{s}`, `mine:review:{s}` | `GET /merge_requests` |
-//! | overview | Created by me, Review requested | yes | `mine:groups:created:{s}`, `mine:groups:review:{s}` | `GET /merge_requests` |
-//! | repository page or filter | All, Created by me, Review requested | either | `repo:{key}:{all,created,review}:{s}` | `GET /projects/:id/merge_requests` |
-//! | Favorites | as above | either | `repo:{key}:{what}:{s}` per starred project | `GET /projects/:id/merge_requests` |
+//! | List | Filter | Groups chosen | Unit ids | Endpoint | Limit, Open | Limit, other states |
+//! |---|---|---|---|---|---|---|
+//! | overview | All | no | `mine:created:{s}`, `mine:assigned:{s}`, `mine:review:{s}` | `GET /merge_requests` | 1,000 | 100 |
+//! | overview | All | yes | `mine:groups:created:{s}`, `mine:groups:review:{s}` (only with a token), then `group:{g}:all:{s}` per group | `GET /merge_requests`, `GET /groups/:id/merge_requests` | 1,000 each `mine`, 300 each group | 100 |
+//! | overview | Created by me, Review requested | no | `mine:created:{s}`, `mine:review:{s}` | `GET /merge_requests` | 1,000 | 100 |
+//! | overview | Created by me, Review requested | yes | `mine:groups:created:{s}`, `mine:groups:review:{s}` | `GET /merge_requests` | 1,000 | 100 |
+//! | repository page or filter | All, Created by me, Review requested | either | `repo:{key}:{all,created,review}:{s}` | `GET /projects/:id/merge_requests` | 300 | 100 |
+//! | Favorites | as above | either | `repo:{key}:{what}:{s}` per starred project | `GET /projects/:id/merge_requests` | 300 each | 100 |
 //!
-//! `{s}` is the state filter. Row limits (ours): in state Open a group unit lists at most
-//! [`GROUP_ROWS`], a project unit [`PROJECT_ROWS`] and a `mine` unit [`MINE_ROWS`]; in any other
-//! state every unit takes the newest [`SETTLED_ROWS`], one page, so a list of merged or closed
-//! merge requests costs one request per unit.
+//! `{s}` is the state filter. "Groups chosen" means groups named by their path: a connection that
+//! names a group by its numeric id counts as one without groups for its `mine` units (below).
+//! Row limits (ours): in state Open a group unit lists at most [`GROUP_ROWS`], a project unit
+//! [`PROJECT_ROWS`] and a `mine` unit [`MINE_ROWS`]; in any other state every unit takes the
+//! newest [`SETTLED_ROWS`], one page, so a list of merged or closed merge requests costs one
+//! request per unit.
 //!
 //! - `group`: \[docs\] "List all merge requests for a group and its subgroups."
 //!   (<https://docs.gitlab.com/api/merge_requests/#list-group-merge-requests>). A public group's
@@ -24,20 +26,28 @@
 //!   \[docs\], so a role list and "All" agree. `mine:groups:*` belongs to a connection with
 //!   chosen groups: it keeps the merge requests whose project lies in a chosen group or one of its
 //!   subgroups, so such a connection lists nothing outside them, and its own id keeps its rows
-//!   apart from an unnarrowed listing's. Its total stays unknown: `x-total` counts the user's
-//!   whole listing.
+//!   apart from an unnarrowed listing's. A group is compared as the wizard saves what was typed:
+//!   without regard to ASCII case and without a `/` at either end (\[untested\]: that the host
+//!   resolves a group typed in another case). A group named by its numeric id (\[docs\] the
+//!   group listing takes "The ID or URL-encoded path of the group") names no path a row's
+//!   project could be matched with, so a connection that names one keeps its `mine` units whole
+//!   rather than lose that group's rows. The row limit counts the host's rows before narrowing,
+//!   so a narrowed unit may hold fewer rows than its limit, or none, and still be cut; its total
+//!   stays unknown: `x-total` counts the user's whole listing.
 //! - `repo`: one project's merge requests.
 //!
 //! `what` is the listing's filter: `all`, `created` (`scope=created_by_me`), `assigned`
 //! (`scope=assigned_to_me`) or `review`. On `/merge_requests` "review" is
 //! `scope=reviews_for_me`, \[docs\] "`reviews_for_me` returns merge requests where the current
-//! user is assigned as a reviewer", which needs no `/user` lookup. Its row is in the docs of
-//! GitLab 18.4 and later, not 18.3 (\[docs\] the archived API pages of both versions), and a host
-//! of version 19.6 answered it with 200 \[observed\] (2026-12-02). A host that answers the scope
-//! with 400 (\[untested\]: what an older host answers; none was asked) is asked by `reviewer_id`
-//! of `/user` from then on. A project's or group's "review" is `scope=all&reviewer_id`, documented
-//! since GitLab 13.8 (\[docs\] the 13.8 merge request API page: "`reviewer_username` and
-//! `reviewer_id` were introduced in GitLab 13.8.").
+//! user is assigned as a reviewer", which needs no `/user` lookup. The scope is on the 18.4 page
+//! and not on the 18.3 page of the archived docs (\[docs\]
+//! <https://archives.docs.gitlab.com/18.4/api/merge_requests/>,
+//! <https://archives.docs.gitlab.com/18.3/api/merge_requests/>), and a host of version 19.6
+//! answered it with 200 \[observed\] (2026-12-02). A host that answers the scope with 400
+//! (\[untested\]: what an older host answers; none was asked) is asked by `reviewer_id` of
+//! `/user` from then on. A project's or group's "review" is `scope=all&reviewer_id` (\[docs\]
+//! `reviewer_id` on the current page of the project and group listings,
+//! <https://docs.gitlab.com/api/merge_requests/>).
 //!
 //! Every listing asks `order_by=updated_at&sort=desc&per_page=100`: \[docs\] "Returns merge
 //! requests ordered by `created_at`, `updated_at`, `merged_at` … Default is `created_at`." on the
@@ -246,7 +256,7 @@ fn mine_label(what: What) -> &'static str {
 pub(crate) fn list(groups: &[String], has_token: bool, ask: &ListAsk) -> Listed {
     let state = ask.state;
     let spec = |place: Place, what: What| Spec { place, what, state };
-    let mine = |what| spec(Place::Mine { in_groups: !groups.is_empty() }, what);
+    let mine = |what| spec(Place::Mine { in_groups: narrows(groups) }, what);
     let units = if ask.repositories.is_empty() {
         let specs = match (ask.scope, &ask.repository) {
             // A repository's list without a repository lists nothing.
@@ -316,11 +326,29 @@ async fn answer(client: &ApiClient, groups: &[String], spec: &Spec) -> Result<Un
     Ok(UnitRows { truncated, ..UnitRows::full(pages.items) })
 }
 
-/// Whether the project `key` (`group/sub/project`) lies in one of `groups` or a subgroup of one.
+/// Whether the `mine` units of a connection to `groups` keep to them: only when it has groups and
+/// names each by its path (see the module doc).
+fn narrows(groups: &[String]) -> bool {
+    !groups.is_empty() && !groups.iter().any(|group| is_group_id(group))
+}
+
+/// Whether `group` is a numeric group id rather than a path.
+fn is_group_id(group: &str) -> bool {
+    let group = group.trim_matches('/');
+    !group.is_empty() && group.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Whether the project `key` (`group/sub/project`) lies in one of `groups` or a subgroup of one,
+/// with each group compared without regard to ASCII case and without a `/` at either end.
 fn lies_in(key: &str, groups: &[String]) -> bool {
-    groups
-        .iter()
-        .any(|group| key.strip_prefix(group.as_str()).is_some_and(|rest| rest.starts_with('/')))
+    groups.iter().any(|group| {
+        let group = group.trim_matches('/');
+        let head = key.get(..group.len());
+        let rest = key.get(group.len()..);
+        !group.is_empty()
+            && head.is_some_and(|head| head.eq_ignore_ascii_case(group))
+            && rest.is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// The unit's rows in `state`, newest activity first, up to its limit.
@@ -463,5 +491,26 @@ mod tests {
         assert!(!lies_in("teamwork/site", &groups), "a sibling that shares the prefix");
         assert!(!lies_in("ops/other", &groups), "the parent of a chosen subgroup");
         assert!(!lies_in("team", &groups), "the group's own path names no project in it");
+        // A group as typed in the wizard: another case, a `/` at either end.
+        let typed = ["Team".to_owned(), "/OPS/Infra/".to_owned()];
+        assert!(lies_in("team/app", &typed));
+        assert!(lies_in("ops/infra/db", &typed));
+        assert!(lies_in("team/app", &["team/".to_owned()]));
+        assert!(!lies_in("teamwork/site", &typed), "the boundary holds in any case");
+        assert!(!lies_in("team/app", &["/".to_owned()]), "an empty group holds nothing");
+    }
+
+    /// A group named by its numeric id cannot be matched by path, so its connection's role lists
+    /// stay whole rather than drop that group's rows.
+    #[test]
+    fn a_group_named_by_its_id_leaves_the_role_lists_whole() {
+        use PullRequestScope::{CreatedByMe, Visible};
+        assert_eq!(ids(&["42"], &ask(CreatedByMe, None)), ["mine:created:open"]);
+        assert_eq!(ids(&["team", "42"], &ask(CreatedByMe, None)), ["mine:created:open"]);
+        assert_eq!(
+            ids(&["42"], &ask(Visible, None)),
+            ["mine:created:open", "mine:review:open", "group:42:all:open"]
+        );
+        assert_eq!(ids(&["team42"], &ask(CreatedByMe, None)), ["mine:groups:created:open"]);
     }
 }

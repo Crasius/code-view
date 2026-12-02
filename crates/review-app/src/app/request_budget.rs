@@ -291,16 +291,19 @@ fn graphql_limit_does_not_hold_back_the_pipelines() {
 #[test]
 fn the_list_chips_retry_now_sends_the_probe() {
     let listing = "/api/v4/groups/group/merge_requests";
-    // Anonymous: the card's one unit is the group's listing. With a token "All" also asks the
-    // user's own lists, and any of the card's waiting units may carry the probe.
-    let fixture = Fixture::with_token("chip-probe", 30, None);
+    // "All" asks the user's own lists beside the group's: any of the card's waiting units may
+    // carry the probe, so the next listing of either kind is held.
+    let mine = "/api/v4/merge_requests";
+    let listings = [format!("GET {listing}"), format!("GET {mine}")];
+    let fixture = Fixture::new("chip-probe", 30);
     fixture.limit_once(listing, 2391);
     fixture.recorder.enter("limited");
     let mut harness = fixture.harness();
     wait_until_unsettled(&mut harness, "the chip waiting for GitLab", |harness| {
         has(harness, "Waiting for GitLab")
     });
-    fixture.opening.hold_next(listing);
+    fixture.opening.hold_next(&[listing, mine]);
+    fixture.recorder.enter("probe");
     let chip = harness
         .query_all_by(|node| node.label().is_some_and(|label| label.starts_with("Retry now ")))
         .next()
@@ -318,16 +321,18 @@ fn the_list_chips_retry_now_sends_the_probe() {
     assert!(harness.query_by_label("Trying").is_some(), "the banner's button waits for it");
     assert!(harness.query_by_label("Retry now").is_none(), "no second probe meanwhile");
     assert!(!has(&harness, "Waiting for GitLab"), "the chip shows the load that tries");
+    let out = fixture.recorder.endpoints("probe");
+    let sent = |endpoints: &BTreeMap<String, usize>| -> usize {
+        listings.iter().filter_map(|name| endpoints.get(name)).sum()
+    };
+    assert_eq!(sent(&out), 1, "exactly one listing is out as the probe: {out:?}");
 
     fixture.opening.let_go();
     wait_until_unsettled(&mut harness, "the list after the probe", |harness| {
         has(harness, "Change 27") && !has(harness, "is rate-limiting")
     });
-    let limited = fixture.recorder.endpoints("limited");
-    assert!(
-        limited.get(&format!("GET {listing}")).is_some_and(|count| *count >= 1),
-        "the probe was the listing: {limited:?}"
-    );
+    let probed = fixture.recorder.endpoints("probe");
+    assert!(sent(&probed) >= 1, "the probe was one of the card's listings: {probed:?}");
 }
 
 /// A GraphQL pause holds the list rows' checks back for as long as it lasts (gitlab.com's
@@ -444,7 +449,7 @@ fn rate_limited_jobs_show_a_waiting_state_with_ways_out() {
     // The banner above offers Retry now as well; either sends the waiting jobs read as the probe,
     // and the tab says it checks while that one is out.
     let jobs = format!("/api/v4/projects/{PROJECT_ID}/pipelines/{PIPELINE_ID}/jobs");
-    fixture.opening.hold_next(&jobs);
+    fixture.opening.hold_next(&[&jobs]);
     harness.click_at(harness.query_all_by_label("Retry now").next().expect("Retry now").rect());
     // The probe is taken on a background thread, maybe between the banner's and the tab's drawing
     // in one frame: wait until both drew it out.
@@ -690,9 +695,12 @@ fn the_overview_asks_only_for_cards_on_screen() {
         writeln!(report, "{phase}: {lane} + {cards}").unwrap();
     }
     println!("{report}");
-    // The open asks no fixed number of cards: the first card's own lists ("All" asks them beside
-    // the group's) answer first and empty, so it may draw shorter than its skeleton for a moment
-    // and bring the cards below on screen.
+    // Was `opened < 3`. With a token "All" asks the user's own lists beside the group's; they
+    // answer first and empty, the first connection card draws shorter than its skeleton, and the
+    // cards below come on screen and load: every connection card loads at the open (observed: the
+    // starred project once and all three group listings). Pinned until the card keeps its skeleton
+    // height while a unit of its list has not answered (cv-lists, the lead's decision).
+    assert_eq!(hits("opened"), (1, 3), "the open asks every connection card: {report}");
     assert_eq!(hits("refresh"), (1, 0), "Refresh asks the card on screen: {report}");
     assert_eq!(hits("revisit"), (1, 0), "a revisit refreshes the card on screen: {report}");
     assert_eq!(hits("periodic"), (1, 0), "the card on screen refreshes on its own: {report}");
@@ -1645,9 +1653,9 @@ struct OpeningState {
     stage: OpeningStage,
     has_discussions: bool,
     has_pipelines: bool,
-    /// The path whose next GET is held, until it reaches the relay.
-    next: Option<String>,
-    /// A GET of that path is held now.
+    /// The paths whose next GET is held, the first of them to reach the relay.
+    next: Vec<String>,
+    /// A GET of one of those paths is held now.
     is_holding: bool,
 }
 
@@ -1672,12 +1680,13 @@ impl OpeningReads {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Holds the answer to the next GET of `path` (with any query) from now on.
-    fn hold_next(&self, path: &str) {
-        self.state().next = Some(path.to_owned());
+    /// Holds the answer to the next GET of any of `paths` (with any query) from now on: the first
+    /// that comes is held, the others go out.
+    fn hold_next(&self, paths: &[&str]) {
+        self.state().next = paths.iter().map(|path| (*path).to_owned()).collect();
     }
 
-    /// Whether a GET of the named path is held now.
+    /// Whether a GET of a named path is held now.
     fn is_holding(&self) -> bool {
         self.state().is_holding
     }
@@ -1688,16 +1697,16 @@ impl OpeningReads {
         self.changed.notify_all();
     }
 
-    /// Whether `target` (a request line's) is the named path's next GET; it is held from now on.
+    /// Whether `target` (a request line's) is the next GET of a named path; it is held from now on.
     fn holds_named(state: &mut OpeningState, target: &[u8]) -> bool {
-        let Some(path) = state.next.as_deref() else {
-            return false;
-        };
-        let rest = target.strip_prefix(path.as_bytes());
-        if !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(b"?")) {
+        let is_named = state.next.iter().any(|path| {
+            let rest = target.strip_prefix(path.as_bytes());
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(b"?"))
+        });
+        if !is_named {
             return false;
         }
-        state.next = None;
+        state.next.clear();
         state.is_holding = true;
         true
     }
