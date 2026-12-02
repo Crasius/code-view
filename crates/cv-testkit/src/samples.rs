@@ -5,10 +5,17 @@
 //!
 //! No `person`: the crates' person helpers differ in their login rules on purpose, and
 //! `UserIdentity` derives `Default`.
+//!
+//! The generators ([`owners`], [`repositories`], [`pull_requests`]) build a large account for the
+//! scripted hosts: owners × repositories × pull requests with stable keys, numbers, authors and
+//! update times, so a test can name "the 3 newest of repository 17" without reading them back.
+
+use std::time::Duration;
 
 use review_core::{
     Connection, DiffStat, MergeStatus, ProviderKind, PullRequestDetail, PullRequestState,
     PullRequestSummary, ReviewThread, ThreadAnchor, ThreadComment, ThreadStatus, UserIdentity,
+    WallTime,
 };
 
 /// Open, not a draft, by [`author`], `feature/{number}` into `main`, created 2026-10-16 09:30 UTC,
@@ -89,6 +96,68 @@ pub fn author() -> UserIdentity {
         id: "1".to_owned(),
         display_name: "Ada Lovelace".to_owned(),
         login: Some("ada".to_owned()),
+        avatar_url: None,
+    }
+}
+
+/// The logins and names [`pull_requests`] gives its authors in turn, [`author`] first: the login
+/// at index `i` has the id `i + 1`.
+pub const AUTHORS: [(&str, &str); 4] = [
+    ("ada", "Ada Lovelace"),
+    ("grace", "Grace Hopper"),
+    ("alan", "Alan Turing"),
+    ("edsger", "Edsger Dijkstra"),
+];
+
+/// How much older each next pull request of [`pull_requests`] is.
+pub const PULL_REQUEST_SPACING: Duration = Duration::from_hours(6);
+
+/// How long before its update [`pull_requests`] creates a pull request.
+const OPEN_FOR: Duration = Duration::from_hours(48);
+
+/// `count` owners, `org-01` to `org-{count}`: invented names, in that order.
+pub fn owners(count: usize) -> Vec<String> {
+    (1..=count).map(|index| format!("org-{index:02}")).collect()
+}
+
+/// `count` repository keys of `owner`, `{owner}/repo-01` to `{owner}/repo-{count}`, in that order.
+pub fn repositories(owner: &str, count: usize) -> Vec<String> {
+    (1..=count).map(|index| format!("{owner}/repo-{index:02}")).collect()
+}
+
+/// `count` open pull requests of `repository`, newest first: the first was updated at `newest`,
+/// each next one [`PULL_REQUEST_SPACING`] earlier, each created two days before its update. The
+/// numbers count down from `count`, so the newest has the highest; "Change {number} of
+/// {repository}" by the [`AUTHORS`] in turn (number 1 by Ada); [`summary`] for everything else.
+pub fn pull_requests(repository: &str, count: usize, newest: WallTime) -> Vec<PullRequestSummary> {
+    let spacing = i64::try_from(PULL_REQUEST_SPACING.as_millis()).expect("hours fit");
+    let open_for = i64::try_from(OPEN_FOR.as_millis()).expect("days fit");
+    (0..count)
+        .map(|age| {
+            let number = u64::try_from(count - age).expect("a count fits u64");
+            let older = i64::try_from(age).expect("a count fits i64") * spacing;
+            let updated = WallTime::from_unix_millis(newest.unix_millis() - older);
+            let created = WallTime::from_unix_millis(updated.unix_millis() - open_for);
+            PullRequestSummary {
+                title: format!("Change {number} of {repository}"),
+                author: author_of(number),
+                created_at: created.to_date_time().expect("a time in range"),
+                updated_at: updated.to_date_time(),
+                ..summary(repository, number)
+            }
+        })
+        .collect()
+}
+
+/// The [`AUTHORS`] entry pull request `number` takes, as an identity.
+fn author_of(number: u64) -> UserIdentity {
+    let count = u64::try_from(AUTHORS.len()).expect("a few authors");
+    let index = usize::try_from((number - 1) % count).expect("below the author count");
+    let (login, name) = AUTHORS[index];
+    UserIdentity {
+        id: (index + 1).to_string(),
+        display_name: name.to_owned(),
+        login: Some(login.to_owned()),
         avatar_url: None,
     }
 }
