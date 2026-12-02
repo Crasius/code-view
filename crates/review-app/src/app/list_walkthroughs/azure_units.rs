@@ -593,6 +593,12 @@ fn a_project_that_is_gone_leaves_with_its_rows() {
     pump(&mut harness, 3.0);
     to_foreground(&mut harness);
     harness.key_press(egui::Key::F5);
+    // The F5 asks the remaining project's three lists: shown to have gone out, so the gone
+    // project's count below is no count of a refresh that never ran (review of prl-schedule's fix
+    // rounds, finding 15).
+    wait_until(&mut harness, "the remaining project's lists asked", |_| {
+        log.count("after", &project_listing("org-01")) >= 3
+    });
     wait_idle(&mut harness);
     assert_eq!(log.count("after", &project_listing("org-02")), 0, "{log}");
 }

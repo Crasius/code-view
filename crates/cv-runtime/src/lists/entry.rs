@@ -145,6 +145,9 @@ pub(crate) struct Entry {
     view: Arc<ListView>,
     /// The store's change count the view was built at.
     built: Option<u64>,
+    /// [`Self::units`] as unit keys, shared by every read until the units change
+    /// ([`Self::unit_keys`]).
+    keys: Option<Arc<[UnitKey]>>,
 }
 
 impl Entry {
@@ -168,12 +171,22 @@ impl Entry {
             saved: None,
             view: Arc::new(view),
             built: None,
+            keys: None,
         }
     }
 
     /// The recipe's units, then the found ones.
     pub(crate) fn units(&self) -> impl Iterator<Item = &UnitId> + '_ {
         self.recipe.iter().chain(self.found.ids())
+    }
+
+    /// [`Self::units`] as the unit keys of `key`'s connection: one shared slice, built again only
+    /// after the units changed (a new recipe, a found unit that joined or left), so a card's
+    /// per-frame reads copy no key.
+    pub(crate) fn unit_keys(&mut self, key: &ListKey) -> Arc<[UnitKey]> {
+        let unit = |id: &UnitId| UnitKey { connection: key.connection.clone(), unit: id.clone() };
+        let Self { keys, recipe, found, .. } = self;
+        keys.get_or_insert_with(|| recipe.iter().chain(found.ids()).map(unit).collect()).clone()
     }
 
     pub(crate) fn names(&self, unit: &UnitId) -> bool {
@@ -187,7 +200,7 @@ impl Entry {
         if self.recipe != recipe {
             self.found.plan(&recipe);
             self.recipe = recipe;
-            self.content += 1;
+            self.units_changed();
         }
         if self.keep != keep {
             self.keep = keep;
@@ -198,22 +211,28 @@ impl Entry {
     /// `finder`'s delta found `unit`: it joins, or gains a finder, unless the recipe names it.
     pub(crate) fn add_found(&mut self, finder: &UnitId, unit: &UnitId) {
         if self.found.add(&self.recipe, finder, unit) {
-            self.content += 1;
+            self.units_changed();
         }
     }
 
     /// A full answer of `finder` found `units`, and nothing else (`FoundUnits::replace`).
     pub(crate) fn replace_found(&mut self, finder: &UnitId, units: &[UnitId]) {
         if self.found.replace(&self.recipe, finder, units) {
-            self.content += 1;
+            self.units_changed();
         }
     }
 
     /// Takes the restored (finder, unit) pairs of an earlier run (`FoundUnits::adopt`).
     pub(crate) fn adopt_found(&mut self, pairs: &[(UnitId, UnitId)]) {
         if self.found.adopt(&self.recipe, pairs) {
-            self.content += 1;
+            self.units_changed();
         }
+    }
+
+    /// The recipe or the found units changed: the disk form moves, the shared keys are built again.
+    fn units_changed(&mut self) {
+        self.content += 1;
+        self.keys = None;
     }
 
     /// The view, rebuilt when the store changed (`tick`) since it was built.

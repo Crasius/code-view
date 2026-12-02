@@ -651,6 +651,13 @@ pub(super) fn pump(harness: &mut Harness<'_, ReviewApp>, seconds: f64) {
 /// the pinned time where the test pinned one), so the lists' clock in tests (`FrameClock`) moves
 /// as the wall clock would. The screen a minimized window's test reads comes from a frame it is
 /// asked to paint while hidden ([`paint_while_hidden`]).
+///
+/// That move is the harness's, not eframe's: `run_logic` hands on the events of the last drawn
+/// frame, and the lists tell a pass by its input time (`Lists::presence`), so here each minimized
+/// pass counts the last drawn frame's input again and the owner never goes away. A walkthrough
+/// must not stay minimized past an away step (30 min, then 2 h) and expect the interval the
+/// shipped app has there; the shipped rule, one count per drawn pass, is held by the unit test
+/// `a_passs_input_counts_once_while_the_window_stays_minimized` (`cv_services::lists`).
 pub(super) fn step(harness: &mut Harness<'_, ReviewApp>) {
     if !is_minimized(harness) {
         harness.step();

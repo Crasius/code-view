@@ -105,6 +105,9 @@ pub struct Lists {
     /// Counts the reads of a list's units (`Self::units_reads`).
     #[cfg(any(test, feature = "test-support"))]
     units_reads: std::sync::atomic::AtomicU64,
+    /// Counts the lookups of a connection's stamp (`Self::stamp_lookups`).
+    #[cfg(any(test, feature = "test-support"))]
+    stamp_lookups: std::sync::atomic::AtomicU64,
 }
 
 /// What the loads of one list do now ([`Lists::activity`]).
@@ -163,6 +166,8 @@ impl Lists {
             window: (None, None),
             #[cfg(any(test, feature = "test-support"))]
             units_reads: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            stamp_lookups: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -186,9 +191,19 @@ impl Lists {
         self.epoch
     }
 
-    /// The stamp lists of the stored connection `connection_id` carry now.
+    /// The stamp lists of the stored connection `connection_id` carry now; counted for the tests
+    /// (`Self::stamp_lookups`).
     pub fn stamp(&self, connection_id: &str) -> Option<ConnectionStamp> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.stamp_lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.hosts.stamp(connection_id)
+    }
+
+    /// How often a connection's stamp was looked up through this service: a page's kept lists
+    /// look up each connection once per frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stamp_lookups(&self) -> u64 {
+        self.stamp_lookups.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The units `listed` plans for `key`, asked within `window` (`ListStore::set_recipe`).
@@ -316,8 +331,9 @@ impl Lists {
         activity
     }
 
-    /// The units of the list of `key`; counted for the tests (`Self::units_reads`).
-    fn units_of(&self, key: &ListKey) -> Vec<UnitKey> {
+    /// The units of the list of `key`, shared until they change (`ListStore::units_of`); counted
+    /// for the tests (`Self::units_reads`).
+    fn units_of(&self, key: &ListKey) -> Arc<[UnitKey]> {
         #[cfg(any(test, feature = "test-support"))]
         self.units_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.store.units_of(key)
@@ -383,7 +399,7 @@ impl Lists {
         if self.restore.is_some() || keys.iter().any(|key| self.store.version(key) == 0) {
             return false;
         }
-        let units: Vec<_> = keys.iter().flat_map(|key| self.store.units_of(key)).collect();
+        let units: Vec<_> = keys.iter().flat_map(|key| self.store.units_of(key).to_vec()).collect();
         if units.iter().any(|unit| self.engine.is_in_flight(unit)) {
             return false;
         }

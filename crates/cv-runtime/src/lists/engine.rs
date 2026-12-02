@@ -251,7 +251,7 @@ impl Engine {
             || self.has_gate_moved();
         if is_due || self.seen != Some(seen) {
             self.seen = Some(seen);
-            journal.extend(self.decide(presence, now));
+            journal.extend(self.decide(presence));
         }
         let next = self.next_at.map(|at| at.saturating_sub(now.mono));
         if let Some(next) = next {
@@ -260,14 +260,19 @@ impl Engine {
         Tick { journal, next }
     }
 
-    fn decide(&mut self, presence: Presence, now: Now) -> Vec<JournalLine> {
-        let facts = self.shared.store.facts();
-        self.track_leases(&facts, now.wall);
-        let hosts = self.hosts(&facts, now.wall);
+    /// Decides on what it reads in this order: the flight, the store's facts, then the clock. A
+    /// load that lands meanwhile on the runtime's threads (into the store, then out of the flight)
+    /// is either still in the flight read, so it does not start again, or in the facts already; and
+    /// no answer in the facts is dated after the decision's `now`.
+    fn decide(&mut self, presence: Presence) -> Vec<JournalLine> {
         let (in_flight, requests) = {
             let flight = self.shared.flight();
             (flight.units.clone(), flight.requests())
         };
+        let facts = self.shared.store.facts();
+        let now = Now { wall: self.shared.clock.wall(), mono: self.shared.clock.mono() };
+        self.track_leases(&facts, now.wall);
+        let hosts = self.hosts(&facts, now.wall);
         let decided = policy::decide(&Inputs {
             units: &facts,
             leased_at: &self.leased_at,

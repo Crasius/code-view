@@ -120,15 +120,16 @@ fn an_unfocused_visible_window_keeps_its_lists_current_and_holds_the_rest() {
     let fixture = Fixture::new("unfocused", 30);
     let mut harness = fixture.harness();
     open_pipelines(&mut harness, &fixture);
-    // From a load of the kept overview on, 300 s hold exactly two more: each 120 s to 132 s after
-    // the one before.
-    wait_for_listing(&mut harness, &fixture, "kept overview");
+    // From the frame that sent a load of the kept overview on, 300 s hold exactly two more: each
+    // 120 s to 132 s after the one before. Landed frames from that anchor to the Refresh below
+    // fix every phase's simulated time on every machine (point 7 of the fix round: a slow machine
+    // stepped more frames in the waits, and the Refresh met the third beat).
+    let anchor = wait_for_listing(&mut harness, &fixture, "kept overview");
 
     // A full live interval passes, so the pipeline refresh is due while the window is unfocused.
     set_focus(&mut harness, false);
     fixture.recorder.enter("unfocused");
-    pump(&mut harness, 300.0);
-    wait_background_idle_without_frames(&harness);
+    pump_landed(&mut harness, 300.0);
     let hits = fixture.recorder.endpoints("unfocused");
     assert_eq!(hits.get(GROUP_LISTING).copied(), Some(2), "the kept overview: {hits:?}");
     let pipelines = "GET /api/v4/projects/:project/merge_requests/:id/pipelines".to_owned();
@@ -137,8 +138,7 @@ fn an_unfocused_visible_window_keeps_its_lists_current_and_holds_the_rest() {
 
     fixture.recorder.enter("refocused");
     set_focus(&mut harness, true);
-    pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    pump_landed(&mut harness, 2.0);
     let hits = fixture.recorder.endpoints("refocused");
     let jobs = "GET /api/v4/projects/:id/pipelines/:id/jobs".to_owned();
     assert_eq!(
@@ -153,19 +153,20 @@ fn an_unfocused_visible_window_keeps_its_lists_current_and_holds_the_rest() {
     );
 
     // User actions are never paused: a Refresh clicked just before the window lost focus still goes
-    // out, although its request starts in an unfocused frame.
+    // out, although its request starts in an unfocused frame. A load of the kept list due at the
+    // revisit lands before the click, so the Refresh is one listing of its own (a Refresh during a
+    // running load would not join it: it goes out once that load landed). The click comes about
+    // 306 s after the anchor, well before the third beat (360 s at the earliest).
     harness.state_mut().navigator.go(Route::MyPullRequests);
-    pump(&mut harness, 1.0);
-    // A load of the kept list due at the revisit lands before the click (`wait_idle`), so the
-    // Refresh is one listing of its own. A Refresh during a running load would not join it: it
-    // goes out once that load landed.
-    wait_idle(&mut harness);
+    pump_landed(&mut harness, 3.0);
+    let since = harness_time(&harness) - anchor;
+    let third_beat = 3.0 * LIST_INTERVAL.as_secs_f64();
+    assert!(since + 2.0 < third_beat, "the Refresh {since} s after the anchor meets a beat");
     fixture.recorder.enter("user refresh");
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
-    harness.step();
+    landed_frame(&mut harness);
     set_focus(&mut harness, false);
-    pump(&mut harness, 1.0);
-    wait_background_idle_without_frames(&harness);
+    pump_landed(&mut harness, 1.0);
     let hits = fixture.recorder.endpoints("user refresh");
     assert_eq!(hits.get("GET /api/v4/groups/group/merge_requests").copied(), Some(1), "{hits:?}");
 }
@@ -213,6 +214,137 @@ fn a_minimized_window_refreshes_slowly_and_catches_up_on_return() {
     assert_eq!(restored.get(GROUP_LISTING).copied(), Some(1), "caught up once: {restored:?}");
 }
 
+/// How long a sign-in of the scripted Azure CLI lasts: longer than the renewal's timer (40 min),
+/// as an Entra token of up to an hour is.
+const SIGN_IN_LASTS: Duration = Duration::from_mins(45);
+
+/// The scripted Azure CLI and Azure DevOps host of
+/// [`an_azure_cli_sign_in_that_lapses_while_minimized_keeps_its_list_current`]: each sign-in the
+/// CLI hands out lasts [`SIGN_IN_LASTS`] on the app's clock, and the host lists only for a sign-in
+/// that has not lapsed. The tokens look like the Azure CLI's (they are renewed) but name no expiry,
+/// so only the renewal's timer renews them.
+#[derive(Clone, Default)]
+struct SignIns {
+    /// The app's clock, once the app runs; before that, its time zero.
+    clock: Arc<std::sync::OnceLock<Arc<dyn review_core::Clock>>>,
+    /// When each sign-in handed out lapses, on the app's monotonic clock.
+    lapses: Arc<Mutex<BTreeMap<String, Duration>>>,
+    /// When the host listed for a valid sign-in, and how many listings it refused.
+    listed: Arc<Mutex<(Vec<Duration>, usize)>>,
+}
+
+impl SignIns {
+    fn now(&self) -> Duration {
+        self.clock.get().map_or(Duration::ZERO, |clock| clock.mono())
+    }
+
+    fn issue(&self) -> String {
+        let mut lapses = self.lapses.lock().unwrap_or_else(PoisonError::into_inner);
+        let token = format!("eyJscripted.{}.signature", lapses.len());
+        lapses.insert(token.clone(), self.now() + SIGN_IN_LASTS);
+        token
+    }
+
+    fn list(
+        &self,
+        token: Option<&str>,
+    ) -> review_core::Result<Vec<review_core::PullRequestSummary>> {
+        let now = self.now();
+        let lapses = self.lapses.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_valid = token.and_then(|token| lapses.get(token)).is_some_and(|lapse| now < *lapse);
+        let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        if !is_valid {
+            listed.1 += 1;
+            let path = "/_apis/git/pullrequests".to_owned();
+            return Err(review_core::ProviderError::Status {
+                status: 401,
+                path,
+                body: String::new(),
+            });
+        }
+        listed.0.push(now);
+        Ok(Vec::new())
+    }
+
+    fn listed(&self) -> (Vec<Duration>, usize) {
+        self.listed.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Azure DevOps as [`SignIns`] answers it, for the token of `connection`.
+struct SignedInHost {
+    sign_ins: SignIns,
+    connection: Connection,
+}
+
+#[async_trait::async_trait]
+impl cv_testkit::provider::Script for SignedInHost {
+    async fn rows(
+        &self,
+        _ask: &review_core::listing::ListAsk,
+    ) -> review_core::Result<Vec<review_core::PullRequestSummary>> {
+        self.sign_ins.list(self.connection.token())
+    }
+}
+
+/// Regression (the renewal proof the round before, schedule-fix3, left open): the hidden window's
+/// renewal of Azure CLI sign-ins (`App::logic` calls `SettingsPage::renew_sign_ins`) had no test
+/// through the app. A minimized window whose sign-in lapses while it stays minimized renews it
+/// from the Azure CLI (scripted here, never the real `az`), and its list keeps loading: no listing
+/// is refused, and one goes out after the first sign-in lapsed.
+#[test]
+fn an_azure_cli_sign_in_that_lapses_while_minimized_keeps_its_list_current() {
+    let scratch = ScratchDir::new("cli-renewal-minimized");
+    let sign_ins = SignIns::default();
+    let azure = Connection {
+        organizations: vec!["contoso".into()],
+        token: Some(sign_ins.issue()),
+        ..samples::connection(
+            "ado",
+            ProviderKind::AzureDevOps,
+            ProviderKind::AzureDevOps.default_base_url(),
+        )
+    };
+    let host = sign_ins.clone();
+    let mut harness = walkthrough::app_with(
+        long_session_builder(),
+        saved_paths(&scratch, &[azure]),
+        move |connection, _| {
+            let sign_ins = host.clone();
+            Arc::new(cv_testkit::provider::Scripted(SignedInHost { sign_ins, connection }))
+        },
+    );
+    let clock = harness.state().services.clock.clone();
+    assert!(sign_ins.clock.set(clock).is_ok(), "the app's clock, set once");
+    let cli = sign_ins.clone();
+    let settings = &mut harness.state_mut().settings;
+    settings.script_azure_cli(move || std::future::ready(Ok(cli.issue())));
+    settings.set_cli_tools(cv_settings::onboarding::CliTools { github: false, azure: true });
+    // The first frame with the Azure CLI renews the stored sign-in.
+    pump(&mut harness, 2.0);
+    wait_idle(&mut harness);
+    let first = sign_ins.lapses.lock().unwrap_or_else(PoisonError::into_inner).len();
+    assert_eq!(first, 2, "the stored sign-in and the first renewal's");
+    let lapsed = sign_ins.now() + SIGN_IN_LASTS;
+
+    // A minute a frame, each frame's loads and renewal landed before the next (`App::logic`
+    // alone, `walkthrough::step`), for 55 min: past the renewal's timer and the first sign-in.
+    set_minimized(&mut harness, true);
+    let started = harness_time(&harness);
+    for minute in 1..=55 {
+        harness.input_mut().time = Some(started + f64::from(minute) * 60.0);
+        walkthrough::frame_and_land(&mut harness);
+        wait_background_idle_without_frames(&harness);
+        walkthrough::frame_and_land(&mut harness);
+    }
+    let (listed, refused) = sign_ins.listed();
+    assert_eq!(refused, 0, "no listing went out with a lapsed sign-in: {listed:?}");
+    assert!(
+        listed.iter().any(|at| *at > lapsed),
+        "the list loaded after the first sign-in lapsed at {lapsed:?}: {listed:?}"
+    );
+}
+
 /// Regression (startup-unfocused-and-cli-hold, the start-up half): an app started behind other
 /// windows (from a terminal, by the browser extension) waited for the focus before its lists
 /// loaded. A visible window loads them focused or not. kittest's first frames are focused, so the
@@ -255,9 +387,72 @@ fn a_click_on_the_shown_lists_entry_refreshes_it() {
     harness.click_at(harness.get_by_role_and_label(egui::Role::Button, "Pull requests").rect());
     pump(&mut harness, 2.0);
     wait_background_idle_without_frames(&harness);
+    assert_before_the_first_beat(&harness);
     let clicked = fixture.recorder.endpoints("clicked");
     assert_eq!(clicked.get(GROUP_LISTING).copied(), Some(1), "a refresh: {clicked:?}");
     assert_eq!(harness.state().route, Route::MyPullRequests);
+}
+
+/// Regression (review of prl-schedule's fix rounds, finding 3): every request for the route shown
+/// counted as a click on its navigation entry, so the title bar search's "Show all pull requests"
+/// (a search without a hit) reloaded every list by the owner. Only the rail's entry of the list
+/// shown refreshes it; the route shown, asked for from anywhere else, changes and loads nothing.
+/// The walkthrough takes the owner's path: the title bar search (Ctrl+K), a text without a hit,
+/// Enter on "Show all pull requests" (review of prl-schedule-followups' fix round, entry 4: the
+/// test asked the navigator itself, so the search's own path had no test).
+#[test]
+fn the_list_shown_asked_for_from_elsewhere_loads_nothing() {
+    let fixture = Fixture::new("same-route", 30);
+    let mut harness = fixture.harness();
+    wait_until_unsettled(&mut harness, "the pull request list", |harness| {
+        has(harness, "Change 27")
+    });
+    wait_idle(&mut harness);
+    wait_background_idle_without_frames(&harness);
+    fixture.recorder.enter("asked again");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    harness.event(egui::Event::Text("no such thing".to_owned()));
+    wait_until_unsettled(&mut harness, "the search's way to the full list", |harness| {
+        has(harness, "Show all pull requests")
+    });
+    harness.key_press(egui::Key::Enter);
+    pump(&mut harness, 2.0);
+    wait_background_idle_without_frames(&harness);
+    assert!(!has(&harness, "Show all pull requests"), "the search closed");
+    assert_before_the_first_beat(&harness);
+    let asked = fixture.recorder.endpoints("asked again");
+    assert_eq!(asked.get(GROUP_LISTING), None, "the list is fresh: nothing loads: {asked:?}");
+    assert_eq!(harness.state().route, Route::MyPullRequests);
+}
+
+/// The other half of the rule above: of the rail's entries only "Pull requests", the overview's,
+/// reloads its list when its page shows. A click on the entry of Settings while Settings shows
+/// changes nothing and loads none of the lists the overview keeps behind it (review of
+/// prl-schedule-followups' fix round, entry 4: no test held the overview-only condition).
+#[test]
+fn a_click_on_the_shown_settings_entry_loads_no_list() {
+    let fixture = Fixture::new("settings-entry", 30);
+    let mut harness = fixture.harness();
+    wait_until_unsettled(&mut harness, "the pull request list", |harness| {
+        has(harness, "Change 27")
+    });
+    wait_idle(&mut harness);
+    let entry = "Settings and connections";
+    harness.click_at(harness.get_by_role_and_label(egui::Role::Button, entry).rect());
+    wait_until_unsettled(&mut harness, "Settings", |harness| {
+        harness.state().route == Route::Settings
+    });
+    pump(&mut harness, 2.0);
+    wait_background_idle_without_frames(&harness);
+    fixture.recorder.enter("clicked again");
+    harness.click_at(harness.get_by_role_and_label(egui::Role::Button, entry).rect());
+    pump(&mut harness, 2.0);
+    wait_background_idle_without_frames(&harness);
+    assert_before_the_first_beat(&harness);
+    let clicked = fixture.recorder.endpoints("clicked again");
+    assert_eq!(clicked.get(GROUP_LISTING), None, "no list loads: {clicked:?}");
+    assert_eq!(clicked.get(MINE_LISTING), None, "no list loads: {clicked:?}");
+    assert_eq!(harness.state().route, Route::Settings);
 }
 
 /// D15: our quota guard holds a kept list while the host's quota runs low (below 20 % of it, ours),
@@ -842,7 +1037,7 @@ fn the_overview_asks_only_for_cards_on_screen() {
     wait_background_idle_without_frames(&harness);
 
     fixture.recorder.enter("periodic");
-    let beat = first_frame_with(&mut harness, "the lane's beat", |_| hits("periodic").0 >= 1);
+    let beat = landed_frames_until(&mut harness, "the lane's beat", |_| hits("periodic").0 >= 1);
     // Half an interval after the beat, wherever it fell: a load on leaving lands well inside the
     // interval `keep_behind_a_page` checks.
     let rest = beat + LIST_INTERVAL.as_secs_f64() / 2.0 - harness_time(&harness);
@@ -855,6 +1050,11 @@ fn the_overview_asks_only_for_cards_on_screen() {
 
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 2.0);
+    // The return's requests land before the scrolled phase is entered, so that phase counts only
+    // what the scroll asks. This does not explain the one failure seen ("scrolled 0 + 4"): one
+    // card asked twice by the owner during the scroll, in the app's own journal. That double ask
+    // is open (handover, "Timing findings of walkthroughs, open"; `Leasing::follow_asks`).
+    wait_background_idle_without_frames(&harness);
     fixture.recorder.enter("scrolled");
     scroll_list(&mut harness, 20_000.0);
     pump(&mut harness, 2.0);
@@ -899,8 +1099,9 @@ fn the_overview_asks_only_for_cards_on_screen() {
     assert!((1..3).contains(&below), "Refresh asks the cards on screen, not all three: {report}");
 }
 
-/// How far the first frame that saw a request may lie behind the frame that sent it, on the frames'
-/// clock: a request takes a few frames of real time to reach the mock. Ours.
+/// How far a load may go out after its due time, on the frames' clock: the frame after the due
+/// time sends it, a stagger later behind another load. Both anchors below are frames that sent a
+/// request ([`landed_frames_until`]). Ours.
 const KEPT_SLACK: f64 = 2.0;
 
 /// Behind the merge request page of `route` the overview keeps the cards it showed current: leaving
@@ -915,10 +1116,9 @@ fn keep_behind_a_page(
     lane_hits: impl Fn() -> usize,
 ) -> std::ops::RangeInclusive<usize> {
     harness.state_mut().navigator.go(route);
-    let kept = first_frame_with(harness, "the kept lane's beat", |_| lane_hits() >= 1);
+    let kept = landed_frames_until(harness, "the kept lane's beat", |_| lane_hits() >= 1);
     let interval = LIST_INTERVAL.as_secs_f64();
     let longest = interval * (1.0 + Schedule::unseen().interval_jitter);
-    // Both times are the first frame that saw the request: each is late by the same few frames.
     let (shortest, latest) = (interval - KEPT_SLACK, longest + KEPT_SLACK);
     let since = kept - beat;
     assert!(since >= shortest, "the lane loaded {since} s after its beat, not at its interval");
@@ -928,16 +1128,6 @@ fn keep_behind_a_page(
     wait_background_idle_without_frames(harness);
     let kept_for = harness_time(harness) - kept;
     (1 + (kept_for / longest) as usize)..=(1 + (kept_for / interval) as usize)
-}
-
-/// Steps the app until `is_done` holds; the frames' time of the first frame it held at.
-fn first_frame_with(
-    harness: &mut Harness<'_, ReviewApp>,
-    what: &str,
-    is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
-) -> f64 {
-    wait_until_unsettled(harness, what, is_done);
-    harness_time(harness)
 }
 
 /// A list's answer that arrives while another page shows ages from its arrival, not from the
@@ -1196,25 +1386,35 @@ fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
     assert_azure_revisit_asks_nothing(&mut harness, &fixture.recorder);
 }
 
-/// "All" is the organization's page and its two role units: one list request each per beat. The
-/// list's beat first, so a revisit after the time on Settings falls well inside its interval and
-/// asks nothing of its own; a relist asks no files of unchanged pull requests.
+/// "All" is the organization's page and its two role units: one list request each per beat, sent
+/// a stagger apart (200 ms, ours) within one second. The list's beat first, anchored on the frame
+/// that sent its first request in the phase, as [`kept_beat`] is: so a revisit after the time on
+/// Settings falls well inside its interval and asks nothing of its own; a relist asks no files of
+/// unchanged pull requests. The phase may start inside a beat and hold its tail only, so it counts
+/// one to three listings and nothing else (review of prl-schedule-followups' fix round, entry 5:
+/// waiting for three listings met the next beat's first ones when the phase began inside a beat,
+/// and the count of exactly three failed).
 fn assert_azure_revisit_asks_nothing(harness: &mut Harness<'_, ReviewApp>, recorder: &Recorder) {
     let listing = "GET /north/_apis/git/pullrequests";
-    recorder.enter("beat");
-    wait_until_unsettled(harness, "the list's beat", |_| {
-        recorder.endpoints("beat").get(listing).is_some_and(|&listed| listed >= 3)
-    });
     wait_background_idle_without_frames(harness);
+    recorder.enter("beat");
+    landed_frames_until(harness, "the list's beat", |_| {
+        recorder.endpoints("beat").contains_key(listing)
+    });
+    pump_landed(harness, 2.0);
     let beat = recorder.endpoints("beat");
-    assert_eq!(beat.get(listing).copied(), Some(3), "{beat:?}");
-    assert_eq!(recorder.count("beat"), 3, "unchanged pull requests keep their files");
+    let listed = beat.get(listing).copied().unwrap_or(0);
+    assert!((1..=3).contains(&listed), "one beat's listings: {beat:?}");
+    assert_eq!(
+        recorder.count("beat"),
+        listed,
+        "unchanged pull requests keep their files: {beat:?}"
+    );
     harness.state_mut().navigator.go(Route::Settings);
-    pump(harness, REVISIT_FRESH.as_secs_f64() + 5.0);
+    pump_landed(harness, REVISIT_FRESH.as_secs_f64() + 5.0);
     recorder.enter("revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
-    pump(harness, REVISIT_STAY);
-    wait_background_idle_without_frames(harness);
+    pump_landed(harness, REVISIT_STAY);
     // The list stayed kept behind Settings: the revisit asks nothing of its own.
     let revisit = recorder.endpoints("revisit");
     let relisted = revisit.get(listing).copied().unwrap_or(0);
@@ -1378,19 +1578,13 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
     pump(&mut harness, 10.0);
     phases.push(("Job log (10 s)", 10.0));
 
-    // The phase is anchored on a whole beat of the overview kept behind the page (its group
-    // listing and the user's two own lists): 5 min from there hold exactly two more beats.
-    enter_phase(&fixture.recorder, &harness, "Kept beat");
-    wait_until_unsettled(&mut harness, "the kept overview's beat", |_| {
-        let beat = fixture.recorder.endpoints("Kept beat");
-        beat.get(GROUP_LISTING).is_some_and(|&listed| listed >= 1)
-            && beat.get(MINE_LISTING).is_some_and(|&listed| listed >= 2)
-    });
-    let beat = harness_time(&harness);
+    let beat = kept_beat(&mut harness, &fixture);
     enter_phase(&fixture.recorder, &harness, "Back to list + idle (5 min)");
     harness.state_mut().navigator.go(Route::MyPullRequests);
     let since_beat = harness_time(&harness) - beat;
-    pump(&mut harness, (300.0 - since_beat).max(0.0));
+    // Landed frames: each relist's answer lands, and its rows ask their checks, before the next
+    // frame, so the phase holds the same requests on every machine.
+    pump_landed(&mut harness, (300.0 - since_beat).max(0.0));
     phases.push(("Back to list + idle (5 min)", 300.0));
 
     let report = fixture.report(&phases);
@@ -1402,6 +1596,25 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
         while_browsing: fetches_while_browsing,
     };
     (fixture, fetches, opening)
+}
+
+/// The phase "Kept beat" of the scenario: a beat of the overview kept behind the page, and the
+/// egui time it is anchored on, its first list request. A beat whose last request came a few
+/// frames later is not taken for the start (review of prl-schedule's fix rounds, finding 12). Its
+/// three listings (the group's and the user's two own lists) go out a stagger apart (200 ms, ours),
+/// all within the next 2 s: 5 min from the anchor hold exactly two more beats. The phase itself is
+/// not counted: when it starts inside a beat, it holds only that beat's tail. The anchor is the
+/// frame that sent the request (landed frames): before, it was the first frame that saw it, which
+/// a loaded machine put frames later, so the 5 min could reach the third beat (point 7 of the
+/// fix round: three group listings where two were expected, under load).
+fn kept_beat(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture) -> f64 {
+    enter_phase(&fixture.recorder, harness, "Kept beat");
+    let is_listing = |endpoint: &String| endpoint == GROUP_LISTING || endpoint == MINE_LISTING;
+    let beat = landed_frames_until(harness, "the kept overview's beat", |_| {
+        fixture.recorder.endpoints("Kept beat").keys().any(is_listing)
+    });
+    pump_landed(harness, 2.0);
+    beat
 }
 
 /// The API writes the mock GitLab received so far, as `review_core::http` tells them: every
@@ -1515,14 +1728,15 @@ fn assert_blob_chunks(file_count: usize, fetches: &ScenarioFetches) {
     );
 }
 
-/// Starts `phase` and lets frames pass until the overview's group listing reached the host in it:
-/// a phase that starts after that knows when the list's next load is due.
-fn wait_for_listing(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture, phase: &str) {
-    fixture.recorder.enter(phase);
-    wait_until_unsettled(harness, "the overview's next listing", |_| {
-        fixture.recorder.endpoints(phase).contains_key(GROUP_LISTING)
-    });
+/// Starts `phase` and lets landed frames pass ([`landed_frames_until`]) until the overview's group
+/// listing reached the host in it; the frames' time of the frame that sent it. A phase that starts
+/// after that knows when the list's next load is due, on every machine.
+fn wait_for_listing(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture, phase: &str) -> f64 {
     wait_background_idle_without_frames(harness);
+    fixture.recorder.enter(phase);
+    landed_frames_until(harness, "the overview's next listing", |_| {
+        fixture.recorder.endpoints(phase).contains_key(GROUP_LISTING)
+    })
 }
 
 fn open_pipelines(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture) {
@@ -1542,6 +1756,19 @@ fn enter_phase(recorder: &Recorder, harness: &Harness<'_, ReviewApp>, phase: &st
     recorder.enter(phase);
 }
 
+/// The phase just counted ended before the lists' first beat can be due: every listing was asked
+/// at or after time 0, so none is due again before [`LIST_INTERVAL`] (2 s clear of it). The waits
+/// before the count step frames while real work finishes, so a slow machine moves the phase on
+/// the frames' clock; it then fails here, naming the cause, and not with a beat's listing counted.
+fn assert_before_the_first_beat(harness: &Harness<'_, ReviewApp>) {
+    let now = harness_time(harness);
+    let first_beat = LIST_INTERVAL.as_secs_f64();
+    assert!(
+        now + 2.0 < first_beat,
+        "slow start: the phase reaches the lists' first beat ({now} s)"
+    );
+}
+
 /// Waits in real time, without a frame, until the background work in flight has finished, so the
 /// requests it sends land in the current phase and no simulated time passes.
 fn wait_background_idle_without_frames(harness: &Harness<'_, ReviewApp>) {
@@ -1551,6 +1778,46 @@ fn wait_background_idle_without_frames(harness: &Harness<'_, ReviewApp>) {
         assert!(started.elapsed() < LIMIT, "background work did not finish");
         cv_testkit::let_threads_run(Duration::from_millis(2));
     }
+}
+
+/// One frame ([`walkthrough::step`]), then real time without a frame until the background work in
+/// flight has finished: what the frame sent reached the host and landed before the next frame. A
+/// count over landed frames covers the same simulated time on every machine: a slow answer, a
+/// slow git job or a starved test thread costs real time, never frames (review of
+/// prl-schedule-followups' fix round, point 7). Not [`walkthrough::frame_and_land`], which waits
+/// only until the lists are quiet: the walkthroughs here count also the rows' checks and the git
+/// jobs an answer starts, which run as background work after the list load landed.
+fn landed_frame(harness: &mut Harness<'_, ReviewApp>) {
+    walkthrough::step(harness);
+    wait_background_idle_without_frames(harness);
+}
+
+/// [`pump`] in landed frames ([`landed_frame`]): `seconds` of simulated time pass, and every
+/// request they sent, and every request an answer of theirs led to, went out at a fixed time.
+fn pump_landed(harness: &mut Harness<'_, ReviewApp>, seconds: f64) {
+    let _step = cv_testkit::step(format!("letting {seconds} s pass in landed frames"));
+    let (started, end) = (Instant::now(), harness_time(harness) + seconds);
+    while harness_time(harness) < end {
+        assert!(started.elapsed() < LIMIT, "{seconds} s of simulated time did not pass");
+        landed_frame(harness);
+    }
+}
+
+/// Landed frames ([`landed_frame`]) until `is_done` holds; the frames' time of the frame it held
+/// at. When `is_done` waits for a request, that is the time of the frame that sent it: the anchor
+/// of a phase counted from a list's load, which its next load is due from.
+fn landed_frames_until(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
+    is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
+) -> f64 {
+    let _step = cv_testkit::step(format!("landed frames until {what}"));
+    let started = Instant::now();
+    while !is_done(harness) {
+        assert!(started.elapsed() < LIMIT, "timed out waiting for {what}");
+        landed_frame(harness);
+    }
+    harness_time(harness)
 }
 
 /// The languages whose compiled grammars the fixture's pull request page keeps.

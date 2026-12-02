@@ -1031,6 +1031,31 @@ fn found_units_leave_with_their_finder_on_a_recipe_change() {
     assert!(!holds(&store, "listing"));
 }
 
+/// Regression (review of prl-schedule's fix rounds, finding 8): every read of a list's units
+/// built a new vector of keys, and a card reads them every frame. Reads share one slice until the
+/// units change: a new recipe or a found unit gives a new one; a change of the keep alone, an
+/// answer that finds nothing new and a read of the view do not.
+#[test]
+fn units_of_shares_one_slice_until_the_units_change() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    let first = store.units_of(&overview);
+    assert!(Arc::ptr_eq(&first, &store.units_of(&overview)), "two reads, one slice");
+    planned_keeping(&store, &overview, &["reach"], Keep::AuthoredBy("me".into()));
+    store.merge_answer(&unit_key("reach"), at(0), full(vec![row(1)]));
+    let _view = store.view(&overview);
+    assert!(Arc::ptr_eq(&first, &store.units_of(&overview)), "the same units");
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&["owner:a"]));
+    let found = store.units_of(&overview);
+    assert!(!Arc::ptr_eq(&first, &found), "a found unit joined");
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a"]);
+    planned(&store, &overview, &["reach:b"]);
+    assert!(!Arc::ptr_eq(&found, &store.units_of(&overview)), "a new recipe");
+    assert_eq!(units_of(&store, &overview), ["reach:b"]);
+}
+
 /// Regression (review of prl-schedule, its lane's report): every lease of every holder stamped
 /// `shown_at` whenever any holder set its leases, so a list kept behind another page or leased in
 /// the background counted as shown each frame, and the eviction order and the restore window

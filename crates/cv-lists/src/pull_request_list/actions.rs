@@ -69,7 +69,10 @@ pub(super) fn follow_filters(
 }
 
 /// "Retry now" on a waiting chip: arms one probe through `origin`'s pauses and loads the page
-/// again, so a request goes out to take it even where none waited.
+/// again. The page's slot names a pause only of a leased card (`card_freshness::page_slot`), and
+/// the reload asks the leased cards at once, so that card's load carries the probe. A collapsed
+/// card's own header still names its pause; its click arms the probe, and the card's load carries
+/// it once the card is open again (until then nothing of that card is asked).
 pub(super) fn retry_now(page: &mut PullRequestListPage, services: &mut Services, origin: &str) {
     review_core::http::probe(origin);
     reload_by_hand(page, services);
