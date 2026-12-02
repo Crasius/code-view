@@ -1,14 +1,20 @@
 use std::time::Duration;
 
-use cv_base::theme::{self, icons, motion, style};
-use egui::{Context, Event, FontId, Modifiers, PointerButton, RawInput, Rect, Role, ViewportId};
+use cv_base::platform::FontSources;
+use cv_base::theme::{self, motion, style};
+use egui::{
+    Align, Color32, Context, Event, FontFamily, FontId, Layout, Modifiers, PointerButton, RawInput,
+    Rect, Role, ViewportId, vec2,
+};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use review_store::ThemePreference;
 
+use super::slot::{Measured, all_fixed_texts, fixed_texts, memory_id, text_width};
+use super::words::{Mark, parts};
 use super::{
-    ChipAction, FailedSource, Freshness, MARK_GAP, Next, SourceAction, WIDTH, precedence, roll_up,
-    show, show_compact, state_suffix,
+    ChipAction, FailedSource, Freshness, HEIGHT, Label, Next, SourceAction, label_and_mark,
+    precedence, roll_up, show, show_compact, state_suffix, width,
 };
 
 const NAME: &str = "Overview";
@@ -28,11 +34,25 @@ struct Scene {
 }
 
 fn chip(freshness: Freshness<'static>) -> Harness<'static, Scene> {
+    chip_in(freshness, theme::fonts::install)
+}
+
+/// The app's fonts with egui's bundled monospace face as the proportional family: wider than
+/// every platform's UI font.
+fn wide_fonts(ctx: &Context) {
+    let mut fonts = theme::fonts::definitions(&FontSources::default());
+    let monospace = fonts.families[&FontFamily::Monospace].clone();
+    fonts.families.insert(FontFamily::Proportional, monospace);
+    ctx.set_fonts(fonts);
+}
+
+/// [`chip`] with the fonts `install` sets.
+fn chip_in(freshness: Freshness<'static>, install: fn(&Context)) -> Harness<'static, Scene> {
     let scene = Scene { freshness, picked: Vec::new(), slot: (0.0, 0.0), has_badge: false };
     let mut harness = Harness::builder()
         .with_size([640.0, 420.0])
-        .with_context_setup(|ctx| {
-            theme::fonts::install(ctx);
+        .with_context_setup(move |ctx| {
+            install(ctx);
             theme::activate(ctx, ThemePreference::Light);
             motion::set_reduced(ctx, true);
         })
@@ -210,19 +230,40 @@ fn every_state_names_its_words_and_its_actions() {
     }
 }
 
+/// Every state, in precedence order, takes the one width the slot measured, and draws inside it:
+/// a change of state moves nothing beside the chip.
 #[test]
 fn the_slot_keeps_its_width_across_states() {
+    let mut widths = Vec::new();
     for (freshness, words, actions) in every_state() {
         let harness = chip(freshness);
         let (start, end) = harness.state().slot;
-        assert!((end - start - WIDTH).abs() < 0.01, "{words}: the slot is {}", end - start);
+        let slot = width(&harness.ctx);
+        assert!(
+            (end - start - slot).abs() < 0.01,
+            "{words}: the slot is {} of {slot}",
+            end - start
+        );
+        widths.push(end - start);
         let parts = std::iter::once(status(&harness, &format!("{NAME}: {words}")))
             .chain(actions.iter().map(|action| harness.get_by_label(action).rect()));
         for part in parts {
-            let inside = part.left() >= start - 0.01 && part.right() <= start + WIDTH + 0.01;
-            assert!(inside, "{words}: {part:?} inside {start}..{}", start + WIDTH);
+            let inside = part.left() >= start - 0.01 && part.right() <= start + slot + 0.01;
+            assert!(inside, "{words}: {part:?} inside {start}..{}", start + slot);
         }
     }
+    assert!(widths.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.01), "{widths:?}");
+}
+
+/// The status of `harness`'s chip shows its label whole: as wide as the label laid out unelided.
+fn shows_whole(harness: &Harness<'static, Scene>, freshness: &Freshness<'_>) -> bool {
+    let label = parts(freshness).label;
+    let shown = status(harness, &format!("{NAME}: {label}")).width();
+    let font = FontId::proportional(style::SMALL_SIZE);
+    let whole = harness
+        .ctx
+        .fonts_mut(|fonts| fonts.layout_no_wrap(label, font, egui::Color32::PLACEHOLDER).size().x);
+    shown >= whole - 0.01
 }
 
 #[test]
@@ -369,26 +410,179 @@ fn the_sources_list_stays_open_when_the_header_gains_a_widget() {
     assert_eq!(press(&mut harness, "Retry contoso/app"), [ChipAction::RetrySource(0)]);
 }
 
-/// The slot is wide enough for the longer fixed texts with their mark, measured in the theme's
-/// fonts: an elided countdown would lose its live end.
+/// Every fixed text, with its mark and action words, fits the slot in this system's fonts and
+/// is drawn whole: an elided countdown would lose its live end.
 #[test]
 fn the_longest_fixed_texts_fit_the_slot() {
-    let ctx = Context::default();
-    theme::fonts::install(&ctx);
-    let mut widths = Vec::new();
-    let output = ctx.run_ui(RawInput::default(), |ui| {
-        let font = FontId::proportional(style::SMALL_SIZE);
-        let mark = icons::SIZE + MARK_GAP;
-        for (text, mark) in
-            [("Waiting for Azure DevOps · 9 min 59 s", mark), ("Checked 23 h ago · slowed", 0.0)]
-        {
-            widths.push((text, crate::elide::text_width(ui, text, &font) + mark));
-        }
-    });
-    output.drop_without_applying_deltas();
-    for (text, width) in widths {
-        assert!(width <= WIDTH, "{text}: {width} px of {WIDTH}");
+    for freshness in fixed_texts() {
+        let harness = chip(freshness);
+        let (start, end) = harness.state().slot;
+        let (taken, slot) = (text_width(&harness.ctx, &freshness), end - start);
+        let label = parts(&freshness).label;
+        assert!(taken <= slot + 0.01, "{label}: {taken} px of the {slot} the chip allocates");
+        assert!(shows_whole(&harness, &freshness), "{label} is cut in a slot of {slot}");
     }
+}
+
+/// A second action word is a rare state's and sets no width: the slot is narrower than the text
+/// with two action words and still holds every text with one action word or none.
+#[test]
+fn a_second_action_word_does_not_widen_the_slot() {
+    let harness = chip(WAITING);
+    let slot = width(&harness.ctx);
+    let (two_words, others): (Vec<_>, Vec<_>) =
+        all_fixed_texts().into_iter().partition(|state| parts(state).words.len() > 1);
+    assert!(!two_words.is_empty(), "the chip has a state with two action words");
+    for state in two_words {
+        let taken = text_width(&harness.ctx, &state);
+        assert!(taken > slot, "{}: {taken} within the slot of {slot}", parts(&state).label);
+    }
+    for state in others {
+        let taken = text_width(&harness.ctx, &state);
+        assert!(taken <= slot, "{}: {taken} beyond the slot of {slot}", parts(&state).label);
+    }
+}
+
+/// A starred repository that is gone keeps both ways out whole and pressable in the slot; its
+/// label is cut at its end and stays whole in the accessible name.
+#[test]
+fn the_gone_starred_repository_keeps_both_ways_out_whole() {
+    let gone =
+        Freshness::NotFound { repository: "octo/gone", host: "GitHub", on_repository_page: false };
+    let mut harness = chip(gone);
+    let font = FontId::proportional(style::SMALL_SIZE);
+    let (start, _) = harness.state().slot;
+    let slot = width(&harness.ctx);
+    for word in ["Remove star", "Open repositories"] {
+        let shown = harness.get_by_role_and_label(Role::Button, &format!("{word} {NAME}")).rect();
+        let whole = harness.ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(word.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x
+        });
+        assert!(shown.width() >= whole - 0.01, "{word}: {} of {whole}", shown.width());
+        assert!(shown.left() >= start - 0.01 && shown.right() <= start + slot + 0.01, "{word}");
+    }
+    assert!(!shows_whole(&harness, &gone), "the label is cut in a slot of {slot}");
+    let label = status(&harness, "Overview: Repository not found");
+    assert!(label.width() > 0.0, "the label keeps some room: {label:?}");
+    let inside = label.left() >= start - 0.01 && label.right() <= start + slot + 0.01;
+    assert!(inside, "the label {label:?} inside {start}..{}", start + slot);
+    assert_eq!(press(&mut harness, "Remove star Overview"), [ChipAction::RemoveStar]);
+    assert_eq!(press(&mut harness, "Open repositories Overview"), [ChipAction::OpenRepositories]);
+}
+
+/// Every fixed label with a hundredth of a point to spare is allocated whole: a truncating
+/// layout reports some of them narrower than the text it draws, which ones depends on the fonts.
+#[test]
+fn a_label_that_barely_fits_is_allocated_whole() {
+    let mut labels: Vec<String> =
+        all_fixed_texts().iter().map(|state| parts(state).label).collect();
+    labels.sort();
+    labels.dedup();
+    let font = FontId::proportional(style::SMALL_SIZE);
+    let whole = move |ctx: &Context, text: &str| {
+        ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x
+        })
+    };
+    let room = whole.clone();
+    let shown = labels.clone();
+    let mut harness = Harness::builder()
+        .with_size([640.0, 1200.0])
+        .with_context_setup(|ctx| {
+            theme::fonts::install(ctx);
+            theme::activate(ctx, ThemePreference::Light);
+        })
+        .build_ui(move |ui| {
+            for text in &shown {
+                let size = vec2(room(ui.ctx(), text) + 0.01, HEIGHT);
+                ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |row| {
+                    let label =
+                        Label { text, mark: Mark::None, tone: Color32::GRAY, implicit: None };
+                    let id = row.scope_id().with(text);
+                    label_and_mark(row, NAME, &label, &WAITING, id);
+                });
+            }
+        });
+    harness.run();
+    for text in &labels {
+        let name = format!("{NAME}: {text}");
+        let shown = harness.get_by_role_and_label(Role::Status, &name).rect().width();
+        let whole = whole(&harness.ctx, text);
+        assert!(shown >= whole - 0.01, "{text}: {shown} of {whole}");
+    }
+}
+
+/// The waiting text the slot must hold whole: its countdown is its live end.
+const WAITING: Freshness<'static> = Freshness::Waiting {
+    host: "Azure DevOps",
+    until: Duration::from_secs(599),
+    at: "22:14",
+    age: None,
+};
+
+/// The width the context keeps and what it was measured for.
+fn kept(ctx: &Context) -> Measured {
+    ctx.data(|data| data.get_temp::<Measured>(memory_id())).expect("the slot was measured")
+}
+
+/// A zoom measures the slot again at the new scale; until the scale or the fonts change, every
+/// frame reads the kept width and lays out no text for it.
+#[test]
+fn a_zoom_measures_the_slot_again_and_frames_between_read_the_kept_width() {
+    let mut harness = chip(WAITING);
+    let before = kept(&harness.ctx);
+    harness.ctx.set_zoom_factor(1.5);
+    harness.run();
+    let after = kept(&harness.ctx);
+    assert_ne!(after.key, before.key, "the zoom changed what the width was measured for");
+    assert!(shows_whole(&harness, &WAITING), "the countdown is cut at 150 %");
+    let (start, end) = harness.state().slot;
+    assert!((end - start - width(&harness.ctx)).abs() < 0.01, "the chip takes the measured slot");
+
+    let marked = Measured { width: after.width + 7.0, ..after };
+    harness.ctx.data_mut(|data| data.insert_temp(memory_id(), marked));
+    harness.run();
+    assert_eq!(width(&harness.ctx), marked.width, "a frame reads the kept width");
+    let (start, end) = harness.state().slot;
+    assert!((end - start - marked.width).abs() < 0.01, "the chip drew from the kept width");
+}
+
+/// Other faces installed under the same names (as the theme names each platform's UI face "ui")
+/// measure the slot again: the key holds the faces' data, not only their names.
+#[test]
+fn other_faces_under_the_same_names_measure_the_slot_again() {
+    let mut harness = chip(WAITING);
+    let narrow = width(&harness.ctx);
+    let mut fonts = harness.ctx.fonts(|fonts| fonts.definitions().clone());
+    let monospace = fonts.families[&FontFamily::Monospace][0].clone();
+    let ui_face = fonts.families[&FontFamily::Proportional][0].clone();
+    let wide = fonts.font_data[&monospace].clone();
+    fonts.font_data.insert(ui_face, wide);
+    harness.ctx.set_fonts(fonts);
+    harness.run();
+    let widened = width(&harness.ctx);
+    assert!(widened > narrow, "{widened} against the first faces' {narrow}");
+    assert!(shows_whole(&harness, &WAITING), "the countdown is cut in a slot of {widened}");
+}
+
+/// A wider UI font (here egui's bundled monospace face) widens the slot, so the waiting text
+/// keeps its countdown whole, as with Linux's fonts, which run wider than Windows'.
+#[test]
+fn a_wider_font_widens_the_slot_and_keeps_the_countdown_whole() {
+    let waiting = Freshness::Waiting {
+        host: "Azure DevOps",
+        until: Duration::from_secs(599),
+        at: "22:14",
+        age: None,
+    };
+    let system = chip(waiting);
+    let wide = chip_in(waiting, wide_fonts);
+    status(&wide, "Overview: Waiting for Azure DevOps · 9 min 59 s");
+    let (narrow_slot, wide_slot) = (width(&system.ctx), width(&wide.ctx));
+    assert!(shows_whole(&wide, &waiting), "the countdown is cut in a slot of {wide_slot}");
+    let (start, end) = wide.state().slot;
+    assert!((end - start - wide_slot).abs() < 0.01, "the chip takes the measured slot");
+    assert!(wide_slot > narrow_slot, "{wide_slot} against the system's {narrow_slot}");
 }
 
 #[test]

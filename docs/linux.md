@@ -57,15 +57,22 @@ docker run --rm --cpus 6 -v "$PWD:/src:ro" -v codeview-linux-target:/target   -v
   cargo test -j 6 --workspace --no-fail-fast'
 ```
 
-Before a push that changes the UI (rule `git-flow`, step 7), `review-app`'s tests alone, from the
-main checkout or a worktree (the tests make their own repositories, so a worktree's `.git` file
-that points outside the mount does not matter):
+Before a push that changes the UI (rule `git-flow`, step 7), the tests of `review-app` and of each
+`cv-*` crate the push changes or that depends on a changed one, from the main checkout or a
+worktree (the tests make their own repositories, so a worktree's `.git` file that points outside
+the mount does not matter). A `cv-*` crate's own tests measure text in the system's fonts too and
+are not among `review-app`'s, and a change in a lower crate (fonts or sizes in `cv-base`) changes
+what the crates above it measure. `sh scripts/affected-tests.sh origin/main` names these crates
+(`package(=…)`); each `cv-*` crate among them goes in with one `-p`, `<crate>` below:
 
 ```sh
 docker run --rm --cpus 6 -v "$PWD:/src:ro" -v codeview-linux-target:/target   -v codeview-linux-cargo:/usr/local/cargo/registry "$(sed -n 's/^ *RUST_IMAGE: //p' ci/checks.yml)" bash -c '
   cd /src && export CARGO_TARGET_DIR=/target RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
-  cargo test -j 6 -p review-app --no-fail-fast'
+  cargo test -j 6 -p review-app -p <crate> --no-fail-fast'
 ```
+
+For a change to the freshness chip, for example, the crates are `cv-widgets` and `cv-lists`:
+`-p review-app -p cv-widgets -p cv-lists`.
 
 The recipe runs the tests with `cargo test`, which the image has; CI runs them with
 cargo-nextest through `sh ci/run-tests.sh 'all()'` after `sh ci/install-build-deps.sh
