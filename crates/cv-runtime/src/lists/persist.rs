@@ -1,6 +1,8 @@
 //! The lists' disk form, in kinds of their own in the cold tier: one file per unit (its rows in the
 //! host's order, each as the pair `[row, named_for]` of the table's merged copy and the update time
-//! a full reviewer report named its reviewers for (module doc of `rows.rs`), when it was asked for
+//! a full reviewer report named its reviewers for (module doc of `rows.rs`; written in the form of
+//! the row's `updated_at`, not in the unix milliseconds of the file's other times, so the two still
+//! compare equal after a round trip), when it was asked for
 //! and answered, its truncation, window, page size, label, rank and what its rows report) and one
 //! per entry (its recipe, the units answers found as (finder, unit) pairs, its keep rule, when it
 //! was last shown). Errors are not saved: a new run asks again.
@@ -34,7 +36,10 @@
 //!   files of different ages merge by update time first, and at one update time the unit's ask
 //!   time stands in for the copy's age. At one update time and one ask time (two loads of one
 //!   tick) the units are adopted in the order their answers arrived, so the file of the later one,
-//!   which holds the later table state, stands. An entry whose unit files were skipped comes back
+//!   which holds the later table state, stands. Known and not built: the ask time of a unit whose
+//!   row copy the guard refused (a lagging answer) can outrank a later table state another unit
+//!   saved with a smaller ask time, so the restart shows the older copy until the first live
+//!   answer. An entry whose unit files were skipped comes back
 //!   without their records and counts as having no recipe (`ListStore::has_recipe`), so the page
 //!   plans it again and its units load.
 

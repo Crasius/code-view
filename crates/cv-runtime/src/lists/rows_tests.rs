@@ -738,6 +738,23 @@ fn a_detail_changes_only_what_a_detail_owns() {
     assert_eq!(rows.weight(&pr(1)), Some(500), "the held copy's, not the stripped detail's");
 }
 
+/// A merge of the user's masks the state on the shown copy. An answer that brings only the merge
+/// changes nothing the lists show, but it changes the observed copy a unit file saves: it is a
+/// change to save.
+#[test]
+fn an_answer_an_overlay_masks_is_still_saved() {
+    let mut rows = Rows::default();
+    rows.observe(&pr(1), Incoming::Listed(row(1), FULL), at(10), 100, at(10));
+    rows.add_overlay(merge_written(1, 15), AFTER_WRITE);
+
+    let taken = rows.observe(&pr(1), Incoming::Listed(merged(row(1)), FULL), at(20), 100, at(20));
+
+    assert!(!taken.is_shown, "the overlay shows the merge already");
+    assert!(taken.is_saved, "the observed copy the file saves changed");
+    let saved = rows.saved(&pr(1)).expect("the row");
+    assert_eq!(saved.row().state, PullRequestState::Merged, "the file saves the answer's copy");
+}
+
 /// Regression (prl-feeds fix round 2, review blocking 1): a detail whose update time moved (a
 /// comment, a review) over a GitHub search row, which names no head, dropped the checks and line
 /// counts; the next listing brought them back and the card marked the row the user had just read.

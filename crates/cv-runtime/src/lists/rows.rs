@@ -205,8 +205,9 @@ impl Saved {
 pub(crate) struct Taken {
     /// The copy lists show.
     pub(crate) is_shown: bool,
-    /// What a unit file saves of the row: the shown copy, or the time its reviewers were named
-    /// for alone (a full answer that names the same reviewers for a moved update time).
+    /// What a unit file saves of the row ([`Rows::saved`]): the observed copy, a change an overlay
+    /// masks included, or the time its reviewers were named for alone (a full answer that names
+    /// the same reviewers for a moved update time).
     pub(crate) is_saved: bool,
 }
 
@@ -314,6 +315,8 @@ impl Rows {
         let Some(held) = self.records.get_mut(key) else {
             return Taken::default();
         };
+        // The file saves the observed copy: a change an overlay masks is still one to save.
+        let is_observed_moved = *held.observed != row;
         held.observed = Arc::new(row);
         let is_named_moved = held.named_for != named_for;
         held.named_for = named_for;
@@ -324,7 +327,7 @@ impl Rows {
         }
         held.observation = observation;
         let is_shown = replace_if_changed(&mut held.shown, shown);
-        Taken { is_shown, is_saved: is_shown || is_named_moved }
+        Taken { is_shown, is_saved: is_observed_moved || is_named_moved }
     }
 
     /// Lays `overlay` on its row from now on; `want` asks its units again at its expiry. True when
