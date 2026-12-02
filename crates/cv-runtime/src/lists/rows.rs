@@ -17,8 +17,10 @@
 //! leaves them out).
 //!
 //! An overlay is a write of the user's that succeeded: it is applied to every observation until it
-//! expires at the time the caller gave, or until an observation asked for after the write already
-//! shows it, or until a reload by hand retires every overlay.
+//! expires at the time the caller gave, or until a reload by hand retires every overlay. No
+//! observation retires it, not even one that shows the write: lists come from endpoints that lag
+//! apart, and a later answer of another source that still lags would win by rule 3 (rows without
+//! an update time) and put the old state back inside the window.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -105,13 +107,6 @@ impl Rows {
             return false;
         }
         let row = with_unreported(row, &held.observed);
-        let asked = observation.asked;
-        self.overlays.retain(|overlay| {
-            let is_confirmed = overlay.row == *key
-                && asked > overlay.written
-                && !(overlay.apply)(&mut row.clone());
-            !is_confirmed
-        });
         let shown = self.overlaid(key, &row);
         let Some(held) = self.records.get_mut(key) else {
             return false;

@@ -458,6 +458,24 @@ fn quiet_is_false_while_a_load_runs() {
     cv_testkit::poll_until("the load to land", || rig.engine.quiet());
 }
 
+/// A page tells a running load from a wanted one by the flight: only the units of a load that
+/// runs are in it, from its start to its landing.
+#[test]
+fn only_the_units_of_a_running_load_are_in_flight() {
+    let fetcher = Scripted::held(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    rig.shown(vec![unit("repo:a")]);
+    let (flying, other) = (unit_key("repo:a"), unit_key("repo:b"));
+    assert!(!rig.engine.is_in_flight(&flying), "leased, not started");
+
+    rig.tick();
+    assert!(rig.engine.is_in_flight(&flying));
+    assert!(!rig.engine.is_in_flight(&other), "no such load");
+
+    fetcher.release();
+    cv_testkit::poll_until("the load to land", || !rig.engine.is_in_flight(&flying));
+}
+
 /// Each load gives a line when it ends; each unit held for a reason the owner may ask about gives
 /// one line per reason, not one per tick.
 #[test]

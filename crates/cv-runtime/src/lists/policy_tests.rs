@@ -10,8 +10,8 @@ use review_core::listing::{ErrorKind, ListUnit, Mode, Rank, UnitKind};
 use review_core::{Clock, ProviderError, ProviderKind, StateFilter, WallTime};
 
 use super::{
-    Cause, ConnectionFacts, Decided, Decision, Gate, Hosts, Inputs, KEPT, Now, Paused, Presence,
-    Quota, Reason, Refusal, SHOWN, Schedule, class_of, decide,
+    Cause, ConnectionFacts, Decided, Decision, Gate, Hosts, Inputs, KEPT, LIST_INTERVAL, Now,
+    Paused, Presence, Quota, Reason, Refusal, SHOWN, Schedule, class_of, decide,
 };
 use crate::lists::fixture::{START, at, full, key, planned, row, stamp, store, unit, unit_key};
 use crate::lists::{Lease, ListStore, Origin, Pending, UnitError, UnitFacts, UnitKey, Want};
@@ -397,6 +397,16 @@ fn an_answer_time_in_the_future_is_due() {
     assert_eq!(case.of(now(0), "repo:a"), load(Class::Visible, Cause::Due));
 }
 
+/// The clock set back while a load flew: the ask lies in the future, the answer in the past. The
+/// due time counts from the ask, so without the guard it would wait for the set-back hour.
+#[test]
+fn an_ask_time_in_the_future_is_due() {
+    let asked_ahead =
+        UnitFacts { asked_at: Some(at(200)), answered_at: Some(at(5)), ..facts("repo:a") };
+    let case = Case::new(vec![asked_ahead]);
+    assert_eq!(case.of(now(10), "repo:a"), load(Class::Visible, Cause::Due));
+}
+
 /// `id` failed with `error` an hour after the start: the wall clock was set back since.
 fn failed_in_the_future(id: &str, error: ProviderError) -> UnitFacts {
     let mut facts = failed(id, error, 1);
@@ -479,7 +489,11 @@ fn a_window_that_is_not_visible_is_due_at_the_slow_interval() {
 /// schedule keeps 120 s.
 #[test]
 fn the_away_steps_slow_an_idle_window() {
-    let answered = |seconds| UnitFacts { answered_at: Some(at(seconds)), ..facts("repo:a") };
+    let answered = |seconds| UnitFacts {
+        asked_at: Some(at(seconds)),
+        answered_at: Some(at(seconds)),
+        ..facts("repo:a")
+    };
     let idle = Presence { visible: true, focused: true, last_input: Duration::ZERO };
     let mut case = Case::new(vec![answered(1_800)]);
     case.schedule = exact(&Schedule::unseen());
@@ -532,6 +546,98 @@ fn the_in_flight_bound_counts_per_connection_and_kind() {
     let mut case = Case::new(units(UnitKind::Owner));
     case.in_flight.insert(unit_key("u:0"));
     assert_eq!(case.loads(now(0)).len(), 2, "one flies already");
+}
+
+/// Regression (switch plan S3): the window rule was asked before the owner's want, so F5 or Retry
+/// in an unfocused window loaded nothing. The owner's refresh goes out in any window, as the pages'
+/// own loads did; the schedule's loads still wait for a focused, visible window.
+#[test]
+fn the_owners_refresh_loads_in_an_unfocused_window() {
+    let asked = UnitFacts { pending: Some(user_want(at(10))), ..facts("repo:asked") };
+    let mut case = Case::new(vec![asked, UnitFacts { answered_at: None, ..facts("repo:new") }]);
+    for (visible, focused) in [(true, false), (false, false)] {
+        case.presence = Some(Presence { visible, focused, last_input: Duration::ZERO });
+        let loads = case.loads(now(10));
+        assert_eq!(loads, [("repo:asked".to_owned(), Class::User, Cause::Asked)], "{visible}");
+        let skipped = Decision::Skip { reason: Reason::NotVisible };
+        assert_eq!(case.of(now(10), "repo:new"), skipped, "the schedule's load waits");
+    }
+}
+
+/// Regression (switch plan S4): today's schedule stretched the interval by up to 10 %, so a list
+/// shown for exactly one interval was not loaded again. Today's beat has no jitter; wave 4's
+/// schedule keeps its own.
+#[test]
+fn todays_schedule_is_due_exactly_at_the_interval() {
+    assert_eq!(
+        (Schedule::today().interval, LIST_INTERVAL),
+        (LIST_INTERVAL, Duration::from_secs(120))
+    );
+    assert!(Schedule::unseen().interval_jitter > 0.0, "wave 4 keeps its jitter");
+    for seed in 0..CASES {
+        let mut case = Case::new(vec![facts("repo:a")]);
+        case.schedule = Schedule::today();
+        case.seed = seed;
+        let fresh = Decision::Wait { until: at(120), reason: Reason::Fresh };
+        assert_eq!(case.of(after_ms(119_999), "repo:a"), fresh, "seed {seed}");
+        assert_eq!(case.of(now(120), "repo:a"), load(Class::Visible, Cause::Due), "seed {seed}");
+    }
+}
+
+/// Regression (switch plan S5): the interval counted from each answer's arrival, so units asked in
+/// one request but landed milliseconds apart came due in different ticks and the batch split into
+/// single requests. It counts from the ask; the 20 s rule of a lease that appears keeps counting
+/// from the arrival.
+#[test]
+fn the_units_of_a_batch_come_due_together() {
+    let landed =
+        |id: &str, millis| UnitFacts { answered_at: Some(after_ms(millis).wall), ..facts(id) };
+    let slow = UnitFacts { answered_at: Some(at(25)), ..facts("repo:slow") };
+    let mut case = Case::new(vec![landed("repo:a", 3), landed("repo:b", 7), slow]);
+    let fresh = Decision::Wait { until: at(120), reason: Reason::Fresh };
+    for id in ["repo:a", "repo:b"] {
+        assert_eq!(case.of(after_ms(119_000), id), fresh, "{id}");
+    }
+    assert_eq!(case.of(now(120), "repo:a"), load(Class::Visible, Cause::Due));
+
+    case.leased_at.insert(unit_key("repo:slow"), at(30));
+    assert_eq!(case.of(now(30), "repo:slow"), fresh, "answered 5 s before the lease appeared");
+}
+
+/// Regression (switch plan S6): loads due by age started 200 ms apart one unit each, so ten starred
+/// repositories became ten searches where one search covers ten. Units that share a request ride
+/// along while it has room; the next request is staggered again.
+#[test]
+fn units_that_share_a_request_are_not_staggered_apart() {
+    let shared =
+        |id: &str, api| UnitFacts { unit: ListUnit { api, batch: 2, ..unit(id) }, ..facts(id) };
+    let case = Case::new(vec![
+        shared("repo:a", Api::Rest),
+        shared("repo:b", Api::Rest),
+        shared("repo:c", Api::Rest),
+        shared("repo:d", Api::GraphQl),
+    ]);
+    let at_ms = |millis| WallTime::from_unix_millis(at(200).unix_millis() + millis);
+    let staggered = |millis| Decision::Wait { until: at_ms(millis), reason: Reason::Staggered };
+    let decided: Vec<Decision> =
+        ["repo:a", "repo:b", "repo:c", "repo:d"].iter().map(|id| case.of(now(200), id)).collect();
+    let due = load(Class::Visible, Cause::Due);
+    assert_eq!(decided, [due, due, staggered(200), staggered(400)]);
+}
+
+/// Regression (switch plan S7): a saved copy younger than 20 s was not loaded when its list came on
+/// screen; the pages always loaded a saved copy then. A lease that appears loads it whatever its
+/// age; an answer of this run of the same age stays fresh.
+#[test]
+fn a_saved_copy_loads_when_its_lease_appears() {
+    let saved = UnitFacts { origin: Some(Origin::Restored), asked_at: None, ..facts("repo:saved") };
+    let mut case = Case::new(vec![saved, facts("repo:answered")]);
+    for id in ["repo:saved", "repo:answered"] {
+        case.leased_at.insert(unit_key(id), at(5));
+    }
+    assert_eq!(case.of(now(5), "repo:saved"), load(Class::Visible, Cause::Appeared));
+    let fresh = Decision::Wait { until: at(120), reason: Reason::Fresh };
+    assert_eq!(case.of(now(5), "repo:answered"), fresh);
 }
 
 /// The property tests' cases: the same on every run.
@@ -743,7 +849,7 @@ fn a_units_load_rate_never_exceeds_its_interval_outside_a_user_refresh() {
             assert_ne!(cause, Cause::Asked, "case {seed}");
             let age = now.wall.since(answered);
             assert!(age >= Duration::from_secs(120), "case {seed}: {cause:?} at {millis} ms");
-            case.units[0].answered_at = Some(now.wall);
+            (case.units[0].asked_at, case.units[0].answered_at) = (Some(now.wall), Some(now.wall));
             if cause == Cause::Due {
                 case.last_paced = Some(now.mono);
             }

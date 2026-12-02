@@ -12,7 +12,7 @@
 //! - **Row merge guard** (`rows.rs`): an older observation never replaces a newer one, by the
 //!   host's update time where both carry one and by the time it was asked for otherwise; fields a
 //!   source does not report stay while the head is the same; the user's writes lie on top as
-//!   overlays until they expire, an answer asked for after them shows them, or a reload by hand.
+//!   overlays until they expire or a reload by hand; no answer retires them.
 //! - **Membership** (`entry.rs`): a full answer replaces its unit's ids, a delta adds and updates.
 //!   A view lists a row when a unit of its entry names it, the entry's [`Keep`] rule holds and the
 //!   state filter lists the row's state now: a merge seen on the pull request page leaves every

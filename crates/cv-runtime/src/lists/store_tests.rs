@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use review_core::http::Api;
 use review_core::listing::{AnswerKind, Keep, ListUnit, Listed, Rank, UnitRows};
 use review_core::{
     AccessProblem, ProviderError, PullRequestScope, PullRequestState, PullRequestSummary,
@@ -358,4 +359,78 @@ fn a_write_asks_the_units_that_list_its_row_again() {
     assert!(pending("search").is_some(), "a fetch sent before the write");
     store.merge_answer(&unit_key("search"), at(16), full(vec![row(1)]));
     assert_eq!(pending("search"), None);
+}
+
+/// Two units list one pull request: the view shows it once, and every row newest created first,
+/// whichever unit answered first.
+#[test]
+fn rows_of_several_units_show_once_newest_first() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["repo:a", "repo:b"]);
+    let created = |number, minutes: u64| {
+        let row = row(number);
+        PullRequestSummary { created_at: row.created_at + Duration::from_secs(60 * minutes), ..row }
+    };
+    store.merge_answer(&unit_key("repo:a"), at(0), full(vec![created(1, 10), created(2, 30)]));
+    store.merge_answer(&unit_key("repo:b"), at(0), full(vec![created(3, 20), created(2, 30)]));
+
+    assert_eq!(shown(&store, &open), [2, 3, 1]);
+}
+
+/// Regression (switch plan S11): an answer that showed a write retired its overlay, so a later
+/// answer of another unit that still lagged (rows without an update time follow the later ask)
+/// put a merged row back into the open list inside the settle window. No answer retires an
+/// overlay: it lasts until it expires.
+#[test]
+fn a_confirmed_write_outlasts_a_lagging_answer() {
+    let (store, clock) = store();
+    let (open, all) = (key(StateFilter::Open), key(StateFilter::All));
+    planned(&store, &open, &["overview", "repository"]);
+    planned(&store, &all, &["overview", "repository"]);
+    store.merge_answer(&unit_key("overview"), at(0), full(vec![row(1), row(2)]));
+    store.merge_answer(&unit_key("repository"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(15));
+    let merge = Overlay {
+        row: pr(1),
+        apply: Arc::new(|row: &mut PullRequestSummary| {
+            let is_changed = row.state != PullRequestState::Merged;
+            row.state = PullRequestState::Merged;
+            is_changed
+        }),
+        written: at(15),
+        expires: at(135),
+    };
+    store.overlay(merge, Want { by_user: false, class: 1 });
+    assert_eq!(shown(&store, &open), [2]);
+
+    clock.advance(Duration::from_secs(5));
+    let confirmed = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
+    store.merge_answer(&unit_key("repository"), at(20), full(vec![confirmed, row(2)]));
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("overview"), at(30), full(vec![row(1), row(2)]));
+    assert_eq!(shown(&store, &open), [2], "the write holds inside its window");
+    assert_eq!(shown(&store, &all), [1, 2]);
+
+    clock.advance(Duration::from_secs(105));
+    assert_eq!(shown(&store, &open), [1, 2], "expired: the host's word shows");
+}
+
+/// Regression (switch plan S12): a unit note did not name its unit's API, so a card could not tell
+/// that a unit an answer found later is held by a paused gate.
+#[test]
+fn a_found_units_note_names_its_api() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    let owner = ListUnit { api: Api::GraphQl, ..unit("owner:acme") };
+    let found = UnitRows { found: vec![owner], ..full(Vec::new()) };
+    store.merge_answer(&unit_key("reach"), at(0), found);
+
+    let notes = store.view(&overview).unwrap().units.clone();
+    let apis: Vec<(String, Option<Api>)> =
+        notes.iter().map(|note| (note.id.to_string(), note.api)).collect();
+    let expected =
+        [("reach".to_owned(), Some(Api::Rest)), ("owner:acme".to_owned(), Some(Api::GraphQl))];
+    assert_eq!(apis, expected);
 }
