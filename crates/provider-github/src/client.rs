@@ -420,11 +420,6 @@ pub(crate) fn test_connection(base_url: &str, token: Option<&str>) -> Connection
     }
 }
 
-/// Number of pages needed for `limit` items at [`PER_PAGE`].
-pub(crate) fn pages_for(limit: usize) -> usize {
-    limit.div_ceil(PER_PAGE).max(1)
-}
-
 /// `per_page` query value for a listing that wants `limit` items.
 pub(crate) fn per_page(limit: usize) -> String {
     limit.clamp(1, PER_PAGE).to_string()
@@ -432,7 +427,7 @@ pub(crate) fn per_page(limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ApiRoots, GitHubClient, pages_for, per_page, test_connection};
+    use super::{ApiRoots, GitHubClient, per_page, test_connection};
 
     fn client(base_url: &str) -> GitHubClient {
         GitHubClient::new(test_connection(base_url, None), reqwest::Client::new())
@@ -472,10 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn page_math() {
-        assert_eq!(pages_for(0), 1);
-        assert_eq!(pages_for(100), 1);
-        assert_eq!(pages_for(101), 2);
+    fn per_page_stays_within_the_page_size() {
         assert_eq!(per_page(0), "1");
         assert_eq!(per_page(30), "30");
         assert_eq!(per_page(500), "100");

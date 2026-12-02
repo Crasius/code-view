@@ -238,14 +238,14 @@ fn all_with_groups_names_the_users_own_lists_first() {
     assert_eq!(ids(None), ["group:a:all:open", "group:b:all:open"]);
 }
 
-/// A group unit pages to its row limit (300, ours) and no further; one that stopped there says so,
-/// and one whose last page links no further page is whole.
+/// A group unit reads one page of 100 rows (ours) and no further; one whose page links a further
+/// page says it was cut, and one whose page links none is whole.
 #[tokio::test]
 async fn a_group_over_its_row_limit_says_truncated() {
     let server = MockServer::start().await;
     for (group, project, more) in [("acme", "acme/cli", true), ("tidy", "tidy/app", false)] {
         let route = format!("/api/v4/groups/{group}/merge_requests");
-        support::mount_pages(&server, &route, project, 3, more, None).await;
+        support::mount_pages(&server, &route, project, 1, more, None).await;
     }
     let provider = provider(&server, &["acme", "tidy"], None);
 
@@ -259,8 +259,8 @@ async fn a_group_over_its_row_limit_says_truncated() {
             (rows.rows.len(), rows.truncated)
         })
         .collect();
-    let cut = Truncated { shown: 300, total: None };
-    assert_eq!(cuts, [(300, Some(cut)), (300, None)], "stopped at the limit, and whole");
+    let cut = Truncated { shown: 100, total: None };
+    assert_eq!(cuts, [(100, Some(cut)), (100, None)], "stopped at the limit, and whole");
 }
 
 /// Without groups "All" is what the user takes part in: created, assigned and to review, one

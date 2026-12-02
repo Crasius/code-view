@@ -3,9 +3,12 @@
 //! fails keeps the others' rows, and a role switch reads the rows the shared units already hold.
 //!
 //! The units, each with its request, its batch (units one load answers together), its node and
-//! its row limit. A unit in state Open pages to its limit; a unit in any other state lists the
-//! newest [`SETTLED_ROWS`] and no more, since a merged or closed list only grows. Every number
-//! named here is our own.
+//! its row limit. A search unit in state Open pages to its limit; a search unit in any other state
+//! lists the newest [`SETTLED_ROWS`] and no more, since a merged or closed list only grows. A repository
+//! unit reads one page in every state ([`REPOSITORY_ROWS`]): a busy repository's first rows show
+//! after one round trip, and one REST page of 100 open pull requests of a public repository
+//! weighs 2.05 to 2.41 MB (\[observed\] by the lead on 2026-12-02). Only its merged or closed list
+//! scans further, for its client-side filter. Every number named here is our own.
 //!
 //! | Unit id | Request | Batch | Node | Limit (Open / other states) |
 //! |---|---|---|---|---|
@@ -14,8 +17,8 @@
 //! | `login` | `GET /user`, once per session | 1 | - | no rows |
 //! | `reach:{state}` | `GET /user`, every page of `GET /user/orgs`; with chosen owners only the login | 1 | - | no rows, the owner units it finds |
 //! | `owner:{name}:{state}` | one search with the batch's `org:` and `user:` qualifiers, rows split by owner | [`SEARCH_BATCH`] | slim | [`OWNER_ROWS`] / 100 for the batch |
-//! | `repo:{key}:{state}` | `GET /repos/{o}/{r}/pulls?state&sort=updated&direction=desc&per_page=100` | 1 | REST | [`REPOSITORY_ROWS`] / 100 kept rows in at most [`SETTLED_SCAN_PAGES`] pages |
-//! | `repo:{key}:{role}:{state}` | one search with the role and the batch's `repo:` qualifiers, rows split by repository | [`SEARCH_BATCH`] | full, first page 20 | [`REPOSITORY_ROWS`] / 100 for the batch |
+//! | `repo:{key}:{state}` | `GET /repos/{o}/{r}/pulls?state&sort=updated&direction=desc&per_page=100` | 1 | REST | [`REPOSITORY_ROWS`], one page / All the same; Merged and Closed 100 kept rows in at most [`SETTLED_SCAN_PAGES`] pages |
+//! | `repo:{key}:{role}:{state}` | one search with the role and the batch's `repo:` qualifiers, rows split by repository | [`SEARCH_BATCH`] | full, first page 20 | [`ROLE_BATCH_ROWS`] / 100 for the batch |
 //!
 //! The recipes: what [`list`] names for a list ("login" is whether an answer named the signed-in
 //! user's login in this process, "owners" whether the connection chose owners).
@@ -113,10 +116,13 @@ use crate::owners;
 /// Rows an owner batch lists at most in state Open: our own number.
 pub(crate) const OWNER_ROWS: usize = 300;
 
-/// Rows a repository unit, or a batch of repository role units, lists at most in state Open: our
-/// own number. \[observed\] by the lead on 2026-12-02: one REST page of 100 open pull requests of a
-/// public repository is 2.05 to 2.41 MB, so three pages are up to about 7 MB per changed refresh.
-pub(crate) const REPOSITORY_ROWS: usize = 300;
+/// Rows a repository unit lists in every state, the newest: our own number, one REST page, so a
+/// busy repository's first rows show after one round trip. \[observed\] by the lead on 2026-12-02:
+/// one REST page of 100 open pull requests of a public repository is 2.05 to 2.41 MB.
+pub(crate) const REPOSITORY_ROWS: usize = 100;
+
+/// Rows a batch of repository role units lists at most in state Open: our own number.
+pub(crate) const ROLE_BATCH_ROWS: usize = 300;
 
 /// Rows a unit lists in any state but Open: the newest ones, our own number.
 pub(crate) const SETTLED_ROWS: usize = 100;
