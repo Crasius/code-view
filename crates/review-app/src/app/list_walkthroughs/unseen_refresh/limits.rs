@@ -6,7 +6,7 @@
 //! retry step after the failure (list time), and an upper bound would mix the two clocks. The
 //! reading of the pause and the chip's "Waiting" both need the pause to hold, so the real time
 //! from the limit answer's headers to one more whole-app frame after the failure shows must stay
-//! under `PAUSE`.
+//! under `PAUSE`, less up to a second: the reset is named and read in whole seconds.
 //!
 //! The frames under the pause guard the host's time ([`while_paused`]: no request reaches the
 //! host and no load runs into the limit again; list loads do not wait at the gate, so a load asked

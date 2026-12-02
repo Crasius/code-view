@@ -341,13 +341,14 @@ async fn a_reported_limit_keeps_a_reset_an_earlier_answer_named() {
     gate.spend_probe(probe);
 }
 
-/// A later, shorter pause leaves the reset an earlier answer named: the limit keeps 10 minutes.
+/// A later, shorter pause leaves the reset an earlier answer named: the limit keeps 40 s. The named
+/// time lies under the default, so a pause that forgot it would wait the default's 60 s.
 #[tokio::test(start_paused = true)]
 async fn a_reported_limit_keeps_a_named_reset_through_a_shorter_pause() {
     let gate = gate();
-    gate.pause_named(Duration::from_mins(10), None);
+    gate.pause_named(Duration::from_secs(40), None);
     gate.pause(Duration::from_secs(30), None);
-    assert_eq!(reported(&gate), (Duration::from_mins(10), Duration::from_mins(10)));
+    assert_eq!(reported(&gate), (Duration::from_secs(40), Duration::from_secs(40)));
 }
 
 /// A named time that passed does not stand: the pause that outlived it is renewed to the default.
@@ -361,7 +362,9 @@ async fn a_reported_limit_after_its_named_reset_passed_waits_the_default() {
 }
 
 /// A named time ends with its pause, whether "resume" ended it or the probe's success: a later
-/// limit with no time of its own waits the default, not the old 10 minutes.
+/// limit with no time of its own waits the default, not the old 10 minutes. The named time ends
+/// because it lives in the pause (`Hold`); this guards that layout and fails once it is kept
+/// outside it.
 #[tokio::test(start_paused = true)]
 async fn a_named_reset_ends_with_its_pause() {
     let resumed = gate();
@@ -794,10 +797,9 @@ fn seconds_left(pause: budget::Pause) -> u64 {
     (pause.resumes_in + Duration::from_millis(500)).as_secs()
 }
 
-/// Regression: a `RATE_LIMITED` body raised the pause its answer's headers set to our default
-/// (60 s), so a reset seconds away was waited out for a minute. The whole path through a host, on
-/// real time; the rule itself is pinned exactly on the paused clock (the `a_reported_limit_*`
-/// tests). The headers name a reset 10 s away, read against the answer's `Date` in whole seconds:
+/// The whole path through a host, on real time: the headers' reset, then a `RATE_LIMITED` body,
+/// keeps the reset instead of our default (60 s). The rule itself and its regression are pinned
+/// exactly on the paused clock (the `a_reported_limit_*` tests). The headers name a reset 10 s away, read against the answer's `Date` in whole seconds:
 /// each second boundary between building the header and the answer takes a second off, and the
 /// error floors what is left. 5 to 10 s allow about four seconds of a stalled machine and still
 /// tell the named reset from the regression's 60 s.
