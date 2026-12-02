@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use review_core::http::Api;
-use review_core::listing::{AnswerKind, Keep, ListUnit, Listed, Rank, UnitRows};
+use review_core::listing::{AnswerKind, ErrorKind, Keep, ListUnit, Listed, Rank, UnitId, UnitRows};
 use review_core::{
     AccessProblem, ProviderError, PullRequestScope, PullRequestState, PullRequestSummary,
     ReviewVote, Reviewer, StateFilter, UserIdentity,
@@ -13,7 +13,7 @@ use review_core::{
 use crate::lists::fixture::{
     at, full, key, planned, planned_keeping, pr, row, shown, stamp, store, unit, unit_key,
 };
-use crate::lists::{ConnectionStamp, Lease, ListKey, ListState, Merged, Overlay, Want};
+use crate::lists::{ConnectionStamp, Lease, ListKey, ListState, Merged, Overlay, UnitKey, Want};
 
 fn repository(name: &str) -> ListKey {
     ListKey {
@@ -73,6 +73,77 @@ fn a_view_never_shows_an_answer_the_merge_refused() {
     assert!(Arc::ptr_eq(&view, &held), "nothing changed");
     assert_eq!(view.rows[0].title, "asked at 12");
     assert_eq!(view.age, Some(at(0)), "the held answer's time");
+}
+
+/// Regression (review of prl-switch, finding 9): with the wall clock set back, the ask a unit held
+/// lay ahead of every new fetch, so the store refused each answer and failure and the policy asked
+/// again at every tick. A held ask, failure or want dated ahead of the clock is no newer fetch:
+/// the answer and the failure are taken, and they serve the want.
+#[test]
+fn an_answer_after_the_clock_was_set_back_is_taken() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search", "group:a", "group:b"]);
+    clock.advance(Duration::from_secs(3_600));
+    for id in ["search", "group:a", "group:b"] {
+        store.merge_answer(&unit_key(id), at(3_600), full(vec![row(1)]));
+    }
+    let network = || ProviderError::Network("reset".into());
+    store.fail_unit(&unit_key("group:a"), at(3_600), network());
+    store.want(std::slice::from_ref(&open), Want { by_user: false, class: 1 }, at(3_600));
+    clock.jump_wall(-3_600_000);
+
+    let answer = store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    let failure = store.fail_unit(&unit_key("group:b"), at(0), network());
+    let cleared = store.merge_answer(&unit_key("group:a"), at(0), full(vec![row(1)]));
+    assert_eq!([answer, failure, cleared], [Merged::Taken; 3]);
+    let facts = store.facts();
+    let of = |id: &str| facts.iter().find(|facts| facts.key == unit_key(id)).expect("a unit");
+    assert_eq!([of("search").asked_at, of("group:a").asked_at], [Some(at(0)); 2]);
+    let ids = ["search", "group:a", "group:b"];
+    assert!(ids.iter().all(|id| of(id).pending.is_none()), "the fetches served the want");
+    assert!(of("group:a").error.is_none(), "the failure held from ahead of the clock gives way");
+    assert_eq!(of("group:b").error.as_ref().map(|error| error.asked), Some(at(0)));
+}
+
+/// Finding 12 of the review of prl-switch: saving a connection's sign-in again drops the sign-in
+/// failures of that connection alone, asks those units and the flying ones for a load that is not
+/// the owner's, and leaves every other failure as it was.
+#[test]
+fn a_saved_sign_in_forgets_only_that_connections_refusals() {
+    let (store, clock) = store();
+    let other = ConnectionStamp::new("gl", "00aa");
+    let other_key = ListKey { connection: other.clone(), ..key(StateFilter::Open) };
+    let other_unit = UnitKey { connection: other, unit: UnitId::new("refused") };
+    planned(&store, &key(StateFilter::Open), &["refused", "missing", "flying"]);
+    planned(&store, &other_key, &["refused"]);
+    let status = |status| ProviderError::Status { status, path: "/x".into(), body: String::new() };
+    let failed = [
+        store.fail_unit(&unit_key("refused"), at(0), status(401)),
+        store.fail_unit(&unit_key("missing"), at(0), status(404)),
+        store.fail_unit(&other_unit, at(0), status(403)),
+    ];
+    assert_eq!(failed, [Merged::Taken; 3]);
+    clock.advance(Duration::from_secs(5));
+    let before = store.changes();
+
+    store.forget_refusals(&stamp(), &[unit_key("flying")], Want { by_user: false, class: 2 });
+
+    assert_eq!(store.changes(), before + 1, "one change");
+    let facts = store.facts();
+    let of = |key: &UnitKey| facts.iter().find(|facts| facts.key == *key).expect("a unit");
+    for id in ["refused", "flying"] {
+        let asked = of(&unit_key(id));
+        assert!(asked.error.is_none() && asked.failures == 0, "{id}");
+        let pending = asked.pending.expect("asked for a load");
+        assert_eq!((pending.want.by_user, pending.not_before), (false, at(5)), "{id}");
+    }
+    let missing = of(&unit_key("missing"));
+    assert_eq!(missing.error.as_ref().map(|error| error.kind), Some(ErrorKind::NotFound));
+    assert!(missing.pending.is_none(), "a missing listing still waits for the owner");
+    let elsewhere = of(&other_unit);
+    assert_eq!(elsewhere.error.as_ref().map(|error| error.kind), Some(ErrorKind::Access));
+    assert!(elsewhere.pending.is_none(), "another connection's refusal stays");
 }
 
 /// The pull request page saw a merge: every open list of the connection drops the row at once and

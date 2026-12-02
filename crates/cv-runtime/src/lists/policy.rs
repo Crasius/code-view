@@ -24,16 +24,26 @@
 //! 5. A pending want wins over "fresh"; the owner's own want also retries a failure that is not
 //!    retried on its own.
 //! 6. A network or server failure is retried after 5 s, 15 s and 60 s, then at the interval, each
-//!    +-20 % ([`Schedule::retry_jitter`]); an answer of another unit of the same connection and API
-//!    after the failure wakes it at once. A refused token, a missing listing, an unsupported or
-//!    undecodable one wait for the owner.
+//!    +-20 % ([`Schedule::retry_jitter`]). The units that failed in one request retry together:
+//!    from the last of their failures, with one jitter per request, so they share a request again.
+//!    An answer of another unit of the same connection and API to a request sent after the unit's
+//!    first failure in a row wakes it at once, once per streak: a unit that failed again after
+//!    that follows its steps (`policy/retry.rs`). Once the steps are used up, a request whose
+//!    every unit failed (the host down, or one unit failing the shared request) is asked again
+//!    unit by unit once (`engine.rs`). A refused token, a missing listing, an unsupported or
+//!    undecodable one wait for the owner; saving the connection's sign-in again
+//!    (`ListStore::forget_refusals`) drops a refused token's failure and asks for one load, and a
+//!    refusal that a fetch sent before that save lands afterwards is retried once.
 //! 7. A lease that appears loads a unit whose answer arrived more than 20 s ago, and a copy saved
 //!    by an earlier run whatever its age; otherwise a unit is due once its interval passed since
 //!    its answer was asked for (since it arrived when no ask time is known, as in an older saved
 //!    copy), so the units of one request come due together, stretched by the schedule's jitter
 //!    (none today; a unit never loads more often than its interval), or when its ask or answer
-//!    time lies in the future (the wall clock was set back). A failure dated in the future is retried now; a limit dated so waits only for the
-//!    gate's pause, which counts on the monotonic clock (D22).
+//!    time lies in the future (the wall clock was set back). A failure dated in the future is
+//!    retried now; a limit dated so waits only for the gate's pause, which counts on the monotonic
+//!    clock (D22). The store takes the answer of such a load although its ask is older than the
+//!    one held (`units.rs`), and a lease dated after now loads nothing by its appearance, so the
+//!    unit loads once and is fresh again.
 //!
 //! The policy reads the gate's pause only at a tick; the engine decides again at the tick after a
 //! pause it saw ended or had its probe move, so a unit held by a limit goes on at once.
@@ -52,27 +62,25 @@
 
 mod cross;
 mod inputs;
+mod retry;
 mod schedule;
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use review_core::WallTime;
-use review_core::http::{Api, Class};
+use review_core::http::Class;
 use review_core::listing::{ErrorKind, Mode, Rank};
 
 use self::cross::cross;
+pub(crate) use self::retry::is_past_the_steps;
+use self::retry::{Failures, limit_wait, retry};
 use super::entry::{ConnectionStamp, UnitKey};
 use super::store::UnitFacts;
-use super::units::{Origin, UnitError};
+use super::units::Origin;
 
 pub use inputs::{ConnectionFacts, Gate, Hosts, Inputs, Now, Paused, Presence, Quota};
 pub use schedule::{Away, LIST_INTERVAL, Schedule, Unseen};
-
-/// The waits after the first, second and third network or server failure in a row (D11); from
-/// the fourth on, the unit's interval.
-const RETRY_DELAYS: [Duration; 3] =
-    [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(60)];
 
 /// A lease's class as the store numbers it (0 the most urgent, `units.rs`): a shown card.
 pub const SHOWN: u8 = 1;
@@ -154,12 +162,12 @@ pub struct Decided {
 
 /// Decides every unit: the loads first, in the order to start them, then the rest.
 pub fn decide(inputs: &Inputs<'_>) -> Vec<Decided> {
-    let woken = answered_by_host(inputs.units);
+    let failures = Failures::of(inputs.units);
     let intervals = intervals(inputs);
     let mut due = Vec::new();
     let mut rest = Vec::new();
     for facts in inputs.units {
-        match unit(inputs, facts, &woken, &intervals) {
+        match unit(inputs, facts, &failures, &intervals) {
             Ok(candidate) => due.push(candidate),
             Err(decision) => rest.push(Decided { key: facts.key.clone(), decision }),
         }
@@ -194,19 +202,6 @@ impl Candidate<'_> {
     }
 }
 
-/// The newest answer per connection and API: a failure older than it was a passing problem.
-fn answered_by_host(units: &[UnitFacts]) -> HashMap<(&ConnectionStamp, Api), WallTime> {
-    let mut newest: HashMap<(&ConnectionStamp, Api), WallTime> = HashMap::new();
-    for facts in units {
-        let Some(answered) = facts.answered_at else {
-            continue;
-        };
-        let held = newest.entry((&facts.key.connection, facts.unit.api)).or_insert(answered);
-        *held = (*held).max(answered);
-    }
-    newest
-}
-
 /// The interval of each counted unit: the connection's base, slowed while the window is unseen
 /// or the owner is away, stretched under the idle ceiling for `Favorite` and `Rest` units.
 fn intervals<'a>(inputs: &Inputs<'a>) -> HashMap<&'a UnitKey, Duration> {
@@ -235,7 +230,7 @@ fn intervals<'a>(inputs: &Inputs<'a>) -> HashMap<&'a UnitKey, Duration> {
 fn unit<'a>(
     inputs: &Inputs<'_>,
     facts: &'a UnitFacts,
-    woken: &HashMap<(&ConnectionStamp, Api), WallTime>,
+    failures: &Failures<'_>,
     intervals: &HashMap<&UnitKey, Duration>,
 ) -> Result<Candidate<'a>, Decision> {
     let (schedule, now) = (inputs.schedule, inputs.now);
@@ -265,7 +260,7 @@ fn unit<'a>(
     // While the window is not visible no lease counts as `Visible` (D10).
     let lease = if inputs.presence.visible { lease } else { lease.max(KEPT) };
     if let Some(error) = &facts.error {
-        let since = retry(inputs, facts, error, interval, woken)?;
+        let since = retry(inputs, facts, error, interval, failures)?;
         return candidate(lease, Cause::Retry, since);
     }
     if let Some(pending) = facts.pending {
@@ -275,15 +270,19 @@ fn unit<'a>(
     let Some(answered) = facts.answered_at else {
         return candidate(lease, Cause::Appeared, appeared.unwrap_or(now.wall));
     };
+    // A lease that appeared after now appeared before the wall clock was set back: the answers
+    // since are not older than it, however they compare (D22).
+    let is_older_than_lease =
+        |appeared| appeared <= now.wall && answered.plus(schedule.on_lease) <= appeared;
     if let Some(appeared) = appeared
-        && (facts.origin == Some(Origin::Restored) || answered.plus(schedule.on_lease) <= appeared)
+        && (facts.origin == Some(Origin::Restored) || is_older_than_lease(appeared))
     {
         return candidate(lease, Cause::Appeared, appeared);
     }
     // From the ask: the units of one request come due together, whenever each answer landed.
     let asked = facts.asked_at.unwrap_or(answered);
-    let spread = fraction(inputs.seed, facts, answered.unix_millis());
-    let due = asked.plus(interval.mul_f64(1.0 + schedule.interval_jitter * spread));
+    let drawn = fraction(inputs.seed, facts, answered.unix_millis());
+    let due = asked.plus(interval.mul_f64(1.0 + schedule.interval_jitter * drawn));
     // An ask or an answer dated in the future means the wall clock was set back: due now (D22).
     if asked > now.wall || answered > now.wall || due <= now.wall {
         return candidate(lease, Cause::Due, due.min(now.wall));
@@ -291,98 +290,20 @@ fn unit<'a>(
     Err(Decision::Wait { until: due, reason: Reason::Fresh })
 }
 
-/// When a failed unit is due again (rule 6 of the module doc), or why it waits.
-fn retry(
-    inputs: &Inputs<'_>,
-    facts: &UnitFacts,
-    error: &UnitError,
-    interval: Duration,
-    woken: &HashMap<(&ConnectionStamp, Api), WallTime>,
-) -> Result<WallTime, Decision> {
-    let now = inputs.now.wall;
-    let refusal = match error.kind {
-        // No pause holds it any more (`limit_wait` checked it): the refused load goes again.
-        ErrorKind::RateLimited => return Ok(error.at.plus(RETRY_DELAYS[0]).min(now)),
-        ErrorKind::Network | ErrorKind::Server => {
-            let at = error.at.plus(retry_delay(inputs, facts, interval));
-            // A failure dated in the future (the wall clock was set back) is due now (D22).
-            if is_woken(woken, facts, error) || error.at > now || at <= now {
-                return Ok(at.min(now));
-            }
-            return Err(Decision::Wait { until: at, reason: Reason::RetryAt });
-        }
-        ErrorKind::Access => Refusal::SignIn,
-        ErrorKind::NotFound => Refusal::NotFound,
-        ErrorKind::Unsupported | ErrorKind::Decode => Refusal::Unsupported,
-    };
-    Err(Decision::Skip { reason: Reason::NotRetried(refusal) })
-}
-
-/// Rule 4 of the module doc for a unit whose last fetch met a limit: whether it waits now. It waits
-/// while the gate's pause for its connection and API is in force, labelled with the host's time
-/// while that lies ahead (the pause's end otherwise); an armed probe lets it on to the rules that
-/// span units, which may make it the probe. With no pause in force it waits only for the first
-/// retry step after the failure, so a host that answers "limited" without a pause at the gate is
-/// asked at most once per step. A limit dated in the future (the wall clock was set back) waits for
-/// the gate alone (D22).
-fn limit_wait(inputs: &Inputs<'_>, facts: &UnitFacts, error: &UnitError) -> Result<(), Decision> {
-    let now = inputs.now.wall;
-    let gate = inputs.hosts.gate(&facts.key.connection, facts.unit.api);
-    if let Some(pause) = gate.pause.filter(|pause| pause.until > now) {
-        if pause.is_armed {
-            return Ok(());
-        }
-        let until = limit_until(error, now).filter(|until| *until > now).unwrap_or(pause.until);
-        return Err(Decision::Wait { until, reason: Reason::WaitingForHost });
-    }
-    let at = error.at.plus(RETRY_DELAYS[0]);
-    if error.at > now || at <= now {
-        return Ok(());
-    }
-    Err(Decision::Wait { until: at, reason: Reason::RetryAt })
-}
-
-/// The host's time a limit named. A limit dated in the future (the wall clock was set back) names
-/// no time on this clock.
-fn limit_until(error: &UnitError, now: WallTime) -> Option<WallTime> {
-    if error.at > now {
-        return None;
-    }
-    error.until()
-}
-
-/// Another unit of the same connection and API answered after `error`.
-fn is_woken(
-    woken: &HashMap<(&ConnectionStamp, Api), WallTime>,
-    facts: &UnitFacts,
-    error: &UnitError,
-) -> bool {
-    woken.get(&(&facts.key.connection, facts.unit.api)).is_some_and(|answered| *answered > error.at)
-}
-
-/// The wait after the unit's failures in a row: 5 s, 15 s, 60 s, then the interval, +-jitter.
-fn retry_delay(inputs: &Inputs<'_>, facts: &UnitFacts, interval: Duration) -> Duration {
-    let index = usize::try_from(facts.failures.saturating_sub(1)).unwrap_or(usize::MAX);
-    let delay = RETRY_DELAYS.get(index).copied().unwrap_or(interval);
-    let spread = 2.0 * fraction(inputs.seed, facts, i64::from(facts.failures)) - 1.0;
-    delay.mul_f64(1.0 + inputs.schedule.retry_jitter * spread)
-}
-
 /// A number in [0, 1] from the seed, the unit and `salt`: the same inputs give the same number,
 /// so a waiting unit's time does not move between ticks.
 fn fraction(seed: u64, facts: &UnitFacts, salt: i64) -> f64 {
+    let UnitKey { connection, unit } = &facts.key;
+    spread(seed, connection.id.bytes().chain(unit.as_str().bytes()).chain(salt.to_le_bytes()))
+}
+
+/// A number in [0, 1] from the seed and `bytes`, the same for the same inputs.
+fn spread(seed: u64, bytes: impl Iterator<Item = u8>) -> f64 {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0100_0000_01b3;
-    let bytes = facts
-        .key
-        .connection
-        .id
-        .bytes()
-        .chain(facts.key.unit.as_str().bytes())
-        .chain(salt.to_le_bytes())
-        .chain(seed.to_le_bytes());
-    let hash =
-        bytes.fold(FNV_OFFSET, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME));
+    let hash = bytes
+        .chain(seed.to_le_bytes())
+        .fold(FNV_OFFSET, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME));
     // splitmix64's finaliser spreads the FNV hash over the high bits.
     let mut mixed = hash ^ (hash >> 30);
     mixed = mixed.wrapping_mul(0xbf58_476d_1ce4_e5b9);

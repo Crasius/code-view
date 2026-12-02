@@ -203,14 +203,15 @@ impl Services {
     }
 
     /// After the stored connection `connection_id` changed (a fixed token, a renewed sign-in): its
-    /// provider takes the new settings everywhere it is held, and images that failed for lack of
-    /// access load once more when they are next seen.
+    /// provider takes the new settings everywhere it is held, and images and lists that failed for
+    /// lack of access load once more when they are next seen.
     pub fn connection_saved(&mut self, connection_id: &str) {
         let Some(connection) = self.connections.find(connection_id).cloned() else {
             return;
         };
         self.providers.update(&connection);
         self.images.retry_private(connection_id);
+        self.lists.connection_saved(connection_id);
     }
 
     /// The frame's bookkeeping after the pages drew: finished checkouts and their updates land

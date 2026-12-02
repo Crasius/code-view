@@ -30,13 +30,18 @@ const TOKEN: &str = "tok-secret-123";
 /// A scripted host: answers per unit, every unit it was asked noted.
 #[derive(Clone, Default)]
 struct Units {
-    answers: UnitAnswers,
+    answers: Arc<Mutex<UnitAnswers>>,
     asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl Units {
     fn new(answers: UnitAnswers) -> Self {
-        Self { answers, asked: Arc::default() }
+        Self { answers: Arc::new(Mutex::new(answers)), asked: Arc::default() }
+    }
+
+    /// From now on the host answers `answers`.
+    fn answer_with(&self, answers: UnitAnswers) {
+        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = answers;
     }
 
     fn asked(&self) -> Vec<String> {
@@ -48,7 +53,8 @@ impl Units {
 impl Script for Units {
     async fn load_unit(&self, request: &UnitRequest) -> review_core::Result<UnitRows> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.unit.id.to_string());
-        self.answers.answer(request).await
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        answers.answer(request).await
     }
 }
 
@@ -555,6 +561,41 @@ fn a_renewed_token_keeps_the_connections_lists() {
     rig.services.connections.upsert(anonymous).expect("stored");
     rig.frame();
     assert_ne!(rig.services.lists.stamp("gh"), Some(key.connection), "a token removed");
+}
+
+/// Regression (review of prl-switch, finding 12): a list refused with a 401 kept saying so after
+/// its token was fixed or renewed, until the owner pressed Retry: a new token keeps the stamp, so
+/// the units kept the refusal, which waits for the owner. Saving the connection again lets the
+/// refused units load once more, without the owner's want.
+#[test]
+fn a_fixed_token_reloads_a_refused_list() {
+    let dir = ScratchDir::new("lists-token-fixed");
+    let refused = ProviderError::Status { status: 401, path: "/x".into(), body: String::new() };
+    let units = Units::new(UnitAnswers::default().failing("mine:open", refused));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(rig.services.lists.view(&key).expect("planned").state, ListState::SignIn);
+    rig.clock.advance(Duration::from_mins(5));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked(), ["mine:open"], "a refusal waits for the owner");
+
+    units.answer_with(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let fixed = Connection { token: Some("tok-fixed-456".to_owned()), ..connection("gh") };
+    rig.services.connections.upsert(fixed).expect("the test profile keeps tokens");
+    rig.services.connection_saved("gh");
+    let saved = rig.services.lists.view(&key).expect("planned").state;
+    assert_ne!(saved, ListState::Checking, "the want is not the owner's");
+    assert_ne!(saved, ListState::SignIn, "the refusal is gone");
+    rig.frame();
+    rig.settle();
+
+    assert_eq!(units.asked(), ["mine:open", "mine:open"], "asked once more, without a press");
+    let view = rig.services.lists.view(&key).expect("planned");
+    assert_eq!((view.rows.len(), view.state), (1, ListState::Checked));
 }
 
 /// The request gate keeps a host's pause and quota under the origin its API answers from; the
