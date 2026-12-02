@@ -15,8 +15,8 @@ use super::ReviewApp;
 use super::github_mock::GitHubHost;
 use super::mock_host::MockHost;
 use super::walkthrough::{
-    app_with, has, press, pump, saved_paths, saved_settings, secondary_press, set_minimized,
-    wait_until, wait_until_unsettled,
+    app_with, has, paint_until, paint_while_hidden, press, pump, saved_paths, saved_settings,
+    secondary_press, set_minimized, wait_until, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::FAVORITES_LANE;
 use cv_runtime::route::Route;
@@ -104,11 +104,13 @@ fn card_mixes_two_platforms_newest_updated_first() {
     wait_until_unsettled(&mut harness, "the card's first load at both hosts", |_| {
         gitlab.count(APP_LISTING) > 0 && lists_repositories(&github)
     });
+    // A minimized window draws nothing: the card is read in frames it is asked to paint.
     set_minimized(&mut harness, true);
-    wait_until_unsettled(&mut harness, "the Favorites card's rows", |harness| {
+    paint_until(&mut harness, "the Favorites card's rows", |harness| {
         has(harness, "Favorites (3 repositories), 4 pull requests, expanded")
     });
     pump(&mut harness, 1.0);
+    paint_while_hidden(&mut harness);
     let in_order = |harness: &Harness<'_, ReviewApp>, order: [&str; 4]| {
         let tops: Vec<f32> = order.iter().map(|label| first_top(harness, label)).collect();
         tops.windows(2).all(|pair| pair[0] < pair[1]).then_some(()).ok_or(tops)
@@ -127,7 +129,8 @@ fn card_mixes_two_platforms_newest_updated_first() {
     assert!(has(&harness, "team/app on Team GitLab, 2 pull requests, expanded"));
     assert!(has(&harness, "acme/widgets on Acme GitHub, 1 pull request, expanded"));
     harness.state_mut().services.settings.repository_sections.is_grouped = false;
-    pump(&mut harness, 0.5);
+    paint_while_hidden(&mut harness);
+    paint_while_hidden(&mut harness);
     let mixed = [
         "12 Widgets: faster startup",
         "5 App: retry uploads",

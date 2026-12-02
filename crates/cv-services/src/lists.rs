@@ -62,6 +62,20 @@ use crate::writes::SETTLE_WINDOW;
 /// goes on and the journal says how many units were not written.
 pub const EXIT_FLUSH: Duration = Duration::from_millis(500);
 
+/// The seed of the interval and retry jitter (`Parts::seed`): the wall clock at start, so each run
+/// draws its own spread.
+#[cfg(not(any(test, feature = "test-support")))]
+fn seed(now: WallTime) -> u64 {
+    now.unix_millis().unsigned_abs()
+}
+
+/// Test builds run on a test clock (`Services::new` picks it by the same features) and draw from a
+/// fixed seed, so every run of a walkthrough has the same interval jitter per connection id (ours).
+#[cfg(any(test, feature = "test-support"))]
+fn seed(_now: WallTime) -> u64 {
+    5
+}
+
 /// The lists service (module doc).
 pub struct Lists {
     store: ListStore,
@@ -125,7 +139,7 @@ impl Lists {
             spawner: background.spawner(),
             clock: clock.clone(),
             schedule: Schedule::unseen(),
-            seed: now.unix_millis().unsigned_abs(),
+            seed: seed(now),
         });
         let saved = cold.clone();
         let restore = background.spawn(async move {

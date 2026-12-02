@@ -33,7 +33,7 @@ const AWAY: [Away; 2] = [
 /// List requests per connection and hour an idle window may send (D26).
 const CEILING_PER_HOUR: u32 = 1_000;
 /// The share of the ceiling held for the units leased in the background (the last-used other
-/// state's), whatever the shown and kept units take: ours.
+/// state's) while there are any, whatever the shown and kept units take: ours.
 const BACKGROUND_SHARE: f64 = 0.1;
 
 const HOUR: f64 = 3_600.0;
@@ -138,10 +138,12 @@ impl Schedule {
 
     /// How a connection's counted units share the idle ceiling (D26) at `base`: the units leased
     /// to be seen (`seen`: shown and kept) share it among themselves, less [`BACKGROUND_SHARE`] of
-    /// it; their `Mine` and `Named` units keep `base` and their `Favorite` and `Rest` units stretch
-    /// to what is left (2 own and 90 other units at 120 s give the 90 others 386 s). The
-    /// `background` units, whatever their rank, take what the others leave of the whole ceiling,
-    /// never less than the background's share: a list nobody sees never slows one on screen.
+    /// it while a `background` unit exists; their `Mine` and `Named` units keep `base` and their
+    /// `Favorite` and `Rest` units stretch to what is left (2 own and 90 other units at 120 s give
+    /// the 90 others 345 s, 386 s beside a background list). The `background` units, whatever
+    /// their rank, take what the others leave of the whole ceiling, never less than the
+    /// background's share: a list nobody sees slows one on screen by that share at most. The
+    /// common case has no background list, and it keeps the whole ceiling for what is seen.
     pub(super) fn shares(&self, base: Duration, seen: &[&UnitFacts], background: usize) -> Shares {
         let Some(ceiling) = self.ceiling else {
             return Shares { stretched: base, background: base };
@@ -152,7 +154,7 @@ impl Schedule {
         let others = count(seen.len()) - kept;
         let per_unit = HOUR / base.as_secs_f64().max(f64::EPSILON);
         let ceiling = f64::from(ceiling);
-        let reserved = ceiling * BACKGROUND_SHARE;
+        let reserved = if background > 0 { ceiling * BACKGROUND_SHARE } else { 0.0 };
         let room = ceiling - reserved;
         let stretched = if (kept + others) * per_unit <= room {
             base
@@ -161,7 +163,8 @@ impl Schedule {
             base.max(Duration::from_secs_f64(others * HOUR / left))
         };
         let used = kept * per_unit + others * HOUR / stretched.as_secs_f64().max(f64::EPSILON);
-        let left = (ceiling - used).max(reserved);
+        // At least one request an hour: without a background unit the seen ones may use it all.
+        let left = (ceiling - used).max(reserved).max(1.0);
         let background = base.max(Duration::from_secs_f64(count(background) * HOUR / left));
         Shares { stretched, background }
     }

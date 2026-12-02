@@ -9,18 +9,19 @@
 //! later (older than the 20 s a lease that appears loads at, younger than the interval) the page
 //! is left; for the next 40 s the host gets no listing and the lists' journal no line; the next
 //! listing comes at the interval. Time moves with the frames (`FrameClock`); each frame of the last
-//! wait lets its loads land, so the listing is dated at the frame that sent it.
-
-use std::time::Instant;
+//! wait lets its loads land, so the listing is dated at the frame that sent it
+//! (`walkthrough::frame_and_land`).
+//! One case minimizes the window after leaving: its frames run `App::logic` alone, as eframe runs a
+//! minimized window, and the restore asks nothing either.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use review_store::AppSettings;
 
 use super::super::ReviewApp;
-use super::super::walkthrough::{app_with, has, pump, saved_paths, wait_idle, wait_until};
+use super::super::walkthrough::{has, pump, set_minimized, wait_idle, wait_until};
+use super::frames::{STEP, app_on, frames_to, frames_until, time};
 use super::hosts::{GitLabListHost, START, World};
 use cv_lists::pull_request_list::LIST_INTERVAL;
 use cv_runtime::lists::policy::Schedule;
@@ -34,8 +35,6 @@ const CONNECTION: &str = "gitlab";
 const STAR: &str = "org-01/repo-01";
 /// A repository nobody starred.
 const OTHER: &str = "org-01/repo-02";
-/// The simulated seconds one frame moves egui's clock on by.
-const STEP: f64 = 0.25;
 
 /// How the overview is left.
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +69,20 @@ fn leaving_by_a_rows_click_asks_nothing() {
     leaving_asks_nothing(Leave::Row, "leaving-by-a-row");
 }
 
+/// The overview left by the rail, then the window minimized for 20 s and restored: the hidden
+/// window's passes run `App::logic` alone, which keeps the page's lists
+/// (`list_pages::tick_while_hidden`), and the restore asks nothing. Without that keep the first
+/// hidden tick ended the kept leases, and the restore leased them again as new and reloaded every
+/// list older than 20 s.
+#[test]
+fn a_page_left_and_then_hidden_asks_nothing() {
+    let host = GitLabListHost::start(World::generated(1, 1, 2));
+    let scratch = ScratchDir::new("leaving-then-hidden");
+    let harness = app_on(&host, &scratch, CONNECTION, &[STAR]);
+    let page = Page { repository: STAR, listings: 3, kept: LISTINGS, hidden: true };
+    leaves_quietly(harness, &host, Leave::Rail, &page);
+}
+
 /// The repository page's branch of the one deciding place (`list_pages::end_frame`): a repository
 /// list page, opened at the start, left by the rail. Its repository is not starred, so no lane
 /// keeps its listing in its stead: only the repository page's keep brings it again at the interval.
@@ -77,7 +90,7 @@ fn leaving_by_a_rows_click_asks_nothing() {
 fn leaving_a_repository_page_by_the_rail_asks_nothing() {
     let host = GitLabListHost::start(World::generated(1, 2, 2));
     let scratch = ScratchDir::new("leaving-a-repository-page");
-    let mut harness = app_on(&host, &scratch);
+    let mut harness = app_on(&host, &scratch, CONNECTION, &[STAR]);
     harness.state_mut().navigator.go(Route::RepositoryPullRequests {
         connection_id: CONNECTION.to_owned(),
         repository_key: OTHER.to_owned(),
@@ -86,6 +99,7 @@ fn leaving_a_repository_page_by_the_rail_asks_nothing() {
         repository: OTHER,
         listings: 1,
         kept: "/api/v4/projects/org-01%2Frepo-02/merge_requests",
+        hidden: false,
     };
     leaves_quietly(harness, &host, Leave::Rail, &page);
 }
@@ -93,9 +107,9 @@ fn leaving_a_repository_page_by_the_rail_asks_nothing() {
 fn leaving_asks_nothing(leave: Leave, name: &str) {
     let host = GitLabListHost::start(World::generated(1, 1, 2));
     let scratch = ScratchDir::new(name);
-    let harness = app_on(&host, &scratch);
+    let harness = app_on(&host, &scratch, CONNECTION, &[STAR]);
     // The group, the user's lists, the star.
-    let page = Page { repository: STAR, listings: 3, kept: LISTINGS };
+    let page = Page { repository: STAR, listings: 3, kept: LISTINGS, hidden: false };
     leaves_quietly(harness, &host, leave, &page);
 }
 
@@ -107,6 +121,8 @@ struct Page<'a> {
     listings: usize,
     /// The listings that must come again at the interval after the page was left.
     kept: &'a str,
+    /// The window is minimized for 20 s once the page was left, then restored.
+    hidden: bool,
 }
 
 /// The page shown settles on a row of its repository; 60 s later it is left by `leave`, and nothing
@@ -161,9 +177,15 @@ fn leaves_quietly(
     }
     let is_left = |harness: &Harness<'_, ReviewApp>| harness.state().route != shown;
     frames_until(&mut harness, "the page left", is_left);
+    if page.hidden {
+        set_minimized(&mut harness, true);
+        frames_to(&mut harness, left, 20.0);
+        set_minimized(&mut harness, false);
+    }
     frames_to(&mut harness, left, 40.0);
-    assert_eq!(log.count("left", LISTINGS), 0, "leaving asks nothing ({leave:?}): {log}");
-    assert_eq!(journal_lines(&harness), journal, "nor loads or holds anything ({leave:?})");
+    let how = format!("{leave:?}, hidden: {}", page.hidden);
+    assert_eq!(log.count("left", LISTINGS), 0, "leaving asks nothing ({how}): {log}");
+    assert_eq!(journal_lines(&harness), journal, "nor loads or holds anything ({how})");
 
     // The kept lists load at their interval, counted from their last ask: the page's own listing,
     // so a page that kept nothing after it was left fails here.
@@ -178,53 +200,7 @@ fn leaves_quietly(
     assert!(sent < settled + longest + STEP, "the next listing at {sent} s: {log}");
 }
 
-/// The app on `host` with [`STAR`] starred.
-fn app_on(host: &GitLabListHost, scratch: &ScratchDir) -> Harness<'static, ReviewApp> {
-    let paths = saved_paths(scratch, &[host.connection(CONNECTION, "Scripted GitLab")]);
-    let mut settings = AppSettings::default();
-    settings.favorites.toggle(CONNECTION, STAR);
-    settings.save(&paths.settings_file()).expect("save the star");
-    let builder = Harness::builder().with_size([1440.0, 900.0]).with_step_dt(STEP as f32);
-    app_with(builder, paths, cv_providers::create_provider)
-}
-
-/// egui's clock, which list code runs on (`FrameClock`).
-fn time(harness: &Harness<'_, ReviewApp>) -> f64 {
-    harness.ctx.input(|input| input.time)
-}
-
 /// The lists' journal lines so far.
 fn journal_lines(harness: &Harness<'_, ReviewApp>) -> Vec<String> {
     harness.state().services.lists.journal().map(str::to_owned).collect()
-}
-
-/// One frame, then real time until every load it started landed: a load is dated at the frame
-/// that sent it.
-fn frame(harness: &mut Harness<'_, ReviewApp>) {
-    harness.step();
-    cv_testkit::poll_until("the loads of the frame to land", || {
-        harness.state().services.lists.quiet()
-    });
-}
-
-/// [`frame`]s until `is_done` holds; the time of the frame it held at.
-fn frames_until(
-    harness: &mut Harness<'_, ReviewApp>,
-    what: &str,
-    is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
-) -> f64 {
-    let _step = cv_testkit::step(format!("framing until {what}"));
-    let started = Instant::now();
-    while !is_done(harness) {
-        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "timed out waiting for {what}");
-        frame(harness);
-    }
-    time(harness)
-}
-
-/// [`frame`]s until `seconds` after `since` on egui's clock.
-fn frames_to(harness: &mut Harness<'_, ReviewApp>, since: f64, seconds: f64) {
-    while time(harness) < since + seconds {
-        frame(harness);
-    }
 }

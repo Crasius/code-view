@@ -29,8 +29,8 @@ use super::relay::Hold;
 use super::startup;
 use super::walkthrough::{
     self, LIMIT, NeighbourWrites, SharingWindow, click_first, filter_checks, has,
-    long_session_builder, pump, saved_paths, scroll_list, set_focus, set_minimized, wait_idle,
-    wait_until_unsettled,
+    long_session_builder, paint_while_hidden, pump, restore_unfocused, saved_paths, scroll_list,
+    set_focus, set_minimized, wait_idle, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::LIST_INTERVAL;
 use cv_runtime::cache::page_cache::REVISIT_FRESH;
@@ -97,10 +97,11 @@ fn files_tab_opening_on_the_first_file() {
         Some(1),
         "one live-update probe per 30 s: {hits:?}"
     );
-    // The overview kept behind the page may refresh at its interval within the window: its list
-    // loads are the lists' (counted in `an_unfocused_visible_window_keeps_its_lists_current_...`).
+    // The overview kept behind the page may relist at its interval within the window (at most one
+    // beat); every other request is the page's.
+    assert_kept_beats(&hits, 30.0);
     let page_reads: usize =
-        hits.iter().filter(|(endpoint, _)| !is_list_load(endpoint)).map(|(_, hits)| hits).sum();
+        hits.iter().filter(|(endpoint, _)| !is_kept_listing(endpoint)).map(|(_, hits)| hits).sum();
     assert_eq!(page_reads, 3, "the diff comes from the git mirror; only the probe asks: {hits:?}");
     assert_eq!(fixture.git_fetches(), fetches, "no git fetch for the first file");
 }
@@ -182,18 +183,27 @@ fn a_minimized_window_refreshes_slowly_and_catches_up_on_return() {
     wait_idle(&mut harness);
     // From a load on, the slow interval is 300 s to 330 s.
     wait_for_listing(&mut harness, &fixture, "shown");
+    // The window's frames from here on run `App::logic` alone, as eframe runs a minimized window
+    // (`walkthrough::step`): the page draws nothing and leases its cards only through its keep.
     set_minimized(&mut harness, true);
     fixture.recorder.enter("minimized");
-    pump(&mut harness, UNSEEN_INTERVAL.as_secs_f64() - 1.0);
+    // 10 s clear of the slow interval's edge: the listing reached the host a few frames after its
+    // ask.
+    pump(&mut harness, UNSEEN_INTERVAL.as_secs_f64() - 10.0);
     wait_background_idle_without_frames(&harness);
     let early = fixture.recorder.endpoints("minimized");
     assert_eq!(early.get(GROUP_LISTING), None, "nothing before the slow interval: {early:?}");
     // 460 s minimized: the slow load at 300 s to 330 s, the next not before 600 s; the card is
     // older than its normal interval at the return.
-    pump(&mut harness, 161.0);
+    pump(&mut harness, 170.0);
     wait_background_idle_without_frames(&harness);
     let minimized = fixture.recorder.endpoints("minimized");
-    assert_eq!(minimized.get(GROUP_LISTING).copied(), Some(1), "one slow load: {minimized:?}");
+    let journal = fixture.journal();
+    assert_eq!(
+        minimized.get(GROUP_LISTING).copied(),
+        Some(1),
+        "one slow load: {minimized:?}{journal}"
+    );
 
     fixture.recorder.enter("restored");
     set_minimized(&mut harness, false);
@@ -274,7 +284,9 @@ fn a_list_stopped_by_our_budget_says_slowed_and_a_click_checks_now() {
     pump(&mut harness, 1.0);
     let minimized = fixture.recorder.endpoints("minimized");
     assert_eq!(minimized.get(GROUP_LISTING), None, "the guard holds it: {minimized:?}");
-    // The chip (a status) and the card's header (a button) both say so.
+    // The chip (a status) and the card's header (a button) both say so, in a frame the hidden
+    // window is asked to paint; the click below lands in such a frame too.
+    paint_while_hidden(&mut harness);
     let chip = || {
         harness
             .query_all_by_label_contains("slowed")
@@ -287,6 +299,7 @@ fn a_list_stopped_by_our_budget_says_slowed_and_a_click_checks_now() {
 
     fixture.recorder.enter("clicked");
     harness.click_at(at);
+    paint_while_hidden(&mut harness);
     pump(&mut harness, 2.0);
     wait_background_idle_without_frames(&harness);
     let clicked = fixture.recorder.endpoints("clicked");
@@ -764,9 +777,21 @@ const PROJECT_LISTING: &str = "GET /api/v4/projects/:project/merge_requests";
 /// The user's own lists, which "All" asks beside a group's.
 const MINE_LISTING: &str = "GET /api/v4/merge_requests";
 
-/// Whether `endpoint` is one of a list's loads: a listing, or its rows' checks or line counts.
-fn is_list_load(endpoint: &str) -> bool {
-    [GROUP_LISTING, PROJECT_LISTING, MINE_LISTING, GRAPHQL, STATUSES].contains(&endpoint)
+/// Whether `endpoint` is a listing of the overview kept behind a page: its connection card's group
+/// listing and the user's own lists. Line counts and row checks are asked only for rows on screen,
+/// so behind a page every other request is the page's own.
+fn is_kept_listing(endpoint: &str) -> bool {
+    [GROUP_LISTING, MINE_LISTING].contains(&endpoint)
+}
+
+/// Asserts that the kept overview's listings in `hits`, a phase of `seconds`, are at most one beat
+/// per interval the phase started (each beat one group listing and the user's two own lists).
+fn assert_kept_beats(hits: &BTreeMap<String, usize>, seconds: f64) {
+    let phase = Duration::from_secs_f64(seconds).as_millis();
+    let at_most = usize::try_from(phase.div_ceil(LIST_INTERVAL.as_millis())).expect("a few beats");
+    let count = |endpoint: &str| hits.get(endpoint).copied().unwrap_or(0);
+    assert!(count(GROUP_LISTING) <= at_most, "the kept overview's beats: {hits:?}");
+    assert!(count(MINE_LISTING) <= 2 * at_most, "the kept overview's beats: {hits:?}");
 }
 
 /// Only the cards on screen load. The Favorites card's 30 rows fill the window, so the cards of
@@ -979,7 +1004,7 @@ fn a_return_loads_only_what_is_older_than_its_interval() {
         set_minimized(harness, true);
         // eframe runs no `ui` while minimized: simulated time jumps.
         harness.input_mut().time = Some(harness_time(harness) + away);
-        harness.step();
+        walkthrough::step(harness);
         fixture.recorder.enter(phase);
         set_minimized(harness, false);
         harness.input_mut().time = None;
@@ -1006,28 +1031,42 @@ const STATUSES: &str = "POST /api/graphql statuses";
 
 /// The size column's line counts: one GraphQL request for every listed merge request of the
 /// project, also in an unfocused window that is still visible, held back while it is minimized.
-/// Scrolling and a revisit ask nothing more for merge requests whose head did not move.
+/// The rows' checks and votes go out in that unfocused window too. Scrolling and a revisit ask
+/// nothing more for merge requests whose head did not move. The phases follow the connection's
+/// hold: the rows can only arrive once the window is minimized, however fast the machine is.
 #[test]
 fn line_counts_are_one_graphql_request_per_project() {
     let fixture = Fixture::new("line-counts", 30);
     let graphql =
         |phase: &str| fixture.recorder.endpoints(phase).get(GRAPHQL).copied().unwrap_or(0);
-    // The rows arrive once the window was minimized.
-    fixture.delay_listing(Duration::from_secs(2));
     fixture.recorder.enter("minimized");
-    let mut harness = fixture.harness();
-    set_minimized(&mut harness, true);
-    wait_until_unsettled(&mut harness, "the pull request list", |harness| {
-        has(harness, "Change 27")
+    let (paths, held) = (fixture.paths.clone(), fixture.connection_id.clone());
+    let mut harness = startup::first_frames(long_session_builder(), move |creation| {
+        let mut app = ReviewApp::new(creation, paths, cv_providers::create_provider);
+        app.services.lists.hold(&held);
+        app
     });
-    fixture.delay_listing(Duration::ZERO);
+    harness.state_mut().attention = Attention::without_pauses();
+    set_minimized(&mut harness, true);
+    harness.state_mut().services.lists.release(&fixture.connection_id);
+    wait_until_unsettled(&mut harness, "the listing while minimized", |_| {
+        fixture.recorder.endpoints("minimized").contains_key(GROUP_LISTING)
+    });
     pump(&mut harness, 60.0);
+    wait_background_idle_without_frames(&harness);
     assert_eq!(graphql("minimized"), 0, "a minimized window counts nothing");
+    // A frame the hidden window is asked to paint shows the rows, which still ask nothing.
+    paint_while_hidden(&mut harness);
     assert!(has(&harness, "Counting the lines of !27"), "the rows wait, reserving their place");
+    wait_background_idle_without_frames(&harness);
+    let minimized = fixture.recorder.endpoints("minimized");
+    assert_eq!(graphql("minimized"), 0, "nor does a painted hidden window: {minimized:?}");
+    assert_eq!(minimized.get(STATUSES), None, "the rows' checks wait too: {minimized:?}");
 
     fixture.recorder.enter("unfocused");
-    set_minimized(&mut harness, false);
-    set_focus(&mut harness, false);
+    // Back beside another window that keeps the focus: visible, so the rows count their lines and
+    // ask their checks and votes.
+    restore_unfocused(&mut harness);
     // !27: 270 added, 27 deleted (see `diff_stats_summaries`).
     wait_until_unsettled(&mut harness, "the counted lines", |harness| {
         has(harness, "297 lines changed in 2 files: 270 added, 27 deleted")
@@ -1039,6 +1078,11 @@ fn line_counts_are_one_graphql_request_per_project() {
         graphql("unfocused"),
         1,
         "one request for all 30 merge requests of the project, unfocused: {unfocused:?}"
+    );
+    assert_eq!(
+        unfocused.get(STATUSES).copied(),
+        Some(1),
+        "the rows' checks and votes, unfocused: {unfocused:?}"
     );
     set_focus(&mut harness, true);
 
@@ -1056,18 +1100,24 @@ fn line_counts_are_one_graphql_request_per_project() {
         fixture.recorder.endpoints("scrolled")
     );
 
+    // The list's own beat first, so the revisit below falls well inside its interval.
+    wait_for_listing(&mut harness, &fixture, "beat");
     harness.state_mut().navigator.go(Route::Settings);
     pump(&mut harness, REVISIT_FRESH.as_secs_f64() + 5.0);
     fixture.recorder.enter("revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
-    pump(&mut harness, 60.0);
+    pump(&mut harness, REVISIT_STAY);
     wait_background_idle_without_frames(&harness);
-    // The list stays kept behind Settings: the revisit asks nothing of its own, and its interval
-    // may fall within the minute.
+    // The list stayed kept behind Settings: the revisit asks nothing of its own.
     let revisit = fixture.recorder.endpoints("revisit");
-    assert!(revisit.get(GROUP_LISTING).is_none_or(|&listed| listed == 1), "{revisit:?}");
+    let journal = fixture.journal();
+    assert_eq!(revisit.get(GROUP_LISTING), None, "the kept list is current: {revisit:?}{journal}");
     assert_eq!(graphql("revisit"), 0, "unchanged heads keep their counts: {revisit:?}");
 }
+
+/// How long a revisit stays on the list after a beat and [`REVISIT_FRESH`] on Settings: the beat,
+/// the time away and the stay keep 30 s or more clear of the next beat (ours).
+const REVISIT_STAY: f64 = 30.0;
 
 /// Azure DevOps lists no sizes, so the size column asks each pull request's iterations and the
 /// latest one's changes: for the rows on screen only, once per head commit, never while the window
@@ -1112,8 +1162,12 @@ fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
 
     set_minimized(&mut harness, true);
     fixture.recorder.enter("minimized");
+    // The wheel turns in frames the hidden window is asked to paint (`scroll_list` steps them);
+    // the rest of the half minute runs `App::logic` alone.
     scroll_list(&mut harness, 1200.0);
     pump(&mut harness, 30.0);
+    paint_while_hidden(&mut harness);
+    wait_background_idle_without_frames(&harness);
     assert_eq!(
         fixture.recorder.count("minimized"),
         0,
@@ -1140,24 +1194,29 @@ fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
     );
     set_focus(&mut harness, true);
 
+    // "All" is the organization's page and its two role units: one list request each per beat.
+    // The list's beat first, so the revisit below falls well inside its interval; a relist asks
+    // no files of unchanged pull requests.
+    let listing = "GET /north/_apis/git/pullrequests";
+    fixture.recorder.enter("beat");
+    wait_until_unsettled(&mut harness, "the list's beat", |_| {
+        fixture.recorder.endpoints("beat").get(listing).is_some_and(|&listed| listed >= 3)
+    });
+    wait_background_idle_without_frames(&harness);
+    let beat = fixture.recorder.endpoints("beat");
+    assert_eq!(beat.get(listing).copied(), Some(3), "{beat:?}");
+    assert_eq!(fixture.recorder.count("beat"), 3, "unchanged pull requests keep their files");
     harness.state_mut().navigator.go(Route::Settings);
     pump(&mut harness, REVISIT_FRESH.as_secs_f64() + 5.0);
     fixture.recorder.enter("revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
-    pump(&mut harness, 30.0);
+    pump(&mut harness, REVISIT_STAY);
     wait_background_idle_without_frames(&harness);
-    // The list stays kept behind Settings: the revisit asks nothing of its own, and its interval
-    // may fall within the half minute; a relist asks no files of unchanged pull requests.
+    // The list stayed kept behind Settings: the revisit asks nothing of its own.
     let revisit = fixture.recorder.endpoints("revisit");
-    // "All" is the organization's page and its two role units: one list request each, sent only
-    // where a unit's interval fell within the half minute.
-    let relisted = revisit.get("GET /north/_apis/git/pullrequests").copied().unwrap_or(0);
-    assert!(relisted <= 3, "{revisit:?}");
-    assert_eq!(
-        fixture.recorder.count("revisit"),
-        relisted,
-        "unchanged pull requests keep their files: {revisit:?}"
-    );
+    let relisted = revisit.get(listing).copied().unwrap_or(0);
+    assert_eq!(relisted, 0, "the kept list is current: {revisit:?}");
+    assert_eq!(fixture.recorder.count("revisit"), 0, "nor any file: {revisit:?}");
 }
 
 /// Favorites count their lines whatever their size. The starred repository's pull requests change
@@ -1247,10 +1306,13 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
 
     fixture.recorder.enter("My pull requests (60 s)");
     let mut harness = fixture.harness();
-    wait_until_unsettled(&mut harness, "the pull request list", |harness| {
-        has(harness, "Change 27")
-    });
-    pump(&mut harness, 60.0);
+    // The phase is anchored on the list's first ask, which the start's frames sent: it ends 60 s
+    // after them, well before the next beat (120 s after the ask and its jitter), however long a
+    // loaded machine takes to answer the first listing.
+    let started = harness_time(&harness);
+    wait_in_real_time(&mut harness, "the pull request list", |harness| has(harness, "Change 27"));
+    let waited = harness_time(&harness) - started;
+    pump(&mut harness, (60.0 - waited).max(0.0));
     phases.push(("My pull requests (60 s)", 60.0));
 
     enter_phase(&fixture.recorder, &harness, "Open MR + Overview (20 s)");
@@ -1313,9 +1375,19 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
     pump(&mut harness, 10.0);
     phases.push(("Job log (10 s)", 10.0));
 
+    // The phase is anchored on a whole beat of the overview kept behind the page (its group
+    // listing and the user's two own lists): 5 min from there hold exactly two more beats.
+    enter_phase(&fixture.recorder, &harness, "Kept beat");
+    wait_until_unsettled(&mut harness, "the kept overview's beat", |_| {
+        let beat = fixture.recorder.endpoints("Kept beat");
+        beat.get(GROUP_LISTING).is_some_and(|&listed| listed >= 1)
+            && beat.get(MINE_LISTING).is_some_and(|&listed| listed >= 2)
+    });
+    let beat = harness_time(&harness);
     enter_phase(&fixture.recorder, &harness, "Back to list + idle (5 min)");
     harness.state_mut().navigator.go(Route::MyPullRequests);
-    pump(&mut harness, 300.0);
+    let since_beat = harness_time(&harness) - beat;
+    pump(&mut harness, (300.0 - since_beat).max(0.0));
     phases.push(("Back to list + idle (5 min)", 300.0));
 
     let report = fixture.report(&phases);
@@ -1352,20 +1424,18 @@ fn assert_list_phases(fixture: &Fixture) {
     assert_eq!(listed.get(GRAPHQL).copied(), Some(1), "{listed:?}");
     assert_eq!(listed.get(STATUSES).copied(), Some(1), "{listed:?}");
     // The overview stayed kept behind the merge request page at its interval, so the revisit finds
-    // it current and asks nothing of its own; the card on screen refreshes every interval (120 s
-    // and up to 10 % jitter, ours): two or three beats in 5 min, as the last kept one fell. Every
-    // relist renews its rows' checks and votes (one GraphQL request for the project's rows), and
-    // the rows that show again ask for theirs once when they are older than their freshness.
+    // it current and asks nothing of its own. The phase starts with a whole kept beat behind it
+    // (`drive_scenario`), and the card on screen refreshes every interval (120 s and the
+    // connection's jitter of up to 10 %, ours): exactly two beats in 5 min, each the group's
+    // listing and the user's two own lists. Every relist renews its rows' checks and votes (one
+    // GraphQL request for the project's rows); the rows that show again ask for theirs once,
+    // relisted behind the page since their last request.
     let revisit = fixture.recorder.endpoints("Back to list + idle (5 min)");
-    // The connection draws one jitter: the group's listing and the two own lists beat together,
-    // 200 ms apart (the stagger, ours), so the phase's end may fall between them.
     let hits = |endpoint: &str| revisit.get(endpoint).copied().unwrap_or(0);
-    let fewest = usize::try_from(300 / LIST_INTERVAL.mul_f64(1.1).as_secs()).expect("a few beats");
-    let beats = hits(GROUP_LISTING);
-    assert!((fewest..=fewest + 1).contains(&beats), "{revisit:?}");
-    assert!((2 * fewest..=2 * (fewest + 1)).contains(&hits(MINE_LISTING)), "{revisit:?}");
-    assert!((beats..=beats + 1).contains(&hits(STATUSES)), "{revisit:?}");
-    let listed = beats + hits(MINE_LISTING) + hits(STATUSES);
+    assert_eq!(hits(GROUP_LISTING), 2, "two beats: {revisit:?}{journal}");
+    assert_eq!(hits(MINE_LISTING), 4, "two beats: {revisit:?}{journal}");
+    assert_eq!(hits(STATUSES), 3, "the revisit and each beat: {revisit:?}{journal}");
+    let listed = hits(GROUP_LISTING) + hits(MINE_LISTING) + hits(STATUSES);
     assert_eq!(count("Back to list + idle (5 min)"), listed, "nothing else: {revisit:?}");
 }
 
@@ -1386,9 +1456,14 @@ fn assert_browsing_reads_the_mirror(
     let browsing = fixture.recorder.endpoints("Files + 20 diffs (60 s)");
     let probes = endpoint(&browsing, "/approvals");
     assert!(probes <= 2, "one live-update probe per 30 s: {browsing:?}");
-    // The overview kept behind the page may refresh at its interval within the phase.
-    let page_reads: usize =
-        browsing.iter().filter(|(endpoint, _)| !is_list_load(endpoint)).map(|(_, hits)| hits).sum();
+    // The overview kept behind the page may relist at its interval within the phase (at most one
+    // beat); every other request is the page's.
+    assert_kept_beats(&browsing, 60.0);
+    let page_reads: usize = browsing
+        .iter()
+        .filter(|(endpoint, _)| !is_kept_listing(endpoint))
+        .map(|(_, hits)| hits)
+        .sum();
     assert_eq!(
         page_reads,
         3 * probes,

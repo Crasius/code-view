@@ -16,7 +16,7 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 
 use super::super::walkthrough::{
-    app_with, has, hover_until, press, pump, saved_paths, set_focus, wait_idle, wait_until,
+    app_with, has, hover_until, press, pump, saved_paths, set_minimized, wait_idle, wait_until,
     wait_until_unsettled,
 };
 use super::super::{ReviewApp, startup};
@@ -282,12 +282,18 @@ fn the_newest_rows_show_while_the_rest_loads() {
     assert_eq!(list.and_then(|list| list.truncated), None, "nothing is cut");
 }
 
-/// Puts the window in the background before a request count is taken after a settle: there the
-/// list's periodic refresh waits for the focus, so a slow settle cannot step into it (rule
-/// `testing`, Writing a walkthrough). Once an unfocused window keeps its lists current, this is
-/// the one place that picks the window that is not visible instead.
+/// Puts the window in the background before a request count is taken after a settle: minimized,
+/// where the lists keep current only at the slow interval (`UNSEEN_INTERVAL`, 300 s), so a slow
+/// settle cannot step into the list's periodic refresh (rule `testing`, Writing a walkthrough). An
+/// unfocused window that is still visible keeps its lists current at the normal interval, so it
+/// would not hold them. The one place that picks the window for counted settles.
 fn to_background(harness: &mut Harness<'_, ReviewApp>) {
-    set_focus(harness, false);
+    set_minimized(harness, true);
+}
+
+/// Brings the window back from [`to_background`] for a step that needs the screen: a hover, a key.
+fn to_foreground(harness: &mut Harness<'_, ReviewApp>) {
+    set_minimized(harness, false);
 }
 
 /// Each unit of the overview's "All" with the time it answered; `None` until every one answered.
@@ -525,6 +531,7 @@ fn azure_projects_load_two_at_a_time_and_one_failure_stays_alone() {
     }
     assert_eq!(log.count(START, ORGANIZATION_LISTING), 3, "{log}");
 
+    to_foreground(&mut harness);
     let failure = format!("{ORGANIZATION}/org-03");
     let before = harness.query_all_by_label_contains(&failure).count();
     let chip = format!("{NAME}: Not updated");
@@ -576,6 +583,7 @@ fn a_project_that_is_gone_leaves_with_its_rows() {
     wait_idle(&mut harness);
     log.enter("after");
     pump(&mut harness, 3.0);
+    to_foreground(&mut harness);
     harness.key_press(egui::Key::F5);
     wait_idle(&mut harness);
     assert_eq!(log.count("after", &project_listing("org-02")), 0, "{log}");

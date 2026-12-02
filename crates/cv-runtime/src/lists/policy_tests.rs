@@ -345,11 +345,12 @@ fn a_shown_list_is_never_refused_by_the_quota_guard() {
 }
 
 /// D26's arithmetic: 2 own and 90 other units at 120 s would send 2,760 list requests an hour; the
-/// 90 others stretch to 386 s (they share 900 of the 1,000 an hour, the background's tenth held
-/// back), the own units keep 120 s. With 20 others nothing stretches.
+/// own units keep 120 s and the 90 others stretch to what the 1,000 an hour leave. Without a
+/// background list they share all of it (345 s); a background list holds its tenth back, and the
+/// 90 share 900 (386 s). With 20 others nothing stretches.
 #[test]
 fn the_idle_ceiling_stretches_favorite_and_rest_units() {
-    let connection = |others: usize| {
+    let connection = |others: usize, background: bool| {
         let mut units = vec![
             UnitFacts { unit: ListUnit { rank: Rank::Mine, ..unit("mine:a") }, ..facts("mine:a") },
             UnitFacts { unit: ListUnit { rank: Rank::Mine, ..unit("mine:b") }, ..facts("mine:b") },
@@ -358,6 +359,11 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
             let id = format!("repo:{index}");
             let rank = if index % 2 == 0 { Rank::Favorite } else { Rank::Rest };
             units.push(UnitFacts { unit: ListUnit { rank, ..unit(&id) }, ..facts(&id) });
+        }
+        if background {
+            let id = "other:mine:a";
+            let unit = ListUnit { rank: Rank::Mine, ..unit(id) };
+            units.push(UnitFacts { unit, class: Some(BACKGROUND), ..facts(id) });
         }
         let mut case = Case::new(units);
         case.schedule = exact(&Schedule::unseen());
@@ -368,13 +374,18 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
         other => panic!("{id}: {other:?}"),
     };
 
-    let crowded = connection(90);
+    let crowded = connection(90, false);
     assert_eq!(until(&crowded, "mine:a"), Duration::from_secs(120));
     let stretched = until(&crowded, "repo:7");
-    assert!((385_000..=387_000).contains(&stretched.as_millis()), "{stretched:?}");
+    assert!((344_000..=346_000).contains(&stretched.as_millis()), "{stretched:?}");
     assert_eq!(until(&crowded, "repo:8"), stretched, "favorites alike");
 
-    let small = connection(20);
+    let with_background = connection(90, true);
+    assert_eq!(until(&with_background, "mine:a"), Duration::from_secs(120));
+    let stretched = until(&with_background, "repo:7");
+    assert!((385_000..=387_000).contains(&stretched.as_millis()), "{stretched:?}");
+
+    let small = connection(20, false);
     assert_eq!(until(&small, "repo:7"), Duration::from_secs(120));
 }
 
@@ -1110,8 +1121,10 @@ fn a_failed_unit_is_retried_within_its_bound() {
 /// Regression (review of prl-schedule, finding 9): kept and background units shared the idle
 /// ceiling with the shown ones, so one look at another state filter (its cards stay leased in the
 /// background) slowed the shown Favorite and Rest units from 222 s to 439 s. The shown and kept units
-/// share the ceiling among themselves, less the background's share (a tenth, ours); the background
-/// units take what is left. A list nobody sees never slows one on screen.
+/// share the ceiling among themselves, less the background's share (a tenth, ours) while a
+/// background list exists; the background units take what is left. A connection without one keeps
+/// the whole ceiling for the shown units: 198 s here, 222 s once a background list holds its tenth
+/// back, never 439 s.
 #[test]
 fn background_units_do_not_slow_the_shown_ones() {
     let ranked = |id: &str, rank, class| UnitFacts {
@@ -1135,10 +1148,12 @@ fn background_units_do_not_slow_the_shown_ones() {
     both.units.extend(units("other:", BACKGROUND));
     both.leased_at = both.units.iter().map(|facts| (facts.key.clone(), at(0))).collect();
 
-    for id in ["mine:0", "owner:3", "repo:7"] {
-        assert_eq!(interval(&both, id), interval(&shown, id), "{id} keeps its interval");
+    let seconds = |case: &Case, id: &str| interval(case, id).as_secs_f64().round();
+    for (id, alone, beside) in [("mine:0", 120.0, 120.0), ("owner:3", 198.0, 222.0)] {
+        assert_eq!(seconds(&shown, id), alone, "{id} without a background list");
+        assert_eq!(seconds(&both, id), beside, "{id} beside one");
     }
-    assert_eq!(interval(&both, "mine:0"), Duration::from_secs(120));
+    assert_eq!(interval(&both, "repo:7"), interval(&both, "owner:3"), "favorites alike");
     let background = interval(&both, "other:repo:7");
     assert!(background > interval(&both, "repo:7"), "{background:?}");
     assert_eq!(interval(&both, "other:mine:0"), background, "the background shares one rate");

@@ -190,6 +190,7 @@ If text still looks wrong, find out whether the GL driver is the cause:
 | Downloads | `XDG_DOWNLOAD_DIR` from `~/.config/user-dirs.dirs`, else `~/Downloads` | `platform/linux.rs` |
 | Show folder | `xdg-open` | `platform/linux.rs` |
 | Window chrome | The system's decorations (X11 or Wayland server/client side); no integrated title bar | `platform/linux.rs` |
+| A hidden window's lists | A minimized window keeps its pull request lists current at the slow interval; X11 also reports a fully covered window, which counts as hidden. On Wayland a covered window counts as visible: when the compositor stops sending it frames, eframe runs only the app's logic pass, and the lists, which tick there only for a hidden window, wait for the next drawn frame. Read in the eframe 0.37 and winit 0.30 sources, not observed on a machine | `crates/cv-base/src/platform/mod.rs` (`is_window_visible`), `crates/review-app/src/app/list_pages.rs` (`tick_while_hidden`) |
 | Window id | Wayland app id and X11 class `de.crasius.codeview`; no `.desktop` file or packaged icon is installed yet, so docks show a generic icon | `platform/linux.rs` |
 | Window placement, Save As dialog, refresh rate | Not implemented: centered default size, no "Download log" dialog (the button is hidden), frame limit without the monitor's rate | `platform/linux.rs`, `platform/portable.rs` |
 | Git child processes | Nothing to hide | `crates/review-git/src/platform/other.rs` |

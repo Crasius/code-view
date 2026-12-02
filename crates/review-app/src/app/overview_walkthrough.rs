@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -18,8 +18,8 @@ use super::ReviewApp;
 use super::gitlab_mock::{merge_request, merge_request_route};
 use super::mock_host::MockHost;
 use super::walkthrough::{
-    app_with, has, press, pump, saved_paths, saved_settings, set_minimized, settle_background,
-    wait_until, wait_until_unsettled,
+    app_with, frame_and_land, has, press, pump, saved_paths, saved_settings, set_minimized,
+    settle_background, wait_until, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::{GROUP_BY_REPOSITORY, LIST_INTERVAL, SEARCH_TOOLTIP};
 use cv_runtime::cache::page_cache::REVISIT_FRESH;
@@ -78,20 +78,26 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
     assert_eq!(host.count(LISTING), 1, "the kept list is current at the revisit");
 
     // The card's three units go out together, 200 ms apart (the stagger, ours), and answer slowly;
-    // the chip tells the oldest answer's age once all three landed.
-    wait_until_unsettled(&mut harness, "the list's own refresh", |_| {
-        host.count(LISTING) >= 2 && host.count(MINE) >= 4
-    });
-    let refreshed_at = harness.ctx.input(|input| input.time);
+    // the chip tells the oldest answer's age once all three landed. Each frame lets its loads land
+    // before the next, so the group listing's ask is dated at the frame that sent it: the time the
+    // list's interval counts from (`frame_and_land`).
+    let started = Instant::now();
+    while host.count(LISTING) < 2 {
+        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "the list's own refresh never came");
+        frame_and_land(&mut harness);
+    }
+    let asked_at = harness.ctx.input(|input| input.time);
     wait_until(&mut harness, "the refreshed rows, checked just now", |harness| {
-        has(harness, "Change 2") && chip_label(harness).contains("Checked just now")
+        host.count(MINE) >= 4
+            && has(harness, "Change 2")
+            && chip_label(harness).contains("Checked just now")
     });
     assert!(has(&harness, "Change 1"));
     assert_eq!(host.count(LISTING), 2, "exactly one scheduled refresh");
 
     // Idle on the list sends nothing until its own refresh is due again, one interval (and its
-    // jitter, ours) later; Refresh (F5) always asks.
-    let idle = LIST_INTERVAL.as_secs_f64() - (harness.ctx.input(|input| input.time) - refreshed_at);
+    // jitter, ours) after its ask; Refresh (F5) always asks.
+    let idle = LIST_INTERVAL.as_secs_f64() - (harness.ctx.input(|input| input.time) - asked_at);
     pump(&mut harness, idle - 5.0);
     assert_eq!(host.count(LISTING), 2, "an idle list sends nothing within its interval");
     pump(&mut harness, 5.0 + LIST_INTERVAL.as_secs_f64() * 0.1 + 5.0);

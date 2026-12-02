@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::ReviewApp;
 use super::github_mock::{GitHubHost, NUMBER, OWNER, REPOSITORY, TITLE, pull_path, search_row};
-use super::walkthrough::{SharingWindow, app, wait_idle, wait_until};
+use super::walkthrough::{SharingWindow, app, set_focus, wait_idle, wait_until};
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::{Clicks, ScratchDir};
 
@@ -183,6 +183,21 @@ fn a_click_while_the_detail_is_read_ahead_joins_its_request() {
     // a request to it.
     let sent = detail_requests(&host, NUMBER);
     window.close(host.writes()).assert_count(sent, 1, 2, "on the request the list sent");
+}
+
+/// A window that is visible but not focused (beside another window that has the focus) reads a
+/// rested row ahead as a focused one does: the read-ahead runs while the window can be seen
+/// (`cv_base::platform::is_window_visible`).
+#[test]
+fn a_resting_pointer_reads_ahead_in_an_unfocused_visible_window() {
+    let scratch = ScratchDir::new("list-warm-unfocused");
+    let host = slow_detail();
+    let mut harness = app(&scratch, &[host.connection("gh", "Acme")]);
+    let row = row_rect(&mut harness);
+    set_focus(&mut harness, false);
+    harness.hover_at(on_title(row));
+    wait_until(&mut harness, "the read ahead of the rested row", |_| was_detail_asked(&host));
+    assert_eq!(detail_requests(&host, NUMBER), 1, "read once");
 }
 
 #[test]

@@ -4,18 +4,18 @@
 //! request, and rows survive an exit with their age. Each test asserts what the app shows and the
 //! host's request log, never pixels; time moves with `pump` on the harness's clock (`FrameClock`).
 //! A test that bounds when a request leaves moves time frame by frame and lets each frame's loads
-//! land before the next (`frame`), so a bound counts from the frame the app dated its failure at,
-//! not from the frame the walkthrough happened to notice it.
+//! land before the next (`walkthrough::frame_and_land`), so a bound counts from the frame the app
+//! dated its failure at, not from the frame the walkthrough happened to notice it.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::PullRequestState;
-use review_store::AppSettings;
 
 use super::super::walkthrough::{app_with, has, pump, saved_paths, wait_idle, wait_until};
 use super::super::{ReviewApp, startup};
+use super::frames::{STEP, app_on, frames_to, frames_until};
 use super::hosts::{GitLabListHost, LimitAnswer, START, World};
 use cv_lists::pull_request_list::LIST_INTERVAL;
 use cv_runtime::lists::policy::Schedule;
@@ -54,73 +54,10 @@ fn key(repository: &str, number: u64) -> PullRequestKey {
     }
 }
 
-/// The app on `host` as connection `id`, with `repositories` starred. A host's pause is the
-/// process's and names its connection by id: a test that pauses its host takes an id of its own,
-/// or a concurrent test's cards of the same id would show that pause.
-fn app_on(
-    host: &GitLabListHost,
-    scratch: &ScratchDir,
-    id: &str,
-    repositories: &[&str],
-) -> Harness<'static, ReviewApp> {
-    let paths = saved_paths(scratch, &[host.connection(id, "Scripted GitLab")]);
-    let mut settings = AppSettings::default();
-    for repository in repositories {
-        settings.favorites.toggle(id, repository);
-    }
-    settings.save(&paths.settings_file()).expect("save the stars");
-    let builder = Harness::builder().with_size([1440.0, 900.0]).with_step_dt(0.25);
-    app_with(builder, paths, cv_providers::create_provider)
-}
-
-/// egui's clock, which list code runs on (`FrameClock`).
-fn time(harness: &Harness<'_, ReviewApp>) -> f64 {
-    harness.ctx.input(|input| input.time)
-}
-
-/// The simulated seconds one frame of [`app_on`] and `GitLabListHost::harness` moves egui's clock
-/// on by.
-const STEP: f64 = 0.25;
-
-/// One frame, then real time until every load it started landed. List time is egui's time
-/// (`FrameClock`) and stands still between frames, so a load the frame started is asked, answered
-/// and landed at that frame's time however long the host took in real time: a failure is dated
-/// at the frame that sent its request, and a retry step counts from there.
-fn frame(harness: &mut Harness<'_, ReviewApp>) {
-    harness.step();
-    cv_testkit::poll_until("the loads of the frame to land", || {
-        harness.state().services.lists.quiet()
-    });
-}
-
-/// [`frame`]s until `is_done` holds; the time of the frame it held at.
-fn frames_until(
-    harness: &mut Harness<'_, ReviewApp>,
-    what: &str,
-    is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
-) -> f64 {
-    let _step = cv_testkit::step(format!("framing until {what}"));
-    let started = Instant::now();
-    while !is_done(harness) {
-        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "timed out waiting for {what}");
-        frame(harness);
-    }
-    time(harness)
-}
-
-/// [`frame`]s until `seconds` after `since` on egui's clock.
-fn frames_to(harness: &mut Harness<'_, ReviewApp>, since: f64, seconds: f64) {
-    let end = since + seconds;
-    assert!(time(harness) < end, "{seconds} s after {since} already passed: {}", time(harness));
-    while time(harness) < end {
-        frame(harness);
-    }
-}
-
 /// `host`'s listing request number `count` (from 1) leaves at a retry step (its shortest and
 /// longest wait) after the failure dated `failed`: none before the shortest wait, and one by the
 /// first frame that reaches the longest. Returns the time of the frame it left at, which dates
-/// its failure ([`frame`]).
+/// its failure (`walkthrough::frame_and_land`).
 fn retry_at_step(
     harness: &mut Harness<'_, ReviewApp>,
     host: &GitLabListHost,
@@ -145,9 +82,9 @@ const NOT_UPDATED: &str = "Pull requests: Not updated";
 /// Retry and the time of its next try, the engine retries at its steps (5 s, then 15 s, each
 /// +-20 %, `cv_runtime::lists::policy`) and no sooner, and the rows come back checked just now
 /// without a click, with no retry after. The group listing's very first request fails once too, so
-/// that it is asked last of its refresh (see the test). From then on, time moves frame by frame with
-/// every load landed in its frame ([`frame`]): a step is measured from the frame that sent the
-/// failed request, which is the failure's time in the app.
+/// that it is asked last of its refresh (see the test). From then on, time moves frame by frame
+/// with every load landed in its frame (`walkthrough::frame_and_land`): a step is measured from the
+/// frame that sent the failed request, which is the failure's time in the app.
 #[test]
 fn a_failed_listing_recovers_without_a_click() {
     let host = GitLabListHost::start(World::generated(1, 1, 2));
