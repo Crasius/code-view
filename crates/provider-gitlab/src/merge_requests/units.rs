@@ -4,18 +4,22 @@
 //! | List | Filter | Groups chosen | Unit ids | Endpoint | Limit, Open | Limit, other states |
 //! |---|---|---|---|---|---|---|
 //! | overview | All | no | `mine:created:{s}`, `mine:assigned:{s}`, `mine:review:{s}` | `GET /merge_requests` | 1,000 | 100 |
-//! | overview | All | yes | `mine:groups:created:{s}`, `mine:groups:review:{s}` (only with a token), then `group:{g}:all:{s}` per group | `GET /merge_requests`, `GET /groups/:id/merge_requests` | 1,000 each `mine`, 300 each group | 100 |
+//! | overview | All | yes | `mine:groups:created:{s}`, `mine:groups:review:{s}` (only with a token), then `group:{g}:all:{s}` per group | `GET /merge_requests`, `GET /groups/:id/merge_requests` | 1,000 each `mine`, 100 each group | 100 |
 //! | overview | Created by me, Review requested | no | `mine:created:{s}`, `mine:review:{s}` | `GET /merge_requests` | 1,000 | 100 |
 //! | overview | Created by me, Review requested | yes | `mine:groups:created:{s}`, `mine:groups:review:{s}` | `GET /merge_requests` | 1,000 | 100 |
-//! | repository page or filter | All, Created by me, Review requested | either | `repo:{key}:{all,created,review}:{s}` | `GET /projects/:id/merge_requests` | 300 | 100 |
-//! | Favorites | as above | either | `repo:{key}:{what}:{s}` per starred project | `GET /projects/:id/merge_requests` | 300 each | 100 |
+//! | repository page or filter | All, Created by me, Review requested | either | `repo:{key}:{all,created,review}:{s}` | `GET /projects/:id/merge_requests` | 100 | 100 |
+//! | Favorites | as above | either | `repo:{key}:{what}:{s}` per starred project | `GET /projects/:id/merge_requests` | 100 each | 100 |
 //!
 //! `{s}` is the state filter. "Groups chosen" means groups named by their path: a connection that
 //! names a group by its numeric id counts as one without groups for its `mine` units (below).
-//! Row limits (ours): in state Open a group unit lists at most [`GROUP_ROWS`], a project unit
-//! [`PROJECT_ROWS`] and a `mine` unit [`MINE_ROWS`]; in any other state every unit takes the
-//! newest [`SETTLED_ROWS`], one page, so a list of merged or closed merge requests costs one
-//! request per unit.
+//! Row limits (ours): a group or project unit takes the newest [`PAGE_ROWS`] in every state, one
+//! page and one request per load, so a busy project's or group's first rows show after one round
+//! trip (\[observed\] by the lead on 2026-12-02: a very large public project's overview showed its
+//! rows after 21 s while its unit read three pages and the first once more). A `mine` unit lists
+//! at most [`MINE_ROWS`] in state Open, paging on while the host names a further page (the lead's
+//! decision of 2026-12-02: the user's own rows keep paging to their limit); in any other state it
+//! takes the newest [`PAGE_ROWS`], one page. A deeper list of a busy project or group is not
+//! loaded.
 //!
 //! - `group`: \[docs\] "List all merge requests for a group and its subgroups."
 //!   (<https://docs.gitlab.com/api/merge_requests/#list-group-merge-requests>). A public group's
@@ -65,9 +69,10 @@
 //! header out, as it does above 10,000 rows \[docs\]. Every answer is the whole unit
 //! ([`UnitRows::full`]).
 //!
-//! Offset paging moves under a walk: after a walk of more than one page the first page is asked
-//! once more, so a merge request updated meanwhile, which moved to the top, is still listed, and
-//! one that came twice is kept once ([`ApiClient::get_pages_to`]). Not covered \[untested\]: a
+//! Offset paging moves under a walk of more than one page, which only an open `mine` unit takes:
+//! after it the first page is asked once more, so a merge request updated meanwhile, which moved
+//! to the top, is still listed, and one that came twice is kept once
+//! ([`ApiClient::get_pages_to`]). Not covered \[untested\]: a
 //! merge request that leaves the state filter during the walk (merged or closed while the open
 //! list pages) moves every row after it up by one, so one row of a later page can be skipped
 //! until the next load; and more than a page of updates during one walk.
@@ -89,14 +94,11 @@ use crate::dto::MergeRequestDto;
 
 use super::{repository_key, to_summary};
 
-/// Rows an open group unit lists at most (ours, plan D27).
-const GROUP_ROWS: usize = 300;
-/// Rows an open project unit lists at most (ours).
-const PROJECT_ROWS: usize = 300;
 /// Rows an open role unit lists at most (ours, plan D27).
 const MINE_ROWS: usize = 1_000;
-/// Rows a unit of any state but Open lists at most (ours): the newest, one page.
-const SETTLED_ROWS: usize = 100;
+/// Rows a project or group unit in any state, or a role unit in any state but Open, lists at most
+/// (ours): the newest, one page.
+const PAGE_ROWS: usize = 100;
 
 /// Where a listing lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,13 +204,9 @@ impl Spec {
     }
 
     fn limit(&self) -> usize {
-        if self.state != StateFilter::Open {
-            return SETTLED_ROWS;
-        }
         match self.place {
-            Place::Project(_) => PROJECT_ROWS,
-            Place::Group(_) => GROUP_ROWS,
-            Place::Mine { .. } => MINE_ROWS,
+            Place::Mine { .. } if self.state == StateFilter::Open => MINE_ROWS,
+            _ => PAGE_ROWS,
         }
     }
 
@@ -469,16 +467,19 @@ mod tests {
         assert_eq!(ids(&["a"], &ask(Repository, None)), Vec::<String>::new());
     }
 
-    /// Settled states take one page whatever the place; open ones page to the place's limit.
+    /// A project or group takes one page in every state; the user's own units page to their limit
+    /// in Open and take one page in the settled states.
     #[test]
-    fn row_limits_follow_the_state() {
+    fn row_limits_follow_the_place_and_the_state() {
         let limit = |place: Place, state| Spec { place, what: What::All, state }.limit();
-        assert_eq!(limit(Place::Group("a".into()), StateFilter::Open), 300);
-        assert_eq!(limit(Place::Project("a/b".into()), StateFilter::Open), 300);
         assert_eq!(limit(Place::Mine { in_groups: true }, StateFilter::Open), 1_000);
+        for state in [StateFilter::Open, StateFilter::Merged, StateFilter::Closed, StateFilter::All]
+        {
+            assert_eq!(limit(Place::Group("a".into()), state), 100, "{state:?}");
+            assert_eq!(limit(Place::Project("a/b".into()), state), 100, "{state:?}");
+        }
         for state in [StateFilter::Merged, StateFilter::Closed, StateFilter::All] {
             assert_eq!(limit(Place::Mine { in_groups: false }, state), 100, "{state:?}");
-            assert_eq!(limit(Place::Group("a".into()), state), 100, "{state:?}");
         }
     }
 

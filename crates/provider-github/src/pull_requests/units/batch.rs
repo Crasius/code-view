@@ -16,7 +16,7 @@ use review_core::listing::{Truncated, UnitAnswer, UnitId, UnitRequest, UnitRows,
 use review_core::{ProviderError, PullRequestScope, PullRequestSummary, Result, StateFilter};
 
 use super::search::{self, FIRST_REPOSITORY_PAGE, Node, Search, Searched};
-use super::{OWNER_ROWS, REPOSITORY_ROWS, limit, role_qualifier};
+use super::{OWNER_ROWS, ROLE_BATCH_ROWS, limit, role_qualifier};
 use crate::client::{Alone, GitHubClient};
 use crate::owners;
 use crate::sso::{self, Blocked};
@@ -202,7 +202,7 @@ impl<'a> Group<'a> {
             Key::Repositories { .. } => Search {
                 query: &query,
                 node: Node::Full,
-                limit: limit(state, REPOSITORY_ROWS),
+                limit: limit(state, ROLE_BATCH_ROWS),
                 first_page: Some(FIRST_REPOSITORY_PAGE),
                 page_size,
             },

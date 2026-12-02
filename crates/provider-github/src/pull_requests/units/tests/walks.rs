@@ -184,8 +184,8 @@ async fn a_pull_request_updated_while_a_search_pages_stays_listed() {
     assert_eq!(listed, (1..=150).collect::<Vec<_>>(), "every row once");
 }
 
-/// `GET /repos/acme/app/pulls`: 150 open pull requests by update, pages of 100. After its first
-/// page, #120 is updated and moves to the front.
+/// `GET /repos/acme/app/pulls?state=closed`: 150 closed pull requests by update, pages of 100, the
+/// even ones closed without a merge. After its first page, #120 is updated and moves to the front.
 struct MovingRepository {
     origin: String,
     served: AtomicU64,
@@ -207,6 +207,10 @@ impl Respond for MovingRepository {
             .map(|number| {
                 let mut row = fixture("pull_request");
                 row["number"] = json!(number);
+                row["state"] = json!("closed");
+                row["closed_at"] = json!("2026-10-01T10:00:00Z");
+                row["merged_at"] =
+                    if number % 2 == 0 { Value::Null } else { json!("2026-10-01T10:00:00Z") };
                 row
             })
             .collect();
@@ -215,32 +219,34 @@ impl Respond for MovingRepository {
             return answer;
         }
         let next = format!(
-            "<{}/api/v3/repos/acme/app/pulls?state=open&sort=updated&direction=desc&per_page=100&page=2>; rel=\"next\"",
+            "<{}/api/v3/repos/acme/app/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=2>; rel=\"next\"",
             self.origin
         );
         answer.insert_header("link", next.as_str())
     }
 }
 
-/// The same for a repository's REST list.
+/// The same for a repository's closed scan, the one REST list of a repository unit that reads more
+/// than one page: two pages hold 75 of its 100 rows, then the first page once more.
 #[tokio::test]
-async fn a_pull_request_updated_while_a_repository_pages_stays_listed() {
+async fn a_pull_request_updated_while_a_closed_repository_scans_stays_listed() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/acme/app/pulls"))
+        .and(query_param("state", "closed"))
         .respond_with(MovingRepository { origin: server.uri(), served: AtomicU64::new(0) })
         .expect(3)
         .mount(&server)
         .await;
     let provider = provider_with_token(&server);
-    let app = in_repository("acme/app", PullRequestScope::Repository);
-    let unit = unit(&provider, &app, "repo:acme/app:open");
+    let unit = unit(&provider, &closed("acme/app"), "repo:acme/app:closed");
 
-    let rows = answer(&provider, UnitRequest::full(unit)).await.expect("the rows").rows;
-    let mut listed = numbers(&rows);
+    let rows = answer(&provider, UnitRequest::full(unit)).await.expect("the rows");
+    assert_eq!(rows.truncated, None, "the host named no further page");
+    let mut listed = numbers(&rows.rows);
     assert_eq!(listed.first(), Some(&120), "the moved row, first");
     listed.sort_unstable();
-    assert_eq!(listed, (1..=150).collect::<Vec<_>>(), "every row once");
+    assert_eq!(listed, (2..=150).step_by(2).collect::<Vec<_>>(), "every kept row once");
 }
 
 /// Regression (blocking finding 2 of the fix review): a merged or closed repository role unit read

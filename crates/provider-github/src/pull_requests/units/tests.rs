@@ -523,22 +523,23 @@ async fn an_owner_over_its_row_limit_says_truncated() {
     assert_eq!(rows.truncated, Some(Truncated { shown: 300, total: Some(400) }));
 }
 
-/// `GET /repos/contoso/app/pulls` with 1,100 open pull requests: page `n` lists 100 of them and
-/// names page `n + 1` up to the eleventh.
+/// `GET /repos/contoso/app/pulls` with 250 pull requests: page `n` lists up to 100 of them and
+/// names page `n + 1` up to the third.
 struct BusyRepository(String);
 
 impl Respond for BusyRepository {
     fn respond(&self, request: &Request) -> ResponseTemplate {
+        const ROWS: u64 = 250;
         let page = page_number(request);
-        let rows: Vec<Value> = (1..=100)
-            .map(|index| {
+        let rows: Vec<Value> = ((page - 1) * 100 + 1..=(page * 100).min(ROWS))
+            .map(|number| {
                 let mut row = fixture("pull_request");
-                row["number"] = json!((page - 1) * 100 + index);
+                row["number"] = json!(number);
                 row
             })
             .collect();
         let answer = ok_json(Value::Array(rows));
-        if page == 11 {
+        if page * 100 >= ROWS {
             return answer;
         }
         let next = format!(
@@ -550,31 +551,38 @@ impl Respond for BusyRepository {
     }
 }
 
-/// Regression (entries 10, 22 of the second review): a repository unit asked the statuses of its
-/// first page with every load. It stops at its limit of 300 open rows, says so, and asks no status:
-/// three pages and the first once more, nothing else.
+/// Regression (the lead's live check of 2026-12-02): a repository unit paged to 300 open rows and
+/// read its first page once more before its rows showed. It reads one page of 100 in Open and in
+/// All, says it is cut because the host names a further page (REST names no total), and asks no
+/// status (entries 10, 22 of the second review): one request per load.
 #[tokio::test]
-async fn a_repository_over_its_row_limit_says_truncated_and_asks_no_status() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v3/repos/contoso/app/pulls"))
-        .respond_with(BusyRepository(server.uri()))
-        .expect(4)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/api/graphql"))
-        .respond_with(ok_json(json!({ "data": { "repository": {} } })))
-        .expect(0)
-        .mount(&server)
-        .await;
-    let provider = provider_with_token(&server);
-    let repository = in_repository("contoso/app", PullRequestScope::Repository);
-    let busy = unit(&provider, &repository, "repo:contoso/app:open");
+async fn a_busy_repository_reads_one_page_and_says_truncated() {
+    for (state, id) in
+        [(StateFilter::Open, "repo:contoso/app:open"), (StateFilter::All, "repo:contoso/app:all")]
+    {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/contoso/app/pulls"))
+            .respond_with(BusyRepository(server.uri()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .respond_with(ok_json(json!({ "data": { "repository": {} } })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let provider = provider_with_token(&server);
+        let repository =
+            ListAsk { state, ..in_repository("contoso/app", PullRequestScope::Repository) };
+        let busy = unit(&provider, &repository, id);
 
-    let rows = answer(&provider, UnitRequest::full(busy)).await.expect("the repository");
-    assert_eq!(rows.rows.len(), 300);
-    assert_eq!(rows.truncated, Some(Truncated { shown: 300, total: None }));
+        let rows = answer(&provider, UnitRequest::full(busy)).await.expect("the repository");
+        assert_eq!(numbers(&rows.rows), (1..=100).collect::<Vec<_>>(), "{state:?}");
+        assert_eq!(rows.truncated, Some(Truncated { shown: 100, total: None }), "{state:?}");
+        server.verify().await;
+    }
 }
 
 fn timed_out() -> ResponseTemplate {
@@ -659,19 +667,22 @@ async fn a_page_size_learned_from_a_504_is_kept_and_grows_back() {
     assert_eq!((numbers(&kept.rows), kept.page_size), (vec![5], Some(50)));
 }
 
-/// Each page of a repository's list is revalidated on its own: page 1 answered 304 brings its
-/// cached rows, and a pull request closed on page 2 leaves the list.
+/// Each page of a repository's closed scan, the one list of a repository unit that reads more
+/// than one page, is revalidated on its own: page 1 answered 304 brings its cached rows, and a
+/// pull request reopened on page 2 leaves the list.
 #[tokio::test]
-async fn a_close_on_page_two_leaves_the_list_although_page_one_is_304() {
+async fn a_change_on_page_two_leaves_the_closed_scan_although_page_one_is_304() {
     let server = MockServer::start().await;
     let row = |number: u64| {
         let mut row = fixture("pull_request");
         row["number"] = json!(number);
+        row["state"] = json!("closed");
+        row["closed_at"] = json!("2026-10-01T10:00:00Z");
         row
     };
     let pulls = || Mock::given(method("GET")).and(path("/api/v3/repos/acme/app/pulls"));
     let next = format!(
-        "<{}/api/v3/repos/acme/app/pulls?state=open&sort=updated&direction=desc&per_page=100&page=2>; rel=\"next\"",
+        "<{}/api/v3/repos/acme/app/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=2>; rel=\"next\"",
         server.uri()
     );
     // Each load reads page 1 once more after page 2: three revalidations in all.
@@ -708,12 +719,15 @@ async fn a_close_on_page_two_leaves_the_list_although_page_one_is_304() {
         .mount(&server)
         .await;
     let provider = provider(&server, &[], None);
-    let repository = in_repository("acme/app", PullRequestScope::Repository);
+    let repository = ListAsk {
+        state: StateFilter::Closed,
+        ..in_repository("acme/app", PullRequestScope::Repository)
+    };
 
     let first = list(&provider, &repository).await.expect("both pages");
     assert_eq!(numbers(&first), [1, 2, 3]);
     let second = list(&provider, &repository).await.expect("page 1 unchanged, page 2 not");
-    assert_eq!(numbers(&second), [1, 2], "the closed pull request left");
+    assert_eq!(numbers(&second), [1, 2], "the reopened pull request left");
 }
 
 /// Regression: only the first page of `/user/orgs` was read, so an account in more than 100
