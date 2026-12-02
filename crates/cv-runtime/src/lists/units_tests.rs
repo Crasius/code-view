@@ -129,9 +129,8 @@ fn a_delta_adds_and_a_full_answer_replaces_the_ids() {
     let renamed = PullRequestSummary { title: "Renamed".into(), ..row(2) };
     let delta = UnitRows { kind: AnswerKind::Delta, ..full(vec![row(3), renamed]) };
     store.merge_answer(&unit, at(10), delta);
-    let mut listed = shown(&store, &all);
-    listed.sort_unstable();
-    assert_eq!(listed, [1, 2, 3], "the delta's new row joins, none leaves");
+    // The rows share their creation time: they keep the unit's order, the new one in front.
+    assert_eq!(shown(&store, &all), [3, 1, 2], "the delta's new row joins, none leaves");
     assert_eq!(store.row(&pr(2)).unwrap().title, "Renamed");
     let note = store.view(&all).unwrap().units[0].clone();
     assert_eq!((note.truncated, note.window), (truncated, window), "a delta reports neither");

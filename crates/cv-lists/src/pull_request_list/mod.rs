@@ -199,13 +199,16 @@ impl PullRequestListPage {
     }
 
     /// After the frame's cards were painted: remembers which are on screen and leases the open
-    /// ones for this frame.
+    /// ones for this frame. Only the overview sets the lane's lease set: the holder is shared, and a
+    /// repository page, which has no lane, would end the overview's.
     fn lease(&mut self, services: &mut Services, cards: BTreeSet<String>) {
         let has_lane = self.has_lane(services);
         let on_screen = &*self.on_screen.insert(cards);
         self.queries.lease(services, on_screen);
-        let is_lane_on_screen = has_lane && on_screen.contains(list_rows::FAVORITES_KEY);
-        self.favorites.lease(services, is_lane_on_screen);
+        if self.source.is_overview() {
+            let is_lane_on_screen = has_lane && on_screen.contains(list_rows::FAVORITES_KEY);
+            self.favorites.lease(services, is_lane_on_screen);
+        }
     }
 
     /// Brings every card up to date with its view.

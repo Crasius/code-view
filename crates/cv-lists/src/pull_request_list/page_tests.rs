@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use cv_runtime::lists::policy::Schedule;
 use cv_runtime::route::{Navigator, PullRequestKey};
 use cv_services::Services;
 use cv_services::writes::{self, Effect};
@@ -168,11 +169,6 @@ impl Scene {
         self.services.as_mut().expect("made in the first frame")
     }
 
-    /// The page's cards: the connections' and the lane's.
-    fn cards(&self) -> impl Iterator<Item = &ConnectionResult> {
-        self.page.queries.cards().iter().chain(self.page.favorites.cards())
-    }
-
     /// The card of connection `id`.
     fn card(&self, id: &str) -> &ConnectionResult {
         let cards = self.page.queries.cards().iter();
@@ -250,12 +246,13 @@ fn has(harness: &Harness<'_, Scene>, label: &str) -> bool {
     harness.query_by_label_contains(label).is_some()
 }
 
-fn freshness(
-    harness: &Harness<'_, Scene>,
-    card: &ConnectionResult,
-) -> Option<card_freshness::CardFreshness> {
-    let _ = harness;
+fn freshness(card: &ConnectionResult) -> Option<card_freshness::CardFreshness> {
     card_freshness::of(card, &Moment::at(START))
+}
+
+/// How often the host was asked for `unit`.
+fn asked(host: &Host, unit: &str) -> usize {
+    host.asked().iter().filter(|id| *id == unit).count()
 }
 
 #[test]
@@ -700,11 +697,83 @@ fn a_scheduled_load_says_loading_without_a_version_change() {
         let state = harness.state();
         state.services.is_some() && state.card("gl").is_saved() && state.card("gl").is_loading()
     });
-    let saved = freshness(&harness, harness.state().card("gl"));
+    let saved = freshness(harness.state().card("gl"));
     assert!(
         matches!(saved, Some(card_freshness::CardFreshness::Saved { is_checking: true, .. })),
         "{saved:?}"
     );
     restarted.release();
-    let _cards = harness.state().cards().count();
+}
+
+/// The user merges a row of the second connection; the first card's view does not move. Its next
+/// answer, the schedule's, is the host's: the renamed row is marked as changed, and the row the host merged
+/// moves out without leaving.
+#[test]
+fn a_write_elsewhere_leaves_the_next_host_answer_marked() {
+    let open = overview_unit(StateFilter::Open);
+    let rows = || vec![row("acme/app", 1), row("acme/app", 2)];
+    let one = Host::new(UnitAnswers::default().rows(&open, rows()));
+    let two = Host::new(UnitAnswers::default().rows(&open, rows()));
+    let mut harness = page("lists-write-elsewhere", Setup::new(&[("gl-1", &one), ("gl-2", &two)]));
+    settle(&mut harness);
+
+    let key = PullRequestKey {
+        connection_id: "gl-2".into(),
+        repository_key: "acme/app".into(),
+        number: 1,
+    };
+    let merge = Effect::State(PullRequestState::Merged);
+    assert!(writes::record(harness.state_mut().services(), &key, merge, None));
+    harness.step();
+
+    let pushed = row("acme/app", 1);
+    let renamed = PullRequestSummary {
+        title: "Renamed".into(),
+        updated_at: Some(pushed.created_at),
+        ..pushed
+    };
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..row("acme/app", 2) };
+    one.answer(UnitAnswers::default().rows(&open, vec![renamed, merged]));
+    // The schedule's load: no want moves the card's view before the answer does.
+    harness.state().clock.advance(super::LIST_INTERVAL);
+    step_until(&mut harness, "the renamed row", |harness| has(harness, "Renamed"));
+    let card = harness.state().card("gl-1");
+    assert!(card.changes().is_changed("acme/app", 1), "the host's change is marked");
+    // The user's merge leaves eased on gl-2's card; the host's merge on gl-1's leaves nothing.
+    assert!(card.leaving().is_empty(), "the host's merge leaves nothing behind");
+}
+
+/// The overview with a starred repository, then a repository page over the same services. Later,
+/// with both kept, `warm` of the overview and then of the repository page leases the lane: the
+/// repository page, which has no lane, does not end its lease set, so the favorite is asked ahead.
+#[test]
+fn a_repository_page_keeps_the_lanes_warm_lease() {
+    let a = favorite_unit("acme/a");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&a, vec![row("acme/a", 1)]);
+    let host = Host::new(answers);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/a"]);
+    let mut harness = page("lists-repository-keeps-lane-lease", setup);
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    let Scene { services, page: overview, navigator, clock, .. } = harness.state_mut();
+    let services = services.as_mut().expect("made in the first frame");
+    let source =
+        ListSource::Repository { connection_id: "gl".into(), repository_key: "acme/a".into() };
+    let mut repository = PullRequestListPage::new(source);
+    // The repository page is shown: the overview's leases end.
+    let own = egui::Context::default();
+    for _ in 0..3 {
+        own.run_ui(egui::RawInput::default(), |ui| repository.show(ui, services, navigator))
+            .drop_without_applying_deltas();
+        services.end_frame(&ctx);
+    }
+    let before = asked(&host, &a);
+
+    clock.advance(Schedule::today().on_lease + Duration::from_secs(1));
+    overview.warm(services);
+    repository.warm(services);
+    services.end_frame(&ctx);
+    cv_testkit::poll_until("the lane's warm load", || asked(&host, &a) > before);
 }

@@ -84,7 +84,7 @@ fn a_card_is_held_by_the_pause_of_its_units_api() {
     let graphql = Pauses::of_test("gh-1", Api::GraphQl);
     let rest = Pauses::of_test("gh-1", Api::Rest);
 
-    assert!(search.is_refreshing(), "under way");
+    assert!(search.is_loading(), "under way");
     assert!(search.is_held(&graphql), "held");
     assert!(!search.is_held(&rest), "not the search's");
     assert!(repository.is_held(&rest) && !repository.is_held(&graphql), "a REST list");

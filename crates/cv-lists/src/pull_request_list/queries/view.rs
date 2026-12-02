@@ -23,7 +23,7 @@ use review_core::{PullRequestState, PullRequestSummary, WallTime};
 
 use super::super::changes::RowChanges;
 use super::{ConnectionResult, LEAVE_SECONDS, Leaving, key_of};
-use cv_runtime::lists::{ListView, Origin};
+use cv_runtime::lists::{ListKey, ListView, Origin};
 
 /// The card's copy of its view (module doc).
 #[derive(Debug, Default)]
@@ -60,6 +60,15 @@ pub(crate) struct Notes {
 }
 
 impl Shown {
+    /// A new card's copy of `key`'s list: the answers the lists hold already count as seen, so a
+    /// card built over a list that answered (a filter switch, a new page) reports no finished rows;
+    /// only a later answer does.
+    pub(super) fn of_list(services: &Services, key: Option<&ListKey>) -> Self {
+        let view = key.and_then(|key| services.lists.view(key));
+        let answers = view.map(|view| view.units.iter().map(|note| note.answered_at).collect());
+        Self { answers: answers.unwrap_or_default(), ..Self::default() }
+    }
+
     /// A copy holding `rows` of its own, for a card of no list.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn of_rows_for_test(rows: Vec<PullRequestSummary>) -> Self {
@@ -83,15 +92,17 @@ pub(in crate::pull_request_list) fn sync(
     card.shown.is_leased = is_leased;
     let was_shown = card.shown.synced_at.is_some_and(|at| now - at < f64::from(LEAVE_SECONDS));
     card.shown.synced_at = Some(now);
+    // Every sync, also one whose view did not move: a write elsewhere must not make this card's
+    // next host answer look like its own write.
+    let last_write = services.writes.last();
+    let is_own_write = card.writes_seen != last_write;
+    card.writes_seen = last_write;
     let Some(view) = services.lists.view(&key) else {
         return;
     };
     if view.version == card.shown.version {
         return;
     }
-    let last_write = services.writes.last();
-    let is_own_write = card.writes_seen != last_write;
-    card.writes_seen = last_write;
     let answers: Vec<Option<WallTime>> = view.units.iter().map(|note| note.answered_at).collect();
     let is_answered = answers != card.shown.answers;
     let has_origin = view.units.iter().any(|note| note.origin.is_some());

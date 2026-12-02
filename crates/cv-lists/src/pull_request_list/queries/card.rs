@@ -60,6 +60,7 @@ impl ConnectionResult {
         if let (Some(key), Some(listed)) = (&key, listed) {
             services.lists.set_recipe(key, listed, None);
         }
+        let shown = Shown::of_list(services, key.as_ref());
         Self {
             connection_id: connection.id.clone(),
             connection_name: connection.name.clone(),
@@ -69,7 +70,7 @@ impl ConnectionResult {
             key,
             ask,
             apis,
-            shown: Shown::default(),
+            shown,
             writes_seen: services.writes.last(),
             leaving: Vec::new(),
             changes: RowChanges::default(),
@@ -109,12 +110,6 @@ impl ConnectionResult {
     /// Why a unit's last load failed while the rows stayed.
     pub(crate) fn refresh_error(&self) -> Option<&str> {
         self.shown.notes.failure.as_deref().filter(|_| self.shown.rows.is_some())
-    }
-
-    /// A load of the card's list runs.
-    #[cfg(test)]
-    pub(crate) fn is_refreshing(&self) -> bool {
-        self.shown.is_loading
     }
 
     /// A load of the card's list runs now, the owner's or the schedule's.
