@@ -26,7 +26,9 @@ pub(super) struct Batch {
     units: Vec<(UnitKey, UnitRequest)>,
     /// Every unit holds a network or server failure and used up its retry steps
     /// (`policy::is_past_the_steps`): a retry at the interval. After undecodable answers, the
-    /// first whole network failure is asked again as one request at the first step.
+    /// first whole network failure is asked again as one request at the first step. A limit or a
+    /// refusal held between two network failures past the steps costs one shared round before
+    /// the units are asked alone again.
     is_past_the_steps: bool,
 }
 
