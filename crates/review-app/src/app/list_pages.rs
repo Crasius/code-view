@@ -1,6 +1,5 @@
 //! The app's two pull request list pages beyond their own frames: the pages kept while another
-//! page shows, or while the window is hidden, keep their lists current, and a click on the
-//! navigation entry of the list shown refreshes it.
+//! page shows, or while the window is hidden, keep their lists current.
 //!
 //! A page's kept lists are renewed in one place, right before the lists tick ([`end_frame`], and
 //! [`tick_while_hidden`] for a hidden window): every page the route does not show at that moment
@@ -92,13 +91,4 @@ pub(super) fn end_frame(
         page.keep(services);
     }
     services.end_frame(ctx);
-}
-
-/// The navigation entry of the list shown, clicked again: Refresh (F5).
-pub(super) fn reload_shown(route: &Route, services: &mut Services, pages: ListPages<'_>) {
-    match (route, pages.repository) {
-        (Route::MyPullRequests, _) => pages.mine.reload(services),
-        (Route::RepositoryPullRequests { .. }, Some(page)) => page.reload(services),
-        _ => {}
-    }
 }

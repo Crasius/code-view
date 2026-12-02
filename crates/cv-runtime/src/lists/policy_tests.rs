@@ -491,6 +491,41 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
     assert_eq!(until(&small, "repo:7"), Duration::from_secs(120));
 }
 
+/// Regression (review of prl-schedule's fix rounds, finding 4): once a connection's own units
+/// alone used up the idle ceiling, the others got one request an hour between them (17 project
+/// units of an Azure DevOps organization behind its 404: asked every 17 h in a visible window),
+/// while the own units kept 120 s and sent more than the ceiling. The own units slow down too: the
+/// others wait at most the longest away interval (900 s, ours) and the connection stays at or under
+/// its room (1,000 an hour, 900 beside a background list).
+#[test]
+fn own_units_past_the_ceiling_slow_too_and_the_others_stay_bounded() {
+    let connection = |own: u32, others: u32, background: bool| {
+        let ranked =
+            |id: String, rank| UnitFacts { unit: ListUnit { rank, ..unit(&id) }, ..facts(&id) };
+        let mut units: Vec<UnitFacts> =
+            (0..own).map(|index| ranked(format!("mine:{index}"), Rank::Mine)).collect();
+        units.extend((0..others).map(|index| ranked(format!("project:{index}"), Rank::Rest)));
+        if background {
+            let id = "other:mine:a";
+            let unit = ListUnit { rank: Rank::Mine, ..unit(id) };
+            units.push(UnitFacts { unit, class: Some(BACKGROUND), ..facts(id) });
+        }
+        Case::new(units)
+    };
+    let interval = |case: &Case, id: &str| match case.of(now(1), id) {
+        Decision::Wait { until, reason: Reason::Fresh } => until.since(at(0)).as_secs_f64(),
+        other => panic!("{id}: {other:?}"),
+    };
+    for (own, others, background, room) in [(37, 17, false, 1_000.0), (33, 15, true, 900.0)] {
+        let case = connection(own, others, background);
+        let (kept, stretched) = (interval(&case, "mine:0"), interval(&case, "project:0"));
+        assert!(stretched <= 900.0, "{own} own: the others wait {stretched} s");
+        let hourly = f64::from(own) * 3_600.0 / kept + f64::from(others) * 3_600.0 / stretched;
+        // Due times count whole milliseconds: an interval may lie up to 1 ms short of its share.
+        assert!(hourly <= room + 0.1, "{own} own every {kept} s: {hourly} requests an hour");
+    }
+}
+
 /// Regression (rate-limit-hold-display-wrong): a limit read as a failure and as "loading". While
 /// the gate's pause holds it waits, labelled with the host's time, counts no failure, and holds the
 /// owner's refresh too.

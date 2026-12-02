@@ -213,6 +213,137 @@ fn a_minimized_window_refreshes_slowly_and_catches_up_on_return() {
     assert_eq!(restored.get(GROUP_LISTING).copied(), Some(1), "caught up once: {restored:?}");
 }
 
+/// How long a sign-in of the scripted Azure CLI lasts: longer than the renewal's timer (40 min),
+/// as an Entra token of up to an hour is.
+const SIGN_IN_LASTS: Duration = Duration::from_mins(45);
+
+/// The scripted Azure CLI and Azure DevOps host of
+/// [`an_azure_cli_sign_in_that_lapses_while_minimized_keeps_its_list_current`]: each sign-in the
+/// CLI hands out lasts [`SIGN_IN_LASTS`] on the app's clock, and the host lists only for a sign-in
+/// that has not lapsed. The tokens look like the Azure CLI's (they are renewed) but name no expiry,
+/// so only the renewal's timer renews them.
+#[derive(Clone, Default)]
+struct SignIns {
+    /// The app's clock, once the app runs; before that, its time zero.
+    clock: Arc<std::sync::OnceLock<Arc<dyn review_core::Clock>>>,
+    /// When each sign-in handed out lapses, on the app's monotonic clock.
+    lapses: Arc<Mutex<BTreeMap<String, Duration>>>,
+    /// When the host listed for a valid sign-in, and how many listings it refused.
+    listed: Arc<Mutex<(Vec<Duration>, usize)>>,
+}
+
+impl SignIns {
+    fn now(&self) -> Duration {
+        self.clock.get().map_or(Duration::ZERO, |clock| clock.mono())
+    }
+
+    fn issue(&self) -> String {
+        let mut lapses = self.lapses.lock().unwrap_or_else(PoisonError::into_inner);
+        let token = format!("eyJscripted.{}.signature", lapses.len());
+        lapses.insert(token.clone(), self.now() + SIGN_IN_LASTS);
+        token
+    }
+
+    fn list(
+        &self,
+        token: Option<&str>,
+    ) -> review_core::Result<Vec<review_core::PullRequestSummary>> {
+        let now = self.now();
+        let lapses = self.lapses.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_valid = token.and_then(|token| lapses.get(token)).is_some_and(|lapse| now < *lapse);
+        let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        if !is_valid {
+            listed.1 += 1;
+            let path = "/_apis/git/pullrequests".to_owned();
+            return Err(review_core::ProviderError::Status {
+                status: 401,
+                path,
+                body: String::new(),
+            });
+        }
+        listed.0.push(now);
+        Ok(Vec::new())
+    }
+
+    fn listed(&self) -> (Vec<Duration>, usize) {
+        self.listed.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Azure DevOps as [`SignIns`] answers it, for the token of `connection`.
+struct SignedInHost {
+    sign_ins: SignIns,
+    connection: Connection,
+}
+
+#[async_trait::async_trait]
+impl cv_testkit::provider::Script for SignedInHost {
+    async fn rows(
+        &self,
+        _ask: &review_core::listing::ListAsk,
+    ) -> review_core::Result<Vec<review_core::PullRequestSummary>> {
+        self.sign_ins.list(self.connection.token())
+    }
+}
+
+/// Regression (review of prl-schedule's fix rounds, finding 5): the hidden window's renewal of
+/// Azure CLI sign-ins (`App::logic` calls `SettingsPage::renew_sign_ins`) had no test through the
+/// app. A minimized window whose sign-in lapses while it stays minimized renews it from the Azure
+/// CLI (scripted here, never the real `az`), and its list keeps loading: no listing is refused,
+/// and one goes out after the first sign-in lapsed.
+#[test]
+fn an_azure_cli_sign_in_that_lapses_while_minimized_keeps_its_list_current() {
+    let scratch = ScratchDir::new("cli-renewal-minimized");
+    let sign_ins = SignIns::default();
+    let azure = Connection {
+        organizations: vec!["contoso".into()],
+        token: Some(sign_ins.issue()),
+        ..samples::connection(
+            "ado",
+            ProviderKind::AzureDevOps,
+            ProviderKind::AzureDevOps.default_base_url(),
+        )
+    };
+    let host = sign_ins.clone();
+    let mut harness = walkthrough::app_with(
+        long_session_builder(),
+        saved_paths(&scratch, &[azure]),
+        move |connection, _| {
+            let sign_ins = host.clone();
+            Arc::new(cv_testkit::provider::Scripted(SignedInHost { sign_ins, connection }))
+        },
+    );
+    let clock = harness.state().services.clock.clone();
+    assert!(sign_ins.clock.set(clock).is_ok(), "the app's clock, set once");
+    let cli = sign_ins.clone();
+    let settings = &mut harness.state_mut().settings;
+    settings.script_azure_cli(move || std::future::ready(Ok(cli.issue())));
+    settings.set_cli_tools(cv_settings::onboarding::CliTools { github: false, azure: true });
+    // The first frame with the Azure CLI renews the stored sign-in.
+    pump(&mut harness, 2.0);
+    wait_idle(&mut harness);
+    let first = sign_ins.lapses.lock().unwrap_or_else(PoisonError::into_inner).len();
+    assert_eq!(first, 2, "the stored sign-in and the first renewal's");
+    let lapsed = sign_ins.now() + SIGN_IN_LASTS;
+
+    // A minute a frame, each frame's loads and renewal landed before the next (`App::logic`
+    // alone, `walkthrough::step`), for 55 min: past the renewal's timer and the first sign-in.
+    set_minimized(&mut harness, true);
+    let started = harness_time(&harness);
+    for minute in 1..=55 {
+        harness.input_mut().time = Some(started + f64::from(minute) * 60.0);
+        walkthrough::frame_and_land(&mut harness);
+        wait_background_idle_without_frames(&harness);
+        walkthrough::frame_and_land(&mut harness);
+    }
+    let (listed, refused) = sign_ins.listed();
+    assert_eq!(refused, 0, "no listing went out with a lapsed sign-in: {listed:?}");
+    assert!(
+        listed.iter().any(|at| *at > lapsed),
+        "the list loaded after the first sign-in lapsed at {lapsed:?}: {listed:?}"
+    );
+}
+
 /// Regression (startup-unfocused-and-cli-hold, the start-up half): an app started behind other
 /// windows (from a terminal, by the browser extension) waited for the focus before its lists
 /// loaded. A visible window loads them focused or not. kittest's first frames are focused, so the
@@ -257,6 +388,29 @@ fn a_click_on_the_shown_lists_entry_refreshes_it() {
     wait_background_idle_without_frames(&harness);
     let clicked = fixture.recorder.endpoints("clicked");
     assert_eq!(clicked.get(GROUP_LISTING).copied(), Some(1), "a refresh: {clicked:?}");
+    assert_eq!(harness.state().route, Route::MyPullRequests);
+}
+
+/// Regression (review of prl-schedule's fix rounds, finding 3): every request for the route shown
+/// counted as a click on its navigation entry, so the title bar search's "Show all pull requests"
+/// (a search without a hit) reloaded every list by the owner. Only the rail's entry of the list
+/// shown refreshes it; the route shown, asked for from anywhere else, changes and loads nothing.
+#[test]
+fn the_list_shown_asked_for_from_elsewhere_loads_nothing() {
+    let fixture = Fixture::new("same-route", 30);
+    let mut harness = fixture.harness();
+    wait_until_unsettled(&mut harness, "the pull request list", |harness| {
+        has(harness, "Change 27")
+    });
+    wait_idle(&mut harness);
+    wait_background_idle_without_frames(&harness);
+    fixture.recorder.enter("asked again");
+    // What the search's "Show all pull requests" asks for (`JumpAction::ShowList`).
+    harness.state_mut().navigator.jump(Route::MyPullRequests);
+    pump(&mut harness, 2.0);
+    wait_background_idle_without_frames(&harness);
+    let asked = fixture.recorder.endpoints("asked again");
+    assert_eq!(asked.get(GROUP_LISTING), None, "the list is fresh: nothing loads: {asked:?}");
     assert_eq!(harness.state().route, Route::MyPullRequests);
 }
 
@@ -1378,15 +1532,7 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
     pump(&mut harness, 10.0);
     phases.push(("Job log (10 s)", 10.0));
 
-    // The phase is anchored on a whole beat of the overview kept behind the page (its group
-    // listing and the user's two own lists): 5 min from there hold exactly two more beats.
-    enter_phase(&fixture.recorder, &harness, "Kept beat");
-    wait_until_unsettled(&mut harness, "the kept overview's beat", |_| {
-        let beat = fixture.recorder.endpoints("Kept beat");
-        beat.get(GROUP_LISTING).is_some_and(|&listed| listed >= 1)
-            && beat.get(MINE_LISTING).is_some_and(|&listed| listed >= 2)
-    });
-    let beat = harness_time(&harness);
+    let beat = kept_beat(&mut harness, &fixture);
     enter_phase(&fixture.recorder, &harness, "Back to list + idle (5 min)");
     harness.state_mut().navigator.go(Route::MyPullRequests);
     let since_beat = harness_time(&harness) - beat;
@@ -1402,6 +1548,26 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
         while_browsing: fetches_while_browsing,
     };
     (fixture, fetches, opening)
+}
+
+/// The phase "Kept beat" of the scenario: a beat of the overview kept behind the page, and the
+/// egui time it is anchored on, its first list request. A beat whose last request came a few
+/// frames later is not taken for the start (review of prl-schedule's fix rounds, finding 13). Its
+/// three listings (the group's and the user's two own lists) go out a stagger apart (200 ms, ours),
+/// all within the next 2 s: 5 min from the anchor hold exactly two more beats.
+fn kept_beat(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture) -> f64 {
+    enter_phase(&fixture.recorder, harness, "Kept beat");
+    let is_listing = |endpoint: &String| endpoint == GROUP_LISTING || endpoint == MINE_LISTING;
+    wait_until_unsettled(harness, "the kept overview's beat", |_| {
+        fixture.recorder.endpoints("Kept beat").keys().any(is_listing)
+    });
+    let beat = harness_time(harness);
+    pump(harness, 2.0);
+    wait_background_idle_without_frames(harness);
+    let kept = fixture.recorder.endpoints("Kept beat");
+    assert_eq!(kept.get(GROUP_LISTING).copied(), Some(1), "the beat's group listing: {kept:?}");
+    assert_eq!(kept.get(MINE_LISTING).copied(), Some(2), "the beat's own lists: {kept:?}");
+    beat
 }
 
 /// The API writes the mock GitLab received so far, as `review_core::http` tells them: every

@@ -198,6 +198,16 @@ impl SettingsPage {
         self.cli_tools = Some(tools);
     }
 
+    /// A test's script in place of the Azure CLI for the sign-in renewal: every renewal calls
+    /// `ask` and stores what its future answers, so no test starts the real `az`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn script_azure_cli<F>(&mut self, ask: impl Fn() -> F + Send + Sync + 'static)
+    where
+        F: std::future::Future<Output = Result<String, String>> + Send + 'static,
+    {
+        self.renewal = CliRenewal::asking(std::sync::Arc::new(move || Box::pin(ask())));
+    }
+
     pub fn show(&mut self, ui: &mut Ui, services: &mut Services, navigator: &mut Navigator) {
         if self.wizard.is_none() && services.connections.all().is_empty() {
             self.wizard = Some(Wizard::first_run(self.tools()));

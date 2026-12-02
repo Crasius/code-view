@@ -11,8 +11,8 @@
 //! listing comes at the interval. Time moves with the frames (`FrameClock`); each frame of the last
 //! wait lets its loads land, so the listing is dated at the frame that sent it
 //! (`walkthrough::frame_and_land`).
-//! One case minimizes the window after leaving: its frames run `App::logic` alone, as eframe runs a
-//! minimized window, and the restore asks nothing either.
+//! Two cases, the overview and a repository page, minimize the window after leaving: its frames
+//! run `App::logic` alone, as eframe runs a minimized window, and the restore asks nothing either.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
@@ -100,6 +100,28 @@ fn leaving_a_repository_page_by_the_rail_asks_nothing() {
         listings: 1,
         kept: "/api/v4/projects/org-01%2Frepo-02/merge_requests",
         hidden: false,
+    };
+    leaves_quietly(harness, &host, Leave::Rail, &page);
+}
+
+/// Regression (review of prl-schedule's fix rounds, findings 1 and 11): the hidden window's keep of
+/// a repository page (`list_pages::tick_while_hidden`) had no test. The repository page left by the
+/// rail, then the window minimized: its keep alone holds the listing of the repository nobody
+/// starred, so the restore asks nothing.
+#[test]
+fn a_repository_page_left_and_then_hidden_asks_nothing() {
+    let host = GitLabListHost::start(World::generated(1, 2, 2));
+    let scratch = ScratchDir::new("leaving-a-repository-page-then-hidden");
+    let mut harness = app_on(&host, &scratch, CONNECTION, &[STAR]);
+    harness.state_mut().navigator.go(Route::RepositoryPullRequests {
+        connection_id: CONNECTION.to_owned(),
+        repository_key: OTHER.to_owned(),
+    });
+    let page = Page {
+        repository: OTHER,
+        listings: 1,
+        kept: "/api/v4/projects/org-01%2Frepo-02/merge_requests",
+        hidden: true,
     };
     leaves_quietly(harness, &host, Leave::Rail, &page);
 }

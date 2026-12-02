@@ -483,13 +483,17 @@ impl ReviewApp {
             return;
         };
         if route == self.route {
-            let (route, services, pages) = self.list_pages();
-            list_pages::reload_shown(route, services, pages);
+            // Only the rail's entry of the list shown is the owner's Refresh (F5): the search's
+            // "Show all pull requests" or a link to the page shown changes nothing. The rail leads
+            // to the overview alone among the list pages.
+            if origin == Origin::Rail && route == Route::MyPullRequests {
+                self.my_pull_requests.reload(&mut self.services);
+            }
             return;
         }
         let trail = match origin {
             Origin::Page => self.trail.entered(&route),
-            Origin::Outside => Trail::structural(&route),
+            Origin::Outside | Origin::Rail => Trail::structural(&route),
         };
         let left = self.visit();
         self.enter(route, landing, trail);

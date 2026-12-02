@@ -76,6 +76,9 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
     assert!(has(&harness, "Pull requests: Checked"), "the known answer's age");
     assert!(!has(&harness, "Checking"), "a scheduled refresh shows no note");
     assert_eq!(host.count(LISTING), 1, "the kept list is current at the revisit");
+    // The host's count trails a load that started (its request leaves on a background thread):
+    // the lists say no load runs (review of prl-schedule's fix rounds, finding 13).
+    assert!(harness.state().services.lists.quiet(), "the revisit starts no load");
 
     // The card's three units go out together, 200 ms apart (the stagger, ours), and answer slowly;
     // the chip tells the oldest answer's age once all three landed. Each frame lets its loads land
@@ -87,6 +90,12 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
         frame_and_land(&mut harness);
     }
     let asked_at = harness.ctx.input(|input| input.time);
+    // The first listing went out in the start's frames, at egui time 0 or later: the scheduled
+    // refresh comes one interval after it at the earliest.
+    assert!(
+        asked_at >= LIST_INTERVAL.as_secs_f64(),
+        "the scheduled refresh at {asked_at} s, before the interval"
+    );
     wait_until(&mut harness, "the refreshed rows, checked just now", |harness| {
         host.count(MINE) >= 4
             && has(harness, "Change 2")

@@ -114,6 +114,31 @@ fn a_card_without_a_connection_leases_nothing() {
     assert!(services.lists.quiet(), "nothing loads");
 }
 
+/// Regression (review of prl-schedule's fix rounds, findings 2 and 8): the kept lists, set for
+/// every page every frame, looked up the connection's stamp once per key (each lookup takes the
+/// hosts' lock) and searched the kept keys for each background one. 80 kept and background keys of
+/// one connection look its stamp up once.
+#[test]
+fn the_kept_lists_look_up_each_connection_once() {
+    let scratch = ScratchDir::new("lists-keep-stamp-lookups");
+    let mut services = services(&scratch);
+    services.connections.upsert(github(Some("token"))).expect("stored");
+    services.end_frame(&services.background.ctx());
+    let connection = services.lists.stamp("gh-1").expect("a stamp");
+    let key = |state, index: usize| cv_runtime::lists::ListKey {
+        connection: connection.clone(),
+        scope: PullRequestScope::Repository,
+        state,
+        repository: Some(format!("acme/repo-{index}")),
+    };
+    let kept: Vec<_> = (0..40).map(|index| key(StateFilter::Open, index)).collect();
+    let background: Vec<_> = (0..40).map(|index| key(StateFilter::Closed, index)).collect();
+
+    let before = services.lists.stamp_lookups();
+    super::leases::Leasing::keep(&mut services.lists, "kept", &kept, &background);
+    assert_eq!(services.lists.stamp_lookups() - before, 1, "one lookup for one connection");
+}
+
 /// Regression: a card on its first load before its view named a source counted as answered, so
 /// two connections loading for the first time said "Loading 2 of 2". Neither is done.
 #[test]

@@ -27,8 +27,9 @@
 use std::collections::{HashMap, HashSet};
 
 use cv_runtime::lists::policy::{BACKGROUND, KEPT, SHOWN};
-use cv_runtime::lists::{Lease, ListKey, Want};
+use cv_runtime::lists::{ConnectionStamp, Lease, ListKey, Want};
 use cv_services::Services;
+use cv_services::lists::Lists;
 use review_core::WallTime;
 
 /// The owner's refresh and retry.
@@ -100,21 +101,35 @@ impl Leasing {
     /// Sets `holder`'s kept lists for this frame: `kept` in class [`KEPT`] and `background` (the
     /// last-used other state's cards, [`Self::other`] on the overview) in class [`BACKGROUND`]
     /// (module doc), both in a stable order. A key of a connection whose stamp changed since is
-    /// left out: its lists are not the connection's now.
-    pub(crate) fn keep(
-        services: &mut Services,
+    /// left out: its lists are not the connection's now. Runs for every page every frame, so it
+    /// looks up each connection's stamp once, finds a kept key by hash and copies each key once,
+    /// into its lease.
+    pub(crate) fn keep<'a>(
+        lists: &mut Lists,
         holder: &str,
-        kept: &[ListKey],
-        background: &[ListKey],
+        kept: impl IntoIterator<Item = &'a ListKey>,
+        background: impl IntoIterator<Item = &'a ListKey>,
     ) {
+        let mut stamps: HashMap<&str, Option<ConnectionStamp>> = HashMap::new();
+        // `is_current`, with one lookup per connection.
+        let mut is_current = |key: &'a ListKey| {
+            let connection = &key.connection;
+            let stamp =
+                stamps.entry(connection.id.as_str()).or_insert_with(|| lists.stamp(&connection.id));
+            stamp.as_ref() == Some(connection)
+        };
         let lease =
             |key: &ListKey, class| Lease { key: key.clone(), class, repositories: Vec::new() };
-        let kept: Vec<&ListKey> = kept.iter().filter(|key| is_current(services, key)).collect();
-        let other =
-            background.iter().filter(|key| !kept.contains(key) && is_current(services, key));
-        let kept = kept.iter().map(|key| lease(key, KEPT));
-        let leases = kept.chain(other.map(|key| lease(key, BACKGROUND))).collect();
-        services.lists.set_leases(holder, leases);
+        let mut is_kept = HashSet::new();
+        let mut leases = Vec::new();
+        for key in kept.into_iter().filter(|&key| is_current(key)) {
+            is_kept.insert(key);
+            leases.push(lease(key, KEPT));
+        }
+        for key in background.into_iter().filter(|&key| !is_kept.contains(key) && is_current(key)) {
+            leases.push(lease(key, BACKGROUND));
+        }
+        lists.set_leases(holder, leases);
     }
 
     /// The cards of the last-used other state filter.
