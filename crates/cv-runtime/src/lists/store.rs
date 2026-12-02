@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use review_core::listing::{ListUnit, Listed, UnitId, UnitRows, Window};
+use review_core::listing::{ListUnit, Listed, Rank, UnitId, UnitRows, Window};
 use review_core::{Clock, ProviderError, PullRequestSummary, WallTime};
 
 use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
@@ -41,8 +41,6 @@ pub struct UnitFacts {
     pub unit: ListUnit,
     /// The most urgent class of the leases that reach the unit; `None`: no lease, never loaded.
     pub class: Option<u8>,
-    /// Repositories those leases name.
-    pub repositories: Vec<String>,
     pub asked_at: Option<WallTime>,
     pub answered_at: Option<WallTime>,
     pub full_at: Option<WallTime>,
@@ -411,19 +409,22 @@ impl ListStore {
     }
 
     /// What the policy reads about every unit the store holds, the loads an overlay at its expiry
-    /// asks for included.
+    /// asks for included. A `Favorite` or `Rest` unit whose repository a lease that reaches it
+    /// names counts as `Named` while that lease holds it (the overview's repository filter, the
+    /// repository page): it loads first within its class and at the interval of the owner's own
+    /// lists. Its record keeps the rank its recipe gave.
     pub fn facts(&self) -> Vec<UnitFacts> {
         let state = self.expired();
-        let mut leased: HashMap<(&ConnectionStamp, &UnitId), (u8, Vec<String>)> = HashMap::new();
+        let mut leased: HashMap<(&ConnectionStamp, &UnitId), (u8, Vec<&str>)> = HashMap::new();
         for lease in state.leases.iter() {
             let Some(entry) = state.entries.get(&lease.key) else {
                 continue;
             };
             for id in entry.units() {
-                let (class, repositories) =
+                let (class, named) =
                     leased.entry((&lease.key.connection, id)).or_insert((lease.class, Vec::new()));
                 *class = (*class).min(lease.class);
-                repositories.extend(lease.repositories.iter().cloned());
+                named.extend(lease.repositories.iter().map(String::as_str));
             }
         }
         // Only a leased list asks: an unshown one with a wider window does not widen the loads of
@@ -442,15 +443,14 @@ impl ListStore {
         let mut facts = Vec::new();
         for (stamp, units) in &state.units {
             for (id, record) in units {
-                let (class, repositories) = leased
+                let (class, named) = leased
                     .remove(&(stamp, id))
                     .map_or((None, Vec::new()), |(class, named)| (Some(class), named));
                 let ask_window = asked.get(&(stamp, id)).copied();
                 facts.push(UnitFacts {
                     key: UnitKey { connection: stamp.clone(), unit: id.clone() },
-                    unit: record.unit.clone(),
+                    unit: as_leased(&record.unit, &named),
                     class,
-                    repositories,
                     asked_at: record.asked_at,
                     answered_at: record.answered_at,
                     full_at: record.full_at,
@@ -501,6 +501,16 @@ impl ListStore {
         let mut state = self.lock();
         state.expire(now);
         state
+    }
+}
+
+/// `unit` as the policy reads it under leases that name the repositories `named`: a `Favorite` or
+/// `Rest` unit of a named repository counts as `Named` ([`ListStore::facts`]).
+fn as_leased(unit: &ListUnit, named: &[&str]) -> ListUnit {
+    let is_named = unit.repository.as_deref().is_some_and(|repository| named.contains(&repository));
+    match unit.rank {
+        Rank::Favorite | Rank::Rest if is_named => ListUnit { rank: Rank::Named, ..unit.clone() },
+        _ => unit.clone(),
     }
 }
 

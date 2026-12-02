@@ -408,6 +408,17 @@ impl Lists {
         })
     }
 
+    /// The rank the store's facts give each unit of the list of `key`, as the policy reads it: a
+    /// unit a lease names counts as `Named` while that lease holds (`ListStore::facts`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ranks_for_test(&self, key: &ListKey) -> Vec<review_core::listing::Rank> {
+        let units = self.store.units_of(key);
+        let facts = self.store.facts();
+        let rank =
+            |unit| facts.iter().find(|facts| &facts.key == unit).map(|facts| facts.unit.rank);
+        units.iter().filter_map(rank).collect()
+    }
+
     /// Connection `connection_id` is held ([`Self::hold`]).
     #[cfg(any(test, feature = "test-support"))]
     pub fn is_held(&self, connection_id: &str) -> bool {

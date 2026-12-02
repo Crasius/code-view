@@ -8,9 +8,10 @@
 //! different kinds, also when every source failed, make the header say how many failed, each
 //! with its own way out (plan section 3 keeps "Partly failed" for sources of different kinds).
 //!
-//! A source that is gone ("Repository not found") is a starred repository's or the repository
-//! page's own; a gone unit of a connection's listing says "Not updated" or "Not loaded" with Retry,
-//! since neither removing a star nor the repositories would bring it back.
+//! A source that is gone ("Repository not found") is a card's that lists one repository: a starred
+//! repository's, the repository page's or the overview filter's own; a gone unit of a connection's
+//! listing says "Not updated" or "Not loaded" with Retry, since neither removing a star nor the
+//! repositories would bring it back.
 
 use std::time::Duration;
 
@@ -213,7 +214,7 @@ fn state(alike: &[Failure<'_>], named: bool, moment: &Moment) -> CardFreshness {
 }
 
 /// The line of `failure` in the list behind "Show". A line with nothing to act on (a source of a
-/// card without a list) shows no button: `SourceAction::None`.
+/// card without a list, a gone repository without a star) shows no button: `SourceAction::None`.
 fn line(failure: &Failure<'_>, moment: &Moment) -> Line {
     let Failure { card, source, trouble } = *failure;
     let retry = || {
@@ -229,9 +230,11 @@ fn line(failure: &Failure<'_>, moment: &Moment) -> Line {
             let url = action.map(|action| WayOut::Authorize(action.url.clone()));
             (SourceAction::Authorize, url)
         }
+        // A retry cannot bring a gone repository back; the repositories can. `SourceAction` has no
+        // "Open repositories": the line shows no button, and "Retry all" leaves it out.
         Trouble::NotFound => match card.star() {
             Some(star) => (SourceAction::RemoveStar, Some(WayOut::RemoveStar(star))),
-            None => retry(),
+            None => (SourceAction::None, Some(WayOut::OpenRepositories)),
         },
         // `SourceAction` has no "Fix": the owner's retry overrides the refusal.
         Trouble::SignIn | Trouble::Failed => retry(),

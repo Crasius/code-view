@@ -501,12 +501,16 @@ fn list_header_is_one_row_at_wide_and_narrow_widths() {
     );
     wait_until_unsettled(&mut harness, "the refresh to end", |harness| !has(harness, "Checking…"));
 
-    // A repository filter that hides every row offers the way back, not a dead end.
+    // A repository filter loads that repository's own list; one the host does not know says so,
+    // with the way out, not a dead end, and the picker takes the filter back.
     harness.state_mut().services.settings.list_filters.repository =
         Some(("header-row".to_owned(), "team/other".to_owned()));
-    pump(&mut harness, 0.5);
-    assert!(has(&harness, "No pull requests in the chosen repository."));
-    press(&mut harness, "Clear filters");
+    wait_until_unsettled(&mut harness, "the filter's card", |harness| {
+        has(harness, "team/other on")
+    });
+    assert!(has(&harness, "Open repositories"));
+    press(&mut harness, "Repository: team/other");
+    press(&mut harness, "All repositories");
     wait_until_unsettled(&mut harness, "the rows to come back", |harness| has(harness, "Change 4"));
     assert_eq!(harness.state().services.settings.list_filters.repository, None);
 }

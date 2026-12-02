@@ -105,7 +105,8 @@ pub(crate) enum CardFreshness {
         age: Option<Duration>,
         url: String,
     },
-    /// A starred repository (`star`) or the repository page's own (no star) is gone.
+    /// A starred repository (`star`), or the repository page's or the overview filter's own (no
+    /// star), is gone.
     NotFound {
         repository: String,
         host: &'static str,

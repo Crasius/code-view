@@ -99,8 +99,8 @@ fn a_card_without_a_connection_leases_nothing() {
     let mut services = services(&scratch);
     let connection =
         samples::connection("gone", ProviderKind::GitLab, "https://gitlab.example.com");
-    let ask = super::ask(PullRequestScope::Visible, StateFilter::Open, None);
-    let card = ConnectionResult::new(&mut services, &connection, ask, None);
+    let listing = super::Listing::connection(PullRequestScope::Visible, StateFilter::Open);
+    let card = ConnectionResult::new(&mut services, &connection, listing);
     assert!(card.key().is_none(), "no stamp, no list");
 
     let mut queries = ConnectionQueries::of_cards_for_test(vec![card]);

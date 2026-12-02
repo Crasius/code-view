@@ -77,6 +77,7 @@ use review_store::{AppSettings, ListFilters};
 
 pub use cv_runtime::lists::policy::LIST_INTERVAL;
 
+pub(crate) use self::actions::toggle_favorite;
 use self::favorites::FavoriteQueries;
 use self::filters::{STAR_GAP, narrows, overview_scope};
 use self::list_rows::{EmptyOffer, FavoritesLane, ListInput, RowFilter, SIDE_MARGIN};
@@ -120,44 +121,9 @@ const KEPT_OVERVIEW: &str = "overview:kept";
 const KEPT_LANE: &str = "favorites:kept";
 const KEPT_REPOSITORIES: &str = "repository:kept";
 
-/// Stars or unstars a repository and saves the choice; the Favorites card follows on its next frame.
-pub(crate) fn toggle_favorite(services: &mut Services, connection_id: &str, repository_key: &str) {
-    let is_favorite = services.settings.favorites.toggle(connection_id, repository_key);
-    services.save_settings();
-    let text = if is_favorite {
-        format!("{repository_key} added to favorites.")
-    } else {
-        format!("{repository_key} removed from favorites.")
-    };
-    services.toasts.success(text);
-}
-
 /// `a` and `b` are lists of the same repository of the same connection, whatever their state.
 fn is_same_repository(a: &ListKey, b: &ListKey) -> bool {
     a.connection.id == b.connection.id && a.repository == b.repository
-}
-
-/// Sets the recipe of each kept repository list that has none: a slot in a state no card of it
-/// showed yet has none, and loads nothing without it. The store answers, so a list whose
-/// connection changed or that was evicted gets it again, and one a card set is left alone
-/// (setting a recipe moves the store).
-fn set_recipes<'a>(services: &mut Services, keys: impl Iterator<Item = &'a ListKey>) {
-    for key in keys {
-        if services.lists.has_recipe(key) {
-            continue;
-        }
-        let ask = queries::ask(key.scope, key.state, key.repository.clone());
-        if let Some(provider) = services.provider(&key.connection.id) {
-            services.lists.set_recipe(key, provider.list_units(&ask), None);
-        }
-    }
-}
-
-/// Shows or hides the overview's Favorites lane and saves the choice; the page follows on its next
-/// frame.
-fn show_lane(services: &mut Services, is_shown: bool) {
-    services.settings.favorites.is_lane_shown = is_shown;
-    services.save_settings();
 }
 
 /// The role, state and repository filters live in the settings (`ListFilters`): the same on every
@@ -319,7 +285,7 @@ impl PullRequestListPage {
         let kept = in_state(state);
         let background = self.former.filter(|former| *former != state).map(in_state);
         let background = background.unwrap_or_default();
-        set_recipes(services, kept.iter().chain(&background));
+        queries::set_recipes(services, kept.iter().chain(&background));
         Leasing::keep(&mut services.lists, KEPT_REPOSITORIES, &kept, &background);
     }
 
@@ -338,22 +304,29 @@ impl PullRequestListPage {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, services: &mut Services, navigator: &mut Navigator) {
+    /// The cards follow the filters in force and sync with their views, the lane's while it shows;
+    /// returns the role they follow. A hidden lane keeps no rows: they would still turn up in the
+    /// search and the pickers.
+    fn follow(&mut self, services: &mut Services) -> PullRequestScope {
         let (scope, state) = self.query(&services.settings.list_filters);
         self.queries.ensure(services, &self.source, scope, state);
         // A write that landed meanwhile, also one of a page the user left: before the cards sync.
         writes::land(services);
         self.queries.sync(services, Reader::Shown);
-        diff_stats::poll(services);
-        self.warming.poll(services);
-        self.statuses.poll(&services.writes, services.now());
         if self.has_lane(services) {
             self.favorites.ensure(services, scope, state);
             self.favorites.sync(services, Reader::Shown);
         } else {
-            // A hidden lane keeps no rows: they would still turn up in the search and the pickers.
             self.favorites = FavoriteQueries::default();
         }
+        scope
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, services: &mut Services, navigator: &mut Navigator) {
+        let mut scope = self.follow(services);
+        diff_stats::poll(services);
+        self.warming.poll(services);
+        self.statuses.poll(&services.writes, services.now());
         self.poll_requests(services);
         // One read of the pauses for the bar and the chips alike.
         let moment = Moment::of(services);
@@ -361,7 +334,7 @@ impl PullRequestListPage {
         let cards = self.queries.cards().iter().chain(self.favorites.cards());
         let slot = card_freshness::page_slot(cards, &moment);
         let me = self.me(services);
-        let asks = self.header(ui, &mut services.settings, slot.as_ref(), me.as_ref());
+        let mut asks = self.header(ui, services, slot.as_ref(), me.as_ref());
         if asks.wants_refresh {
             actions::reload_by_hand(self, services);
         }
@@ -369,7 +342,7 @@ impl PullRequestListPage {
             actions::retry_now(self, services, origin);
         }
         if let Some(action) =
-            asks.way_out.and_then(|way| actions::way_out(way, ui.ctx(), navigator))
+            asks.way_out.take().and_then(|way| actions::way_out(way, ui.ctx(), navigator))
         {
             actions::apply(self, services, action);
         }
@@ -383,13 +356,16 @@ impl PullRequestListPage {
         match (asks.star, &self.source) {
             (Some(HeaderStar::Lane), _) => {
                 let is_shown = !services.settings.favorites.is_lane_shown;
-                show_lane(services, is_shown);
+                actions::show_lane(services, is_shown);
             }
             (
                 Some(HeaderStar::Repository),
                 ListSource::Repository { connection_id, repository_key },
             ) => toggle_favorite(services, connection_id, repository_key),
             _ => {}
+        }
+        if asks.filters_changed {
+            scope = actions::follow_filters(self, services, &asks);
         }
 
         if services.connections.all().is_empty() {
@@ -414,10 +390,12 @@ impl PullRequestListPage {
     fn header(
         &self,
         ui: &mut egui::Ui,
-        settings: &mut AppSettings,
+        services: &mut Services,
         slot: Option<&CardFreshness>,
         me: Option<&UserIdentity>,
     ) -> HeaderAsks {
+        let Services { settings, cache, connections, .. } = services;
+        let mut cached = loaded::Cached { cache, connections: connections.all() };
         let palette = theme::palette(ui.ctx());
         let mut asks = HeaderAsks::default();
         egui::Frame::new()
@@ -446,17 +424,18 @@ impl PullRequestListPage {
                 );
                 // One row: title, filters, then the tools from the right edge. Every width is planned
                 // above, so nothing moves while the window keeps its size.
-                asks = self.header_row(ui, settings, (&title, me), layout, slot);
+                asks = self.header_row(ui, (settings, &mut cached), (&title, me), layout, slot);
                 if layout.filters_wrap {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.set_min_height(HEADER_ROW);
-                        asks.filters_changed = filters::show(
+                        filters::show(
                             ui,
                             &self.source,
                             &mut settings.list_filters,
                             layout.repository_width,
-                            loaded::known(self, me),
+                            loaded::known(self, me, &mut cached),
+                            &mut asks,
                         );
                     });
                 }
@@ -477,7 +456,7 @@ impl PullRequestListPage {
     fn header_row(
         &self,
         ui: &mut egui::Ui,
-        settings: &mut AppSettings,
+        (settings, cached): (&mut AppSettings, &mut loaded::Cached<'_>),
         (title, me): (&str, Option<&UserIdentity>),
         layout: HeaderLayout,
         slot: Option<&CardFreshness>,
@@ -503,12 +482,13 @@ impl PullRequestListPage {
             }
             if !layout.filters_wrap {
                 ui.add_space(TITLE_GAP);
-                asks.filters_changed = filters::show(
+                filters::show(
                     ui,
                     &self.source,
                     &mut settings.list_filters,
                     layout.repository_width,
-                    loaded::known(self, me),
+                    loaded::known(self, me, cached),
+                    &mut asks,
                 );
             }
             let overview = self.source.is_overview().then_some(OverviewTools {
@@ -584,7 +564,7 @@ impl PullRequestListPage {
             visible.seen = Some(key);
         }
         if let Some(key) = visible.seen.take() {
-            queries::seen(self.queries.cards_mut(), &key);
+            self.queries.seen(&key);
             queries::seen(self.favorites.cards_mut(), &key);
         }
         self.warming.rest(services, &visible.ahead, visible.rested);
