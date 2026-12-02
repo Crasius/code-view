@@ -6,6 +6,10 @@
 //! - **The tick**: `Services::end_frame` ticks the engine once per frame with the window's
 //!   [`Presence`]. While nothing is leased and nothing changed, a tick starts no task and sends
 //!   nothing; every load is an ordinary background task (`Background::running`).
+//! - **Leases live for a frame**: a page sets each of its lease sets ([`Lists::set_leases`]) every
+//!   frame it is shown, after its cards were painted; the tick ends every set its holder did not
+//!   set since the last tick, also while the saved units are still being read. A page that is not
+//!   shown is not called, so its lists stop loading without a call of their own.
 //! - **Connections** (`fetch.rs`): units load through `Provider::load_units` of their connection,
 //!   inside the provider's request accounting. A connection that is gone fails its units.
 //! - **Writes** (`overlay.rs`): an own write shows on its row at once and asks the units that list
@@ -26,6 +30,7 @@ mod fetch;
 mod journal;
 mod overlay;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,6 +65,10 @@ pub struct Lists {
     restore: Option<Task<Option<Restored>>>,
     /// The store's change count at the last save.
     saved: u64,
+    /// The holders whose lease sets the last tick kept.
+    holders: HashSet<String>,
+    /// The holders that set their lease set since the last tick.
+    renewed: HashSet<String>,
     /// How long the exit waits for the disk: [`EXIT_FLUSH`]; tests shorten it.
     exit_flush: Duration,
 }
@@ -98,6 +107,8 @@ impl Lists {
             cold,
             journal: Journal::new(journal_file),
             restore: Some(restore),
+            holders: HashSet::new(),
+            renewed: HashSet::new(),
             exit_flush: EXIT_FLUSH,
         }
     }
@@ -123,9 +134,11 @@ impl Lists {
         self.store.set_recipe(key, listed, window);
     }
 
-    /// Replaces `holder`'s whole lease set.
-    pub fn set_leases(&self, holder: &str, leases: Vec<Lease>) {
+    /// Replaces `holder`'s whole lease set for this frame: a holder that does not set it again
+    /// before the next tick loses it there (module doc). An unchanged set costs nothing.
+    pub fn set_leases(&mut self, holder: &str, leases: Vec<Lease>) {
         self.store.set_leases(holder, leases);
+        self.renewed.insert(holder.to_owned());
     }
 
     /// Stops the loads of connection `connection_id` until [`Self::release`]; loads in flight end,
@@ -196,6 +209,35 @@ impl Lists {
         self.engine.quiet()
     }
 
+    /// A load of a unit of the list of `key` runs now. A load that starts touches no view, so a
+    /// page reads this every frame.
+    pub fn is_loading(&self, key: &ListKey) -> bool {
+        self.store.units_of(key).iter().any(|unit| self.engine.is_in_flight(unit))
+    }
+
+    /// The lists `keys` have nothing left to do: the saved units are in, and no unit of theirs
+    /// flies, waits for a want, or has neither an answer nor an error. What a page's test waits
+    /// for; `quiet` is true before the restore and before a wanted load started.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_settled(&self, keys: &[ListKey]) -> bool {
+        if self.restore.is_some() {
+            return false;
+        }
+        let units: Vec<_> = keys.iter().flat_map(|key| self.store.units_of(key)).collect();
+        if units.iter().any(|unit| self.engine.is_in_flight(unit)) {
+            return false;
+        }
+        self.store.facts().iter().filter(|facts| units.contains(&facts.key)).all(|facts| {
+            facts.pending.is_none() && (facts.answered_at.is_some() || facts.error.is_some())
+        })
+    }
+
+    /// Connection `connection_id` is held ([`Self::hold`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_held(&self, connection_id: &str) -> bool {
+        self.hosts.is_held(connection_id)
+    }
+
     /// The window as the schedule reads it: focused and visible, unknown counting as both, as
     /// `cv_base::platform::is_window_active` reads it. Reads the clock: never inside an egui
     /// closure.
@@ -211,6 +253,7 @@ impl Lists {
     /// what changed and journals what the engine reports. Until the saved units are in, it only
     /// looks for them (module doc).
     pub fn tick(&mut self, ctx: &egui::Context, presence: Presence) {
+        self.end_unrenewed_leases();
         if !self.adopt_restored() {
             return;
         }
@@ -228,6 +271,15 @@ impl Lists {
             })
             .collect();
         self.journal.write(texts);
+    }
+
+    /// Ends the lease set of every holder that did not set it since the last tick.
+    fn end_unrenewed_leases(&mut self) {
+        let renewed = std::mem::take(&mut self.renewed);
+        for holder in self.holders.difference(&renewed) {
+            self.store.set_leases(holder, Vec::new());
+        }
+        self.holders = renewed;
     }
 
     /// Takes in the saved units once they are read; false while the read is still running.

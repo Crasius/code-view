@@ -18,6 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use review_core::http::Api;
 use review_core::listing::{ErrorKind, Keep, Rank, Truncated, UnitId, Window};
 use review_core::{AccessProblem, PullRequestScope, PullRequestSummary, StateFilter, WallTime};
 
@@ -80,6 +81,9 @@ pub struct UnitNote {
     pub id: UnitId,
     pub label: String,
     pub rank: Rank,
+    /// The API the unit loads through, so a card knows which gate's pause holds it; `None` for a
+    /// unit the store holds no record of.
+    pub api: Option<Api>,
     pub answered_at: Option<WallTime>,
     pub origin: Option<Origin>,
     pub error: Option<UnitError>,
@@ -263,6 +267,7 @@ fn note(id: &UnitId, record: Option<&UnitRecord>) -> UnitNote {
             id: id.clone(),
             label: id.to_string(),
             rank: Rank::Rest,
+            api: None,
             answered_at: None,
             origin: None,
             error: None,
@@ -277,6 +282,7 @@ fn note(id: &UnitId, record: Option<&UnitRecord>) -> UnitNote {
         id: id.clone(),
         label: record.unit.label.clone(),
         rank: record.unit.rank,
+        api: Some(record.unit.api),
         answered_at: record.answered_at,
         origin: record.origin,
         error: record.error.clone(),

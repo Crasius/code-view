@@ -184,6 +184,11 @@ impl Engine {
         self.shared.flight().units.is_empty()
     }
 
+    /// A load of `unit` runs: from its start at a tick to its landing.
+    pub fn is_in_flight(&self, unit: &UnitKey) -> bool {
+        self.shared.flight().units.contains(unit)
+    }
+
     /// Decides and starts what is due, and asks `ctx` for the frame of the next due time.
     pub fn tick(&mut self, presence: Presence, ctx: &egui::Context) -> Tick {
         let now = Now { wall: self.shared.clock.wall(), mono: self.shared.clock.mono() };

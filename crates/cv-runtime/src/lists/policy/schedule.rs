@@ -9,8 +9,8 @@ use review_core::listing::Rank;
 use super::{Presence, SHOWN};
 use crate::lists::UnitFacts;
 
-/// A shown card's interval with a token (D8; today's `LIST_INTERVAL`).
-const INTERVAL: Duration = Duration::from_secs(120);
+/// A shown card's interval with a token (D8); the pages' walkthroughs pump exactly this long.
+pub const LIST_INTERVAL: Duration = Duration::from_secs(120);
 /// The same without a token (today's `ANONYMOUS_LIST_INTERVAL`).
 const ANONYMOUS_INTERVAL: Duration = Duration::from_secs(300);
 /// A lease that appears loads a unit whose answer is older than this.
@@ -72,10 +72,10 @@ pub struct Schedule {
 
 impl Schedule {
     /// Today's behaviour: only shown cards' leases count, nothing loads unless the window is
-    /// focused and visible, 120 s with a token and 300 s without.
+    /// focused and visible, 120 s with a token and 300 s without, with no jitter.
     pub fn today() -> Self {
         Self {
-            interval: INTERVAL,
+            interval: LIST_INTERVAL,
             anonymous_interval: ANONYMOUS_INTERVAL,
             on_lease: ON_LEASE,
             stagger: STAGGER,
@@ -84,13 +84,15 @@ impl Schedule {
             away: &[],
             quota_guard: false,
             ceiling: None,
-            interval_jitter: INTERVAL_JITTER,
+            // Today's beat has none: a list shown for exactly one interval loads again.
+            interval_jitter: 0.0,
             retry_jitter: RETRY_JITTER,
         }
     }
 
     /// Wave 4: kept lists count, a visible window counts as seen, an unseen one loads slowly,
-    /// the away steps, the quota guard and the idle ceiling hold.
+    /// the away steps, the quota guard and the idle ceiling hold, and intervals drift apart by
+    /// up to 10 %.
     pub fn unseen() -> Self {
         Self {
             counted: u8::MAX,
@@ -98,6 +100,7 @@ impl Schedule {
             away: &AWAY,
             quota_guard: true,
             ceiling: Some(CEILING_PER_HOUR),
+            interval_jitter: INTERVAL_JITTER,
             ..Self::today()
         }
     }

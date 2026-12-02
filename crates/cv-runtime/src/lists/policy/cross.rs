@@ -1,5 +1,6 @@
 //! The rules that span units, over the due candidates in order (module doc of [`super`]): a paused
-//! host's probe, the quota guard, the stagger of loads due by age and the in-flight bounds.
+//! host's probe, the quota guard, the stagger of loads due by age (never between units that share
+//! one request) and the in-flight bounds.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,12 +32,18 @@ pub(super) fn cross(inputs: &Inputs<'_>, due: Vec<Candidate<'_>>) -> Vec<Decided
     }
     let stagger = inputs.schedule.stagger;
     let mut next_paced = inputs.last_paced.map_or(now.mono, |last| (last + stagger).max(now.mono));
+    // The loads let through per request kind, in start order: the engine fills a request up to
+    // `ListUnit::batch` units before it opens the next.
+    let mut sent: HashMap<(&ConnectionStamp, UnitKind, Api), usize> = HashMap::new();
     let mut decided = Vec::with_capacity(due.len());
     for candidate in due {
         let facts = candidate.facts;
         let connection = &facts.key.connection;
         let gate = inputs.hosts.gate(connection, facts.unit.api);
         let mut cause = candidate.cause;
+        let request = (connection, facts.unit.kind, facts.unit.api);
+        let room = facts.unit.batch.max(1);
+        let rides = sent.get(&request).is_some_and(|count| count % room != 0);
         let decision = 'decision: {
             if let Some(pause) = gate.pause.filter(|pause| pause.until > now.wall) {
                 if !pause.is_armed || !probing.insert((connection, facts.unit.api)) {
@@ -48,7 +55,8 @@ pub(super) fn cross(inputs: &Inputs<'_>, due: Vec<Candidate<'_>>) -> Vec<Decided
             if let Some(reset) = guarded(inputs, gate.quota, candidate.class) {
                 break 'decision Decision::Wait { until: reset, reason: Reason::Slowed };
             }
-            if cause == Cause::Due && next_paced > now.mono {
+            let is_paced = cause == Cause::Due && !rides;
+            if is_paced && next_paced > now.mono {
                 let until = now.wall.plus(next_paced.saturating_sub(now.mono));
                 next_paced += stagger;
                 break 'decision Decision::Wait { until, reason: Reason::Staggered };
@@ -61,9 +69,10 @@ pub(super) fn cross(inputs: &Inputs<'_>, due: Vec<Candidate<'_>>) -> Vec<Decided
                 }
                 *count += 1;
             }
-            if cause == Cause::Due {
+            if is_paced {
                 next_paced += stagger;
             }
+            *sent.entry(request).or_default() += 1;
             Decision::Load { class: class_of(candidate.class), mode: Mode::Full, cause }
         };
         decided.push(Decided { key: facts.key.clone(), decision });

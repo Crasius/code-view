@@ -136,6 +136,17 @@ impl ListStore {
         Some(entry.view(key, *tick, units.get(&key.connection), rows).clone())
     }
 
+    /// The units the list of `key` names now, the found ones included; none before its recipe is
+    /// set. Reading them does not count as showing the list.
+    pub fn units_of(&self, key: &ListKey) -> Vec<UnitKey> {
+        let state = self.lock();
+        let Some(entry) = state.entries.get(key) else {
+            return Vec::new();
+        };
+        let unit = |id: &UnitId| UnitKey { connection: key.connection.clone(), unit: id.clone() };
+        entry.units().map(unit).collect()
+    }
+
     /// The version of the view of `key`, 0 before its recipe is set; a page reads the view again
     /// when it moved.
     pub fn version(&self, key: &ListKey) -> u64 {

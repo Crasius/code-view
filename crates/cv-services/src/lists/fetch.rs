@@ -61,7 +61,7 @@ impl Hosts {
         if is_held { held.insert(connection_id.to_owned()) } else { held.remove(connection_id) }
     }
 
-    fn is_held(&self, connection_id: &str) -> bool {
+    pub(crate) fn is_held(&self, connection_id: &str) -> bool {
         self.held.lock().unwrap_or_else(PoisonError::into_inner).contains(connection_id)
     }
 
