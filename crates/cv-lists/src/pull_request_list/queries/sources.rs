@@ -214,7 +214,7 @@ fn state(alike: &[Failure<'_>], named: bool, moment: &Moment) -> CardFreshness {
 }
 
 /// The line of `failure` in the list behind "Show". A line with nothing to act on (a source of a
-/// card without a list, a gone repository without a star) shows no button: `SourceAction::None`.
+/// card without a list) shows no button: `SourceAction::None`.
 fn line(failure: &Failure<'_>, moment: &Moment) -> Line {
     let Failure { card, source, trouble } = *failure;
     let retry = || {
@@ -230,11 +230,11 @@ fn line(failure: &Failure<'_>, moment: &Moment) -> Line {
             let url = action.map(|action| WayOut::Authorize(action.url.clone()));
             (SourceAction::Authorize, url)
         }
-        // A retry cannot bring a gone repository back; the repositories can. `SourceAction` has no
-        // "Open repositories": the line shows no button, and "Retry all" leaves it out.
+        // A retry cannot bring a gone repository back; the repositories can, and "Retry all" leaves
+        // it out.
         Trouble::NotFound => match card.star() {
             Some(star) => (SourceAction::RemoveStar, Some(WayOut::RemoveStar(star))),
-            None => (SourceAction::None, Some(WayOut::OpenRepositories)),
+            None => (SourceAction::OpenRepositories, Some(WayOut::OpenRepositories)),
         },
         // `SourceAction` has no "Fix": the owner's retry overrides the refusal.
         Trouble::SignIn | Trouble::Failed => retry(),

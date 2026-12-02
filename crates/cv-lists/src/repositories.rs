@@ -68,11 +68,21 @@ impl Searched {
     }
 }
 
-/// The repositories of `connection` the page cached for the empty search: the host's first page,
-/// read from the page cache without a request; none while nothing is cached. The overview's
-/// repository picker offers them.
-pub(crate) fn cached(cache: &mut PageCache, connection: &Connection) -> Vec<RepositoryInfo> {
-    cache.get(&unsearched_key(connection)).unwrap_or_default()
+/// The keys of the repositories of `connection` the page cached for the empty search: the host's
+/// first page, read from the page cache without a request or a copy of the answer; none while
+/// nothing is cached. The overview's repository picker offers them.
+pub(crate) fn cached(cache: &mut PageCache, connection: &Connection) -> Vec<String> {
+    let keys = |held: &Vec<RepositoryInfo>| held.iter().map(|info| info.key.clone()).collect();
+    cache.read(&unsearched_key(connection), keys).unwrap_or_default()
+}
+
+/// The web address of `connection`'s repository `key`, where the page's cached empty search lists
+/// it; `None` otherwise: the footer of a cut repository list opens it on its host.
+pub(crate) fn web_url(cache: &mut PageCache, connection: &Connection, key: &str) -> Option<String> {
+    let url = |held: &Vec<RepositoryInfo>| {
+        held.iter().find(|info| info.key == key).map(|info| info.web_url.clone())
+    };
+    cache.read(&unsearched_key(connection), url).flatten().filter(|url| !url.is_empty())
 }
 
 /// The page cache key of `connection`'s answer to the empty search.

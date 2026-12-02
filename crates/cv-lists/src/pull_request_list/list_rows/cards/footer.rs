@@ -1,27 +1,113 @@
-//! The row a card ends with when a unit of its list stopped at its row limit: how many of the
-//! newest pull requests show, and the way to every pull request of a repository (plan section 3,
-//! card footers). It keeps the insets of the notes above it and, as part of the card's body, never
-//! shows on a collapsed card.
+//! The row a card ends with when a unit of its list stopped at its row limit: how many pull
+//! requests show, and one way to the rest. The count is the rows the view shows; the host's total
+//! only when exactly one unit is cut (`cv_runtime::lists::ListView::truncated`).
+//!
+//! - A connection's card of the overview lists the newest pull requests across its repositories:
+//!   "Choose repository" opens the overview's repository picker, whose choice lists that
+//!   repository's own newest rows.
+//! - A card of one repository (the repository page, a Favorites card, the overview filter's own
+//!   list) lists the most recently updated ones: "Open in browser" opens the repository on its
+//!   host, where its web address is at hand (the Repositories page's cached first page); without
+//!   one the footer only says how many show.
+//!
+//! It keeps the insets of the notes above it and, as part of the card's body, never shows on a
+//! collapsed card.
 
 use cv_base::theme::icons;
-use cv_runtime::route::{Navigator, Route};
 use cv_widgets::buttons;
 use cv_widgets::freshness::action;
-use egui::{Rect, Ui};
+use egui::{Rect, Ui, WidgetInfo};
 use review_core::listing::Truncated;
 
+use super::super::super::filters::REPOSITORY_PICKER;
+use super::super::super::queries::ConnectionResult;
+use super::super::super::toolbar::open_picker;
 use super::super::notes::note_with_button;
 
-/// The footer of a card cut at `truncated.shown` rows; "Open repositories" goes there.
-pub(crate) fn paint(ui: &mut Ui, rect: Rect, truncated: Truncated, navigator: &mut Navigator) {
-    let text = format!(
-        "Showing the newest {} pull requests. Star a repository to list all of its pull requests.",
-        truncated.shown
-    );
-    let opens = note_with_button(ui, rect, &text, &text, |ui| {
-        buttons::subtle(ui, icons::BOOKS, action::OPEN_REPOSITORIES).clicked()
-    });
-    if opens {
-        navigator.go(Route::Repositories);
+/// The footer of a cut card.
+#[derive(Clone, Copy)]
+pub(crate) struct Footer<'a> {
+    truncated: Truncated,
+    /// The repository the card lists and its web address, where known; `None` for a connection's
+    /// card of the overview.
+    repository: Option<(&'a str, Option<&'a str>)>,
+    /// The Favorites card mixes repositories: the text names the cut one.
+    names_repository: bool,
+}
+
+impl<'a> Footer<'a> {
+    /// The footer of `card`, when a unit of its list is cut; `names_repository` in the Favorites
+    /// card, where the rows of several repositories mix.
+    pub(crate) fn of(card: &'a ConnectionResult, names_repository: bool) -> Option<Self> {
+        let truncated = card.truncated()?;
+        let repository = card.repository().map(|key| (key, card.web_url()));
+        Some(Self { truncated, repository, names_repository })
+    }
+
+    /// What the footer says.
+    fn text(&self) -> String {
+        let Truncated { shown, total } = self.truncated;
+        let noun = if shown == 1 { "pull request" } else { "pull requests" };
+        let Some((repository, _)) = self.repository else {
+            return format!("Showing the newest {shown} {noun}.");
+        };
+        let of = total.map(|total| format!(" of {total}")).unwrap_or_default();
+        let named = if self.names_repository { format!("{repository}: ") } else { String::new() };
+        format!("{named}Showing the {shown} most recently updated {noun}{of}.")
+    }
+}
+
+/// Paints `footer` in `rect` and carries out its action.
+pub(crate) fn paint(ui: &mut Ui, rect: Rect, footer: &Footer<'_>) {
+    let text = footer.text();
+    match footer.repository {
+        None => {
+            let chooses = note_with_button(ui, rect, &text, &text, |ui| {
+                buttons::subtle(ui, icons::FUNNEL, action::CHOOSE_REPOSITORY).clicked()
+            });
+            if chooses {
+                open_picker(ui.ctx(), REPOSITORY_PICKER);
+            }
+        }
+        Some((repository, Some(url))) => {
+            let opens = note_with_button(ui, rect, &text, &text, |ui| {
+                let response =
+                    buttons::subtle(ui, icons::ARROW_SQUARE_OUT, action::OPEN_IN_BROWSER);
+                let name = format!("Open {repository} in browser");
+                response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &name));
+                response.on_hover_text(url).clicked()
+            });
+            if opens {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
+        Some((_, None)) => {
+            note_with_button(ui, rect, &text, &text, |_| false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use review_core::listing::Truncated;
+
+    use super::Footer;
+
+    fn text(shown: usize, total: Option<u64>, repository: Option<&str>, names: bool) -> String {
+        let truncated = Truncated { shown, total };
+        let repository = repository.map(|key| (key, None));
+        Footer { truncated, repository, names_repository: names }.text()
+    }
+
+    #[test]
+    fn a_footer_says_how_many_rows_show_and_of_what() {
+        assert_eq!(text(100, Some(240), None, false), "Showing the newest 100 pull requests.");
+        let one = "Showing the 100 most recently updated pull requests of 240.";
+        assert_eq!(text(100, Some(240), Some("acme/app"), false), one);
+        let unknown = "Showing the 100 most recently updated pull requests.";
+        assert_eq!(text(100, None, Some("acme/app"), false), unknown);
+        let lane = "acme/app: Showing the 100 most recently updated pull requests.";
+        assert_eq!(text(100, None, Some("acme/app"), true), lane);
+        assert_eq!(text(1, None, None, false), "Showing the newest 1 pull request.");
     }
 }

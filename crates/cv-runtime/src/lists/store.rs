@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use review_core::listing::{ListUnit, Listed, Rank, UnitId, UnitRows, Window};
 use review_core::{Clock, ProviderError, PullRequestSummary, WallTime};
 
-use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
+use super::entry::{ConnectionStamp, Entry, ListKey, ListView, Peers, UnitKey};
 use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
@@ -153,11 +153,12 @@ impl ListStore {
         let mut state = self.lock();
         state.expire(now);
         let State { tick, rows, units, entries, .. } = &mut *state;
+        let peers = Peers::of(entries, key, *tick);
         let entry = entries.get_mut(key)?;
         if is_shown {
             entry.shown_at = Some(now);
         }
-        Some(entry.view(key, *tick, units.get(&key.connection), rows).clone())
+        Some(entry.view((key, *tick), units.get(&key.connection), rows, &peers).clone())
     }
 
     /// The units the list of `key` names now, the found ones included; none before its recipe is

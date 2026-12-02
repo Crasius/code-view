@@ -2097,7 +2097,7 @@ fn an_empty_filter_list_offers_to_clear_the_filters() {
     settle(&mut harness);
     filter(&mut harness, Some("acme/web"));
     step_until(&mut harness, "the empty note", |harness| {
-        has(harness, "No pull requests in this view.")
+        has(harness, "No pull requests in acme/web in this view.")
     });
     assert!(!has(&harness, "Change 1"), "the filter's card, not the overview's");
 
@@ -2416,11 +2416,13 @@ fn a_gone_repository_under_a_role_filter_says_so() {
 
 /// Regression (review of prl-interest-a-fix2): beside another connection's 5xx the header said
 /// "Partly failed", and the gone filtered repository's line behind "Show" offered "Retry", which
-/// cannot bring it back. Its line offers no Retry and leads to the repositories; "Retry all"
-/// leaves it out and still retries the other connection.
+/// cannot bring it back. Its line offers no Retry; its button "Open repositories" leads to the
+/// repositories; "Retry all" leaves it out and still retries the other connection.
 #[test]
 fn a_gone_filtered_repository_beside_another_failure_offers_no_retry() {
+    use cv_testkit::Clicks;
     use cv_widgets::freshness::{ChipAction, SourceAction};
+    use egui::accesskit::Role;
 
     use super::queries::sources::WayOut;
 
@@ -2445,8 +2447,10 @@ fn a_gone_filtered_repository_beside_another_failure_offers_no_retry() {
     };
     let line = |name: &str| lines.iter().find(|line| line.name == name).expect("a line");
     let gone_line = line(&gone);
-    assert_eq!(gone_line.action, SourceAction::None, "no Retry for a gone repository");
+    let way = SourceAction::OpenRepositories;
+    assert_eq!(gone_line.action, way, "no Retry for a gone repository");
     assert_eq!(gone_line.way, Some(WayOut::OpenRepositories));
+    let opens = format!("Open repositories {}", gone_line.name);
     assert_eq!(line(&open).action, SourceAction::Retry, "the other connection's");
     let state = state.as_ref().expect("a state");
     let Some(WayOut::Retry(units)) = state.way_out(ChipAction::RetryAll) else {
@@ -2454,6 +2458,13 @@ fn a_gone_filtered_repository_beside_another_failure_offers_no_retry() {
     };
     let retried: Vec<&str> = units.iter().map(|unit| unit.connection.id.as_str()).collect();
     assert_eq!(retried, ["gh"], "only the other connection's unit");
+
+    harness.click_at(harness.get_by_role_and_label(Role::Button, "Show Pull requests").rect());
+    harness.run_steps(2);
+    harness.click_at(harness.get_by_role_and_label(Role::Button, &opens).rect());
+    harness.run_steps(2);
+    let route = harness.state_mut().navigator.take().0.map(|request| request.route);
+    assert_eq!(route, Some(cv_runtime::route::Route::Repositories), "the line's button");
 }
 
 /// The page's slot over the cards the page builds it from: the connections' and the lane's, each

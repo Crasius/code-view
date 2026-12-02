@@ -13,6 +13,7 @@ use review_core::ProviderKind;
 
 use super::super::actions::way_out;
 use super::super::favorites::HiddenFavorites;
+use super::super::filters::BROWSE_REPOSITORIES;
 use super::super::queries::{CardFreshness, ConnectionResult};
 use super::indicators::{self, REVIEWER_SIZE};
 use super::{
@@ -82,17 +83,21 @@ fn offers(state: Option<&CardFreshness>) -> Vec<(Action<'static>, ChipAction)> {
 }
 
 /// The note of an empty card and its way forward: a card whose rows `filtered` hid says why and
-/// offers to lift that filter, any other one the page's `offer`.
+/// offers to lift that filter; the overview filter's own list of `repository` names it and offers
+/// to clear the filters; any other one offers the page's `offer`.
 pub(crate) fn paint_empty(
     ui: &mut Ui,
     rect: Rect,
-    filtered: Option<&RowFilter>,
+    (filtered, repository): (Option<&RowFilter>, Option<&str>),
     offer: EmptyOffer,
 ) -> Option<ListAction> {
     let palette = theme::palette(ui.ctx());
     let (text, button) = if let Some(filter) = filtered {
         let (text, icon, label, action) = filter.empty_note();
         (text, Some((icon, label, action)))
+    } else if let Some(repository) = repository {
+        let text = format!("No pull requests in {repository} in this view.");
+        (text, Some((icons::X, "Clear filters", ListAction::ClearFilters)))
     } else {
         let button = match offer {
             EmptyOffer::Nothing => None,
@@ -138,7 +143,7 @@ pub(crate) fn paint_hidden_favorites(ui: &mut Ui, rect: Rect, hidden: &HiddenFav
 pub(crate) fn paint_no_favorites(ui: &mut Ui, rect: Rect) -> bool {
     let text = "Star a repository to see its pull requests here, from every connection.";
     note_with_button(ui, rect, text, text, |ui| {
-        buttons::subtle(ui, icons::BOOKS, "Browse repositories").clicked()
+        buttons::subtle(ui, icons::BOOKS, BROWSE_REPOSITORIES).clicked()
     })
 }
 

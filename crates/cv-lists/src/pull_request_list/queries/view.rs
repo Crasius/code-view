@@ -4,8 +4,11 @@
 //! - **When the view's version moved**: the rows (one clone per change, never per frame), what the
 //!   unit notes say (each unit as a source, `sources.rs`; the first failure, the age, a saved copy,
 //!   the owner's pending refresh, a unit on its first load, the APIs, the row limit a unit
-//!   reached), the changed marks and the leaving rows, and the retention of the merged and closed
-//!   rows a new answer lists.
+//!   reached), the rows every unit that names them failed, the changed marks and the leaving
+//!   rows, and the retention of the merged and closed rows a new answer lists. A repository's list
+//!   whose own units have not answered in this run shows the rows other lists brought
+//!   (`ListView::known`): they are its rows, as old and as saved as the answers that brought them,
+//!   and the card is no longer on its first load.
 //! - **Every frame, outside that check**: whether a load of the list runs, whether the page's last
 //!   lease set holds the card, when the engine retries a failed unit, whether our quota guard holds
 //!   one, and which marked rows the pull request page read. None of them moves a view's version: a
@@ -27,7 +30,7 @@
 //! read that does not count as showing the lists: [`Reader::Kept`]), so a write is followed in its
 //! own frame; a card not synced for longer than a row takes to leave lets no row leave.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cv_runtime::route::PullRequestKey;
@@ -39,7 +42,7 @@ use review_core::{PullRequestState, PullRequestSummary, WallTime};
 use super::super::changes::RowChanges;
 use super::sources::Source;
 use super::{ConnectionResult, LEAVE_SECONDS, Leaving, key_of};
-use cv_runtime::lists::{ListKey, ListView};
+use cv_runtime::lists::{ListKey, ListView, Origin};
 
 /// Who syncs the cards: the shown page, whose read counts as showing its lists, or a page kept while
 /// another one shows (`PullRequestListPage::catch_up`), whose read does not
@@ -54,8 +57,15 @@ pub(crate) enum Reader {
 /// The card's copy of its view (module doc).
 #[derive(Debug, Default)]
 pub(crate) struct Shown {
-    /// `Some` once a unit of the list has an origin (answered, or restored from disk).
+    /// `Some` once a unit of the list has an origin (answered, or restored from disk), or the
+    /// list shows rows other lists brought (`is_known`).
     pub(super) rows: Option<Vec<PullRequestSummary>>,
+    /// The rows include rows other lists brought (module doc).
+    pub(super) is_known: bool,
+    /// Per row (repository, number) every unit that names failed: "{source}: {failure}".
+    pub(super) row_failures: HashMap<(String, u64), String>,
+    /// The web address of the repository the card lists, where the page cache held it.
+    pub(super) web_url: Option<String>,
     /// What the view's unit notes say.
     pub(super) notes: Notes,
     /// A load of a unit of the list runs now.
@@ -178,7 +188,7 @@ pub(in crate::pull_request_list) fn sync(
     let answers = answers(&view);
     let is_answered = answers != card.shown.answers;
     let is_reload = card.shown.reloads(&answers);
-    let has_origin = view.units.iter().any(|note| note.origin.is_some());
+    let has_origin = view.units.iter().any(|note| note.origin.is_some()) || view.known.is_some();
     let rows: Option<Vec<PullRequestSummary>> =
         has_origin.then(|| view.rows.iter().map(|row| (**row).clone()).collect());
     if let Some(rows) = &rows {
@@ -203,6 +213,7 @@ pub(in crate::pull_request_list) fn sync(
         card.shown.slowed = activity.slowed;
     }
     take_notes(card, &view, rows.is_some());
+    card.shown.row_failures = row_failures(&card.connection_id, &view);
     card.shown.rows = rows;
     card.shown.answers = answers;
     card.shown.version = view.version;
@@ -277,16 +288,31 @@ fn take_notes(card: &mut ConnectionResult, view: &ListView, has_rows: bool) {
         if has_rows && notes.len() > 1 { format!("{}: {text}", note.label) } else { text }
     });
     card.shown.notes.age = view.age;
-    card.shown.notes.is_saved = notes.iter().any(Source::is_saved);
+    card.shown.is_known = view.known.is_some();
+    card.shown.notes.is_saved =
+        notes.iter().any(Source::is_saved) || view.known == Some(Origin::Restored);
     card.shown.notes.is_checking = notes.iter().any(|note| note.is_checking);
     card.shown.notes.sources = notes.iter().map(Source::of).collect();
+    // Known rows are the list's rows until its own answer: no first load to wait for.
     card.shown.notes.is_unanswered =
-        card.shown.notes.sources.iter().any(|source| source.is_unanswered);
+        view.known.is_none() && card.shown.notes.sources.iter().any(|source| source.is_unanswered);
     card.shown.truncated = view.truncated;
     let apis: Vec<Api> = notes.iter().filter_map(|note| note.api).collect();
     if !apis.is_empty() {
         card.apis = apis;
     }
+}
+
+/// The rows of `view`, listed by `connection_id`, that every unit naming them failed, each with
+/// the source and the failure that say so.
+fn row_failures(connection_id: &str, view: &ListView) -> HashMap<(String, u64), String> {
+    let failed = view.rows.iter().filter_map(|row| {
+        let note = view.failure(&key_of(connection_id, row))?;
+        let error = note.error.as_ref()?;
+        let text = format!("{}: {}", note.label, error.error);
+        Some(((row.repository_key.clone(), row.number), text))
+    });
+    failed.collect()
 }
 
 #[cfg(test)]

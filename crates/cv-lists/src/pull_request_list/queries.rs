@@ -156,7 +156,7 @@ impl ConnectionQueries {
         self.filtered.rebuilt(services, cards, (scope, state), filter.as_ref());
         let cards = self.results.iter().chain(self.filtered.own());
         let keys: HashSet<&ListKey> = cards.filter_map(|it| it.key()).collect();
-        self.leasing.keep_owed(&keys);
+        self.leasing.rebuilt(services, &keys, !self.collapsible);
     }
 
     /// A group was expanded (a user action): the owner asks for it unless a fresh answer shows.

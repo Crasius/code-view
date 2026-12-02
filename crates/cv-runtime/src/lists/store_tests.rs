@@ -15,7 +15,8 @@ use crate::lists::fixture::{
     at, full, key, planned, planned_keeping, pr, row, shown, stamp, store, unit, unit_key, updated,
 };
 use crate::lists::{
-    ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Overlay, UnitKey, Want, restore,
+    ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Origin, Overlay, UnitKey, Want,
+    restore,
 };
 
 fn repository(name: &str) -> ListKey {
@@ -1118,4 +1119,109 @@ fn a_lease_that_names_a_repository_ranks_its_unit_named() {
 
     store.set_leases("overview", Vec::new());
     assert_eq!(rank_of("repo:acme/web"), Some(Rank::Favorite), "the lease went");
+}
+
+/// The rows `key`'s view shows, by number, in ascending order.
+fn sorted(store: &ListStore, key: &ListKey) -> Vec<u64> {
+    let mut numbers = shown(store, key);
+    numbers.sort_unstable();
+    numbers
+}
+
+/// A repository's list whose own unit has not answered in this run shows the rows the store
+/// already holds for that repository, with the age and origin of the units that brought them. A
+/// role list takes only rows that prove the role: those a list of the same role kept, never rows
+/// only the overview brought.
+#[test]
+fn a_repositorys_list_without_an_answer_shows_the_rows_already_known() {
+    let (store, _clock) = store();
+    let (overview, site) = (key(StateFilter::Open), repository("acme/app"));
+    planned(&store, &overview, &["search"]);
+    planned(&store, &site, &["repo:acme/app"]);
+    let elsewhere = cv_testkit::samples::summary("acme/lib", 3);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1), row(2), elsewhere]));
+
+    assert_eq!(sorted(&store, &site), [1, 2], "the rows of its repository, none of acme/lib");
+    let view = store.view(&site).expect("planned");
+    assert_eq!((view.known, view.age), (Some(Origin::Answered), Some(at(0))));
+    assert_eq!(view.state, ListState::Loading { answered: 0, of: 1 }, "its own unit still loads");
+
+    let role = |scope| ListKey { scope, ..site.clone() };
+    let mine = role(PullRequestScope::CreatedByMe);
+    planned(&store, &mine, &["mine:acme/app"]);
+    assert_eq!(shown(&store, &mine), Vec::<u64>::new(), "the overview's rows prove no role");
+    let me = UserIdentity { login: Some("Me".into()), ..UserIdentity::default() };
+    let written = PullRequestSummary { author: me, ..row(4) };
+    let mine_everywhere = ListKey { scope: PullRequestScope::CreatedByMe, ..overview };
+    let authored = Keep::AuthoredBy("me".into());
+    planned_keeping(&store, &mine_everywhere, &["mine:involved"], authored);
+    store.merge_answer(&unit_key("mine:involved"), at(5), full(vec![written, row(5)]));
+    assert_eq!(shown(&store, &mine), [4], "a list of the same role kept it");
+    let review = role(PullRequestScope::ReviewRequested);
+    planned(&store, &review, &["review:acme/app"]);
+    assert_eq!(shown(&store, &review), Vec::<u64>::new(), "another role's rows prove nothing");
+    let asks_me = Reviewer {
+        identity: UserIdentity { login: Some("Me".into()), ..UserIdentity::default() },
+        vote: ReviewVote::None,
+        is_required: false,
+        is_group: false,
+    };
+    let asked = PullRequestSummary { reviewers: vec![asks_me], ..row(6) };
+    store.merge_answer(&unit_key("search"), at(6), full(vec![row(1), row(2), asked]));
+    assert_eq!(shown(&store, &review), Vec::<u64>::new(), "still only the overview brought it");
+    let kept = ListKey { state: StateFilter::All, ..review.clone() };
+    planned_keeping(&store, &kept, &["review:acme/app"], Keep::ReviewRequestedOf("me".into()));
+    assert_eq!(shown(&store, &kept), [6], "its own keep rule proves the role");
+    let vouched = "only a unit of a list of its role vouches, not another list's keep rule";
+    assert_eq!(shown(&store, &review), Vec::<u64>::new(), "{vouched}");
+}
+
+/// Once the list's own unit answers, its answer is the list: a known row it does not bring leaves,
+/// and the age is the answer's.
+#[test]
+fn an_answer_replaces_the_known_rows() {
+    let (store, clock) = store();
+    let (overview, site) = (key(StateFilter::Open), repository("acme/app"));
+    planned(&store, &overview, &["search"]);
+    planned(&store, &site, &["repo:acme/app"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1), row(2)]));
+    assert_eq!(sorted(&store, &site), [1, 2]);
+
+    clock.advance(Duration::from_secs(5));
+    store.merge_answer(&unit_key("repo:acme/app"), at(5), full(vec![row(2)]));
+    let view = store.view(&site).expect("planned");
+    assert_eq!(shown(&store, &site), [2]);
+    assert_eq!((view.known, view.age, view.state), (None, Some(at(5)), ListState::Checked));
+    assert_eq!(shown(&store, &overview), [1, 2], "the overview keeps its rows");
+}
+
+/// A row says it was not updated only when every unit of the list that names it failed, and it
+/// names the first of them; a host's rate limit fails no row. A known row fails when every unit of
+/// the list failed.
+#[test]
+fn a_row_fails_only_when_every_unit_that_names_it_failed() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["a", "b"]);
+    store.merge_answer(&unit_key("a"), at(0), full(vec![row(1), row(2)]));
+    store.merge_answer(&unit_key("b"), at(0), full(vec![row(2)]));
+    let failed = |store: &ListStore, key: &ListKey, number| {
+        let view = store.view(key).expect("planned");
+        view.failure(&pr(number)).map(|note| note.id.to_string())
+    };
+
+    store.fail_unit(&unit_key("b"), at(1), ProviderError::Network("reset".into()));
+    assert_eq!((failed(&store, &open, 1), failed(&store, &open, 2)), (None, None), "a stands");
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 30 };
+    store.fail_unit(&unit_key("a"), at(1), limited);
+    assert_eq!(failed(&store, &open, 2), None, "a rate limit fails nothing");
+    store.fail_unit(&unit_key("a"), at(2), ProviderError::Network("reset".into()));
+    assert_eq!(failed(&store, &open, 1).as_deref(), Some("a"));
+    assert_eq!(failed(&store, &open, 2).as_deref(), Some("a"), "both failed: the first names it");
+
+    let site = repository("acme/app");
+    planned(&store, &site, &["repo:acme/app"]);
+    assert_eq!(failed(&store, &site, 1), None, "its own unit loads");
+    store.fail_unit(&unit_key("repo:acme/app"), at(3), ProviderError::Network("reset".into()));
+    assert_eq!(failed(&store, &site, 1).as_deref(), Some("repo:acme/app"));
 }

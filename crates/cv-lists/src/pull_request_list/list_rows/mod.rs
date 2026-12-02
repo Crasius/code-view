@@ -43,10 +43,10 @@ use cv_services::writes::flights::Flights;
 use cv_widgets::numbers::number_prefix;
 use cv_widgets::states::{self, Action};
 use egui::{Rect, Stroke, StrokeKind, Ui, pos2, vec2};
-use review_core::listing::Truncated;
 use review_core::{ProviderKind, PullRequestSummary};
 use review_store::{Favorites, RepositorySections, SectionKey};
 
+use self::cards::footer::Footer;
 use self::cards::sections::{self, Section};
 use self::chip::{chip_width, paint_chip};
 use self::column::{Column, Columns};
@@ -56,6 +56,7 @@ use self::freshness::refresh_bar::{self, CardRefresh};
 use self::item::{ItemRow, RepositoryName, RowPick};
 use self::keys::RowKeys;
 use super::favorites::{FavoriteQueries, HiddenFavorites};
+use super::filters::BROWSE_REPOSITORIES;
 use super::interest::Interest;
 use super::pauses::Pauses;
 use super::queries::{
@@ -148,8 +149,10 @@ pub(crate) enum EmptyOffer {
 enum Row<'a> {
     Message(&'a ConnectionResult),
     /// The query worked but returned nothing; true when the row filter hid everything.
+    /// `repository`: the overview filter's own list, whose note names it.
     Empty {
         is_filtered: bool,
+        repository: Option<&'a str>,
     },
     /// The first answer waits for the host's rate limit to lift (the banner above has the actions).
     Waiting(ProviderKind),
@@ -167,7 +170,7 @@ enum Row<'a> {
     /// The header of a repository's rows ([`cards::sections`]).
     Section(Section<'a>),
     /// The end of a card whose units stopped at their row limit ([`cards::footer`]).
-    Footer(Truncated),
+    Footer(Footer<'a>),
 }
 
 /// What a card's header shows.
@@ -407,7 +410,7 @@ pub(crate) fn show(
 /// No card at all: why, and the ways to rows.
 fn nothing_to_show(ui: &mut Ui, navigator: &mut Navigator) {
     let actions = [
-        Action::primary(icons::BOOKS, "Browse repositories"),
+        Action::primary(icons::BOOKS, BROWSE_REPOSITORIES),
         Action::secondary(icons::GEAR, "Add a token"),
     ];
     let picked = states::message_with_actions(
@@ -468,13 +471,10 @@ fn paint_body(
                 let note = notes::paint_message(ui, rect, result, state, drawn.navigator);
                 action = action.take().or(note);
             }
-            Row::Empty { is_filtered } => {
-                action = action.take().or(notes::paint_empty(
-                    ui,
-                    rect,
-                    is_filtered.then_some(input.filter),
-                    input.offer,
-                ));
+            Row::Empty { is_filtered, repository } => {
+                let filtered = is_filtered.then_some(input.filter);
+                let note = notes::paint_empty(ui, rect, (filtered, *repository), input.offer);
+                action = action.take().or(note);
             }
             Row::Waiting(kind) => notes::paint_waiting(ui, rect, *kind),
             Row::Skeleton(seed) => notes::paint_skeleton(ui, rect, *seed),
@@ -487,7 +487,7 @@ fn paint_body(
                 }
             }
             Row::HiddenFavorites(hidden) => notes::paint_hidden_favorites(ui, rect, hidden),
-            Row::Footer(truncated) => cards::footer::paint(ui, rect, *truncated, drawn.navigator),
+            Row::Footer(footer) => cards::footer::paint(ui, rect, footer),
             Row::Section(section) => {
                 let look = (is_last, opacity, hosts.moment);
                 let toggled = sections::paint(ui, rect, section, look, drawn.navigator);

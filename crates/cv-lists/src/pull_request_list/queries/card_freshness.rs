@@ -361,7 +361,8 @@ fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
     if card.is_loading() && card.is_unanswered() {
         return Some(loading);
     }
-    if card.is_checking() {
+    // Rows other lists brought tell their own age while the card's own load runs.
+    if card.is_checking() && !card.shows_known() {
         return Some(CardFreshness::Checking { host });
     }
     let answered = card.answered_wall()?;

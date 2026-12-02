@@ -12,16 +12,18 @@ use cv_services::Services;
 use cv_testkit::clock::ManualClock;
 use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, ask_unit, unit};
 use cv_testkit::{Clicks, ScratchDir, samples};
+use cv_widgets::freshness::action;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::listing::{Keep, ListAsk, Listed, Truncated, UnitRequest, UnitRows};
 use review_core::{
     AccessProblem, Clock, Connection, ProblemAction, ProviderError, ProviderKind, PullRequestScope,
-    StateFilter, WallTime,
+    RepositoryInfo, StateFilter, WallTime,
 };
 use review_store::ListFilters;
 
+use crate::pull_request_list::filters::BROWSE_REPOSITORIES;
 use crate::pull_request_list::queries::{CardFreshness, Moment, card_freshness};
 use crate::pull_request_list::{ListSource, PullRequestListPage};
 
@@ -138,6 +140,8 @@ struct Scene {
     navigator: Navigator,
     host: Host,
     stars: Vec<&'static str>,
+    /// What the Repositories page cached of the connection's repositories.
+    repositories: Vec<RepositoryInfo>,
     clock: ManualClock,
     dir: Arc<ScratchDir>,
 }
@@ -158,6 +162,8 @@ impl Scene {
             token: Some("scripted".into()),
             ..samples::connection("gl", ProviderKind::GitLab, "https://gitlab.example.com")
         };
+        let cached = crate::repositories::unsearched_key(&connection);
+        services.cache.put(&cached, self.repositories.clone(), 0.0);
         services.connections.upsert(connection).expect("the test profile keeps tokens");
         for repository in &self.stars {
             services.settings.favorites.toggle("gl", repository);
@@ -173,12 +179,23 @@ fn page(
     host: &Host,
     stars: &[&'static str],
 ) -> Harness<'static, Scene> {
+    page_with(name, (source, Vec::new()), host, stars)
+}
+
+/// [`page`], with the connection's `repositories` cached as the Repositories page caches them.
+fn page_with(
+    name: &str,
+    (source, repositories): (ListSource, Vec<RepositoryInfo>),
+    host: &Host,
+    stars: &[&'static str],
+) -> Harness<'static, Scene> {
     let state = Scene {
         services: None,
         page: PullRequestListPage::new(source),
         navigator: Navigator::default(),
         host: host.clone(),
         stars: stars.to_vec(),
+        repositories,
         clock: ManualClock::new(START),
         dir: Arc::new(ScratchDir::new(name)),
     };
@@ -439,21 +456,126 @@ fn a_planned_retry_names_its_time() {
     assert!(harness.query_by_label_contains(" Next try in ").is_some(), "{text}");
 }
 
-/// Regression: a unit cut at its row limit listed its newest rows as if they were all. The card
-/// ends with a footer that says so and offers the repositories.
+/// The repository page of `repository` on `gl`.
+fn repository_page(repository: &str) -> ListSource {
+    ListSource::Repository { connection_id: "gl".into(), repository_key: repository.into() }
+}
+
+/// An answer of `rows` cut at its row limit, of `total` rows on the host.
+fn cut(rows: Vec<review_core::PullRequestSummary>, total: Option<u64>) -> UnitRows {
+    let truncated = Truncated { shown: rows.len(), total };
+    UnitRows { truncated: Some(truncated), ..UnitRows::full(rows) }
+}
+
+/// Regression: a connection's card cut at its row limit offered "Open repositories" and told the
+/// user to star one, though the overview's repository filter lists a repository's own newest rows.
+/// The footer says how many show and "Choose repository" opens the repository picker.
 #[test]
-fn a_truncated_card_says_so_and_offers_the_repositories() {
+fn a_cut_overview_card_offers_the_repository_filter() {
     let rows = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
-    let truncated = Truncated { shown: 2, total: Some(250) };
-    let host = Host::default()
-        .whole(&overview_unit(), UnitRows { truncated: Some(truncated), ..UnitRows::full(rows) });
-    let mut harness = overview("sources-truncated", &host);
+    let host = Host::default().whole(&overview_unit(), cut(rows, Some(250)));
+    let mut harness = overview("sources-cut-overview", &host);
     settle(&mut harness);
-    assert!(has(
-        &harness,
-        "Showing the newest 2 pull requests. Star a repository to list all of its pull requests."
-    ));
-    harness.click_at(button(&harness, "Open repositories"));
+    assert!(has(&harness, "Showing the newest 2 pull requests."));
+    assert!(!has(&harness, "Star a repository to list all of its pull requests"), "the old text");
+    let browse = |harness: &Harness<'_, Scene>| {
+        harness.query_by_role_and_label(Role::MenuItem, BROWSE_REPOSITORIES).is_some()
+    };
+    assert!(!browse(&harness), "the picker is closed");
+    harness.click_at(button(&harness, action::CHOOSE_REPOSITORY));
+    // The click's frame asks, the next opens the picker, its first frame measures the list.
+    harness.run_steps(5);
+    assert!(browse(&harness), "the repository picker opened");
+    assert_eq!(routed(&mut harness), None, "the page stays");
+}
+
+/// A card of one repository cut at its row limit says how many of the most recently updated pull
+/// requests show and of how many, and opens the repository on its host where its web address is
+/// at hand; without one it only says so.
+#[test]
+fn a_cut_repository_card_names_its_count_and_total() {
+    let unit = repository_unit("acme/app");
+    let rows = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
+    let host = Host::default().whole(&unit, cut(rows, Some(250)));
+    let info = RepositoryInfo {
+        key: "acme/app".into(),
+        name: "app".into(),
+        description: None,
+        web_url: "https://gitlab.example.com/acme/app".into(),
+        default_branch: Some("main".into()),
+    };
+    let source = (repository_page("acme/app"), vec![info]);
+    let mut harness = page_with("sources-cut-repository", source, &host, &[]);
+    settle(&mut harness);
+    assert!(has(&harness, "Showing the 2 most recently updated pull requests of 250."));
+    harness.click_at(button(&harness, "Open acme/app in browser"));
     harness.step();
-    assert_eq!(routed(&mut harness), Some(Route::Repositories));
+    assert_eq!(opened(&harness), ["https://gitlab.example.com/acme/app"]);
+
+    let host = Host::default().whole(&unit, cut(vec![samples::summary("acme/app", 1)], None));
+    let mut harness =
+        page("sources-cut-repository-unknown", repository_page("acme/app"), &host, &[]);
+    settle(&mut harness);
+    assert!(has(&harness, "Showing the 1 most recently updated pull request."));
+    let action = harness.query_by_role_and_label(Role::Button, "Open acme/app in browser");
+    assert!(action.is_none(), "no web address at hand: no action");
+}
+
+/// Regression: the repository page opened on skeleton rows until its own unit answered, though
+/// the overview had loaded the repository's rows. It opens with them and their age, asks its own
+/// unit by the owner, and its answer then is the list.
+#[test]
+fn a_repository_page_opens_with_the_rows_already_known() {
+    let hold = Hold::default();
+    let site = repository_unit("acme/app");
+    let overview_rows = vec![samples::summary("acme/app", 1), samples::summary("acme/lib", 2)];
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(), overview_rows)
+        .rows(&site, vec![samples::summary("acme/app", 3)])
+        .held(&site, &hold);
+    let host = Host::new(answers);
+    let mut harness = overview("sources-known-rows", &host);
+    settle(&mut harness);
+
+    harness.state_mut().page = PullRequestListPage::after(repository_page("acme/app"), None);
+    cv_testkit::poll_until("the repository's own unit asked", || {
+        harness.step();
+        host.asked(&site) == 1
+    });
+    harness.run_steps(2);
+    assert!(has(&harness, "Change 1"), "the row the overview brought");
+    assert!(!has(&harness, "Change 2"), "another repository's row");
+    assert!(has(&harness, "acme/app: Checked"), "the rows' own age, not a first load");
+    let key = harness.state().page.queries.cards()[0].key().cloned().expect("a list");
+    let is_checking = harness.state_mut().services().lists.is_checking(&key);
+    assert!(is_checking, "the page opened by hand asks its unit by the owner");
+
+    hold.release();
+    settle(&mut harness);
+    assert!(has(&harness, "Change 3"), "its own answer");
+    assert!(!has(&harness, "Change 1"), "is the list now");
+}
+
+/// Regression: one failed source of a card marked every row of it "was not updated", also the rows
+/// of the source that answered. Only a row every source that names it failed says so, naming the
+/// source; the card's header still names the failed one.
+#[test]
+fn a_row_of_a_healthy_source_carries_no_failure() {
+    let healthy = || UnitAnswers::default().rows("mine:a", vec![samples::summary("acme/app", 1)]);
+    let answers = healthy().rows("mine:b", vec![samples::summary("acme/app", 2)]);
+    let host = Host { overview: vec!["mine:a", "mine:b"], ..Host::new(answers) };
+    let mut harness = overview("sources-row-failure", &host);
+    settle(&mut harness);
+    host.answer(healthy().failing("mine:b", network()));
+    harness.click_at(button(&harness, "Refresh gl"));
+    settle(&mut harness);
+    let state = card_state(&harness);
+    let names = matches!(&state, Some(CardFreshness::Failed { message, .. }) if message.starts_with("mine:b: "));
+    assert!(names, "the header names the failed source: {state:?}");
+    let failed: Vec<String> = harness
+        .query_all_by_label_contains("was not updated")
+        .filter_map(|node| node.accesskit_node().label())
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].starts_with("!2 was not updated: mine:b: "), "{failed:?}");
 }

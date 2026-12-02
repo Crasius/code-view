@@ -14,13 +14,19 @@
 //! - The view is rebuilt when the store changed since it was built, and its version moves only when
 //!   the rebuilt view differs; an unchanged rebuild keeps the old `Arc`, so a page compares one
 //!   number per frame.
+//! - A repository's list whose own units have not answered in this run shows the rows the store
+//!   already knows of that repository from other lists' units (`known`), with their age and
+//!   origin; the own answer is the list from then on.
 //! - The list's age is the oldest answer among its units: every row is at least that fresh. Its
 //!   state names what the owner can act on first: sign-in needed, needs SSO, not found, failed,
 //!   partly failed, waiting, loading, checking, saved, checked.
+//! - A row failed when every unit of the list that names it failed (a host's rate limit aside); a
+//!   known row, when every unit of the list did.
 
 mod found;
+mod known;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use review_core::http::Api;
@@ -28,6 +34,7 @@ use review_core::listing::{ErrorKind, Keep, Rank, Truncated, UnitId, Window};
 use review_core::{AccessProblem, PullRequestScope, PullRequestSummary, StateFilter, WallTime};
 
 use self::found::FoundUnits;
+pub(crate) use self::known::Peers;
 use super::rows::Rows;
 use super::units::{Origin, UnitError, UnitRecord};
 use crate::route::PullRequestKey;
@@ -79,6 +86,11 @@ pub struct ListView {
     pub truncated: Option<Truncated>,
     /// The narrowest activity window an answer applied.
     pub window: Option<Window>,
+    /// Set while the rows include rows other lists brought (`known`): whether one of them is this
+    /// computer's copy of an earlier run.
+    pub known: Option<Origin>,
+    /// The failed rows, each with the index of the note of the first unit that failed it.
+    failures: HashMap<PullRequestKey, usize>,
 }
 
 /// What one unit of a list says about itself.
@@ -157,6 +169,8 @@ impl Entry {
             units: Vec::new(),
             truncated: None,
             window: None,
+            known: None,
+            failures: HashMap::new(),
         };
         Self {
             recipe,
@@ -216,19 +230,20 @@ impl Entry {
         }
     }
 
-    /// The view, rebuilt when the store changed (`tick`) since it was built.
+    /// The view, rebuilt when the store changed (`tick`) since it was built; `peers` may bring its
+    /// known rows (`known`).
     pub(crate) fn view(
         &mut self,
-        key: &ListKey,
-        tick: u64,
+        (key, tick): (&ListKey, u64),
         units: Option<&HashMap<UnitId, UnitRecord>>,
         rows: &Rows,
+        peers: &Peers,
     ) -> &Arc<ListView> {
         if self.built == Some(tick) {
             return &self.view;
         }
         self.built = Some(tick);
-        let fresh = self.build(key, units, rows);
+        let fresh = self.build(key, units, rows, peers);
         if !fresh.is_same_as(&self.view) {
             let version = self.view.version + 1;
             self.view = Arc::new(ListView { version, ..fresh });
@@ -241,14 +256,21 @@ impl Entry {
         key: &ListKey,
         units: Option<&HashMap<UnitId, UnitRecord>>,
         rows: &Rows,
+        peers: &Peers,
     ) -> ListView {
         let records: Vec<(&UnitId, Option<&UnitRecord>)> =
             self.units().map(|id| (id, units.and_then(|units| units.get(id)))).collect();
-        let mut seen: HashSet<&PullRequestKey> = HashSet::new();
+        let notes: Vec<UnitNote> = records.iter().map(|(id, record)| note(id, *record)).collect();
+        let failed = |index: &usize| notes[*index].is_failed();
+        // Per row: the first unit that names it, kept while every unit that names it failed.
+        let mut failures: HashMap<PullRequestKey, Option<usize>> = HashMap::new();
         let mut shown: Vec<Arc<PullRequestSummary>> = Vec::new();
-        for record in records.iter().filter_map(|(_, record)| *record) {
-            for id in record.ids.iter().filter(|id| seen.insert(*id)) {
-                let Some(row) = rows.shown(id) else {
+        for (index, (_, record)) in records.iter().enumerate() {
+            for id in record.iter().flat_map(|record| &record.ids) {
+                let is_new = !failures.contains_key(id);
+                let failure = failures.entry(id.clone()).or_insert(Some(index));
+                *failure = failure.filter(|_| failed(&index));
+                let Some(row) = rows.shown(id).filter(|_| is_new) else {
                     continue;
                 };
                 if key.state.lists(row.state) && self.keep.keeps(row) {
@@ -256,23 +278,42 @@ impl Entry {
                 }
             }
         }
+        let own: Vec<&UnitId> = records.iter().map(|(id, _)| *id).collect();
+        let known = known::of((key, &self.keep, &own), &notes, units, (rows, peers));
+        let every = (0..notes.len()).find(failed).filter(|_| (0..notes.len()).all(|i| failed(&i)));
+        let mut known_origin = None;
+        for (id, row) in known.rows {
+            if let std::collections::hash_map::Entry::Vacant(failure) = failures.entry(id) {
+                failure.insert(every);
+                shown.push(row);
+                known_origin = known.origin;
+            }
+        }
         // Newest created first; rows created at once keep the order their hosts answered in.
         shown.sort_by_key(|row| std::cmp::Reverse(row.created_at));
-        let units: Vec<UnitNote> = records.iter().map(|(id, record)| note(id, *record)).collect();
-        let truncated = truncated(&units, shown.len());
+        let truncated = truncated(&notes, shown.len());
+        let answers = notes.iter().filter_map(|note| note.answered_at);
         ListView {
             rows: shown.into(),
             version: self.view.version,
-            age: units.iter().filter_map(|note| note.answered_at).min(),
-            state: state_of(&units),
+            age: answers.chain(known_origin.and(known.age)).min(),
+            state: state_of(&notes),
             truncated,
-            window: units.iter().filter_map(|note| note.window).min(),
-            units,
+            window: notes.iter().filter_map(|note| note.window).min(),
+            units: notes,
+            known: known_origin,
+            failures: failures.into_iter().filter_map(|(id, at)| Some((id, at?))).collect(),
         }
     }
 }
 
 impl ListView {
+    /// The note of the unit that failed the row of `key`, while every unit of the list that names
+    /// it failed (module doc).
+    pub fn failure(&self, key: &PullRequestKey) -> Option<&UnitNote> {
+        self.units.get(*self.failures.get(key)?)
+    }
+
     /// Whether `other` says the same: the same rows by identity, the same unit records.
     fn is_same_as(&self, other: &ListView) -> bool {
         let is_same_rows = self.rows.len() == other.rows.len()
@@ -285,6 +326,15 @@ impl ListView {
             && self.state == other.state
             && self.truncated == other.truncated
             && self.window == other.window
+            && self.known == other.known
+            && self.failures == other.failures
+    }
+}
+
+impl UnitNote {
+    /// The unit's last load failed for a reason other than a host's rate limit.
+    fn is_failed(&self) -> bool {
+        self.error.as_ref().is_some_and(|error| error.kind != ErrorKind::RateLimited)
     }
 }
 

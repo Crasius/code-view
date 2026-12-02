@@ -10,6 +10,7 @@ use egui::{Id, Ui};
 use review_core::PullRequestSummary;
 use review_store::SectionCard;
 
+use self::footer::Footer;
 use super::super::favorites::FavoriteQueries;
 use super::super::queries::{ConnectionQueries, ConnectionResult, card_freshness};
 use super::{
@@ -18,7 +19,8 @@ use super::{
 };
 
 /// A connection's card: skeleton rows until its first answer, a note when it failed or waits for
-/// the host's rate limit, then its matching rows, and a footer when a unit stopped at its row limit.
+/// the host's rate limit, then its matching rows (on a repository's list also the rows other lists
+/// brought before its own answer), and a footer when a unit stopped at its row limit.
 /// While a unit has not answered, the note or the rows keep the skeleton's height
 /// ([`keep_skeleton_height`]); while a pause holds the connection, below a still "Waiting" note.
 pub(crate) fn connection<'a>(
@@ -56,7 +58,9 @@ pub(crate) fn connection<'a>(
         count = Some(matching.len());
         let is_complete = !result.is_unanswered();
         if matching.is_empty() && is_complete {
-            body.push(Row::Empty { is_filtered: !pull_requests.is_empty() });
+            // The overview filter's own list is the repository's: its note names it.
+            let repository = result.repository().filter(|_| queries.is_collapsible());
+            body.push(Row::Empty { is_filtered: !pull_requests.is_empty(), repository });
         }
         body.extend(matching.into_iter().map(|pull_request| Row::Item(result, pull_request)));
         leaving::insert(ui.ctx(), &mut body, 0, result, filter);
@@ -69,7 +73,7 @@ pub(crate) fn connection<'a>(
             }
             keep_skeleton_height(&mut body, is_held);
         }
-        body.extend(result.truncated().map(Row::Footer));
+        body.extend(Footer::of(result, false).map(Row::Footer));
     } else if result.error().is_some() {
         body.push(Row::Message(result));
         if result.is_unanswered() {
@@ -88,7 +92,8 @@ pub(crate) fn connection<'a>(
 
 /// The Favorites card: skeleton rows until one starred repository answered (or failed, or waits
 /// for its host's rate limit); then the rows of every repository that answered, mixed, most
-/// recently updated first, each repository's as it answers, and below them what failed or waits.
+/// recently updated first, each repository's as it answers, and below them what failed or waits,
+/// then a footer per repository whose list was cut.
 /// A repository still loading adds no row; the lane's chip says it loads, and the lane keeps its
 /// skeleton's height until every repository answered ([`keep_skeleton_height`]). What the role hides
 /// leads the card from the start, so it stays put while the rest loads.
@@ -143,7 +148,7 @@ pub(crate) fn favorites<'a>(
         let is_complete = !cards.iter().any(ConnectionResult::is_unanswered);
         let has_all_answered = is_complete && cards.iter().all(is_answered);
         if matching.is_empty() && unanswered.is_empty() && has_all_answered {
-            body.push(Row::Empty { is_filtered: loaded > 0 });
+            body.push(Row::Empty { is_filtered: loaded > 0, repository: None });
         }
         let first = body.len();
         body.extend(
@@ -154,6 +159,7 @@ pub(crate) fn favorites<'a>(
             sections::split(&mut body, SectionCard::Favorites, grouping);
         }
         body.extend(unanswered);
+        body.extend(cards.iter().filter_map(|card| Footer::of(card, true)).map(Row::Footer));
         if !is_complete {
             // Only paused repositories left: their notes say why, and nothing shimmers on.
             let is_held = cards.iter().filter(|card| card.is_unanswered()).all(is_waiting);

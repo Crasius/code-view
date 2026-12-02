@@ -1,7 +1,9 @@
 //! The 2 px edge on a row's inner left that says how current the row is, so a long list shows at a
 //! glance where a refresh has not reached yet. A fresh row has none; otherwise, from the strongest:
-//! - failed (warning): the row's checks and votes, or the card's listing, could not be refreshed;
-//!   the edge's hit area retries;
+//! - failed (warning): the row's checks and votes could not be refreshed, or every source of the
+//!   card's list that names the row failed (a row of a healthy source in a partly failed card is
+//!   not failed; the card's header names the failed source); the words name the source, and the
+//!   edge's hit area retries;
 //! - updating (a short light travels down a faint track, [`super::light`]): the row's checks and
 //!   votes are on their way ([`crate::pull_request_list::statuses`]);
 //! - held (dotted, as waiting): the row's checks and votes are asked for, but the host's rate-limit
@@ -49,7 +51,8 @@ pub(crate) fn of<'a>(
     pauses: &Pauses,
     row: &StatusRow,
 ) -> Edge<'a> {
-    if let Some(message) = statuses.failure(row).or_else(|| result.refresh_error()) {
+    let listing = || result.row_failure(&row.repository_key, row.number);
+    if let Some(message) = statuses.failure(row).or_else(listing) {
         Edge::Failed(message)
     } else if statuses.is_held(row, pauses) {
         Edge::Held(row.kind)

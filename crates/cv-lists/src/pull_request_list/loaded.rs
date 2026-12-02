@@ -86,7 +86,7 @@ fn with_cached(page: &PullRequestListPage, cached: &mut Cached<'_>) -> Vec<Known
         read.push(&connection.id);
         let listed = repositories::cached(cached.cache, connection).into_iter();
         let name = &card.connection_name;
-        repositories.extend(listed.map(|info| (connection.id.clone(), name.clone(), info.key)));
+        repositories.extend(listed.map(|key| (connection.id.clone(), name.clone(), key)));
     }
     each_once(repositories)
 }

@@ -17,6 +17,7 @@ use super::listing::Listing;
 use super::sources::{Source, Star};
 use super::view::Shown;
 use super::{ConnectionResult, Leaving};
+use crate::repositories;
 
 /// The keys of the cards among `results` whose last load failed: what the page's Retry speaks of.
 pub(in crate::pull_request_list) fn failed_keys(results: &[ConnectionResult]) -> Vec<ListKey> {
@@ -93,7 +94,10 @@ impl ConnectionResult {
         {
             services.lists.set_recipe(key, listed, None);
         }
-        let shown = Shown::of_list(services, key.as_ref());
+        let mut shown = Shown::of_list(services, key.as_ref());
+        let repository = key.as_ref().and_then(|key| key.repository.as_deref());
+        shown.web_url =
+            repository.and_then(|key| repositories::web_url(&mut services.cache, connection, key));
         Self {
             connection_id: connection.id.clone(),
             connection_name: connection.name.clone(),
@@ -123,6 +127,18 @@ impl ConnectionResult {
             .repository
             .clone()
             .or_else(|| (!repositories.is_empty()).then(|| repositories.join(", ")))
+    }
+
+    /// The repository the card lists: the repository page's, a Favorites card's or the overview
+    /// filter's own list's; `None` for a connection's card of the overview.
+    pub(crate) fn repository(&self) -> Option<&str> {
+        self.key.as_ref()?.repository.as_deref()
+    }
+
+    /// The web address of [`Self::repository`], where the page cache held it when the card was
+    /// built (`repositories::web_url`).
+    pub(crate) fn web_url(&self) -> Option<&str> {
+        self.shown.web_url.as_deref()
     }
 
     /// The card is the Favorites lane's card of a starred repository ([`Self::star`]).
@@ -158,6 +174,22 @@ impl ConnectionResult {
     /// before.
     pub(crate) fn rows(&self) -> Option<&[PullRequestSummary]> {
         self.shown.rows.as_deref()
+    }
+
+    /// The rows include rows other lists brought, while the card's own units have not answered
+    /// in this run (`cv_runtime::lists::ListView::known`).
+    pub(crate) fn shows_known(&self) -> bool {
+        self.shown.is_known
+    }
+
+    /// Why the row `number` of `repository` was not updated: every unit of the list that names
+    /// it failed; "{source}: {failure}".
+    pub(crate) fn row_failure(&self, repository: &str, number: u64) -> Option<&str> {
+        let failures = &self.shown.row_failures;
+        if failures.is_empty() {
+            return None;
+        }
+        failures.get(&(repository.to_owned(), number)).map(String::as_str)
     }
 
     /// Why the card has no rows: a unit failed and none answered.

@@ -21,6 +21,9 @@
 //!   back, or the store took the want back), the ask is owed again and asked at once. A load that
 //!   still flies while its card is off the set serves the ask when it lands: the card that comes
 //!   back is not asked a second time.
+//! - **A repository page the owner opened**: its lists without an answer of their own in this run
+//!   are owed as by the owner's refresh, so the first frame that leases them asks them by the owner;
+//!   the rows other lists brought show meanwhile (`Lists::view`, known rows).
 //! - **The page's Retry of failed cards**: a failed card collapsed or below the fold is what the
 //!   header's "Not updated" speaks of. The page's Retry leases it with the shown ones until its
 //!   load landed, answered or failed, and asks it by the owner; a healthy card off screen is still
@@ -29,7 +32,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cv_runtime::lists::policy::{BACKGROUND, KEPT, SHOWN};
-use cv_runtime::lists::{Lease, ListKey, Want};
+use cv_runtime::lists::{Lease, ListKey, Origin, UnitNote, Want};
 use cv_services::Services;
 use review_core::WallTime;
 
@@ -174,6 +177,26 @@ impl Leasing {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn relist_for_test(&self, services: &Services) {
         services.lists.refresh(&self.leased, Want { by_user: false, class: SHOWN });
+    }
+
+    /// The cards were rebuilt for `keys`: only the debts to cards that are still there stay. A
+    /// repository page the owner opened (`is_opened`) owes its lists without an answer of their
+    /// own in this run the owner's refresh (module doc).
+    pub(crate) fn rebuilt(
+        &mut self,
+        services: &Services,
+        keys: &HashSet<&ListKey>,
+        is_opened: bool,
+    ) {
+        self.keep_owed(keys);
+        if is_opened {
+            let is_answered = |key: &ListKey| {
+                let answered = |note: &UnitNote| note.origin == Some(Origin::Answered);
+                services.lists.view(key).is_some_and(|view| view.units.iter().any(answered))
+            };
+            let unanswered = keys.iter().filter(|key| !is_answered(key)).map(|key| (*key).clone());
+            self.refresh(services, unanswered.collect::<Vec<_>>());
+        }
     }
 
     /// The cards were rebuilt: only the debts to cards that are still there stay.
