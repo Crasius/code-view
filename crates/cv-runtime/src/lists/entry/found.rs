@@ -1,7 +1,9 @@
 //! The units answers found for one entry, each with the units of the entry that found it (its
 //! finders), in the order they were found. The rules are in the module doc of `entry.rs`: a full
 //! answer of a finder replaces what it found, a delta only adds, and a found unit stays while the
-//! recipe reaches it through its finders.
+//! recipe reaches it through its finders. A pair for an id the recipe names is not kept, so a
+//! recipe must not name an id one of its units finds: when the recipe drops that id, its unit
+//! leaves with its rows until its finder names it again.
 
 use std::collections::HashSet;
 

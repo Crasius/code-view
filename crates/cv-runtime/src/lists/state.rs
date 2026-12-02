@@ -143,7 +143,9 @@ impl State {
     }
 
     /// Keeps the rows of the unleased units within [`UNLEASED_BUDGET`], the least recently shown
-    /// unit dropping its rows first (module doc), then prunes.
+    /// unit dropping its rows first (module doc), then prunes. Only units an entry names count: a
+    /// unit no entry names (a found unit an answer just dropped, a restored one no entry took)
+    /// weighs nothing, since the prune drops it.
     pub(crate) fn evict(&mut self) {
         let leased: HashSet<(&ConnectionStamp, &UnitId)> = self
             .leases
@@ -163,7 +165,9 @@ impl State {
             .units
             .iter()
             .flat_map(|(stamp, units)| units.iter().map(move |(id, record)| (stamp, id, record)))
-            .filter(|(stamp, id, _)| !leased.contains(&(*stamp, *id)))
+            .filter(|(stamp, id, _)| {
+                shown.contains_key(&(*stamp, *id)) && !leased.contains(&(*stamp, *id))
+            })
             .map(|(stamp, id, record)| {
                 let used = shown.get(&(stamp, id)).copied().max(record.answered_at);
                 let used = used.unwrap_or(WallTime::from_unix_millis(i64::MIN));

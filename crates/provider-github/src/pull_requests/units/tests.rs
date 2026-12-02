@@ -8,7 +8,8 @@
 use std::time::Duration;
 
 use review_core::listing::{
-    Keep, ListAsk, ListUnit, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest, UnitRows, Window,
+    AnswerKind, Keep, ListAsk, ListUnit, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest,
+    UnitRows, Window,
 };
 use review_core::{
     CheckState, Connection, DiffStat, Provider, ProviderError, ProviderKind, PullRequestScope,
@@ -395,6 +396,8 @@ async fn an_sso_blocked_org_does_not_repeat_the_owner_lookup_each_refresh() {
             "refresh {refresh}"
         );
         assert!(found.found.iter().all(|owner| owner.kind == UnitKind::Owner));
+        let named = "an organization single sign-on hides by name is a found unit";
+        assert_eq!(found.kind, AnswerKind::Full, "{named}: refresh {refresh}");
     }
     let blocked = answer(&provider, reach()).await.expect("found").found[2].clone();
     let hidden = answer(&provider, UnitRequest::full(blocked)).await.expect("an answer");

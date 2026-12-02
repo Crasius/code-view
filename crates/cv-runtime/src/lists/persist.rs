@@ -236,13 +236,16 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
             .into_iter()
             .filter(|(_, id)| held.is_some_and(|held| held.contains_key(id)))
             .collect();
+        // A held entry (the page planned it before the restore landed) stays unwritten: its file
+        // may hold another recipe, keep or shown time, so the next save writes it once.
+        let is_held = state.entries.contains_key(&key);
         let entry = state.entries.entry(key).or_insert_with(|| {
             let mut entry = Entry::new(recipe, keep);
             entry.shown_at = Some(shown_at);
             entry
         });
         entry.adopt_found(&found);
-        if entry.saved.is_none() {
+        if !is_held {
             entry.saved = Some((entry.content, entry.shown_at));
         }
     }

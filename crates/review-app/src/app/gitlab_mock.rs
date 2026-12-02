@@ -73,17 +73,26 @@ pub(super) struct GitLabProject {
     host: MockHost,
     /// How long every answer takes, in milliseconds.
     delay: Arc<AtomicU64>,
+    /// How long the user's own lists across GitLab (the role lists) take at least, in milliseconds.
+    role_delay: Arc<AtomicU64>,
 }
 
 impl GitLabProject {
     pub(super) fn start(count: u64) -> Self {
-        let delay = Arc::new(AtomicU64::new(0));
+        let (delay, role_delay) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
         let host = MockHost::start(|base_url| Answers {
             base_url: base_url.to_owned(),
             count,
             delay: delay.clone(),
+            role_delay: role_delay.clone(),
         });
-        Self { host, delay }
+        Self { host, delay, role_delay }
+    }
+
+    /// From now on the role lists answer `delay` late, so the group's listing lands first.
+    pub(super) fn delay_role_lists(&self, delay: Duration) {
+        let millis = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+        self.role_delay.store(millis, Ordering::Relaxed);
     }
 
     /// A connection `id` to the host, with a token.
@@ -107,6 +116,7 @@ struct Answers {
     base_url: String,
     count: u64,
     delay: Arc<AtomicU64>,
+    role_delay: Arc<AtomicU64>,
 }
 
 impl Respond for Answers {
@@ -137,7 +147,12 @@ impl Respond for Answers {
                     .set_body_json(json!({ "message": "404 Not Found" }));
             }
         };
-        let delay = Duration::from_millis(self.delay.load(Ordering::Relaxed));
+        let role_delay = if path == "/api/v4/merge_requests" {
+            self.role_delay.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        let delay = Duration::from_millis(self.delay.load(Ordering::Relaxed).max(role_delay));
         ResponseTemplate::new(200).set_body_json(body).set_delay(delay)
     }
 }
