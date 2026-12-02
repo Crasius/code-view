@@ -227,6 +227,13 @@ impl ConnectionResult {
         self
     }
 
+    /// A unit of the card has not answered yet, beside the units whose rows it shows.
+    #[cfg(test)]
+    pub(crate) fn unanswered_for_test(mut self) -> Self {
+        self.shown.notes.is_unanswered = true;
+        self
+    }
+
     /// The card's rows answered at `at`; `is_saved`: in an earlier run.
     #[cfg(test)]
     pub(crate) fn answered_at_for_test(mut self, at: WallTime, is_saved: bool) -> Self {

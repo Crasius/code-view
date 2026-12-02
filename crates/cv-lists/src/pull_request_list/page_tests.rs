@@ -727,6 +727,48 @@ fn a_card_keeps_its_skeleton_height_until_every_unit_answered() {
     step_until(&mut harness, "the third card on screen loads", |_| !third.asked().is_empty());
 }
 
+/// Regression (review of the fix above): a card whose first unit failed while the second was on
+/// its way drew its note alone, shorter than its skeleton, and the card below the fold came on
+/// screen and loaded. The note now stands above placeholder rows until the last unit answered.
+#[test]
+fn a_card_with_a_failed_unit_keeps_its_skeleton_height_until_every_unit_answered() {
+    use super::list_rows::{GROUP_GAP, HEADER_HEIGHT, SKELETON_HEIGHT};
+    const HEIGHT: f32 = 800.0;
+    let open = overview_unit(StateFilter::Open);
+    let hold = Hold::default();
+    let server = ProviderError::Status { status: 500, path: "/list".into(), body: String::new() };
+    let answers = UnitAnswers::default().failing("mine:a", server).rows("mine:b", Vec::new());
+    let first = Host { is_split: true, ..Host::new(answers.held("mine:b", &hold)) };
+    let second = Host::new(UnitAnswers::default().rows(&open, Vec::new()).held(&open, &hold));
+    let third = Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 3)]));
+    let setup = Setup::new(&[("gl-1", &first), ("gl-2", &second), ("gl-3", &third)]);
+    let dir = Arc::new(ScratchDir::new("lists-skeleton-height-failed"));
+    let mut harness = page_in(dir, setup, [1280.0, HEIGHT]);
+    step_until(&mut harness, "the first unit's failure", |harness| {
+        harness.state().services.is_some() && harness.state().card("gl-1").error().is_some()
+    });
+    harness.run_steps(3);
+    assert!(harness.state().card("gl-1").is_unanswered(), "the second unit is on its way");
+    let top = |harness: &Harness<'_, Scene>, name: &str| {
+        harness.get_by_label_contains(&format!("{name}, ")).rect().top()
+    };
+    let (first_top, second_top) = (top(&harness, "gl-1"), top(&harness, "gl-2"));
+    let skeleton_card = HEADER_HEIGHT + SKELETON_HEIGHT + GROUP_GAP;
+    assert!(
+        second_top - first_top >= skeleton_card,
+        "the failed card is not shorter than its skeleton: {first_top} {second_top}"
+    );
+    let third_key = harness.state().card("gl-3").key().cloned().expect("a key");
+    let is_leased = harness.state().page.queries.leasing().is_leased(&third_key);
+    assert!(!is_leased, "the card below the fold holds no lease");
+    assert!(third.asked().is_empty(), "and loads nothing");
+
+    hold.release();
+    step_until(&mut harness, "the first card's whole list", |harness| {
+        !harness.state().card("gl-1").is_unanswered()
+    });
+}
+
 /// The Favorites lane does the same: one starred repository answered with one row, the other is
 /// on its way; the lane keeps its skeleton's height, so the card below it stays where it was.
 #[test]

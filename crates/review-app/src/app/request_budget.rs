@@ -699,11 +699,12 @@ fn the_overview_asks_only_for_cards_on_screen() {
     }
     println!("{report}");
     // The open asks the cards on screen with their skeletons: the Favorites card and, below it, the
-    // first two connection cards; the third starts below the fold. The number cannot move: a card
-    // keeps its skeleton's height until every unit of its list answered (with a token "All" asks
+    // first two connection cards; the third starts below the fold. These are leased on the first
+    // frame, while every card shows its skeleton and before any answer lands. A card keeps its
+    // skeleton's height until every unit of its list answered or failed (with a token "All" asks
     // the user's own lists beside the group's, and they answer first and empty), and every list
-    // here ends with 30 rows, so the change of height once complete makes a card taller: no card
-    // below comes on screen.
+    // here ends with 30 rows, so the change of height once complete makes a card taller and no
+    // card below comes on screen; the assertion holds the rest.
     // Before, a card drew shorter as soon as its own lists answered, and whether the third card
     // loaded depended on which answer came first (1 + 3, or 1 + 2 in 2 of about 10 runs).
     assert_eq!(hits("opened"), (1, 2), "the open asks the cards on screen: {report}");

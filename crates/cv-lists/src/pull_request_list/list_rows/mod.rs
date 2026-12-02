@@ -154,6 +154,9 @@ enum Row<'a> {
     /// The first answer waits for the host's rate limit to lift (the banner above has the actions).
     Waiting(ProviderKind),
     Skeleton(usize),
+    /// A skeleton row held still: the rest of the skeleton's height under a card's note while a
+    /// pause holds a unit of its list. A pause can last minutes; a sweep would say it loads.
+    Held(usize),
     Item(&'a ConnectionResult, &'a PullRequestSummary),
     /// A row a write of the user's moved out of the list, and how far it is gone ([`leaving`]).
     Leaving(&'a ConnectionResult, &'a PullRequestSummary, f32),
@@ -475,6 +478,9 @@ fn paint_body(
             }
             Row::Waiting(kind) => notes::paint_waiting(ui, rect, *kind),
             Row::Skeleton(seed) => notes::paint_skeleton(ui, rect, *seed),
+            Row::Held(seed) => {
+                cv_widgets::skeleton::still(ui, |ui| notes::paint_skeleton(ui, rect, *seed));
+            }
             Row::NoFavorites => {
                 if notes::paint_no_favorites(ui, rect) {
                     drawn.navigator.go(Route::Repositories);
@@ -608,7 +614,7 @@ fn row_height(row: &Row<'_>) -> f32 {
         | Row::HiddenFavorites(_)
         | Row::Footer(_) => EMPTY_HEIGHT,
         Row::Message(_) => MESSAGE_HEIGHT,
-        Row::Item(..) | Row::Skeleton(_) => ROW_HEIGHT,
+        Row::Item(..) | Row::Skeleton(_) | Row::Held(_) => ROW_HEIGHT,
         Row::Leaving(.., gone) => leaving::height(*gone),
         Row::Section(section) => section.height(),
     }
