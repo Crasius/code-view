@@ -405,12 +405,10 @@ fn created(number: u64, title: &str) -> PullRequestSummary {
 #[test]
 fn search_ranks_the_typed_number_first_before_it_cuts() {
     let (store, _clock) = store();
-    store.learn_row(&pr(12), created(12, "Older work"), at(0));
-    for number in 1000..1201 {
-        store.learn_row(&pr(number), created(number, &format!("Release {number}.12")), at(0));
-    }
-    let release = created(2000, "12 parts");
-    store.learn_row(&pr(2000), release, at(0));
+    planned(&store, &key(StateFilter::Open), &["search"]);
+    let mut rows = vec![created(12, "Older work"), created(2000, "12 parts")];
+    rows.extend((1000..1201).map(|number| created(number, &format!("Release {number}.12"))));
+    store.merge_answer(&unit_key("search"), at(0), full(rows));
 
     let found: Vec<u64> = store.search("12", 200).iter().map(|(key, _)| key.number).collect();
     assert_eq!(found.len(), 200);
@@ -422,12 +420,33 @@ fn search_ranks_the_typed_number_first_before_it_cuts() {
 #[test]
 fn search_keeps_the_newest_up_to_its_limit() {
     let (store, _clock) = store();
-    for number in (1..=500).rev() {
-        store.learn_row(&pr(number), created(number, "Change"), at(0));
-    }
+    planned(&store, &key(StateFilter::Open), &["search"]);
+    let rows = (1..=500).rev().map(|number| created(number, "Change")).collect();
+    store.merge_answer(&unit_key("search"), at(0), full(rows));
     let found: Vec<u64> = store.search("", 200).iter().map(|(key, _)| key.number).collect();
     let newest: Vec<u64> = (301..=500).rev().collect();
     assert_eq!(found, newest);
+}
+
+/// Regression (prl-feeds fix round 3, finding 2): a detail of a pull request no unit names was
+/// inserted, and the next answer of any unit dropped it again, so the title bar's search found the
+/// open pull request only between a detail and the next list answer. A detail changes only rows a
+/// unit holds; the page keeps its own detail.
+#[test]
+fn a_detail_of_a_pull_request_no_unit_names_is_not_stored() {
+    let (store, _clock) = store();
+    planned(&store, &key(StateFilter::Open), &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+
+    store.learn_row(&pr(2), row(2), at(50));
+    let found = |store: &ListStore| {
+        let numbers: Vec<u64> = store.search("#2", 10).iter().map(|(key, _)| key.number).collect();
+        (store.row(&pr(2)).is_some(), numbers)
+    };
+    let before = found(&store);
+    store.merge_answer(&unit_key("search"), at(60), full(vec![row(1)]));
+    assert_eq!(found(&store), before, "the answer of an unrelated unit changes nothing");
+    assert_eq!(before, (false, Vec::new()), "nothing stored");
 }
 
 /// Regression (prl-feeds re-check, entry 8): what the page read changed the row in memory but no

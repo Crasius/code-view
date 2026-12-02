@@ -574,23 +574,56 @@ mod tests {
     use egui::{Key, Rect, Role, pos2, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
-    use std::sync::Arc;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
-    use review_core::{PullRequestSummary, UserIdentity, WallTime};
+    use async_trait::async_trait;
+    use review_core::listing::{Keep, Listed, UnitRequest, UnitRows};
+    use review_core::{
+        Connection, Provider, ProviderKind, PullRequestScope, PullRequestSummary, StateFilter,
+        UserIdentity, WallTime,
+    };
     use review_store::ThemePreference;
 
     use cv_base::theme::{self, style};
     use cv_runtime::intents::open_search;
+    use cv_runtime::lists::policy::SHOWN;
+    use cv_runtime::lists::{Lease, ListKey, Want};
     use cv_runtime::route::{PullRequestKey, Route};
     use cv_services::Services;
-    use cv_testkit::{ScratchDir, samples};
+    use cv_testkit::clock::ManualClock;
+    use cv_testkit::provider::{Script, Scripted, unit};
+    use cv_testkit::{ScratchDir, poll_until, samples};
 
     use super::{BOX_HEIGHT, JumpAction, JumpBox, MAX_VISIBLE_RESULTS, ROW_HEIGHT, popup_chrome};
+
+    /// The lease holder of the one list the scene's lists load.
+    const HOLDER: &str = "jump box test";
+
+    /// The host's one list: every row it was given, one per number, the last one given winning.
+    #[derive(Clone, Default)]
+    struct Host {
+        rows: Arc<Mutex<BTreeMap<u64, PullRequestSummary>>>,
+    }
+
+    #[async_trait]
+    impl Script for Host {
+        async fn load_unit(&self, _request: &UnitRequest) -> review_core::Result<UnitRows> {
+            let rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(UnitRows::full(rows.values().cloned().collect()))
+        }
+    }
 
     struct Scene {
         jump: JumpBox,
         services: Services,
+        /// The context the services were made with: their frames end on it.
+        ctx: egui::Context,
+        host: Host,
+        clock: ManualClock,
+        /// The list the host's rows reach the lists through, leased each frame of the lists.
+        list: ListKey,
         picked: Option<JumpAction>,
         /// The services' data folders; declared last so it drops after them.
         _scratch: ScratchDir,
@@ -614,28 +647,78 @@ mod tests {
         PullRequestKey { connection_id: "gh".into(), repository_key: "acme/shop".into(), number }
     }
 
-    /// The lists learn `rows`, each read at `asked` seconds.
-    fn hold(services: &Services, rows: impl IntoIterator<Item = PullRequestSummary>, asked: i64) {
-        let asked = WallTime::from_unix_millis(1_700_000_000_000 + 1000 * asked);
-        for row in rows {
-            services.lists.learn_detail(&key(row.number), row, asked);
+    impl Scene {
+        /// One frame of the lists: the list renews its lease, then the frame ends.
+        fn frame(&mut self) {
+            let lease = Lease { key: self.list.clone(), class: SHOWN, repositories: Vec::new() };
+            self.services.lists.set_leases(HOLDER, vec![lease]);
+            self.services.end_frame(&self.ctx);
+        }
+
+        /// Frames until the list has nothing left to do and nothing runs in the background.
+        fn settle(&mut self) {
+            poll_until("the list to settle", || {
+                self.frame();
+                let keys = [self.list.clone()];
+                self.services.background.running() == 0 && self.services.lists.is_settled(&keys)
+            });
+            self.frame();
         }
     }
 
+    /// The host lists `rows` too, and the lists load its list again: they hold what it listed.
+    fn hold(scene: &mut Scene, rows: impl IntoIterator<Item = PullRequestSummary>) {
+        {
+            let mut held = scene.host.rows.lock().unwrap_or_else(PoisonError::into_inner);
+            held.extend(rows.into_iter().map(|row| (row.number, row)));
+        }
+        scene.clock.advance(Duration::from_secs(1));
+        let keys = [scene.list.clone()];
+        scene.services.lists.refresh(&keys, Want { by_user: true, class: SHOWN });
+        scene.settle();
+    }
+
     /// The lists hold `count` rows, #500 the newest and downwards.
-    fn hold_count(services: &Services, count: u64) {
-        hold(services, (0..count).map(|index| row(500 - index)), 0);
+    fn hold_count(scene: &mut Scene, count: u64) {
+        hold(scene, (0..count).map(|index| row(500 - index)));
+    }
+
+    /// Services over the scripted host with its one list planned and answered once.
+    fn listed_scene(name: &str) -> Scene {
+        let scratch = ScratchDir::new(&format!("jump-{name}"));
+        let ctx = egui::Context::default();
+        let host = Host::default();
+        let answering = host.clone();
+        let factory =
+            move |_: Connection, _| -> Arc<dyn Provider> { Arc::new(Scripted(answering.clone())) };
+        let mut services = Services::new(ctx.clone(), scratch.app_paths(), factory);
+        let connection = Connection {
+            token: Some("mock-only".to_owned()),
+            ..samples::connection("gh", ProviderKind::GitHub, "http://127.0.0.1:9")
+        };
+        services.connections.upsert(connection).expect("the test profile keeps tokens");
+        let clock = ManualClock::new(WallTime::from_unix_millis(1_700_000_000_000));
+        services.set_clock(Arc::new(clock.clone()));
+        poll_until("the saved lists read", || services.background.running() == 0);
+        services.end_frame(&ctx);
+        let list = ListKey {
+            connection: services.lists.stamp("gh").expect("a stored connection"),
+            scope: PullRequestScope::Visible,
+            state: StateFilter::Open,
+            repository: None,
+        };
+        let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
+        services.lists.set_recipe(&list, listed, None);
+        let jump = JumpBox::default();
+        let mut scene =
+            Scene { jump, services, ctx, host, clock, list, picked: None, _scratch: scratch };
+        scene.settle();
+        scene
     }
 
     fn scene(name: &str, rows: u64, height: f32) -> Harness<'static, Scene> {
-        let scratch = ScratchDir::new(&format!("jump-{name}"));
-        let services = Services::new(
-            egui::Context::default(),
-            scratch.app_paths(),
-            cv_providers::create_provider,
-        );
-        hold_count(&services, rows);
-        let scene = Scene { jump: JumpBox::default(), services, picked: None, _scratch: scratch };
+        let mut scene = listed_scene(name);
+        hold_count(&mut scene, rows);
         let builder = Harness::builder()
             .with_size([900.0, height])
             .with_max_steps(240)
@@ -720,7 +803,7 @@ mod tests {
         close_box(&mut harness);
 
         // The list loaded three pull requests meanwhile; all three show, the first one selected.
-        hold_count(&harness.state().services, 3);
+        hold_count(harness.state_mut(), 3);
         open_box(&mut harness);
         assert_eq!(visible(&harness), ["#500 Change 500", "#499 Change 499", "#498 Change 498"]);
         assert_eq!(selected(&harness), "#500 Change 500");
@@ -734,7 +817,7 @@ mod tests {
         open_box(&mut harness);
         assert_height(&harness, 2);
 
-        hold_count(&harness.state().services, 30);
+        hold_count(harness.state_mut(), 30);
         harness.step();
         assert_height(&harness, MAX_VISIBLE_RESULTS);
         let shown = visible(&harness);
@@ -779,8 +862,8 @@ mod tests {
     fn the_jump_box_finds_one_current_row_per_pull_request() {
         let mut harness = scene("one-row", 0, 900.0);
         let current = PullRequestSummary { title: "Current title".into(), ..row(499) };
-        hold(&harness.state().services, [row(499), row(42)], 0);
-        hold(&harness.state().services, [current], 1);
+        hold(harness.state_mut(), [row(499), row(42)]);
+        hold(harness.state_mut(), [current]);
         open_box(&mut harness);
         let labels: Vec<String> = rows(&harness).into_iter().map(|(label, ..)| label).collect();
         assert_eq!(labels, ["#499 Current title", "#42 Change 42"], "one current row each");
@@ -804,7 +887,7 @@ mod tests {
         harness.step();
         assert!(Arc::ptr_eq(&listed, &results(&harness)), "nothing changed, nothing searched");
 
-        hold_count(&harness.state().services, 501);
+        hold_count(harness.state_mut(), 501);
         harness.step();
         let relisted = results(&harness);
         assert!(!Arc::ptr_eq(&listed, &relisted), "the lists changed");

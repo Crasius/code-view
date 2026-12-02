@@ -6,15 +6,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use cv_pr_session::session::PullRequestSession;
+use cv_runtime::lists::policy::SHOWN;
+use cv_runtime::lists::{Lease, ListKey};
 use cv_runtime::load::Load;
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use cv_testkit::clock::ManualClock;
-use cv_testkit::provider::{Script, Scripted};
+use cv_testkit::provider::{Script, Scripted, unit};
 use cv_testkit::{ScratchDir, poll_until, samples};
+use review_core::listing::{Keep, Listed, UnitRequest, UnitRows};
 use review_core::{
-    Connection, Provider, ProviderKind, PullRequestDetail, PullRequestRevision, PullRequestState,
-    PullRequestSummary, WallTime,
+    Connection, Provider, ProviderKind, PullRequestDetail, PullRequestRevision, PullRequestScope,
+    PullRequestState, PullRequestSummary, StateFilter, WallTime,
 };
 
 use super::hold::Reach;
@@ -33,18 +36,49 @@ struct Host {
     clock: ManualClock,
 }
 
+/// The pull request as the host lists it and as its detail names it: without an update time.
+fn summary() -> PullRequestSummary {
+    PullRequestSummary { updated_at: None, ..samples::summary(REPOSITORY, NUMBER) }
+}
+
 #[async_trait]
 impl Script for Host {
+    async fn load_unit(&self, _request: &UnitRequest) -> review_core::Result<UnitRows> {
+        Ok(UnitRows::full(vec![summary()]))
+    }
+
     async fn pull_request(
         &self,
         _repo: &str,
         _number: u64,
     ) -> review_core::Result<PullRequestDetail> {
         self.clock.advance(ANSWER_TAKES);
-        let summary =
-            PullRequestSummary { updated_at: None, ..samples::summary(REPOSITORY, NUMBER) };
-        Ok(PullRequestDetail { summary, ..samples::detail(REPOSITORY, NUMBER) })
+        Ok(PullRequestDetail { summary: summary(), ..samples::detail(REPOSITORY, NUMBER) })
     }
+}
+
+/// The open list of the connection lists the pull request: a detail changes only rows a unit
+/// holds. Plans the list and leases it until its first answer landed.
+fn list_the_pull_request(services: &mut Services) {
+    let ctx = egui::Context::default();
+    poll_until("the saved lists read", || services.background.running() == 0);
+    services.end_frame(&ctx);
+    let list = ListKey {
+        connection: services.lists.stamp("ado").expect("a stored connection"),
+        scope: PullRequestScope::Visible,
+        state: StateFilter::Open,
+        repository: None,
+    };
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
+    services.lists.set_recipe(&list, listed, None);
+    let keys = [list.clone()];
+    poll_until("the open list", || {
+        let lease = Lease { key: list.clone(), class: SHOWN, repositories: Vec::new() };
+        services.lists.set_leases("open list", vec![lease]);
+        services.end_frame(&ctx);
+        services.background.running() == 0 && services.lists.is_settled(&keys)
+    });
+    assert!(services.lists.row(&key()).is_some(), "the list holds the pull request");
 }
 
 fn key() -> PullRequestKey {
@@ -68,9 +102,13 @@ fn a_held_update_reaches_the_lists_with_the_time_its_detail_was_asked() {
         Arc::new(Scripted(Host { clock: answering.clone() }))
     };
     let mut services = Services::new(egui::Context::default(), dir.app_paths(), factory);
-    let connection = samples::connection("ado", ProviderKind::AzureDevOps, "http://127.0.0.1:9");
+    let connection = Connection {
+        token: Some("mock-only".to_owned()),
+        ..samples::connection("ado", ProviderKind::AzureDevOps, "http://127.0.0.1:9")
+    };
     services.connections.upsert(connection).expect("the connection is stored");
     services.set_clock(Arc::new(clock.clone()));
+    list_the_pull_request(&mut services);
     let mut session = PullRequestSession::open(key(), &mut services).expect("it opens");
     poll_until("the detail", || {
         session.poll(&mut services);

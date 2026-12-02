@@ -329,14 +329,19 @@ impl ListStore {
         }
     }
 
-    /// Takes in a row the pull request page read, asked for at `asked`: over a held row it changes
-    /// only what a detail owns (module doc of `rows.rs`). When it changed the held copy, every unit
-    /// that lists the row is saved again with it, so a restart does not bring back the copy before
-    /// it; the units' ask and answer times stay.
+    /// Takes in a row the pull request page read, asked for at `asked`: it changes only what a
+    /// detail owns of a row a unit holds, and stores nothing for a pull request no unit names
+    /// (module doc of `rows.rs`). When it changed the held copy, every unit that lists the row is
+    /// saved again with it, so a restart does not bring back the copy before it; the units' ask and
+    /// answer times stay.
     pub fn learn_row(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
         let weight = debug_weight(&row);
         let now = self.clock.wall();
         let mut state = self.lock();
+        let mut listing = state.units.values().flat_map(HashMap::values);
+        if !listing.any(|record| record.ids.contains(key)) {
+            return;
+        }
         let before = state.rows.observed(key).cloned();
         let observation = Observation { asked, source: Source::Detail };
         state.rows.observe(key, row, observation, weight, now);
