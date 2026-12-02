@@ -287,12 +287,20 @@ impl Gate {
         })
     }
 
-    pub(super) fn keep_quota(&self, reading: QuotaReading) {
-        self.lock().quota = Some(Kept::new(reading, Instant::now()));
+    /// Keeps `reading` as the quota of `connection` (`None`: requests outside any connection); a
+    /// reading whose window reset since leaves, so the gate keeps no more readings than
+    /// connections.
+    pub(super) fn keep_quota(&self, connection: Option<&str>, reading: QuotaReading) {
+        let now = Instant::now();
+        let mut state = self.lock();
+        state.quota.retain(|_, kept| kept.at(now).is_some());
+        state.quota.insert(connection.map(str::to_owned), Kept::new(reading, now));
     }
 
-    pub(super) fn quota(&self) -> Option<QuotaReading> {
-        self.lock().quota.and_then(|kept| kept.at(Instant::now()))
+    /// The quota the last answer to `connection`'s requests reported, counted down to now.
+    pub(super) fn quota(&self, connection: Option<&str>) -> Option<QuotaReading> {
+        let state = self.lock();
+        state.quota.get(&connection.map(str::to_owned)).and_then(|kept| kept.at(Instant::now()))
     }
 
     /// The slots held, by class from `Background` up, and the requests waiting for one.

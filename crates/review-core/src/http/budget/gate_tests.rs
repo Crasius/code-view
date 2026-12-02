@@ -340,6 +340,59 @@ async fn a_probe_that_succeeds_lifts_the_pause() {
     assert!(budget::pause_of(&origin, Api::Rest).is_none(), "the pause is over");
 }
 
+/// A host whose `/low` answers a REST quota of 10 of 60 and whose `/high` answers 4,900 of 5,000,
+/// both resetting in 50 minutes.
+async fn quota_host() -> MockServer {
+    let server = MockServer::start().await;
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs()
+        + 3_000;
+    for (path, limit, remaining) in [("/low", 60, 10), ("/high", 5_000, 4_900)] {
+        let answer = ResponseTemplate::new(200)
+            .insert_header("x-ratelimit-limit", limit.to_string())
+            .insert_header("x-ratelimit-remaining", remaining.to_string())
+            .insert_header("x-ratelimit-reset", reset.to_string())
+            .insert_header("x-ratelimit-resource", "core");
+        Mock::given(wiremock::matchers::path(path)).respond_with(answer).mount(&server).await;
+    }
+    server
+}
+
+/// Regression: the gate kept one quota reading per host and API, whichever connection's answer
+/// came last, so a connection's quota guard read another token's quota. Each connection keeps
+/// the reading its own answers brought, in either order of the answers.
+#[tokio::test]
+async fn a_quota_reading_belongs_to_the_connection_that_got_it() {
+    for low_last in [true, false] {
+        let server = quota_host().await;
+        let origin = server.uri();
+        let get = |connection: &'static str, path: &'static str| {
+            let request = Client::new().get(format!("{origin}{path}")).build().expect("request");
+            http::for_connection(connection, async move {
+                budget::execute(&Client::new(), request).await.map(drop)
+            })
+        };
+        let order = if low_last {
+            [("high", "/high"), ("low", "/low")]
+        } else {
+            [("low", "/low"), ("high", "/high")]
+        };
+        for (connection, path) in order {
+            get(connection, path).await.expect("answered");
+        }
+        let remaining = |connection| {
+            budget::quota(&origin, Api::Rest, connection).map(|reading| reading.remaining)
+        };
+        assert_eq!(remaining(Some("low")), Some(10), "low last: {low_last}");
+        assert_eq!(remaining(Some("high")), Some(4_900), "low last: {low_last}");
+        assert_eq!(remaining(None), None, "no request went out without a connection");
+        let low = budget::quota(&origin, Api::Rest, Some("low")).expect("a reading");
+        assert_eq!(low.limit, Some(60));
+    }
+}
+
 /// Waits in real time until `count` requests wait out `gate`'s pause.
 async fn waiting_open(gate: &Gate, count: usize) {
     let started = std::time::Instant::now();

@@ -222,6 +222,34 @@ fn a_refused_token_is_not_retried() {
     assert_eq!(case.of(now(700), "repo:a"), load(Class::User, Cause::Asked));
 }
 
+/// Regression: an answer that could not be decoded (a proxy's sign-in page, a body cut so it
+/// still parsed) waited for the owner like a listing the host does not support. It is asked again
+/// one interval after its ask, never at the retry steps, while an unsupported one still waits.
+#[test]
+fn an_undecodable_answer_is_asked_again_at_the_interval() {
+    let shape = ProviderError::Decode("expected a list".into());
+    let mut case = Case::new(vec![failed("repo:a", shape, 1)]);
+    let until = at(LIST_INTERVAL.as_secs());
+    for early in [now(5), now(60), after_ms(LIST_INTERVAL.as_secs() * 1_000 - 1)] {
+        assert_eq!(case.of(early, "repo:a"), Decision::Wait { until, reason: Reason::RetryAt });
+    }
+    assert_eq!(case.of(now(LIST_INTERVAL.as_secs()), "repo:a"), load(Class::Visible, Cause::Retry));
+    let mut neighbour = facts("repo:b");
+    (neighbour.asked_at, neighbour.answered_at) = (Some(at(10)), Some(at(10)));
+    case.units.push(neighbour);
+    assert_eq!(
+        case.of(now(11), "repo:a"),
+        Decision::Wait { until, reason: Reason::RetryAt },
+        "a neighbour's answer wakes no undecodable unit"
+    );
+
+    let unsupported = Case::new(vec![failed("repo:a", ProviderError::requires_token("x"), 1)]);
+    assert_eq!(
+        unsupported.of(now(86_400), "repo:a"),
+        Decision::Skip { reason: Reason::NotRetried(Refusal::Unsupported) }
+    );
+}
+
 /// Regression (review of prl-policy-fix, finding 12's gap): a fetch sent with the old token landed
 /// its 401 after the connection was saved again, and the unit waited for the owner after all. A
 /// refusal of a fetch sent before the saved want loads once; the next refusal waits again.
