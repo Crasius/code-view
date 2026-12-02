@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use reqwest::header::ACCEPT;
 use reqwest::{Client, Method, RequestBuilder, Url};
@@ -9,7 +10,6 @@ use review_core::{Connection, ProviderError, Result, RowStatus, http};
 use serde::de::DeserializeOwned;
 
 use crate::owners::{OwnerKind, Reach};
-use crate::sso::Blocked;
 
 const API_VERSION: &str = "2022-11-28";
 const MEDIA_TYPE: &str = "application/vnd.github+json";
@@ -18,6 +18,11 @@ pub(crate) const PUBLIC_API_ROOT: &str = "https://api.github.com";
 
 /// Page size for every REST and GraphQL listing; GitHub's maximum.
 pub(crate) const PER_PAGE: usize = 100;
+
+/// Time between two owner searches of one connection: our own spacing, while the documentation
+/// does not say whether GraphQL `search` counts against the search limit of 30 per minute
+/// (`pull_requests::units::search`).
+pub(crate) const OWNER_SEARCH_SPACING: Duration = Duration::from_secs(2);
 
 /// REST and GraphQL endpoints derived from the web root the user configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,11 +69,17 @@ pub(crate) struct GitHubClient {
     connection: Connection,
     roots: ApiRoots,
     owner_kinds: Mutex<HashMap<String, OwnerKind>>,
-    /// The signed-in user and their organizations; an async lock so concurrent listings share one lookup.
-    reach: tokio::sync::Mutex<Option<Reach>>,
+    /// The signed-in user and their organizations with the time they were looked up; an async
+    /// lock so concurrent loads share one lookup.
+    reach: tokio::sync::Mutex<Option<(std::time::Instant, Reach)>>,
+    /// The signed-in user's login, once any answer named it.
+    login: Mutex<Option<String>>,
+    /// When the next owner search may go out (`units::search`, spacing of owner searches).
+    owner_search_at: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    /// The time between two owner searches: [`OWNER_SEARCH_SPACING`], none in the test builds
+    /// (the crate's own tests, `test-support`): their mock hosts count no search and answer at once.
+    owner_search_spacing: Duration,
     organization_logins: Mutex<HashMap<u64, String>>,
-    /// Organizations the latest pull request listing could not include (SAML single sign-on).
-    partial: Mutex<Vec<Blocked>>,
     /// The checks of the rows the searches listed, by repository and number: what a list row's
     /// checks are answered from without a request. Each search answer replaces its rows' entries;
     /// at most [`MAX_LISTED_STATUSES`] are kept.
@@ -87,8 +98,14 @@ impl GitHubClient {
             roots,
             owner_kinds: Mutex::new(HashMap::new()),
             reach: tokio::sync::Mutex::new(None),
+            login: Mutex::new(None),
+            owner_search_at: tokio::sync::Mutex::new(None),
+            owner_search_spacing: if cfg!(any(test, feature = "test-support")) {
+                Duration::ZERO
+            } else {
+                OWNER_SEARCH_SPACING
+            },
             organization_logins: Mutex::new(HashMap::new()),
-            partial: Mutex::new(Vec::new()),
             listed_statuses: Mutex::new(HashMap::new()),
         }
     }
@@ -170,7 +187,7 @@ impl GitHubClient {
 
     /// Pagination links must stay on the API host so the token never leaves it. Hosts compare
     /// parsed (case-insensitive), the path below the REST root by whole segments.
-    fn same_origin<'a>(&self, url: &'a str) -> Result<&'a str> {
+    pub(crate) fn same_origin<'a>(&self, url: &'a str) -> Result<&'a str> {
         let below_root = |link: &Url, root: &Url| {
             let root_path = root.path().trim_end_matches('/');
             link.origin() == root.origin()
@@ -192,8 +209,31 @@ impl GitHubClient {
         lock(&self.owner_kinds).insert(owner.to_ascii_lowercase(), kind);
     }
 
-    pub(crate) fn reach_cache(&self) -> &tokio::sync::Mutex<Option<Reach>> {
+    pub(crate) fn reach_cache(&self) -> &tokio::sync::Mutex<Option<(std::time::Instant, Reach)>> {
         &self.reach
+    }
+
+    /// The signed-in user's login, when an answer named it in this process.
+    pub(crate) fn login(&self) -> Option<String> {
+        lock(&self.login).clone()
+    }
+
+    pub(crate) fn remember_login(&self, login: &str) {
+        *lock(&self.login) = Some(login.to_owned());
+    }
+
+    pub(crate) fn owner_search_at(&self) -> &tokio::sync::Mutex<Option<tokio::time::Instant>> {
+        &self.owner_search_at
+    }
+
+    pub(crate) fn owner_search_spacing(&self) -> Duration {
+        self.owner_search_spacing
+    }
+
+    /// The client with `spacing` between its owner searches, whatever the build's default.
+    #[cfg(test)]
+    pub(crate) fn with_owner_search_spacing(self, spacing: Duration) -> Self {
+        Self { owner_search_spacing: spacing, ..self }
     }
 
     pub(crate) fn cached_organization_login(&self, id: u64) -> Option<String> {
@@ -202,14 +242,6 @@ impl GitHubClient {
 
     pub(crate) fn remember_organization_login(&self, id: u64, login: &str) {
         lock(&self.organization_logins).insert(id, login.to_owned());
-    }
-
-    pub(crate) fn partial(&self) -> Vec<Blocked> {
-        lock(&self.partial).clone()
-    }
-
-    pub(crate) fn set_partial(&self, blocked: Vec<Blocked>) {
-        *lock(&self.partial) = blocked;
     }
 
     /// Keeps the checks a search listed with its rows; a full cache starts over.

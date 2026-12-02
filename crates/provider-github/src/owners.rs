@@ -1,6 +1,9 @@
 //! Connection owners are organizations or users; the kind decides REST paths and search qualifiers.
 
+use std::time::{Duration, Instant};
+
 use reqwest::Method;
+use reqwest::header::{HeaderMap, LINK};
 use review_core::{ProviderError, Result, http};
 use serde::Deserialize;
 use urlencoding::encode;
@@ -72,85 +75,94 @@ struct OrganizationDto {
     login: String,
 }
 
-/// [`Reach`], looked up once per provider (`GET /user`, `GET /user/orgs`). While an organization
-/// is blocked by SSO it is looked up again on every call, so authorizing it shows up without a restart.
+/// How long a [`reach`] lookup is reused: our own number. Also while an organization is blocked by
+/// SSO, so a blocked organization costs no lookup on each refresh; an authorization shows within
+/// this time.
+pub(crate) const REACH_TTL: Duration = Duration::from_secs(600);
+
+/// [`Reach`], looked up at most once per [`REACH_TTL`] and provider (`GET /user`, every page of
+/// `GET /user/orgs`, `GET /organizations/{id}` for a blocked one).
 pub(crate) async fn reach(client: &GitHubClient) -> Result<Reach> {
     let mut cached = client.reach_cache().lock().await;
-    if let Some(reach) = cached.as_ref().filter(|reach| reach.blocked.is_empty()) {
+    if let Some((_, reach)) = cached.as_ref().filter(|(at, _)| at.elapsed() < REACH_TTL) {
         return Ok(reach.clone());
     }
     let fresh = look_up_reach(client).await?;
-    *cached = Some(fresh.clone());
+    *cached = Some((Instant::now(), fresh.clone()));
     Ok(fresh)
+}
+
+/// The signed-in user's login: known from an earlier answer, else `GET /user`.
+pub(crate) async fn login(client: &GitHubClient) -> Result<String> {
+    if let Some(login) = client.login() {
+        return Ok(login);
+    }
+    let user: UserDto = client.get_json("/user").await?;
+    client.remember_owner_kind(&user.login, OwnerKind::User);
+    client.remember_login(&user.login);
+    Ok(user.login)
 }
 
 async fn look_up_reach(client: &GitHubClient) -> Result<Reach> {
     let user: UserDto = client.get_json("/user").await?;
     client.remember_owner_kind(&user.login, OwnerKind::User);
-    // Only the first page: an account in more than PER_PAGE organizations sees the first ones.
-    let request = client.rest(Method::GET, "/user/orgs").query(&[("per_page", PER_PAGE)]);
-    let (organizations, blocked_ids) = match http::send(request).await {
-        Ok(response) => {
-            let blocked_ids = sso::left_out_organizations(response.headers());
-            let bytes = response.bytes().await?;
-            let organizations: Vec<OrganizationDto> = serde_json::from_slice(&bytes)?;
-            (organizations, blocked_ids)
-        }
-        // Fine-grained tokens may not list organizations; the account alone is still useful.
+    client.remember_login(&user.login);
+    let (organizations, blocked_ids) = match organizations(client).await {
+        Ok(found) => found,
+        // A classic token without `read:org` or `user` is refused (403, documented); the account
+        // alone is still useful.
         Err(ProviderError::Status { status: 403, .. }) => (Vec::new(), Vec::new()),
         Err(error) => return Err(error),
     };
-    let organizations: Vec<String> =
-        organizations.into_iter().map(|organization| organization.login).collect();
     for organization in &organizations {
         client.remember_owner_kind(organization, OwnerKind::Organization);
     }
-    Ok(Reach {
-        login: user.login,
-        organizations,
-        blocked: sso::name_organizations(client, &blocked_ids).await,
+    let blocked = sso::name_organizations(client, &blocked_ids).await;
+    for login in blocked.iter().filter_map(|blocked| blocked.login.as_deref()) {
+        client.remember_owner_kind(login, OwnerKind::Organization);
+    }
+    Ok(Reach { login: user.login, organizations, blocked })
+}
+
+/// Pages of `GET /user/orgs` read at most: our own bound (5,000 organizations), so a host that
+/// keeps naming a next page cannot hold the lookup forever.
+const MAX_ORGANIZATION_PAGES: usize = 50;
+
+/// Every page of `GET /user/orgs` (`per_page` 100, the documented maximum, then `rel="next"`), up
+/// to [`MAX_ORGANIZATION_PAGES`]: the organizations' logins and the ids `x-github-sso` names as
+/// left out.
+async fn organizations(client: &GitHubClient) -> Result<(Vec<String>, Vec<u64>)> {
+    let mut logins = Vec::new();
+    let mut blocked_ids: Vec<u64> = Vec::new();
+    let mut request = client.rest(Method::GET, "/user/orgs").query(&[("per_page", PER_PAGE)]);
+    for _ in 0..MAX_ORGANIZATION_PAGES {
+        let response = http::send(request).await?;
+        for id in sso::left_out_organizations(response.headers()) {
+            if !blocked_ids.contains(&id) {
+                blocked_ids.push(id);
+            }
+        }
+        let next = next_page(response.headers());
+        let bytes = response.bytes().await?;
+        let page: Vec<OrganizationDto> = serde_json::from_slice(&bytes)?;
+        logins.extend(page.into_iter().map(|organization| organization.login));
+        let Some(next) = next else {
+            return Ok((logins, blocked_ids));
+        };
+        request = client.request(Method::GET, client.same_origin(&next)?);
+    }
+    Ok((logins, blocked_ids))
+}
+
+/// The `rel="next"` target of a `Link` header (RFC 8288), as GitHub pages its lists. The same
+/// reading as `review_core::http`'s, which keeps it private.
+fn next_page(headers: &HeaderMap) -> Option<String> {
+    let header = headers.get(LINK)?.to_str().ok()?;
+    header.split(',').find_map(|part| {
+        let (target, params) = part.split_once(';')?;
+        let is_next = params.split(';').any(|param| param.trim() == "rel=\"next\"");
+        is_next.then(|| target.trim().trim_start_matches('<').trim_end_matches('>').to_owned())
     })
-}
-
-/// Whose repositories a pull request search covers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SearchOwners {
-    /// `user:`/`org:` qualifiers.
-    pub qualifiers: Vec<String>,
-    /// The connection shows everything the token sees: the owners are the user and all their
-    /// organizations, and pull requests elsewhere that involve the user belong in as well.
-    pub is_everything: bool,
-}
-
-/// The connection's chosen owners, or with "everything" the signed-in user plus every organization
-/// the token sees, and the organizations SSO kept out of that list.
-pub(crate) async fn search_owners(client: &GitHubClient) -> Result<(SearchOwners, Vec<Blocked>)> {
-    let chosen: Vec<&str> = client
-        .connection()
-        .organizations
-        .iter()
-        .map(|owner| owner.trim())
-        .filter(|owner| !owner.is_empty())
-        .collect();
-    if chosen.is_empty() {
-        let reach = reach(client).await?;
-        let qualifiers = std::iter::once(OwnerKind::User.search_qualifier(&reach.login))
-            .chain(
-                reach
-                    .organizations
-                    .iter()
-                    .map(|organization| OwnerKind::Organization.search_qualifier(organization)),
-            )
-            .collect();
-        let owners = SearchOwners { qualifiers, is_everything: true };
-        return Ok((owners, reach.blocked));
-    }
-    let mut qualifiers = Vec::new();
-    for owner in chosen {
-        qualifiers.push(owner_kind(client, owner).await?.search_qualifier(owner));
-    }
-    let owners = SearchOwners { qualifiers, is_everything: false };
-    Ok((owners, Vec::new()))
 }
 
 #[cfg(test)]

@@ -82,10 +82,10 @@ impl Provider for GitHubProvider {
         repositories::git_remote(self.client.connection(), repo)
     }
 
-    /// With a token one search covers ten repositories; without one, search is closed and each
-    /// repository lists through REST.
+    /// Role, reach, owner and repository units (`pull_requests/units.rs`); without a token only
+    /// repository units list anything.
     fn list_units(&self, ask: &ListAsk) -> Listed {
-        units::list(self.client.has_token(), ask)
+        units::list(&self.client, ask)
     }
 
     async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {

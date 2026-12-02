@@ -229,19 +229,23 @@ fn my_pull_requests_lists_every_host() {
         &[acme.connection("acme", "Acme"), globex.connection("globex", "Globex Enterprise")],
     );
 
-    wait_until(&mut harness, "rows of both hosts", |harness| {
+    // The default "All" chip lists everything open in the organisation, not only the user's own:
+    // each host gets a search of its own organisation, beside the searches of the user's roles.
+    let owner_search = |host: &GitHubHost, owner: &str| {
+        host.bodies("POST", "/api/graphql")
+            .iter()
+            .filter_map(|body| body["variables"]["q"].as_str().map(str::to_owned))
+            .find(|query| query.contains(&format!("org:{owner}")))
+    };
+    wait_until(&mut harness, "rows and owner searches of both hosts", |harness| {
         harness.query_by_label("11 Tidy the build").is_some()
             && harness.query_by_label("22 Bump the parser").is_some()
+            && owner_search(&acme, "acme").is_some()
+            && owner_search(&globex, "globex").is_some()
     });
     for (host, owner) in [(&acme, "acme"), (&globex, "globex")] {
-        let search = host.find_graphql("search(type: ISSUE").expect("a search request");
-        let query = search["variables"]["q"].as_str().unwrap_or_default();
-        assert!(
-            query.contains(&format!("org:{owner}")),
-            "{owner} searched with its own qualifier: {query}"
-        );
-        // The default "All" chip lists everything open in the organisation, not only the user's own.
-        assert!(!query.contains("@me"), "{query}");
+        let query = owner_search(host, owner).unwrap_or_default();
+        assert!(!query.contains("@me"), "{owner} searched with its own qualifier: {query}");
     }
 }
 

@@ -7,7 +7,18 @@ use crate::graphql::Connection;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct SearchData {
-    pub search: Connection<SearchPullRequestDto>,
+    pub search: SearchConnectionDto,
+}
+
+/// `SearchResultItemConnection`: a page of results and how many matched in all.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchConnectionDto {
+    /// `issueCount`: every pull request that matched, also beyond the 1,000 a search returns.
+    #[serde(default)]
+    pub issue_count: Option<u64>,
+    #[serde(flatten)]
+    pub page: Connection<SearchPullRequestDto>,
 }
 
 /// `search(type: ISSUE, query: "is:pr ...") { nodes { ... on PullRequest } }`

@@ -430,6 +430,15 @@ mod tests {
             )
             .mount(&server)
             .await;
+        // The overview's reach unit learns the login.
+        Mock::given(method("GET"))
+            .and(path("/api/v3/user"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "login": "mona", "id": 1 })),
+            )
+            .mount(&server)
+            .await;
         Mock::given(method("GET"))
             .and(path("/api/v3/organizations/4242"))
             .respond_with(

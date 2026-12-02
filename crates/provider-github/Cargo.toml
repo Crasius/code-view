@@ -13,6 +13,12 @@ workspace = true
 [lib]
 doctest = false
 
+[features]
+# Turned on only from [dev-dependencies] (the app's walkthroughs): owner searches go out without
+# spacing against the mock hosts, which count no search and answer at once
+# (`client::OWNER_SEARCH_SPACING`).
+test-support = []
+
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
@@ -27,4 +33,5 @@ urlencoding.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true

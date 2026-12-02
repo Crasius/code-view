@@ -1,6 +1,6 @@
 //! The scripted GitHub host of the list walkthroughs: a GitHub Enterprise Server stand-in (REST
 //! below `/api/v3`, GraphQL at `/api/graphql`) that answers every list request the provider sends
-//! today from the script's world: `GET /user`, `GET /user/orgs` (paged by its `Link` header,
+//! from the script's world: `GET /user`, `GET /user/orgs` (paged by its `Link` header,
 //! SSO-blocked organisations left out and named in `x-github-sso`), `GET /users/{owner}`,
 //! `GET /organizations/{id}`, the GraphQL `search(type: ISSUE ...)` filtered by its qualifiers
 //! and paged by cursor, `GET /repos/{o}/{r}/pulls` paged with an `ETag` and 304, and the GraphQL
@@ -175,7 +175,7 @@ fn pulls(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
 }
 
 /// GraphQL `search(type: ISSUE ...)`: the rows its qualifiers keep, by creation or update, paged
-/// by an offset cursor. Rows of SSO-blocked organisations are left out and named in `x-github-sso`.
+/// by an offset cursor, with their count (`issueCount`). Rows of SSO-blocked organisations are left out and named in `x-github-sso`.
 fn search(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     if ask.path != GRAPHQL || !ask.document().contains(UNITS[0].0) {
         return None;
@@ -198,7 +198,9 @@ fn search(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
         .filter(|owner| filter.names(owner) || kept.iter().any(|row| row.owner() == *owner))
         .collect();
     kept.retain(|row| !blocked.contains(&row.owner()));
-    if !filter.by_update {
+    if filter.by_update {
+        kept.sort_by_key(|row| std::cmp::Reverse(row.summary.updated_at));
+    } else {
         kept.sort_by_key(|row| std::cmp::Reverse(row.summary.created_at));
     }
     let first = variables["first"].as_u64().and_then(|first| usize::try_from(first).ok());
@@ -208,7 +210,7 @@ fn search(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
         kept.iter().skip(offset).take(first.unwrap_or(100)).map(|row| search_node(row)).collect();
     let end = offset + nodes.len();
     let has_next = end < kept.len();
-    let search = json!({ "pageInfo": { "hasNextPage": has_next, "endCursor": end.to_string() }, "nodes": nodes });
+    let search = json!({ "issueCount": kept.len(), "pageInfo": { "hasNextPage": has_next, "endCursor": end.to_string() }, "nodes": nodes });
     Some(with_sso(ok(&json!({ "data": { "search": search } })), world, blocked.into_iter()))
 }
 
@@ -279,7 +281,7 @@ impl Filter {
             let (key, value) = term.split_once(':').unwrap_or((term, ""));
             match (key, value) {
                 ("is", "pr") | ("sort", "created-desc") => {}
-                ("sort", "updated-desc") => filter.by_update = true,
+                ("sort", "updated" | "updated-desc") => filter.by_update = true,
                 ("is", "open") => filter.is_open = Some(true),
                 ("is", "closed") => filter.is_open = Some(false),
                 ("is", "merged") => filter.is_merged = Some(true),
