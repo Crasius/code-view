@@ -48,6 +48,18 @@ pub fn unit(id: &str) -> ListUnit {
     }
 }
 
+/// A unit named `id` that lists one `repository`, ranked `rank`: what a provider plans for a
+/// starred repository (`Rank::Favorite`) or a repository's own list (`Rank::Named`), which a lease
+/// that names the repository finds by it.
+pub fn repository_unit(id: &str, repository: &str, rank: Rank) -> ListUnit {
+    ListUnit {
+        rank,
+        kind: UnitKind::Repository,
+        repository: Some(repository.to_owned()),
+        ..unit(id)
+    }
+}
+
 /// A gate a scripted answer waits at until the test releases it.
 #[derive(Clone)]
 pub struct Hold(Arc<watch::Sender<bool>>);

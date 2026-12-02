@@ -3,7 +3,10 @@
 //! gate's and runs on real time (`review_core::http`), so the host asks for a short one (2 s, ours)
 //! and each test waits for the gate's signal (`http::pause_of` turning to none), bounded. Only the
 //! retry's lower bound is asserted: it is the later of the pause's end (real time) and the first
-//! retry step after the failure (list time), and an upper bound would mix the two clocks.
+//! retry step after the failure (list time), and an upper bound would mix the two clocks. The
+//! reading of the pause and the chip's "Waiting" both need the pause to hold, so the real time
+//! from the limit answer's headers to one more whole-app frame after the failure shows must stay
+//! under `PAUSE`, less up to a second: the reset is named and read in whole seconds.
 //!
 //! The frames under the pause guard the host's time ([`while_paused`]: no request reaches the
 //! host and no load runs into the limit again; list loads do not wait at the gate, so a load asked
@@ -159,9 +162,6 @@ fn recovered(
 /// holds, the limited search goes out again no sooner than the first retry step after the failure,
 /// and the rows come back checked just now without a click.
 #[test]
-#[ignore = "defect: review_core::http::report_limit raises a GraphQL pause the headers set to at \
-            least DEFAULT_LIMITED_WAIT (60 s), so a reset under 60 s away (2 s here) is waited \
-            out for 60 s"]
 fn a_graphql_limit_says_waiting_and_recovers_at_the_hosts_time() {
     let search = "/api/graphql#search";
     let host = GitHubListHost::start(World::generated(1, 1, 2));

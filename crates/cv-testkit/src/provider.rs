@@ -23,7 +23,7 @@ use review_core::{
 use tokio::io::AsyncWrite;
 
 use self::units::ask_of;
-pub use self::units::{Hold, UnitAnswers, ask_unit, unit};
+pub use self::units::{Hold, UnitAnswers, ask_unit, repository_unit, unit};
 use crate::samples;
 
 /// What [`Script`] answers when a test scripts no capabilities: votes Approved and None, the merge

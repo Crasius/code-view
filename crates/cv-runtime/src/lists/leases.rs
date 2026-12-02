@@ -3,8 +3,9 @@
 //! A holder (a page, the favorites lane, the shell, the open pull request) replaces its whole lease
 //! set each frame it is shown or kept, so a list it stopped naming loses its lease without a
 //! separate release. A lease carries a request class (0 the most urgent, the store's [`Want`]
-//! numbering) and may name repositories the holder shows on its own (a repository filter, an
-//! expanded section), whose units load first. Units no lease reaches are never loaded and are
+//! numbering) and may name repositories the holder shows on its own (the overview's repository
+//! filter, a repository page): their `Favorite` and `Rest` units count as `Named` while the lease
+//! holds them (`ListStore::facts`), so they load first within their class. Units no lease reaches are never loaded and are
 //! the first to leave memory. When a set ends or shrinks, the owner's want of a unit no lease
 //! reaches any more is no longer the owner's (`State::release_wants`): a refresh that could not
 //! start while its page showed does not say "Checking" on another page later.
@@ -20,7 +21,7 @@ use super::entry::ListKey;
 pub struct Lease {
     pub key: ListKey,
     pub class: u8,
-    /// Repositories the holder shows on its own.
+    /// Repositories the holder shows on its own: their units count as `Named` (module doc).
     pub repositories: Vec<String>,
 }
 
