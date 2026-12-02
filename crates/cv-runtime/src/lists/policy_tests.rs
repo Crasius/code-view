@@ -10,8 +10,9 @@ use review_core::listing::{ErrorKind, ListUnit, Mode, Rank, UnitKind};
 use review_core::{Clock, ProviderError, ProviderKind, StateFilter, WallTime};
 
 use super::{
-    Cause, ConnectionFacts, Decided, Decision, Gate, Hosts, Inputs, KEPT, LIST_INTERVAL, Now,
-    Paused, Presence, Quota, Reason, Refusal, SHOWN, Schedule, class_of, decide,
+    BACKGROUND, Cause, ConnectionFacts, Decided, Decision, Gate, Hosts, Inputs, KEPT,
+    LIST_INTERVAL, Now, Paused, Presence, Quota, Reason, Refusal, SHOWN, Schedule, UNSEEN_INTERVAL,
+    class_of, decide,
 };
 use crate::lists::fixture::{START, at, full, key, planned, row, stamp, store, unit, unit_key};
 use crate::lists::{
@@ -28,7 +29,7 @@ fn seen(now: Now) -> Presence {
     Presence { visible: true, focused: true, last_input: now.mono }
 }
 
-/// The schedules without jitter, for exact times.
+/// The schedule without jitter, for exact times.
 fn exact(schedule: &Schedule) -> Schedule {
     Schedule { interval_jitter: 0.0, retry_jitter: 0.0, ..schedule.clone() }
 }
@@ -71,6 +72,8 @@ struct Case {
     units: Vec<UnitFacts>,
     leased_at: HashMap<UnitKey, WallTime>,
     in_flight: HashSet<UnitKey>,
+    /// The requests in flight per connection and kind, as the engine counts its started batches.
+    requests: HashMap<(ConnectionStamp, UnitKind), usize>,
     hosts: Hosts,
     presence: Option<Presence>,
     last_paced: Option<Duration>,
@@ -79,17 +82,18 @@ struct Case {
 }
 
 impl Case {
-    /// `units`, each leased since the start, on today's schedule without jitter.
+    /// `units`, each leased since the start, on the app's schedule without jitter.
     fn new(units: Vec<UnitFacts>) -> Self {
         let leased_at = units.iter().map(|facts| (facts.key.clone(), at(0))).collect();
         Self {
             units,
             leased_at,
             in_flight: HashSet::new(),
+            requests: HashMap::new(),
             hosts: Hosts::default(),
             presence: None,
             last_paced: None,
-            schedule: exact(&Schedule::today()),
+            schedule: exact(&Schedule::unseen()),
             seed: 1,
         }
     }
@@ -99,6 +103,7 @@ impl Case {
             units: &self.units,
             leased_at: &self.leased_at,
             in_flight: &self.in_flight,
+            requests: &self.requests,
             hosts: &self.hosts,
             presence: self.presence.unwrap_or_else(|| seen(now)),
             now,
@@ -140,7 +145,7 @@ fn leased_store() -> (ListStore, ManualClock) {
     (store, clock)
 }
 
-/// The store's one unit, decided at `now` on today's schedule.
+/// The store's one unit, decided at `now` on the app's schedule.
 fn decide_store(store: &ListStore, now: Now, in_flight: &[&str]) -> Decision {
     let mut case = Case::new(store.facts());
     case.in_flight = in_flight.iter().map(|id| unit_key(id)).collect();
@@ -416,7 +421,6 @@ fn a_shown_list_is_never_refused_by_the_quota_guard() {
         leased("repo:kept", KEPT),
         leased("repo:background", 3),
     ]);
-    case.schedule = exact(&Schedule::unseen());
     let low = Quota { remaining: 10, limit: Some(5_000), reset: Some(at(600)) };
     case.hosts.set_gate(stamp(), Api::Rest, Gate { pause: None, quota: Some(low) });
 
@@ -443,10 +447,12 @@ fn a_shown_list_is_never_refused_by_the_quota_guard() {
 }
 
 /// D26's arithmetic: 2 own and 90 other units at 120 s would send 2,760 list requests an hour; the
-/// 90 others stretch to 345 s, the own units keep 120 s. With 20 others nothing stretches.
+/// own units keep 120 s and the 90 others stretch to what the 1,000 an hour leave. Without a
+/// background list they share all of it (345 s); a background list holds its tenth back, and the
+/// 90 share 900 (386 s). With 20 others nothing stretches.
 #[test]
 fn the_idle_ceiling_stretches_favorite_and_rest_units() {
-    let connection = |others: usize| {
+    let connection = |others: usize, background: bool| {
         let mut units = vec![
             UnitFacts { unit: ListUnit { rank: Rank::Mine, ..unit("mine:a") }, ..facts("mine:a") },
             UnitFacts { unit: ListUnit { rank: Rank::Mine, ..unit("mine:b") }, ..facts("mine:b") },
@@ -455,6 +461,11 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
             let id = format!("repo:{index}");
             let rank = if index % 2 == 0 { Rank::Favorite } else { Rank::Rest };
             units.push(UnitFacts { unit: ListUnit { rank, ..unit(&id) }, ..facts(&id) });
+        }
+        if background {
+            let id = "other:mine:a";
+            let unit = ListUnit { rank: Rank::Mine, ..unit(id) };
+            units.push(UnitFacts { unit, class: Some(BACKGROUND), ..facts(id) });
         }
         let mut case = Case::new(units);
         case.schedule = exact(&Schedule::unseen());
@@ -465,21 +476,19 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
         other => panic!("{id}: {other:?}"),
     };
 
-    let crowded = connection(90);
+    let crowded = connection(90, false);
     assert_eq!(until(&crowded, "mine:a"), Duration::from_secs(120));
     let stretched = until(&crowded, "repo:7");
     assert!((344_000..=346_000).contains(&stretched.as_millis()), "{stretched:?}");
     assert_eq!(until(&crowded, "repo:8"), stretched, "favorites alike");
 
-    let small = connection(20);
+    let with_background = connection(90, true);
+    assert_eq!(until(&with_background, "mine:a"), Duration::from_secs(120));
+    let stretched = until(&with_background, "repo:7");
+    assert!((385_000..=387_000).contains(&stretched.as_millis()), "{stretched:?}");
+
+    let small = connection(20, false);
     assert_eq!(until(&small, "repo:7"), Duration::from_secs(120));
-    let mut today = connection(90);
-    today.schedule = exact(&Schedule::today());
-    assert_eq!(
-        until(&today, "repo:7"),
-        Duration::from_secs(120),
-        "today's schedule has no ceiling"
-    );
 }
 
 /// Regression (rate-limit-hold-display-wrong): a limit read as a failure and as "loading". While
@@ -656,11 +665,11 @@ fn an_answer_of_the_failed_units_own_batch_does_not_wake_it() {
 }
 
 /// D10: a window that is not visible keeps its lists current at 300 s, and a shown card's units
-/// load as kept ones; today's schedule loads nothing then.
+/// load as kept ones.
 #[test]
 fn a_window_that_is_not_visible_is_due_at_the_slow_interval() {
+    assert_eq!(UNSEEN_INTERVAL, Duration::from_secs(300));
     let mut case = Case::new(vec![facts("repo:a")]);
-    case.schedule = exact(&Schedule::unseen());
     let hidden = |now: Now| Presence { visible: false, focused: false, last_input: now.mono };
     case.presence = Some(hidden(now(299)));
     assert_eq!(
@@ -673,16 +682,62 @@ fn a_window_that_is_not_visible_is_due_at_the_slow_interval() {
     case.presence =
         Some(Presence { visible: true, focused: false, last_input: Duration::from_secs(300) });
     assert_eq!(case.of(now(300), "repo:a"), load(Class::Visible, Cause::Due), "visible, unfocused");
-
-    case.schedule = exact(&Schedule::today());
-    case.presence = Some(hidden(now(300)));
-    assert_eq!(case.of(now(300), "repo:a"), Decision::Skip { reason: Reason::NotVisible });
 }
 
-/// D8: after 30 min without input a unit loads every 300 s at most, after 2 h every 900 s; today's
-/// schedule keeps 120 s.
+/// A visible window counts as seen whether it has the focus or not: a shown card is due at its
+/// interval, stretched by the jitter of up to 10 %, in class `Visible`. Before, an unfocused window
+/// loaded nothing (finding unfocused-window-never-refreshes).
 #[test]
-fn the_away_steps_slow_an_idle_window() {
+fn a_visible_unfocused_window_is_due_at_the_interval() {
+    for seed in 0..CASES {
+        let mut case = Case::new(vec![facts("repo:a")]);
+        case.schedule = Schedule::unseen();
+        case.seed = seed;
+        case.presence =
+            Some(Presence { visible: true, focused: false, last_input: Duration::ZERO });
+        let early = case.of(after_ms(119_999), "repo:a");
+        assert!(matches!(early, Decision::Wait { reason: Reason::Fresh, .. }), "seed {seed}");
+        let late = case.of(after_ms(132_001), "repo:a");
+        assert_eq!(late, load(Class::Visible, Cause::Due), "seed {seed}");
+    }
+}
+
+/// D9: a kept list (the overview behind another page, a repository list used last) is due at the
+/// interval of a shown one, in class `Soon`. Before, a list no page showed was never refreshed
+/// (finding hidden-lists-never-refresh).
+#[test]
+fn a_kept_list_is_due_at_the_foreground_interval() {
+    let case = Case::new(vec![UnitFacts { class: Some(KEPT), ..facts("repo:kept") }]);
+    let fresh = Decision::Wait { until: at(120), reason: Reason::Fresh };
+    assert_eq!(case.of(after_ms(119_999), "repo:kept"), fresh);
+    assert_eq!(case.of(now(120), "repo:kept"), load(Class::Soon, Cause::Due));
+}
+
+/// D28: the last-used other state filter stays current in class `Background`.
+#[test]
+fn the_last_used_other_state_is_kept_in_the_background() {
+    let case = Case::new(vec![UnitFacts { class: Some(BACKGROUND), ..facts("repo:other") }]);
+    assert_eq!(class_of(BACKGROUND), Class::Background);
+    assert_eq!(case.of(now(120), "repo:other"), load(Class::Background, Cause::Due));
+}
+
+/// D15: a kept list the quota guard holds says why ("slowed") until the reset; shown, it loads in
+/// class `Visible`, which the guard never refuses.
+#[test]
+fn a_slowed_list_loads_when_it_is_shown() {
+    let mut case = Case::new(vec![UnitFacts { class: Some(KEPT), ..facts("repo:kept") }]);
+    let low = Quota { remaining: 10, limit: Some(5_000), reset: Some(at(900)) };
+    case.hosts.set_gate(stamp(), Api::Rest, Gate { pause: None, quota: Some(low) });
+    let slowed = Decision::Wait { until: at(900), reason: Reason::Slowed };
+    assert_eq!(case.of(now(200), "repo:kept"), slowed);
+    case.units[0].class = Some(SHOWN);
+    assert_eq!(case.of(now(200), "repo:kept"), load(Class::Visible, Cause::Due));
+}
+
+/// D8: after 30 min without input a unit loads every 300 s at most, after 2 h every 900 s; with
+/// input it keeps 120 s.
+#[test]
+fn away_steps_stretch_the_interval() {
     let answered = |seconds| UnitFacts {
         asked_at: Some(at(seconds)),
         answered_at: Some(at(seconds)),
@@ -690,15 +745,14 @@ fn the_away_steps_slow_an_idle_window() {
     };
     let idle = Presence { visible: true, focused: true, last_input: Duration::ZERO };
     let mut case = Case::new(vec![answered(1_800)]);
-    case.schedule = exact(&Schedule::unseen());
     case.presence = Some(idle);
     let fresh = |seconds| Decision::Wait { until: at(seconds), reason: Reason::Fresh };
     assert_eq!(case.of(now(2_000), "repo:a"), fresh(2_100));
     case.units = vec![answered(7_000)];
     assert_eq!(case.of(now(7_300), "repo:a"), fresh(7_900));
 
-    case.schedule = exact(&Schedule::today());
-    assert_eq!(case.of(now(7_300), "repo:a"), load(Class::Visible, Cause::Due));
+    case.presence = Some(Presence { last_input: Duration::from_secs(7_300), ..idle });
+    assert_eq!(case.of(now(7_300), "repo:a"), load(Class::Visible, Cause::Due), "input again");
 }
 
 /// Units due by age start [`Schedule::stagger`] apart, so a return after a while sends no burst.
@@ -767,43 +821,62 @@ fn the_in_flight_bound_counts_per_connection_and_kind() {
 
     let mut case = Case::new(units(UnitKind::Owner));
     case.in_flight.insert(unit_key("u:0"));
+    case.requests.insert((stamp(), UnitKind::Owner), 1);
     assert_eq!(case.loads(now(0)).len(), 2, "one flies already");
 }
 
+/// Regression (review of the provider units, `prl-github-fix`): the bound counted units, so a batch
+/// of 10 GitHub owners went out as searches of 3. It counts requests: 13 owners in batches of 10
+/// are 2 searches, all 13 owners go out; 3 searches in flight hold the next one, and so do 3
+/// requests of one owner each (the engine counts its started batches, `engine_tests.rs`).
+#[test]
+fn a_batch_goes_out_whole_under_the_in_flight_bound() {
+    let owner = |index: usize| {
+        let id = format!("owner:{index}");
+        let unit = ListUnit { kind: UnitKind::Owner, batch: 10, ..unit(&id) };
+        UnitFacts { unit, answered_at: None, ..facts(&id) }
+    };
+    let case = Case::new((0..13).map(owner).collect());
+    assert_eq!(case.loads(now(0)).len(), 13, "two searches carry the 13 owners");
+
+    let mut case = Case::new((0..31).map(owner).collect());
+    for index in 0..21 {
+        case.in_flight.insert(unit_key(&format!("owner:{index}")));
+    }
+    case.requests.insert((stamp(), UnitKind::Owner), 3);
+    assert_eq!(case.loads(now(0)).len(), 0, "three searches fly, the bound is reached");
+    case.in_flight.remove(&unit_key("owner:20"));
+    case.requests.insert((stamp(), UnitKind::Owner), 2);
+    assert_eq!(case.loads(now(0)).len(), 10, "two searches fly: one more of 10 goes out");
+}
+
 /// Regression (switch plan S3): the window rule was asked before the owner's want, so F5 or Retry
-/// in an unfocused window loaded nothing. The owner's refresh goes out in any window, as the pages'
-/// own loads did; the schedule's loads still wait for a focused, visible window.
+/// in an unfocused window loaded nothing. The owner's refresh goes out in any window in class
+/// `User`; the schedule's loads go out in the class of the window.
 #[test]
 fn the_owners_refresh_loads_in_an_unfocused_window() {
     let asked = UnitFacts { pending: Some(user_want(at(10))), ..facts("repo:asked") };
     let mut case = Case::new(vec![asked, UnitFacts { answered_at: None, ..facts("repo:new") }]);
-    for (visible, focused) in [(true, false), (false, false)] {
-        case.presence = Some(Presence { visible, focused, last_input: Duration::ZERO });
+    for (visible, class) in [(true, Class::Visible), (false, Class::Soon)] {
+        case.presence = Some(Presence { visible, focused: false, last_input: Duration::ZERO });
         let loads = case.loads(now(10));
-        assert_eq!(loads, [("repo:asked".to_owned(), Class::User, Cause::Asked)], "{visible}");
-        let skipped = Decision::Skip { reason: Reason::NotVisible };
-        assert_eq!(case.of(now(10), "repo:new"), skipped, "the schedule's load waits");
+        let expected = [
+            ("repo:asked".to_owned(), Class::User, Cause::Asked),
+            ("repo:new".to_owned(), class, Cause::Appeared),
+        ];
+        assert_eq!(loads, expected, "visible: {visible}");
     }
 }
 
-/// Regression (switch plan S4): today's schedule stretched the interval by up to 10 %, so a list
-/// shown for exactly one interval was not loaded again. Today's beat has no jitter; wave 4's
-/// schedule keeps its own.
+/// The shown card's interval with a token is our 120 s; the app's schedule stretches it by up to
+/// 10 %, so the units of many lists drift apart.
 #[test]
-fn todays_schedule_is_due_exactly_at_the_interval() {
+fn the_interval_is_ours_with_its_jitter() {
     assert_eq!(
-        (Schedule::today().interval, LIST_INTERVAL),
+        (Schedule::unseen().interval, LIST_INTERVAL),
         (LIST_INTERVAL, Duration::from_secs(120))
     );
-    assert!(Schedule::unseen().interval_jitter > 0.0, "wave 4 keeps its jitter");
-    for seed in 0..CASES {
-        let mut case = Case::new(vec![facts("repo:a")]);
-        case.schedule = Schedule::today();
-        case.seed = seed;
-        let fresh = Decision::Wait { until: at(120), reason: Reason::Fresh };
-        assert_eq!(case.of(after_ms(119_999), "repo:a"), fresh, "seed {seed}");
-        assert_eq!(case.of(now(120), "repo:a"), load(Class::Visible, Cause::Due), "seed {seed}");
-    }
+    assert!(Schedule::unseen().interval_jitter > 0.0, "the schedule keeps its jitter");
 }
 
 /// Regression (switch plan S5): the interval counted from each answer's arrival, so units asked in
@@ -826,6 +899,33 @@ fn the_units_of_a_batch_come_due_together() {
     assert_eq!(case.of(now(30), "repo:slow"), fresh, "answered 5 s before the lease appeared");
 }
 
+/// Regression (prl-schedule, the app on the jittered schedule): each unit drew its own interval
+/// jitter, so the units of one card, asked together and staggered 200 ms apart, came due up to
+/// 12 s apart: the card's chip kept the oldest answer's age after its first unit refreshed, and a
+/// neighbour's later answer woke a failed unit before its retry step. The jitter is the
+/// connection's: units asked together come due together, and connections still drift apart.
+#[test]
+fn the_units_of_a_connection_draw_one_jitter() {
+    let staggered = [("repo:a", 0), ("repo:b", 200), ("repo:c", 400)];
+    let asked = |(id, millis): &(&str, u64)| {
+        let at = Some(after_ms(*millis).wall);
+        UnitFacts { asked_at: at, answered_at: at, full_at: at, ..facts(id) }
+    };
+    let mut case = Case::new(staggered.iter().map(asked).collect());
+    case.schedule = Schedule::unseen();
+    let waits: Vec<i64> = staggered
+        .iter()
+        .map(|(id, millis)| match case.of(now(1), id) {
+            Decision::Wait { until, reason: Reason::Fresh } => {
+                until.unix_millis() - after_ms(*millis).wall.unix_millis()
+            }
+            other => panic!("{id}: {other:?}"),
+        })
+        .collect();
+    assert!(waits.iter().all(|wait| *wait == waits[0]), "one jitter: {waits:?}");
+    assert!((120_000..=132_000).contains(&waits[0]), "{waits:?}");
+}
+
 /// Regression (review of prl-switch, finding 11): the units of a request that failed as a whole
 /// each drew their own retry jitter from their own failure time, milliseconds apart, so their
 /// retries came due in different ticks and went out as single requests. Units that failed in one
@@ -838,7 +938,7 @@ fn units_that_failed_in_one_request_retry_together() {
         facts
     };
     let mut case = Case::new(vec![landed("repo:a", 3), landed("repo:b", 7), landed("repo:c", 900)]);
-    case.schedule = Schedule::today();
+    case.schedule = Schedule::unseen();
     let decided: Vec<Decision> =
         ["repo:a", "repo:b", "repo:c"].iter().map(|id| case.of(now(1), id)).collect();
     assert!(matches!(decided[0], Decision::Wait { reason: Reason::RetryAt, .. }), "{decided:?}");
@@ -957,7 +1057,7 @@ fn drawn_case(draw: &mut Gen) -> (Case, Now) {
     let count = 1 + draw.below(12);
     let units = (0..count).map(|index| drawn(draw, &format!("repo:{index}"))).collect();
     let mut case = Case::new(units);
-    case.schedule = if draw.chance(50) { Schedule::today() } else { Schedule::unseen() };
+    case.schedule = Schedule::unseen();
     case.seed = draw.next();
     let now = now(600 + draw.below(600));
     let (visible, focused) = (draw.chance(70), draw.chance(70));
@@ -1075,7 +1175,7 @@ fn a_units_load_rate_never_exceeds_its_interval_outside_a_user_refresh() {
     for seed in 0..CASES {
         let mut draw = Gen(seed);
         let mut case = Case::new(vec![facts("repo:a")]);
-        case.schedule = if draw.chance(50) { Schedule::today() } else { Schedule::unseen() };
+        case.schedule = Schedule::unseen();
         case.seed = draw.next();
         let mut millis = 0;
         while millis < SPAN_MS {
@@ -1107,7 +1207,7 @@ fn a_failed_unit_is_retried_within_its_bound() {
         let failures = u32::try_from(1 + draw.below(8)).unwrap();
         let network = ProviderError::Network("reset".into());
         let mut case = Case::new(vec![failed("repo:a", network, failures)]);
-        case.schedule = Schedule::today();
+        case.schedule = Schedule::unseen();
         case.seed = draw.next();
         let index = usize::try_from(failures - 1).unwrap();
         let delay_ms = [5_000, 15_000, 60_000].get(index).copied().unwrap_or(120_000);
@@ -1118,4 +1218,52 @@ fn a_failed_unit_is_retried_within_its_bound() {
         let is_waiting = matches!(early, Decision::Wait { reason: Reason::RetryAt, .. });
         assert!(is_waiting, "case {seed}, {failures} failures: {early:?}");
     }
+}
+
+/// Regression (review of prl-schedule, finding 9): kept and background units shared the idle
+/// ceiling with the shown ones, so one look at another state filter (its cards stay leased in the
+/// background) slowed the shown Favorite and Rest units from 222 s to 439 s. The shown and kept units
+/// share the ceiling among themselves, less the background's share (a tenth, ours) while a
+/// background list exists; the background units take what is left. A connection without one keeps
+/// the whole ceiling for the shown units: 198 s here, 222 s once a background list holds its tenth
+/// back, never 439 s.
+#[test]
+fn background_units_do_not_slow_the_shown_ones() {
+    let ranked = |id: &str, rank, class| UnitFacts {
+        unit: ListUnit { rank, ..unit(id) },
+        class: Some(class),
+        ..facts(id)
+    };
+    let units = |prefix: &str, class| {
+        let mine = (0..3).map(|index| (format!("{prefix}mine:{index}"), Rank::Mine));
+        let rest = (0..10).map(|index| (format!("{prefix}owner:{index}"), Rank::Rest));
+        let favorite = (0..40).map(|index| (format!("{prefix}repo:{index}"), Rank::Favorite));
+        let all: Vec<(String, Rank)> = mine.chain(rest).chain(favorite).collect();
+        all.into_iter().map(|(id, rank)| ranked(&id, rank, class)).collect::<Vec<_>>()
+    };
+    let interval = |case: &Case, id: &str| match case.of(now(1), id) {
+        Decision::Wait { until, reason: Reason::Fresh } => until.since(at(0)),
+        other => panic!("{id}: {other:?}"),
+    };
+    let shown = Case::new(units("", SHOWN));
+    let mut both = Case::new(units("", SHOWN));
+    both.units.extend(units("other:", BACKGROUND));
+    both.leased_at = both.units.iter().map(|facts| (facts.key.clone(), at(0))).collect();
+
+    let seconds = |case: &Case, id: &str| interval(case, id).as_secs_f64().round();
+    for (id, alone, beside) in [("mine:0", 120.0, 120.0), ("owner:3", 198.0, 222.0)] {
+        assert_eq!(seconds(&shown, id), alone, "{id} without a background list");
+        assert_eq!(seconds(&both, id), beside, "{id} beside one");
+    }
+    assert_eq!(interval(&both, "repo:7"), interval(&both, "owner:3"), "favorites alike");
+    let background = interval(&both, "other:repo:7");
+    assert!(background > interval(&both, "repo:7"), "{background:?}");
+    assert_eq!(interval(&both, "other:mine:0"), background, "the background shares one rate");
+    let hourly: f64 = both
+        .units
+        .iter()
+        .map(|facts| 3_600.0 / interval(&both, facts.key.unit.as_str()).as_secs_f64())
+        .sum();
+    // Due times count whole milliseconds: an interval may lie up to 1 ms short of its share.
+    assert!(hourly <= 1_000.0 + 0.01, "{hourly} list requests an hour");
 }

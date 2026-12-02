@@ -36,6 +36,7 @@ use cv_shell::{nav_rail, rate_limit_banner};
 use cv_widgets::{focus, surfaces};
 
 use crate::title_bar::{JumpAction, Navigation, TitleBar};
+use list_pages::ListPages;
 
 // Test modules carry a plain `#[cfg(test)]` (other conditions in an attribute of their own):
 // clippy's test exemptions (`allow-*-in-tests`) recognize only that form.
@@ -118,6 +119,7 @@ mod hide_header_walkthrough;
 mod image_copy_walkthrough;
 #[cfg(test)]
 mod keyboard_walkthrough;
+mod list_pages;
 // egui's debug options (`show_expand_width`) exist only with debug assertions; release test
 // builds (`cargo test --release`, for the live performance checks) leave the layout audit and its
 // `clip_check` out.
@@ -253,6 +255,8 @@ pub(crate) struct ReviewApp {
     browser_passes: passes::Recorder,
     /// The user's returns after a pause and their writes, which say what to refresh ahead.
     attention: Attention,
+    /// `App::logic` ticked the lists in this pass, so `App::ui` leaves them be (`list_pages`).
+    lists_ticked: bool,
     /// Last, so it drops after the pages: their last writes start on its runtime, whose drop
     /// waits for them ([`Background`](cv_runtime::background::Background)).
     services: Services,
@@ -309,6 +313,7 @@ impl ReviewApp {
             forwarded: ForwardedLinks::default(),
             browser_passes,
             attention: Attention::default(),
+            lists_ticked: false,
         }
     }
 
@@ -478,6 +483,8 @@ impl ReviewApp {
             return;
         };
         if route == self.route {
+            let (route, services, pages) = self.list_pages();
+            list_pages::reload_shown(route, services, pages);
             return;
         }
         let trail = match origin {
@@ -496,27 +503,32 @@ impl ReviewApp {
         self.anticipate(ctx);
     }
 
-    /// Before the title bar reads them: the writes that landed whatever page shows (their log, the
-    /// lists' rows and the attention cue take them in this frame), then the list pages kept while
-    /// another page shows catch up with their views (`PullRequestListPage::catch_up`), so their
-    /// cards follow a write in its own frame.
-    fn catch_up_lists(&mut self) {
-        cv_services::writes::land(&mut self.services);
-        if self.route != Route::MyPullRequests {
-            self.my_pull_requests.catch_up(&self.services);
-        }
-        if !matches!(self.route, Route::RepositoryPullRequests { .. })
-            && let Some(page) = &mut self.repository_pull_requests
-        {
-            page.catch_up(&self.services);
-        }
+    /// The list pages catch up before the title bar reads them (`list_pages::catch_up`).
+    fn catch_up_lists(&mut self, ctx: &egui::Context) {
+        let (route, services, pages) = self.list_pages();
+        list_pages::catch_up(ctx, route, services, pages);
+    }
+
+    /// The pages the route does not show keep their lists and the lists tick, unless `App::logic`
+    /// ticked them in this pass (`list_pages::end_frame`).
+    fn end_lists_frame(&mut self, ctx: &egui::Context) {
+        let is_ended = self.lists_ticked;
+        let (route, services, pages) = self.list_pages();
+        list_pages::end_frame(ctx, route, services, pages, is_ended);
+    }
+
+    /// The list pages with the route and the services they act through (`list_pages`).
+    fn list_pages(&mut self) -> (&Route, &mut Services, ListPages<'_>) {
+        let repository = self.repository_pull_requests.as_mut();
+        let pages = ListPages { mine: &mut self.my_pull_requests, repository };
+        (&self.route, &mut self.services, pages)
     }
 
     /// The user came back after a pause or to the window, or wrote to a pull request
     /// ([`Attention`]): the page shown refreshes now (through the scheduler's wake on a pull
-    /// request page its live probe and running pipelines; on a pull request list its leased cards,
-    /// whose rows' checks and votes follow), and the lists the user likely goes to next warm in
-    /// the background.
+    /// request page its live probe and running pipelines; the repositories), and the lists the
+    /// user likely goes to next warm in the background. A pull request list asks nothing on a
+    /// return: the lists' schedule loads what is older than its interval.
     fn anticipate(&mut self, ctx: &egui::Context) {
         let Some(cue) = self.attention.update(ctx, self.services.writes.last()) else {
             return;
@@ -524,17 +536,8 @@ impl ReviewApp {
         let services = &mut self.services;
         if cue == Cue::Returned {
             services.refresh.wake(ctx);
-            match &self.route {
-                Route::Repositories | Route::Connection { .. } => {
-                    self.repositories.revisit(services);
-                }
-                Route::MyPullRequests => self.my_pull_requests.refresh_on_return(services),
-                Route::RepositoryPullRequests { .. } => {
-                    if let Some(page) = &self.repository_pull_requests {
-                        page.refresh_on_return(services);
-                    }
-                }
-                Route::PullRequest(_) | Route::Settings => {}
+            if matches!(self.route, Route::Repositories | Route::Connection { .. }) {
+                self.repositories.revisit(services);
             }
         }
         // After reading or acting on a pull request the way leads back to a list: the overview,
@@ -630,12 +633,9 @@ impl ReviewApp {
                 };
                 // The page kept shows its rows at once; its leases load what is due. A new page
                 // shows what the lists hold for it.
-                if self
-                    .repository_pull_requests
-                    .as_ref()
-                    .is_none_or(|page| page.source() != &source)
-                {
-                    self.repository_pull_requests = Some(PullRequestListPage::new(source));
+                let pages = &mut self.repository_pull_requests;
+                if pages.as_ref().is_none_or(|page| page.source() != &source) {
+                    *pages = Some(PullRequestListPage::after(source, pages.take()));
                 }
             }
             Route::PullRequest(key) => self.open_pull_request(key.clone(), landing),
@@ -730,6 +730,19 @@ fn save_settings_on_close(ctx: &egui::Context, services: &mut Services) {
 }
 
 impl eframe::App for ReviewApp {
+    /// While the window is hidden eframe 0.37 runs this alone, no `ui` (`App::logic`; it also
+    /// runs for the frame of `request_repaint_after`, at least 100 ms apart, \[observed\] in its
+    /// source): the sign-ins due for renewal renew (`SettingsPage::renew_sign_ins`; a visible
+    /// window renews them in `ui`), the list pages keep their lists current and the lists tick,
+    /// once per pass.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !ctx.input(|input| platform::is_window_visible(input.viewport())) {
+            self.settings.renew_sign_ins(ctx, &mut self.services);
+        }
+        let (route, services, pages) = self.list_pages();
+        self.lists_ticked = list_pages::tick_while_hidden(ctx, route, services, pages);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // The test watchdog says whether a hung walkthrough was inside a frame or between two.
         #[cfg(test)]
@@ -749,7 +762,7 @@ impl eframe::App for ReviewApp {
         if self.settings.open_shortcuts(&ctx, &self.route, self.current_tab()) {
             self.navigator.jump(Route::Settings);
         }
-        self.catch_up_lists();
+        self.catch_up_lists(&ctx);
         // In focus mode the view's own strip stands in for all of the chrome.
         let is_focused = focus_mode::begin_frame(&ctx, self.title_bar.is_integrated());
         // The integrated title bar spans the window above the rail; a bar below a system title
@@ -783,7 +796,7 @@ impl eframe::App for ReviewApp {
             self.services.settings.comment_editors = editors;
             self.services.save_settings();
         }
-        self.services.end_frame(&ctx);
+        self.end_lists_frame(&ctx);
         self.services.image_clipboard.update(&ctx, &mut self.services.toasts);
         self.services.toasts.show(&ctx);
         cv_markdown::show_lightbox(&ctx);

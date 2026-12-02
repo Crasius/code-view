@@ -147,6 +147,11 @@ impl ConnectionResult {
         self.shown.next_try
     }
 
+    /// Until when our quota guard held a unit of the card's list, until its next answer landed.
+    pub(super) fn slowed_until(&self) -> Option<WallTime> {
+        self.shown.slowed
+    }
+
     /// A load of the card's list runs now, the owner's or the schedule's.
     pub(in crate::pull_request_list) fn is_loading(&self) -> bool {
         self.shown.is_loading
@@ -247,6 +252,13 @@ impl ConnectionResult {
     #[cfg(test)]
     pub(crate) fn leased_for_test(mut self) -> Self {
         self.shown.is_leased = true;
+        self
+    }
+
+    /// Our quota guard holds a unit of the card until `until`.
+    #[cfg(test)]
+    pub(crate) fn slowed_for_test(mut self, until: WallTime) -> Self {
+        self.shown.slowed = Some(until);
         self
     }
 

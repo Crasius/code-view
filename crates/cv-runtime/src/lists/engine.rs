@@ -6,6 +6,18 @@
 //! task and asks egui for the frame of the next due time. No thread, no timer, no sleeping task:
 //! every load counts in `Background::running`, so every wait on background work keeps its meaning.
 //!
+//! The next decision is due on two clocks: on the monotonic one (the away steps count there) and on
+//! the wall clock (the policy's ages count there); a tick is due when either has passed. Where the
+//! monotonic clock stands still while the machine sleeps, the wall clock still runs: std's
+//! `Instant` is `CLOCK_MONOTONIC` on Linux and `mach_absolute_time` on macOS, which leave suspend
+//! out \[docs of those clocks\]; Windows' `QueryPerformanceCounter` counts it \[docs, not observed
+//! here\]. Nobody observed a wake on any of them. A wall clock set back leaves the monotonic due
+//! time as it is. The request gate's pause and quota reading run on the monotonic clock alone
+//! (`review_core::http`): after such a sleep a pause lasts its whole monotonic length.
+//!
+//! The in-flight bound counts requests: the engine keeps one entry per started batch, whatever
+//! number of units it carries, and hands the count per connection and kind to the policy.
+//!
 //! A load is one batch: due units of one connection, kind and API, at most `ListUnit.batch` of
 //! them, sent in one request through the [`Fetcher`] inside `http::in_class` (the most urgent class
 //! of its units) and `http::without_waiting`: a paused host answers at once with a limit, which the
@@ -36,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use review_core::http::{self, Api, Class, ProbeState};
-use review_core::listing::{ErrorKind, UnitAnswer, UnitId, UnitRequest};
+use review_core::listing::{ErrorKind, UnitAnswer, UnitId, UnitKind, UnitRequest};
 use review_core::{Clock, WallTime};
 
 use self::task::Batch;
@@ -120,6 +132,11 @@ pub struct Parts {
 #[derive(Default)]
 struct Flight {
     units: HashSet<UnitKey>,
+    /// Each started batch in flight by its number, with its connection and kind: the requests the
+    /// in-flight bound counts.
+    batches: HashMap<u64, (ConnectionStamp, UnitKind)>,
+    /// The number the next batch gets.
+    next_batch: u64,
     /// Counts the loads that ended.
     ended: u64,
     lines: Vec<JournalLine>,
@@ -146,6 +163,8 @@ pub struct Engine {
     seen: Option<Seen>,
     /// The monotonic time of the next due decision.
     next_at: Option<Duration>,
+    /// The wall time of the next due decision, beside the monotonic one (module doc).
+    next_wall: Option<WallTime>,
     /// When a counted lease reached each unit.
     leased_at: HashMap<UnitKey, WallTime>,
     /// When the last load due by age started.
@@ -170,6 +189,7 @@ impl Engine {
             seed,
             seen: None,
             next_at: None,
+            next_wall: None,
             leased_at: HashMap::new(),
             last_paced: None,
             logged: HashMap::new(),
@@ -200,6 +220,12 @@ impl Engine {
         self.shared.flight().units.contains(unit)
     }
 
+    /// A load of one of `units` runs; one look at the flight for all of them.
+    pub fn is_any_in_flight(&self, units: &[UnitKey]) -> bool {
+        let flight = self.shared.flight();
+        units.iter().any(|unit| flight.units.contains(unit))
+    }
+
     /// Until when and why the last decision let `unit` wait (a planned retry: `Reason::RetryAt`);
     /// `None` when it loaded, was skipped or was not decided on.
     pub fn waiting(&self, unit: &UnitKey) -> Option<(WallTime, Reason)> {
@@ -220,7 +246,9 @@ impl Engine {
             focused: presence.focused,
             away_step: self.schedule.away_step(presence, now.mono),
         };
-        let is_due = self.next_at.is_some_and(|at| at <= now.mono) || self.has_gate_moved();
+        let is_due = self.next_at.is_some_and(|at| at <= now.mono)
+            || self.next_wall.is_some_and(|at| at <= now.wall)
+            || self.has_gate_moved();
         if is_due || self.seen != Some(seen) {
             self.seen = Some(seen);
             journal.extend(self.decide(presence, now));
@@ -236,11 +264,15 @@ impl Engine {
         let facts = self.shared.store.facts();
         self.track_leases(&facts, now.wall);
         let hosts = self.hosts(&facts, now.wall);
-        let in_flight = self.shared.flight().units.clone();
+        let (in_flight, requests) = {
+            let flight = self.shared.flight();
+            (flight.units.clone(), flight.requests())
+        };
         let decided = policy::decide(&Inputs {
             units: &facts,
             leased_at: &self.leased_at,
             in_flight: &in_flight,
+            requests: &requests,
             hosts: &hosts,
             presence,
             now,
@@ -277,6 +309,7 @@ impl Engine {
         // Crossing an away step changes the intervals: decide again then.
         let away = self.schedule.next_away(presence, now.mono);
         self.next_at = due.into_iter().chain(away).min();
+        self.next_wall = next;
         for batch in task::batches(loads) {
             self.start(batch);
         }
@@ -368,17 +401,39 @@ impl Engine {
     }
 
     fn start(&self, batch: Batch) {
-        self.shared.flight().units.extend(batch.keys());
-        self.spawner.spawn(task::run(batch, self.shared.clone()));
+        let number = {
+            let mut flight = self.shared.flight();
+            flight.units.extend(batch.keys());
+            flight.open(batch.request())
+        };
+        self.spawner.spawn(task::run(batch, number, self.shared.clone()));
     }
 }
 
 impl Flight {
-    /// The batch of `keys` ended: they leave the flight with the lines their landing wrote.
-    fn end(&mut self, keys: &[UnitKey], lines: Vec<JournalLine>) {
+    /// A batch of `request`'s connection and kind starts: its number.
+    fn open(&mut self, request: (ConnectionStamp, UnitKind)) -> u64 {
+        let number = self.next_batch;
+        self.next_batch += 1;
+        self.batches.insert(number, request);
+        number
+    }
+
+    /// The requests in flight per connection and kind.
+    fn requests(&self) -> HashMap<(ConnectionStamp, UnitKind), usize> {
+        let mut requests = HashMap::new();
+        for request in self.batches.values() {
+            *requests.entry(request.clone()).or_default() += 1;
+        }
+        requests
+    }
+
+    /// Batch `number` of `keys` ended: they leave the flight with the lines their landing wrote.
+    fn end(&mut self, number: u64, keys: &[UnitKey], lines: Vec<JournalLine>) {
         for key in keys {
             self.units.remove(key);
         }
+        self.batches.remove(&number);
         self.ended += 1;
         self.lines.extend(lines);
     }

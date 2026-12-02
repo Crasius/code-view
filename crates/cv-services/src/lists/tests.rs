@@ -127,6 +127,13 @@ impl Rig {
         self.idle();
     }
 
+    /// One egui pass with `events`, as a drawn frame takes the owner's input; its frame does not end
+    /// here ([`Self::frame`]).
+    fn pass(&self, events: Vec<egui::Event>) {
+        let input = egui::RawInput { events, ..Default::default() };
+        self.ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
+    }
+
     fn idle(&self) {
         cv_testkit::poll_until("the background to settle", || {
             self.services.background.running() == 0
@@ -966,22 +973,59 @@ fn a_failed_unit_names_its_next_try() {
     let gone = Units::new(UnitAnswers::default().failing("mine:open", not_found()));
     let mut rig = Rig::new(&dir, &[("gh", &units), ("gl", &gone)]);
     let (key, refused) = (rig.key("gh"), rig.key("gl"));
-    assert_eq!(rig.services.lists.next_try(&key), None, "nothing planned before a recipe");
+    assert_eq!(rig.services.lists.activity(&key).next_try, None, "nothing planned before a recipe");
     rig.show(&key, vec![unit("mine:open")]);
     rig.show(&refused, vec![unit("mine:open")]);
     rig.frame();
     rig.settle();
 
-    let first = rig.services.lists.next_try(&key).expect("a retry is planned");
+    let first = rig.services.lists.activity(&key).next_try.expect("a retry is planned");
     assert!(first > START && first <= START.plus(Duration::from_secs(60)), "{first:?}");
-    assert_eq!(rig.services.lists.next_try(&refused), None, "a refusal waits for the owner");
+    assert_eq!(
+        rig.services.lists.activity(&refused).next_try,
+        None,
+        "a refusal waits for the owner"
+    );
 
     rig.clock.advance(first.since(START) + Duration::from_millis(1));
     rig.frame();
     rig.settle();
     assert_eq!(units.asked(), ["mine:open", "mine:open"], "the retry went out");
-    let second = rig.services.lists.next_try(&key).expect("the next retry is planned");
+    let second = rig.services.lists.activity(&key).next_try.expect("the next retry is planned");
     assert!(second > first, "{second:?} after {first:?}");
+}
+
+/// Review of prl-schedule (findings 11 and 20): a card read the units of its list three times a
+/// frame, once each for its load, its retry and its slowed state. One read answers all three: a
+/// list with one unit in flight and one that failed loads and names its retry, slowed by nothing.
+#[test]
+fn one_read_of_a_lists_units_answers_its_activity() {
+    let dir = ScratchDir::new("lists-activity");
+    let hold = Hold::default();
+    let offline = ProviderError::Network("offline".into());
+    let answers = UnitAnswers::default()
+        .failing("mine:a", offline)
+        .rows("mine:b", vec![row(1)])
+        .held("mine:b", &hold);
+    let units = Units::new(answers);
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:a"), unit("mine:b")]);
+    rig.frame();
+    cv_testkit::poll_until("the failure to land", || {
+        rig.frame();
+        rig.services.lists.activity(&key).next_try.is_some()
+    });
+
+    let reads = rig.services.lists.units_reads();
+    let activity = rig.services.lists.activity(&key);
+    assert_eq!(rig.services.lists.units_reads(), reads + 1, "one read of the units");
+    assert!(activity.is_loading, "mine:b flies");
+    assert!(activity.next_try.is_some_and(|at| at > START), "{activity:?}");
+    assert_eq!(activity.slowed, None, "our quota guard holds nothing");
+    hold.release();
+    rig.settle();
+    assert!(!rig.services.lists.activity(&key).is_loading, "the answer landed");
 }
 
 /// Regression (switch plan S10): a single source could not be retried, a want named whole lists.
@@ -1006,4 +1050,199 @@ fn a_want_on_one_unit_leaves_the_others_alone() {
     rig.frame();
     rig.settle();
     assert_eq!(units.asked()[2..], ["mine:a"], "only the retried source was asked");
+}
+
+/// A press of the primary button.
+fn click() -> egui::Event {
+    egui::Event::PointerButton {
+        pos: egui::Pos2::ZERO,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    }
+}
+
+/// Regression (review of prl-schedule, blocking 2): while minimized eframe runs `App::logic` alone,
+/// which sees the window state of the new input but the events of the last drawn pass. The service
+/// read those again at every tick, so a click on the minimize button kept the owner present for as
+/// long as the window stayed minimized, and the away steps never came. A pass's input counts once.
+#[test]
+fn a_passs_input_counts_once_while_the_window_stays_minimized() {
+    let dir = ScratchDir::new("lists-input-once");
+    let units = Units::new(UnitAnswers::default());
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    rig.clock.advance(Duration::from_mins(1));
+    rig.pass(vec![click()]);
+    let clicked = rig.clock.mono();
+    assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, clicked, "the click counts");
+
+    let mut minimized = egui::RawInput::default();
+    minimized.viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(true);
+    for _ in 0..3 {
+        rig.clock.advance(Duration::from_mins(15));
+        let _output = rig.ctx.run_logic(&minimized, |_| {});
+        let presence = rig.services.lists.presence(&rig.ctx);
+        assert!(!presence.visible, "minimized");
+        assert_eq!(presence.last_input, clicked, "the click counted once");
+    }
+}
+
+/// Regression (review of prl-schedule, blocking 4): no test saw the service note the owner's
+/// input, so the away steps could stay on or off for good unnoticed. 30 min without input stretch a
+/// shown unit's interval from 120 s to 300 s (ours); a key brings it back to 120 s.
+#[test]
+fn the_away_steps_follow_the_owners_input() {
+    let dir = ScratchDir::new("lists-away-steps");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 1);
+
+    rig.clock.advance(Duration::from_mins(31));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "due after its interval");
+    // Past 120 s and its jitter (up to 10 %, ours), short of 300 s.
+    rig.clock.advance(Duration::from_secs(150));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "away for 30 min: due at 300 s");
+
+    let key_press = egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    };
+    rig.pass(vec![key_press]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "back: due at 120 s again");
+}
+
+/// A pass with the window minimized or restored, and focused or not, and no input; its frame
+/// does not end here ([`Rig::frame`]).
+fn window_pass(rig: &Rig, minimized: bool, focused: bool) {
+    let mut input = egui::RawInput::default();
+    let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    viewport.minimized = Some(minimized);
+    viewport.focused = Some(focused);
+    let _output = rig.ctx.run_logic(&input, |_| {});
+}
+
+/// Regression (review of prl-schedule, findings 2 and 15): a return to the window was no input, so
+/// after two hours away a restore from the taskbar kept the away step's 900 s until the first
+/// pointer move in the window. A window that becomes visible or focused again counts as the owner's
+/// input: the away step ends in that tick and what is older than its normal interval loads, once.
+#[test]
+fn a_return_to_the_window_counts_as_the_owners_input() {
+    let dir = ScratchDir::new("lists-return-is-input");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 1);
+
+    window_pass(&rig, true, false);
+    rig.clock.advance(Duration::from_mins(125));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "due at the minimized window's interval");
+    rig.clock.advance(Duration::from_secs(200));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "away for 2 h: due at 900 s");
+
+    window_pass(&rig, false, true);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "the return ends the away step: older than 120 s loads");
+    assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, rig.clock.mono());
+    rig.clock.advance(Duration::from_secs(60));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "the return loads once");
+}
+
+/// Regression (fix round of prl-schedule, blocking 1): the return by visibility read egui's
+/// `ViewportInfo::visible`, which says visible only when `occluded` is known, and Windows and
+/// Wayland never send it: a window restored without focus (Win+D twice) stayed on the away step.
+/// Focus stays off here; only the restore counts.
+#[test]
+fn a_restore_without_focus_counts_as_the_owners_input() {
+    let dir = ScratchDir::new("lists-restore-unfocused");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 1);
+
+    window_pass(&rig, true, false);
+    rig.clock.advance(Duration::from_mins(125));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "due at the minimized window's interval");
+    rig.clock.advance(Duration::from_secs(200));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "away for 2 h: due at 900 s");
+
+    window_pass(&rig, false, false);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "restored, unfocused: older than 120 s loads");
+}
+
+/// The return by focus alone (finding 2's second case): visible and unfocused for 40 min puts the
+/// window on the first away step; focused again without an event, a unit asked 200 s before loads
+/// in that tick.
+#[test]
+fn a_focus_without_events_counts_as_the_owners_input() {
+    let dir = ScratchDir::new("lists-focus-is-input");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    window_pass(&rig, false, false);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 1);
+
+    rig.clock.advance(Duration::from_mins(40));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "due after its interval");
+    rig.clock.advance(Duration::from_secs(200));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "away for 40 min: due at 300 s");
+
+    window_pass(&rig, false, true);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "focused again: older than 120 s loads");
+}
+
+/// The first reading of the window only records it, and an unknown state never counts as a
+/// return: a start, or a system that does not say, is no input of the owner's.
+#[test]
+fn the_first_window_reading_is_no_return() {
+    let dir = ScratchDir::new("lists-first-reading");
+    let units = Units::new(UnitAnswers::default());
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let started = rig.services.lists.presence(&rig.ctx).last_input;
+    rig.clock.advance(Duration::from_mins(40));
+    window_pass(&rig, false, true);
+    assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, started, "unknown, then known");
+    rig.clock.advance(Duration::from_mins(1));
+    let _output = rig.ctx.run_logic(&egui::RawInput::default(), |_| {});
+    assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, started, "unknown again");
 }

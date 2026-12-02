@@ -4,12 +4,16 @@
 //! never load a list themselves.
 //!
 //! - **The tick**: `Services::end_frame` ticks the engine once per frame with the window's
-//!   [`Presence`]. While nothing is leased and nothing changed, a tick starts no task and sends
-//!   nothing; every load is an ordinary background task (`Background::running`).
+//!   [`Presence`]: visible or not (minimized, or covered where the system says so;
+//!   `cv_base::platform::is_window_visible`), focused or not, and when the owner last gave input;
+//!   a window that becomes visible or focused again counts as input ([`Lists::presence`]).
+//!   While nothing is leased and nothing changed, a tick starts no task and sends nothing; every
+//!   load is an ordinary background task (`Background::running`). The engine asks egui for a frame
+//!   at the next due time; a minimized window gets it too, as `App::logic` (the app's `logic`).
 //! - **Leases live for a frame**: a page sets each of its lease sets ([`Lists::set_leases`]) every
-//!   frame it is shown, after its cards were painted; the tick ends every set its holder did not
-//!   set since the last tick, also while the saved units are still being read. A page that is not
-//!   shown is not called, so its lists stop loading without a call of their own.
+//!   frame, its shown cards while it is shown and its kept lists whether it is shown or not; the
+//!   tick ends every set its holder did not set since the last tick, also while the saved units are
+//!   still being read.
 //! - **Connections** (`fetch.rs`): units load through `Provider::load_units` of their connection,
 //!   inside the provider's request accounting. A connection that is gone fails its units.
 //! - **Writes** (`overlay.rs`): an own write shows on its row at once and asks the units that list
@@ -37,6 +41,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use cv_base::platform::is_window_visible;
 use cv_runtime::background::{Background, Task, TaskPoll};
 use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
@@ -45,6 +50,7 @@ use cv_runtime::lists::{
     Restored, Schedule, Source, UnitKey, Want,
 };
 use cv_runtime::route::PullRequestKey;
+use egui::Event;
 use review_core::listing::{Listed, Window};
 use review_core::{Clock, Connection, Provider, PullRequestSummary, WallTime};
 
@@ -55,6 +61,20 @@ use crate::writes::SETTLE_WINDOW;
 /// How long the app's exit waits for the lists to reach the disk: our number. Past it the exit
 /// goes on and the journal says how many units were not written.
 pub const EXIT_FLUSH: Duration = Duration::from_millis(500);
+
+/// The seed of the interval and retry jitter (`Parts::seed`): the wall clock at start, so each run
+/// draws its own spread.
+#[cfg(not(any(test, feature = "test-support")))]
+fn seed(now: WallTime) -> u64 {
+    now.unix_millis().unsigned_abs()
+}
+
+/// Test builds run on a test clock (`Services::new` picks it by the same features) and draw from a
+/// fixed seed, so every run of a walkthrough has the same interval jitter per connection id (ours).
+#[cfg(any(test, feature = "test-support"))]
+fn seed(_now: WallTime) -> u64 {
+    5
+}
 
 /// The lists service (module doc).
 pub struct Lists {
@@ -76,6 +96,28 @@ pub struct Lists {
     exit_flush: Duration,
     /// Moves whenever the connections dropped lists ([`Self::epoch`]).
     epoch: u64,
+    /// The monotonic time of the owner's last input: the away steps count from it.
+    last_input: Duration,
+    /// The pass whose events [`Self::presence`] read last, by its input time ([`Self::presence`]).
+    read_pass: Option<u64>,
+    /// The window's last known visibility and focus, `None` before the system named one.
+    window: (Option<bool>, Option<bool>),
+    /// Counts the reads of a list's units (`Self::units_reads`).
+    #[cfg(any(test, feature = "test-support"))]
+    units_reads: std::sync::atomic::AtomicU64,
+}
+
+/// What the loads of one list do now ([`Lists::activity`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Activity {
+    /// A load of one of its units runs.
+    pub is_loading: bool,
+    /// The earliest retry the engine planned among its units: a failed list says when it tries
+    /// again.
+    pub next_try: Option<WallTime>,
+    /// Until when our quota guard holds one of its units (`Reason::Slowed`): the list says
+    /// "slowed".
+    pub slowed: Option<WallTime>,
 }
 
 impl Lists {
@@ -89,15 +131,15 @@ impl Lists {
     ) -> Self {
         let store = ListStore::new(clock.clone());
         let hosts = Arc::new(Hosts::default());
-        let now = clock.wall();
+        let (now, last_input) = (clock.wall(), clock.mono());
         let engine = Engine::new(Parts {
             store: store.clone(),
             fetcher: hosts.clone(),
             gates: hosts.clone(),
             spawner: background.spawner(),
             clock: clock.clone(),
-            schedule: Schedule::today(),
-            seed: now.unix_millis().unsigned_abs(),
+            schedule: Schedule::unseen(),
+            seed: seed(now),
         });
         let saved = cold.clone();
         let restore = background.spawn(async move {
@@ -116,6 +158,11 @@ impl Lists {
             renewed: HashSet::new(),
             exit_flush: EXIT_FLUSH,
             epoch: 0,
+            last_input,
+            read_pass: None,
+            window: (None, None),
+            #[cfg(any(test, feature = "test-support"))]
+            units_reads: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -147,6 +194,11 @@ impl Lists {
     /// The units `listed` plans for `key`, asked within `window` (`ListStore::set_recipe`).
     pub fn set_recipe(&self, key: &ListKey, listed: Listed, window: Option<Window>) {
         self.store.set_recipe(key, listed, window);
+    }
+
+    /// The list of `key` has a recipe (`ListStore::has_recipe`).
+    pub fn has_recipe(&self, key: &ListKey) -> bool {
+        self.store.has_recipe(key)
     }
 
     /// Replaces `holder`'s whole lease set for this frame: a holder that does not set it again
@@ -247,12 +299,35 @@ impl Lists {
         self.store.is_checking(key)
     }
 
-    /// The earliest retry the engine planned among the units of the list of `key`: a failed list
-    /// says when it tries again. A planned wait moves no view, so a page reads this every frame.
-    pub fn next_try(&self, key: &ListKey) -> Option<WallTime> {
-        let units = self.store.units_of(key);
-        let waits = units.iter().filter_map(|unit| self.engine.waiting(unit));
-        waits.filter(|(_, reason)| *reason == Reason::RetryAt).map(|(at, _)| at).min()
+    /// What the loads of the list of `key` do now, from one read of its units: a load that starts
+    /// and a planned wait move no view, so a card reads this once every frame.
+    pub fn activity(&self, key: &ListKey) -> Activity {
+        let units = self.units_of(key);
+        let mut activity =
+            Activity { is_loading: self.engine.is_any_in_flight(&units), ..Activity::default() };
+        for (at, reason) in units.iter().filter_map(|unit| self.engine.waiting(unit)) {
+            let earliest = match reason {
+                Reason::RetryAt => &mut activity.next_try,
+                Reason::Slowed => &mut activity.slowed,
+                _ => continue,
+            };
+            *earliest = Some(earliest.map_or(at, |known| known.min(at)));
+        }
+        activity
+    }
+
+    /// The units of the list of `key`; counted for the tests (`Self::units_reads`).
+    fn units_of(&self, key: &ListKey) -> Vec<UnitKey> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.units_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.store.units_of(key)
+    }
+
+    /// How often the units of a list were read through this service: a card's frame reads them
+    /// once.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn units_reads(&self) -> u64 {
+        self.units_reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// An own write that succeeded at `written`: `change` shows on the row of `key` in every list
@@ -294,10 +369,9 @@ impl Lists {
         self.engine.quiet()
     }
 
-    /// A load of a unit of the list of `key` runs now. A load that starts touches no view, so a
-    /// page reads this every frame.
+    /// A load of a unit of the list of `key` runs now ([`Self::activity`] for a card).
     pub fn is_loading(&self, key: &ListKey) -> bool {
-        self.store.units_of(key).iter().any(|unit| self.engine.is_in_flight(unit))
+        self.engine.is_any_in_flight(&self.units_of(key))
     }
 
     /// The lists `keys` have nothing left to do: the saved units are in, each list has its recipe,
@@ -324,15 +398,36 @@ impl Lists {
         self.hosts.is_held(connection_id)
     }
 
-    /// The window as the schedule reads it: focused and visible, unknown counting as both, as
-    /// `cv_base::platform::is_window_active` reads it. Reads the clock: never inside an egui
-    /// closure.
-    pub fn presence(&self, ctx: &egui::Context) -> Presence {
-        let (visible, focused) = ctx.input(|input| {
+    /// The window as the schedule reads it: visible (`cv_base::platform::is_window_visible`) and
+    /// focused, unknown counting as both, and the owner's last input, noted when a pass not read
+    /// before has some, or when the window became visible or focused again. Reads the clock: never
+    /// inside an egui closure.
+    ///
+    /// A return counts from a known `false` to a known `true` only: the first reading only records
+    /// the state, and a pass that names none (egui's viewport info is unknown) keeps the last known
+    /// one, so neither counts as the owner's return.
+    ///
+    /// Each pass's events count once. A tick without a pass (`App::logic` of a minimized window,
+    /// egui's `Context::run_logic`) sees the window state of the new input but the events and the
+    /// time of the last pass [docs: egui 0.37 `run_logic`]; read again, a click on the minimize
+    /// button would keep the owner present for as long as the window stays minimized. A pass is
+    /// told by its input time, which moves at every pass and stays between them (the pass count
+    /// does not: it moves at a pass's end, so a tick after pass N and pass N+1 read the same).
+    pub fn presence(&mut self, ctx: &egui::Context) -> Presence {
+        let (visible, focused, known, pass, has_input) = ctx.input(|input| {
             let viewport = input.viewport();
-            (viewport.visible().unwrap_or(true), viewport.focused.unwrap_or(true))
+            let has_input = input.events.iter().any(is_owner_input);
+            let pass = input.time.to_bits();
+            let known = (known_visibility(viewport), viewport.focused);
+            (is_window_visible(viewport), viewport.focused.unwrap_or(true), known, pass, has_input)
         });
-        Presence { visible, focused, last_input: self.clock.mono() }
+        let is_new_pass = self.read_pass.replace(pass) != Some(pass);
+        let has_returned =
+            has_come_back(&mut self.window.0, known.0) | has_come_back(&mut self.window.1, known.1);
+        if (is_new_pass && has_input) || has_returned {
+            self.last_input = self.clock.mono();
+        }
+        Presence { visible, focused, last_input: self.last_input }
     }
 
     /// Once per frame: takes in the saved units once they are read, starts what is due, saves
@@ -384,6 +479,21 @@ impl Lists {
     }
 }
 
+/// Input from the owner's hands; window and clipboard notices are not.
+fn is_owner_input(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PointerMoved(_)
+            | Event::PointerButton { .. }
+            | Event::MouseWheel { .. }
+            | Event::Key { .. }
+            | Event::Text(_)
+            | Event::Touch { .. }
+            | Event::Zoom(_)
+            | Event::Paste(_)
+    )
+}
+
 impl Drop for Lists {
     /// The app exits: what changed goes to the disk tier, which gets [`EXIT_FLUSH`] to write it.
     /// Before the saved units were read nothing loaded, and a save would only overwrite them.
@@ -402,3 +512,26 @@ impl Drop for Lists {
 
 #[cfg(test)]
 mod tests;
+
+/// The window's visibility as far as egui knows it, read as `is_window_visible` reads it: hidden
+/// when minimized or occluded, visible when known not minimized (an unknown `occluded` counts as not
+/// covered: Windows and Wayland never send it, `cv_base::platform::is_window_visible`), else
+/// unknown. egui's own `ViewportInfo::visible` needs both known, so it never says visible there.
+fn known_visibility(viewport: &egui::ViewportInfo) -> Option<bool> {
+    if viewport.minimized == Some(true) || viewport.occluded == Some(true) {
+        Some(false)
+    } else if viewport.minimized == Some(false) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Takes `reading` into the `last` known state: whether it went from a known `false` to `true`. An
+/// unknown reading keeps the last known state.
+fn has_come_back(last: &mut Option<bool>, reading: Option<bool>) -> bool {
+    let Some(now) = reading else {
+        return false;
+    };
+    last.replace(now) == Some(false) && now
+}

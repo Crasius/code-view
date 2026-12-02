@@ -8,15 +8,16 @@
 //!
 //! The rules, in the order they are asked for one unit:
 //!
-//! 1. A unit no lease reaches is never loaded; under [`Schedule::today`] only the leases of shown
-//!    cards count. Nor is a unit of a held connection (`ConnectionFacts::is_held`, a token renewal
-//!    runs): its lease stays, so the release loads only what is due by the other rules.
+//! 1. A unit no lease reaches is never loaded: a shown card's ([`SHOWN`]), a kept list's ([`KEPT`])
+//!    or the last-used other state's ([`BACKGROUND`]). Nor is a unit of a held connection
+//!    (`ConnectionFacts::is_held`, a token renewal runs): its lease stays, so the release loads
+//!    only what is due by the other rules.
 //! 2. A unit whose fetch flies waits for it: a refresh asked for meanwhile stays pending in the
 //!    store and is honoured after the fetch ends, never dropped.
-//! 3. Under [`Schedule::today`] nothing is due while the window is not focused and visible; under
-//!    [`Schedule::unseen`] a window that is not visible loads at the slow interval, no lease counts
-//!    as `Visible`, and a visible, unfocused window counts as seen. The owner's own want is asked
-//!    before this rule, after rule 4: it loads in any window.
+//! 3. A visible window counts as seen, focused or not. One that is not visible loads its leased
+//!    units at [`UNSEEN_INTERVAL`] at least and no lease counts as `Visible`; once it is visible
+//!    again, what is older than its interval comes due by rule 7, staggered. The owner's own want
+//!    is asked before this rule, after rule 4, in the class of a user's ask.
 //! 4. A limit counts no failure and waits while the gate's pause for the unit's connection and API
 //!    is in force, however that pause ends (a probe of any request, its own end); the host's time
 //!    it named only labels the wait. With no pause in force it is retried once the first retry step
@@ -38,8 +39,9 @@
 //! 7. A lease that appears loads a unit whose answer arrived more than 20 s ago, and a copy saved
 //!    by an earlier run whatever its age; otherwise a unit is due once its interval passed since
 //!    its answer was asked for (since it arrived when no ask time is known, as in an older saved
-//!    copy), so the units of one request come due together, stretched by the schedule's jitter
-//!    (none today; a unit never loads more often than its interval), or when its ask or answer
+//!    copy), so the units of one request come due together, stretched by the schedule's jitter,
+//!    one per connection, so the units asked together stay together (a unit never loads more
+//!    often than its interval), or when its ask or answer
 //!    time lies in the future (the wall clock was set back). A failure dated in the future is
 //!    retried now; a limit dated so waits only for the gate's pause, which counts on the monotonic
 //!    clock (D22). The store takes the answer of such a load although its ask is older than the
@@ -81,12 +83,15 @@ use super::store::UnitFacts;
 use super::units::Origin;
 
 pub use inputs::{ConnectionFacts, Gate, Hosts, Inputs, Now, Paused, Presence, Quota};
-pub use schedule::{Away, LIST_INTERVAL, Schedule, Unseen};
+pub use schedule::{Away, LIST_INTERVAL, Schedule, UNSEEN_INTERVAL};
 
 /// A lease's class as the store numbers it (0 the most urgent, `units.rs`): a shown card.
 pub const SHOWN: u8 = 1;
-/// A kept list: the overview behind another page, the list behind the open pull request.
+/// A kept list: the overview and the Favorites lane behind another page, the repository lists used
+/// last (the one behind the open pull request among them).
 pub const KEPT: u8 = 2;
+/// A page's last-used other state filter, kept current in the background.
+pub const BACKGROUND: u8 = 3;
 
 /// The request class of a store class (0 the most urgent); the one place the store's numbers meet
 /// the gate's classes.
@@ -132,7 +137,6 @@ pub enum Reason {
     /// Its connection is held until released (rule 1).
     Held,
     Fresh,
-    NotVisible,
     /// The host asked to wait (a limit answer or the gate's pause).
     WaitingForHost,
     /// Our quota guard holds it until the reset.
@@ -204,7 +208,8 @@ impl Candidate<'_> {
 }
 
 /// The interval of each counted unit: the connection's base, slowed while the window is unseen
-/// or the owner is away, stretched under the idle ceiling for `Favorite` and `Rest` units.
+/// or the owner is away, stretched under the idle ceiling for `Favorite` and `Rest` units; the
+/// background's units share what the shown and kept ones leave of it (`Schedule::shares`).
 fn intervals<'a>(inputs: &Inputs<'a>) -> HashMap<&'a UnitKey, Duration> {
     let schedule = inputs.schedule;
     let mut by_connection: HashMap<&ConnectionStamp, Vec<&UnitFacts>> = HashMap::new();
@@ -217,11 +222,17 @@ fn intervals<'a>(inputs: &Inputs<'a>) -> HashMap<&'a UnitKey, Duration> {
     for (connection, units) in by_connection {
         let has_token = inputs.hosts.connection(connection).has_token;
         let base = schedule.interval_for(has_token, inputs.presence, inputs.now.mono);
-        let stretched = schedule.stretched(base, &units);
-        for facts in units {
+        let (background, seen): (Vec<&UnitFacts>, Vec<&UnitFacts>) = units
+            .into_iter()
+            .partition(|facts| facts.class.is_some_and(|class| class >= BACKGROUND));
+        let shares = schedule.shares(base, &seen, background.len());
+        for facts in seen {
             let is_kept_rate = matches!(facts.unit.rank, Rank::Mine | Rank::Named);
-            let interval = if is_kept_rate { base } else { stretched };
+            let interval = if is_kept_rate { base } else { shares.stretched };
             intervals.insert(&facts.key, interval);
+        }
+        for facts in background {
+            intervals.insert(&facts.key, shares.background);
         }
     }
     intervals
@@ -255,9 +266,6 @@ fn unit<'a>(
     if let Some(pending) = facts.pending.filter(|pending| pending.want.by_user) {
         return candidate(0, Cause::Asked, pending.not_before);
     }
-    if !schedule.may_load(inputs.presence) {
-        return Err(skip(Reason::NotVisible));
-    }
     // While the window is not visible no lease counts as `Visible` (D10).
     let lease = if inputs.presence.visible { lease } else { lease.max(KEPT) };
     if let Some(error) = &facts.error {
@@ -282,7 +290,7 @@ fn unit<'a>(
     }
     // From the ask: the units of one request come due together, whenever each answer landed.
     let asked = facts.asked_at.unwrap_or(answered);
-    let drawn = fraction(inputs.seed, facts, answered.unix_millis());
+    let drawn = fraction(inputs.seed, &facts.key.connection);
     let due = asked.plus(interval.mul_f64(1.0 + schedule.interval_jitter * drawn));
     // An ask or an answer dated in the future means the wall clock was set back: due now (D22).
     if asked > now.wall || answered > now.wall || due <= now.wall {
@@ -291,11 +299,11 @@ fn unit<'a>(
     Err(Decision::Wait { until: due, reason: Reason::Fresh })
 }
 
-/// A number in [0, 1] from the seed, the unit and `salt`: the same inputs give the same number,
-/// so a waiting unit's time does not move between ticks.
-fn fraction(seed: u64, facts: &UnitFacts, salt: i64) -> f64 {
-    let UnitKey { connection, unit } = &facts.key;
-    spread(seed, connection.id.bytes().chain(unit.as_str().bytes()).chain(salt.to_le_bytes()))
+/// A number in [0, 1] from the seed and the connection: one for all its units, so the units of a
+/// card, asked together, come due together, while connections drift apart; the same inputs give
+/// the same number, so a waiting unit's time does not move between ticks.
+fn fraction(seed: u64, connection: &ConnectionStamp) -> f64 {
+    spread(seed, connection.id.bytes())
 }
 
 /// A number in [0, 1] from the seed and `bytes`, the same for the same inputs.

@@ -36,6 +36,11 @@ impl Batch {
     pub(super) fn keys(&self) -> impl Iterator<Item = UnitKey> + '_ {
         self.units.iter().map(|(key, _)| key.clone())
     }
+
+    /// The connection and kind its request counts against in the in-flight bound.
+    pub(super) fn request(&self) -> (ConnectionStamp, UnitKind) {
+        (self.connection.clone(), self.kind)
+    }
 }
 
 /// The loads in start order, grouped into batches of at most `ListUnit.batch` units of one
@@ -82,11 +87,11 @@ pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
     batches
 }
 
-/// Runs one batch to its end; its units leave the flight however the task ends.
-pub(super) async fn run(batch: Batch, shared: Shared) {
+/// Runs batch `number` to its end; it and its units leave the flight however the task ends.
+pub(super) async fn run(batch: Batch, number: u64, shared: Shared) {
     let Batch { connection, class, units, is_past_the_steps, .. } = batch;
     let keys = units.iter().map(|(key, _)| key.clone()).collect();
-    let mut landing = Landing { shared: shared.clone(), keys, lines: Vec::new() };
+    let mut landing = Landing { shared: shared.clone(), number, keys, lines: Vec::new() };
     let requests: Vec<UnitRequest> = units.iter().map(|(_, request)| request.clone()).collect();
     let (asked, answers, took) = ask(&shared, &connection, class, &requests).await;
     let mut outcomes = by_unit(answers);
@@ -157,6 +162,8 @@ fn take(outcomes: &mut HashMap<UnitId, Outcome>, request: &UnitRequest) -> Outco
 /// units out of the flight, also when the task ends early (cancelled, or a panic).
 struct Landing {
     shared: Shared,
+    /// The batch's number in the flight.
+    number: u64,
     keys: Vec<UnitKey>,
     lines: Vec<JournalLine>,
 }
@@ -198,6 +205,6 @@ impl Landing {
 impl Drop for Landing {
     fn drop(&mut self) {
         let lines = std::mem::take(&mut self.lines);
-        self.shared.flight().end(&self.keys, lines);
+        self.shared.flight().end(self.number, &self.keys, lines);
     }
 }

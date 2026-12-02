@@ -15,7 +15,7 @@
 //! Each row read costs its detail (two requests on GitHub, one on Azure DevOps, three on GitLab
 //! plus its project), its images, and at full depth one git fetch and for small pull requests one
 //! of their blobs, all spent on rows that may never be opened. So only rows of connections with a
-//! token are read, while the window is active, at most [`READING`] at once: the rows of a rest
+//! token are read, while the window is visible, at most [`READING`] at once: the rows of a rest
 //! that find no free place wait, replaced by those of the next rest. A row is read once per head
 //! commit and depth (a deeper read later adds the git part), and its detail not while it is fresh
 //! in the page cache. Answers go in stamped with the time their request left, so they never
@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cv_base::platform::is_window_active;
+use cv_base::platform::is_window_visible;
 use cv_pr_session::images::description_targets;
 use cv_runtime::cache::page_cache::pull_request_part;
 use cv_runtime::load::Load;
@@ -83,8 +83,9 @@ impl Warming {
         rows: &[AheadRow],
         rested: Option<usize>,
     ) {
-        let is_active = services.background.ctx().input(|input| is_window_active(input.viewport()));
-        let Some(rested) = rested.filter(|_| is_active) else {
+        let is_visible =
+            services.background.ctx().input(|input| is_window_visible(input.viewport()));
+        let Some(rested) = rested.filter(|_| is_visible) else {
             return;
         };
         // Who the user is decides how likely they open a row: known from the next rest on. Not

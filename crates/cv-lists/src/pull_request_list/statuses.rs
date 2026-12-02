@@ -1,7 +1,7 @@
 //! Checks, branch policies and votes of the list rows: what their checks and approvals indicators
 //! show ([`review_core::Provider::row_statuses`]).
 //!
-//! Asked for the rows on screen only, while the window is active, at most [`MAX_RUNNING`] requests
+//! Asked for the rows on screen only, while the window is visible, at most [`MAX_RUNNING`] requests
 //! at a time, and kept per pull request:
 //! - GitHub: search rows came with theirs, and a repository's REST listing asks for its rows'
 //!   together while it lists them, so the provider answers from the listing without a request;
@@ -46,7 +46,7 @@ mod row;
 
 use std::collections::HashMap;
 
-use cv_base::platform::is_window_active;
+use cv_base::platform::is_window_visible;
 use cv_runtime::load::Load;
 use cv_services::Services;
 use cv_services::writes::Writes;
@@ -325,11 +325,11 @@ impl RowStatuses {
     }
 }
 
-/// Asks for the checks of the rows on screen that need them, unless the window is inactive (then
+/// Asks for the checks of the rows on screen that need them, unless the window is not visible (then
 /// they wait). Rows of one repository that a platform batches go out in one request.
 pub(crate) fn want(statuses: &mut RowStatuses, services: &mut Services, visible: &[StatusRow]) {
-    let is_active = services.background.ctx().input(|input| is_window_active(input.viewport()));
-    if !is_active {
+    let is_visible = services.background.ctx().input(|input| is_window_visible(input.viewport()));
+    if !is_visible {
         return;
     }
     let now = services.wall_now();

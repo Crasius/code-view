@@ -10,8 +10,9 @@
 //! star builds one card: the others keep theirs. Its key names the repository; its ask names it
 //! among `repositories`, so every provider plans one starred-repository unit for it, and the lists
 //! service answers units that share a request together (GitHub's search with a token, whose rows
-//! bring their line counts along). The lane leases nothing while it is collapsed, scrolled off
-//! screen or the overview is not shown (see the page's leases in [`super`]).
+//! bring their line counts along). The lane leases nothing as shown while it is collapsed or
+//! scrolled off screen; while another page shows, the overview keeps the cards it leased last
+//! current (see the page's leases in [`super`]).
 
 use std::collections::HashSet;
 
@@ -113,6 +114,9 @@ impl FavoriteQueries {
         if self.key.as_ref() == Some(&key) {
             return;
         }
+        if self.key.as_ref().is_some_and(|old| old.state != key.state) {
+            self.leasing.switch_state();
+        }
         let mut before = std::mem::take(&mut self.results);
         for (connection_id, repository) in &key.favorites {
             let Some(connection) = services.connection(connection_id).cloned() else {
@@ -168,11 +172,6 @@ impl FavoriteQueries {
         self.leasing.refresh(services, keys.collect::<Vec<_>>());
     }
 
-    /// The return to the window: the leased cards load now.
-    pub(crate) fn refresh_on_return(&self, services: &Services) {
-        self.leasing.refresh_on_return(services);
-    }
-
     /// Brings every card up to date with its view, as `reader` reads it.
     pub(crate) fn sync(&mut self, services: &Services, reader: view::Reader) {
         for card in &mut self.results {
@@ -181,8 +180,7 @@ impl FavoriteQueries {
         }
     }
 
-    /// The leasing, for a test's frame.
-    #[cfg(any(test, feature = "test-support"))]
+    /// The cards' leases and what they keep (`queries::leases`).
     pub(crate) fn leasing(&self) -> &Leasing {
         &self.leasing
     }

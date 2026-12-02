@@ -32,9 +32,9 @@ struct Rig {
 }
 
 impl Rig {
-    /// An engine on today's schedule.
+    /// An engine on the app's schedule without the interval jitter, for exact times.
     fn new(fetcher: Arc<Scripted>) -> Self {
-        Self::with(fetcher, Schedule::today())
+        Self::with(fetcher, Schedule { interval_jitter: 0.0, ..Schedule::unseen() })
     }
 
     fn with(fetcher: Arc<Scripted>, schedule: Schedule) -> Self {
@@ -629,19 +629,19 @@ fn found_units_are_loaded_on_the_next_tick() {
     assert!(rig.store.facts().iter().all(|facts| facts.answered_at.is_some()));
 }
 
-/// Wave 4 switches the schedule by handing the engine another value: a hidden window loads
-/// nothing today and loads on the unseen schedule.
+/// The engine takes another schedule as a value: a schedule that counts no shown lease loads
+/// nothing, and the app's schedule loads the shown unit at the next tick.
 #[test]
 fn a_new_schedule_takes_effect_at_the_next_tick() {
     let fetcher = Scripted::new(rows);
     let mut rig = Rig::new(fetcher.clone());
+    rig.engine.set_schedule(Schedule { counted: 0, ..Schedule::unseen() });
     rig.shown(vec![unit("repo:a")]);
-    let hidden = Presence { visible: false, focused: false, last_input: Duration::ZERO };
 
-    rig.engine.tick(hidden, &rig.ctx);
-    assert!(rig.engine.quiet(), "today nothing loads in a hidden window");
+    rig.tick();
+    assert!(rig.engine.quiet(), "no counted lease, no load");
     rig.engine.set_schedule(Schedule::unseen());
-    rig.engine.tick(hidden, &rig.ctx);
+    rig.tick();
     sent(&fetcher, 1);
 }
 
@@ -753,4 +753,55 @@ fn at_most_three_owner_units_fly_per_connection() {
     assert_eq!(fetcher.calls().len(), 5);
     assert!(rig.store.facts().iter().all(|facts| facts.answered_at.is_some()));
     assert!(owners.iter().all(|id| rig.store.facts().iter().any(|f| f.key == unit_key(id))));
+}
+
+/// Regression (review of prl-schedule, findings 4, 17 and 19): the next decision was held on the
+/// monotonic clock alone. Where that clock stands still in sleep, a wake found the units hours past
+/// their interval on the wall clock and loaded nothing until the old monotonic deadline. The wall
+/// time of the next decision counts too.
+#[test]
+fn a_wall_clock_that_ran_ahead_decides_at_the_next_tick() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    rig.shown(vec![unit("repo:a")]);
+    rig.tick();
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 1);
+
+    rig.clock.advance(Duration::from_secs(30));
+    rig.tick();
+    assert!(!rig.engine.is_in_flight(&unit_key("repo:a")), "fresh 30 s after its answer");
+    // The wall clock moves 3 h, the monotonic one stands: a wake from sleep where it stops.
+    rig.clock.jump_wall(3 * 3_600_000);
+    rig.tick();
+    assert!(rig.engine.is_in_flight(&unit_key("repo:a")), "due by the wall clock: loads now");
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 2);
+
+    // Back by 3 h: the monotonic due time stands as it was, nothing loads before it.
+    rig.clock.jump_wall(-3 * 3_600_000);
+    rig.clock.advance(Duration::from_secs(30));
+    rig.tick();
+    assert!(!rig.engine.is_in_flight(&unit_key("repo:a")), "a clock set back loads nothing");
+}
+
+/// Regression (review of prl-schedule, its lane's report): the in-flight bound divided the units in
+/// flight by the batch size, so three owner units asked alone (a retry, a member refused from its
+/// batch) counted as one request of ten, and a fourth request went out beside them. It counts the
+/// requests started.
+#[test]
+fn three_single_unit_owner_requests_hold_a_fourth() {
+    let fetcher = Scripted::held(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let owners = ["owner:a", "owner:b", "owner:c", "owner:d"];
+    for count in 1..=owners.len() {
+        rig.shown(owners[..count].iter().map(|id| kind(id, UnitKind::Owner, 10)).collect());
+        rig.tick();
+        // The next owner is due by its appearance after each tick: one request each.
+        rig.clock.advance(Duration::from_secs(1));
+    }
+    let flying = owners.iter().filter(|id| rig.engine.is_in_flight(&unit_key(id))).count();
+    assert_eq!(flying, 3, "three requests fly, the fourth waits: {:?}", fetcher.calls());
+    fetcher.release();
+    rig.settle();
 }

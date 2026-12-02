@@ -11,6 +11,10 @@
 //! Every wait is bounded: it fails after [`IDLE_LIMIT`] with nothing in flight in the background,
 //! or after [`LIMIT`] at all, and names what it waited for and what the screen showed.
 //!
+//! While the window is minimized ([`set_minimized`]) every frame of these waits and of [`pump`]
+//! runs `App::logic` alone, as eframe runs a minimized window ([`step`]); the screen stays as the
+//! last drawn frame left it until a test asks the hidden window to paint ([`paint_while_hidden`]).
+//!
 //! The app runs headless (`egui_kittest`), driven through its accessibility tree and pointer
 //! events like a user: [`app`] on the real providers against mock hosts ([`super::github_mock`]),
 //! [`app_with`] on providers of the test's own.
@@ -109,15 +113,37 @@ pub(super) fn scroll_list(harness: &mut Harness<'_, ReviewApp>, points: f32) {
 pub(super) fn wait_for<T>(
     harness: &mut Harness<'_, ReviewApp>,
     what: &str,
+    find: impl FnMut(&Harness<'_, ReviewApp>) -> Option<T>,
+    each: impl Fn(&mut Harness<'_, ReviewApp>),
+) -> T {
+    wait_in_frames(harness, what, find, each, step)
+}
+
+/// [`wait_until_unsettled`] for a minimized window, in frames it is asked to paint
+/// ([`paint_while_hidden`]): for a test that reads the screen of a hidden window.
+pub(super) fn paint_until(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
+    is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
+) {
+    let find = |harness: &Harness<'_, ReviewApp>| is_done(harness).then_some(());
+    wait_in_frames(harness, what, find, |_| {}, paint_while_hidden);
+}
+
+/// [`wait_for`] with `run_frame` as each frame.
+fn wait_in_frames<T>(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
     mut find: impl FnMut(&Harness<'_, ReviewApp>) -> Option<T>,
     each: impl Fn(&mut Harness<'_, ReviewApp>),
+    run_frame: fn(&mut Harness<'_, ReviewApp>),
 ) -> T {
     let _step = cv_testkit::step(format!("waiting for {what}"));
     let (started, mut idle) = (Instant::now(), Duration::ZERO);
     loop {
         let (is_busy, frame) = (harness.state().services.background.running() > 0, Instant::now());
         each(harness);
-        harness.step();
+        run_frame(harness);
         if let Some(found) = find(harness) {
             return found;
         }
@@ -205,7 +231,9 @@ pub(super) fn wait_until_still<T: PartialEq>(
 pub(super) const SETTLE_FRAMES: usize = 4;
 
 fn settle(harness: &mut Harness<'_, ReviewApp>) {
-    harness.run_steps(SETTLE_FRAMES);
+    for _ in 0..SETTLE_FRAMES {
+        step(harness);
+    }
 }
 
 /// Steps until no background work (git, the provider) is left for a few frames: what was on its
@@ -217,7 +245,7 @@ pub(super) fn settle_background(harness: &mut Harness<'_, ReviewApp>) {
     let started = Instant::now();
     let mut idle_frames = 0;
     while idle_frames < 3 {
-        harness.step();
+        step(harness);
         let is_idle = harness.state().services.background.running() == 0;
         idle_frames = if is_idle { idle_frames + 1 } else { 0 };
         assert!(
@@ -240,7 +268,7 @@ pub(super) fn wait_idle(harness: &mut Harness<'_, ReviewApp>) {
     let started = Instant::now();
     let mut idle_frames = 0;
     while idle_frames < 20 {
-        harness.step();
+        step(harness);
         cv_testkit::let_threads_run(Duration::from_millis(10));
         idle_frames =
             if harness.state().services.background.running() == 0 { idle_frames + 1 } else { 0 };
@@ -595,7 +623,8 @@ pub(super) fn shows_folder_view(harness: &Harness<'_, ReviewApp>) -> bool {
 
 /// Advances simulated time; each frame also gives background work a moment of real time. Each
 /// frame moves egui's clock on by the harness's step unless the test pinned the next frames' time
-/// (`harness.input_mut().time`), which would hold the clock still.
+/// (`harness.input_mut().time`), which would hold the clock still. A minimized window's frames are
+/// passes of `App::logic` alone ([`step`]).
 pub(super) fn pump(harness: &mut Harness<'_, ReviewApp>, seconds: f64) {
     let _step = cv_testkit::step(format!("letting {seconds} s of simulated time pass"));
     let time = |harness: &Harness<'_, ReviewApp>| harness.ctx.input(|input| input.time);
@@ -608,9 +637,75 @@ pub(super) fn pump(harness: &mut Harness<'_, ReviewApp>, seconds: f64) {
             time(harness),
             harness.input().time
         );
-        harness.step();
+        step(harness);
         cv_testkit::let_threads_run(Duration::from_millis(3));
     }
+}
+
+/// One frame as eframe 0.37 runs it. A visible window gets a pass that runs `App::logic` and
+/// `App::ui` (kittest's step). A minimized one gets `App::logic` alone through
+/// `Context::run_logic`, as eframe's `update_logic_only` gives it, with no `ui` and nothing drawn:
+/// the shipped path of a minimized window (`list_pages::tick_while_hidden`), so a walkthrough fails
+/// when that path stops keeping the lists. Without a pass egui's time stands, while the shipped
+/// lists run on the system clock; this pass moves egui's time on by the harness's step first (to
+/// the pinned time where the test pinned one), so the lists' clock in tests (`FrameClock`) moves
+/// as the wall clock would. The screen a minimized window's test reads comes from a frame it is
+/// asked to paint while hidden ([`paint_while_hidden`]).
+pub(super) fn step(harness: &mut Harness<'_, ReviewApp>) {
+    if !is_minimized(harness) {
+        harness.step();
+        return;
+    }
+    let input = harness.input().clone();
+    let step = f64::from(input.predicted_dt);
+    harness.ctx.input_mut(|now| now.time = input.time.unwrap_or(now.time + step).max(now.time));
+    let ctx = harness.ctx.clone();
+    let mut frame = eframe::Frame::_new_kittest();
+    let _output = ctx.run_logic(&input, |ctx| {
+        eframe::App::logic(harness.state_mut(), ctx, &mut frame);
+    });
+}
+
+/// One frame ([`step`]), then real time until every list load it started landed. List time is
+/// egui's time in tests (`FrameClock`) and stands still between frames, so a load the frame
+/// started is asked, answered and landed at that frame's time however long the host took in real
+/// time: its ask is dated at the frame that sent it, and an interval counts from there.
+pub(super) fn frame_and_land(harness: &mut Harness<'_, ReviewApp>) {
+    step(harness);
+    cv_testkit::poll_until("the loads of the frame to land", || {
+        harness.state().services.lists.quiet()
+    });
+}
+
+/// Whether the window of the next frame is minimized ([`set_minimized`]).
+fn is_minimized(harness: &Harness<'_, ReviewApp>) -> bool {
+    let viewport = harness.input().viewports.get(&egui::ViewportId::ROOT);
+    viewport.and_then(|viewport| viewport.minimized).unwrap_or(false)
+}
+
+/// A pass of a minimized window that runs `App::ui` and draws: eframe paints a hidden window when
+/// it is asked to (`ViewportCommand::RequestPaintWhileHidden`), and a window covered where the
+/// system reports it is hidden to the app but still drawn. For a test that reads the screen while
+/// the window is minimized, or scrolls it; the lists tick once there too, in `App::logic`.
+pub(super) fn paint_while_hidden(harness: &mut Harness<'_, ReviewApp>) {
+    assert!(is_minimized(harness), "a visible window paints in every frame");
+    harness.step();
+}
+
+/// A frame with the window minimized ([`step`]: `App::logic` alone), or restored and focused (a
+/// pass that draws). A minimized window is not visible: the lists keep current at their slow
+/// interval.
+pub(super) fn set_minimized(harness: &mut Harness<'_, ReviewApp>, is_minimized: bool) {
+    let _step = cv_testkit::step(format!("a frame with the window minimized: {is_minimized}"));
+    set_window(harness, is_minimized, !is_minimized);
+}
+
+/// A frame with the window restored from minimized but not focused: the owner brought it back
+/// beside another window that keeps the focus. Visible, so the lists, their row statuses,
+/// read-ahead and line counts run (`cv_base::platform::is_window_visible`).
+pub(super) fn restore_unfocused(harness: &mut Harness<'_, ReviewApp>) {
+    let _step = cv_testkit::step("a frame with the window restored, not focused");
+    set_window(harness, false, false);
 }
 
 /// A frame with the window focused or not.
@@ -619,7 +714,16 @@ pub(super) fn set_focus(harness: &mut Harness<'_, ReviewApp>, is_focused: bool) 
     let viewport = harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
     viewport.focused = Some(is_focused);
     harness.input_mut().focused = is_focused;
-    harness.step();
+    step(harness);
+}
+
+/// The window's state from the next frame on, and that frame ([`step`]).
+fn set_window(harness: &mut Harness<'_, ReviewApp>, is_minimized: bool, is_focused: bool) {
+    let viewport = harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+    viewport.minimized = Some(is_minimized);
+    viewport.focused = Some(is_focused);
+    harness.input_mut().focused = is_focused;
+    step(harness);
 }
 
 /// The URLs the last frame asked the platform to open.

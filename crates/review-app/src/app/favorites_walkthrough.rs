@@ -15,8 +15,8 @@ use super::ReviewApp;
 use super::github_mock::GitHubHost;
 use super::mock_host::MockHost;
 use super::walkthrough::{
-    app_with, has, press, pump, saved_paths, saved_settings, secondary_press, set_focus,
-    wait_until, wait_until_unsettled,
+    app_with, has, paint_until, paint_while_hidden, press, pump, saved_paths, saved_settings,
+    secondary_press, set_minimized, wait_until, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::FAVORITES_LANE;
 use cv_runtime::route::Route;
@@ -93,10 +93,10 @@ fn card_mixes_two_platforms_newest_updated_first() {
         &[gitlab.connection("gitlab", "Team GitLab"), github.connection("github", "Acme GitHub")],
         &[("gitlab", "team/app"), ("github", "acme/widgets"), ("github", "acme/tools")],
     );
-    // The counts below are of the card's first load. The window goes to the background once that
-    // load reached both hosts: the list's own refresh (`LIST_INTERVAL`) waits for the focus then,
-    // however many frames a slow machine steps before the count. Coming back is no return that
-    // refreshes the card (`Attention::without_pauses`).
+    // The counts below are of the card's first load. The window is minimized once that load
+    // reached both hosts: the list's own refresh waits for the minimized window's slow interval
+    // then, however many frames a slow machine steps before the count. Coming back is no return
+    // that refreshes the card (`Attention::without_pauses`).
     harness.state_mut().attention = Attention::without_pauses();
     let lists_repositories = |github: &GitHubHost| {
         STARRED.iter().all(|repository| github.count("GET", &pulls_path(repository)) > 0)
@@ -104,11 +104,13 @@ fn card_mixes_two_platforms_newest_updated_first() {
     wait_until_unsettled(&mut harness, "the card's first load at both hosts", |_| {
         gitlab.count(APP_LISTING) > 0 && lists_repositories(&github)
     });
-    set_focus(&mut harness, false);
-    wait_until_unsettled(&mut harness, "the Favorites card's rows", |harness| {
+    // A minimized window draws nothing: the card is read in frames it is asked to paint.
+    set_minimized(&mut harness, true);
+    paint_until(&mut harness, "the Favorites card's rows", |harness| {
         has(harness, "Favorites (3 repositories), 4 pull requests, expanded")
     });
     pump(&mut harness, 1.0);
+    paint_while_hidden(&mut harness);
     let in_order = |harness: &Harness<'_, ReviewApp>, order: [&str; 4]| {
         let tops: Vec<f32> = order.iter().map(|label| first_top(harness, label)).collect();
         tops.windows(2).all(|pair| pair[0] < pair[1]).then_some(()).ok_or(tops)
@@ -127,7 +129,8 @@ fn card_mixes_two_platforms_newest_updated_first() {
     assert!(has(&harness, "team/app on Team GitLab, 2 pull requests, expanded"));
     assert!(has(&harness, "acme/widgets on Acme GitHub, 1 pull request, expanded"));
     harness.state_mut().services.settings.repository_sections.is_grouped = false;
-    pump(&mut harness, 0.5);
+    paint_while_hidden(&mut harness);
+    paint_while_hidden(&mut harness);
     let mixed = [
         "12 Widgets: faster startup",
         "5 App: retry uploads",
@@ -144,7 +147,7 @@ fn card_mixes_two_platforms_newest_updated_first() {
     }
 
     // The overview's state filter applies: merged pull requests are asked for, not filtered here.
-    set_focus(&mut harness, true);
+    set_minimized(&mut harness, false);
     press(&mut harness, "State: Active");
     press(&mut harness, "Merged");
     wait_until_unsettled(&mut harness, "the merged listing", |_| gitlab.count(APP_LISTING) == 2);

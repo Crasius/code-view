@@ -1,7 +1,7 @@
 //! Lines and files each listed pull request changes, for the size column of the list rows.
 //!
 //! GitHub's search rows bring them along. Elsewhere they cost requests, so they are asked for only
-//! for rows on screen and only while the window is active, and kept per pull request with the
+//! for rows on screen and only while the window is visible, and kept per pull request with the
 //! revision (head commit) they were counted for: an unchanged pull request is never asked again,
 //! and a pushed one never shows the numbers of its older head.
 //!
@@ -318,7 +318,7 @@ fn why(row: &StatRow, was_asked: bool) -> String {
     text.to_owned()
 }
 
-/// Counts the rows on screen that need it, unless the window is inactive (then they wait, still
+/// Counts the rows on screen that need it, unless the window is not visible (then they wait, still
 /// shown as counting). `project_rows` gives every loaded row of a row's repository, which a
 /// batching platform counts together.
 pub fn want<'a>(
@@ -326,9 +326,9 @@ pub fn want<'a>(
     visible: impl IntoIterator<Item = &'a StatRow>,
     project_rows: impl Fn(&StatRow) -> Vec<StatRow>,
 ) {
-    let is_active =
-        services.background.ctx().input(|input| platform::is_window_active(input.viewport()));
-    if !is_active {
+    let is_visible =
+        services.background.ctx().input(|input| platform::is_window_visible(input.viewport()));
+    if !is_visible {
         return;
     }
     for row in visible {

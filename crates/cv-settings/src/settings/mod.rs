@@ -104,11 +104,20 @@ fn shortcuts_group(route: &Route, tab: Option<PullRequestTab>) -> ShortcutGroup 
 }
 
 impl SettingsPage {
-    /// Runs every frame on every route: Ctrl+Comma, "Fix token" requests and Azure CLI sign-in
-    /// renewal. Returns true when the Settings route should open.
-    pub fn update(&mut self, ctx: &egui::Context, services: &mut Services) -> bool {
+    /// Renews the Azure CLI sign-ins that are due and lands the renewals that ended: every drawn
+    /// frame ([`Self::update`]), and every pass of a hidden window (`App::logic`), whose sign-ins
+    /// would lapse otherwise (`onboarding::renewal`).
+    pub fn renew_sign_ins(&mut self, ctx: &egui::Context, services: &mut Services) {
         let tools = self.tools();
         self.renewal.update(ctx, services, tools);
+    }
+
+    /// Runs every drawn frame on every route: Ctrl+Comma, "Fix token" requests and Azure CLI
+    /// sign-in renewal ([`Self::renew_sign_ins`]). Returns true when the Settings route should
+    /// open.
+    pub fn update(&mut self, ctx: &egui::Context, services: &mut Services) -> bool {
+        let tools = self.tools();
+        self.renew_sign_ins(ctx, services);
         if ctx.input_mut(|input| input.consume_shortcut(&OPEN_KEY)) {
             return true;
         }

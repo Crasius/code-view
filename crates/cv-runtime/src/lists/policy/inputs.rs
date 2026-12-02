@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use review_core::http::Api;
+use review_core::listing::UnitKind;
 use review_core::{ProviderKind, WallTime};
 
 use super::Schedule;
@@ -17,7 +18,8 @@ pub struct Presence {
     /// Not minimized and not fully covered.
     pub visible: bool,
     pub focused: bool,
-    /// The monotonic time of the owner's last input.
+    /// The monotonic time of the owner's last input; a return to the window (it became visible
+    /// or focused again) counts as input.
     pub last_input: Duration,
 }
 
@@ -99,6 +101,9 @@ pub struct Inputs<'a> {
     /// When a counted lease reached each unit (the engine keeps it).
     pub leased_at: &'a HashMap<UnitKey, WallTime>,
     pub in_flight: &'a HashSet<UnitKey>,
+    /// The requests in flight per connection and unit kind: one per started batch, whatever
+    /// number of units it carries (the engine keeps them).
+    pub requests: &'a HashMap<(ConnectionStamp, UnitKind), usize>,
     pub hosts: &'a Hosts,
     pub presence: Presence,
     pub now: Now,

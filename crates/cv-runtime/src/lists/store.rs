@@ -16,6 +16,7 @@ use review_core::{Clock, ProviderError, PullRequestSummary, WallTime};
 use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
 use super::leases::Lease;
 use super::persist::{self, Restored};
+use super::policy::SHOWN;
 use super::rows::{Observation, Overlay, Source};
 use super::state::{State, key_of};
 use super::units::{Answered, Origin, Pending, UnitError, Want};
@@ -109,8 +110,17 @@ impl ListStore {
         state.prune();
     }
 
+    /// The list of `key` has a recipe: [`Self::set_recipe`] set one, or the saved units brought
+    /// it, and no change of its connection and no eviction dropped it since.
+    pub fn has_recipe(&self, key: &ListKey) -> bool {
+        self.lock().entries.contains_key(key)
+    }
+
     /// Replaces `holder`'s whole lease set. The owner's wants of the units only the old set reached
-    /// are no longer the owner's (module doc of `leases.rs`).
+    /// are no longer the owner's (module doc of `leases.rs`). Its leases of a shown card
+    /// ([`SHOWN`], or the owner's own class) count as showing their lists; a kept or background
+    /// lease does not, nor does another holder's: the eviction order and the restore window
+    /// follow the last time a list was really shown.
     pub fn set_leases(&self, holder: &str, leases: Vec<Lease>) {
         let now = self.clock.wall();
         let mut state = self.lock();
@@ -120,7 +130,7 @@ impl ListStore {
             state.evict();
         }
         let State { leases, entries, .. } = &mut *state;
-        for lease in leases.iter() {
+        for lease in leases.of(holder).iter().filter(|lease| lease.class <= SHOWN) {
             if let Some(entry) = entries.get_mut(&lease.key) {
                 entry.shown_at = Some(now);
             }
