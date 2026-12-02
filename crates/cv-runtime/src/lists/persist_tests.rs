@@ -148,6 +148,36 @@ fn a_restored_found_unit_is_not_adopted_under_another_recipe() {
     }
 }
 
+/// A list planned under another recipe that still holds the finder takes the restored units it
+/// found (rule 6 as built: a pair joins wherever its finder is a unit of the entry), whether the
+/// page plans the list before or after the restore lands.
+#[test]
+fn a_restored_found_unit_joins_another_recipe_that_holds_its_finder() {
+    let dir = ScratchDir::new("lists-found-shared-finder");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a"]));
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(4)]));
+    assert_eq!(shown(&store, &open), [4]);
+    store.save(&cold);
+    cold.flush();
+
+    let restored_first = next_run(&cold, &clock);
+    planned(&restored_first, &open, &["reach", "other"]);
+    let planned_first = ListStore::new(std::sync::Arc::new(clock.clone()));
+    planned(&planned_first, &open, &["reach", "other"]);
+    planned_first.adopt(restore(&cold, clock.wall()));
+
+    for (order, store) in
+        [("restore, then plan", restored_first), ("plan, then restore", planned_first)]
+    {
+        assert_eq!(units_of(&store, &open), ["reach", "other", "owner:a"], "{order}");
+        assert_eq!(shown(&store, &open), [4], "{order}");
+    }
+}
+
 /// A restored found unit leaves at its finder's first full answer that no longer names it.
 #[test]
 fn a_restored_found_unit_leaves_when_its_finder_no_longer_names_it() {
@@ -195,6 +225,14 @@ fn an_entry_file_of_the_old_layout_is_skipped() {
 
     let restarted = next_run(&cold, &clock);
     assert!(restarted.view(&open).is_none(), "the old entry file is not read");
+
+    planned(&restarted, &open, &["repo:acme/app"]);
+    restarted.merge_answer(&unit_key("repo:acme/app"), at(60), full(vec![row(1)]));
+    assert_eq!(shown(&restarted, &open), [1]);
+    restarted.save(&cold);
+    cold.flush();
+    let third = next_run(&cold, &clock);
+    assert_eq!(shown(&third, &open), [1], "the start after it has its saved list");
 }
 
 /// A unit is written again at once when its rows changed, and only every five minutes when only

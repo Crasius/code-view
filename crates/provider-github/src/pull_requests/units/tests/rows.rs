@@ -253,6 +253,41 @@ async fn a_fine_grained_token_says_it_cannot_list_organizations() {
     assert_eq!(found.kind, AnswerKind::Delta, "the empty list names no organization");
 }
 
+/// Rule 8 of found units (the fix review's blocking finding): single sign-on hid an organization
+/// whose name could not be looked up, so no unit names it. The reach's answer is a delta, else the
+/// list store would drop that organization's unit and rows; the problem names the unnamed one.
+#[tokio::test]
+async fn an_organization_hidden_without_a_name_keeps_the_reach_a_delta() {
+    let server = MockServer::start().await;
+    mount_user(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/user/orgs"))
+        .respond_with(
+            ok_json(json!([{ "login": "acme" }]))
+                .insert_header("x-github-sso", "partial-results; organizations=4242"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/organizations/4242"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let provider = provider_with_token(&server);
+    let reach = unit(&provider, &query(PullRequestScope::Visible), "reach:open");
+
+    let found = answer(&provider, UnitRequest::full(reach)).await.expect("the reach");
+    assert_eq!(super::ids(&found.found), ["owner:mona:open", "owner:acme:open"]);
+    assert_eq!(found.kind, AnswerKind::Delta, "an organization is in no found unit");
+    let problem = found.access.expect("the unnamed organization");
+    assert_eq!(
+        problem.title,
+        "Pull requests from an organization are missing: the sign-in is not authorized for its \
+         SAML single sign-on."
+    );
+}
+
 /// Regression (blocking finding 4 of the fix review): the latest listing of a full search was kept
 /// by its query, and a batch's query changes with its composition. A row an old composition listed
 /// stayed "listed by a full search" for good, so a slim owner row served its old status. The

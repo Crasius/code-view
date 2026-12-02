@@ -525,7 +525,10 @@ fn unknown(request: &UnitRequest) -> ProviderError {
 /// answer names every owner, so the list store drops an organization it no longer names. When the
 /// organizations could not be listed (`owners::Unlisted`) the answer is a delta: the own account is
 /// added and the organizations found before stay, since a token that cannot list them can often
-/// still search them; the access problem says what to do.
+/// still search them; the access problem says what to do. The same holds when single sign-on hid an
+/// organization whose name could not be looked up: it is in no unit the answer names. The page
+/// bound of `owners::organizations` (5,000 organizations, our own number) is not reported, so a
+/// list cut there still answers in full.
 async fn reach(client: &GitHubClient, state: StateFilter) -> Result<UnitRows> {
     client.require_token("Listing your organizations")?;
     if chosen_owners(client).next().is_some() {
@@ -537,7 +540,9 @@ async fn reach(client: &GitHubClient, state: StateFilter) -> Result<UnitRows> {
     let names =
         std::iter::once(reach.login.clone()).chain(reach.organizations.clone()).chain(named);
     let found = names.map(|name| Spec::Owner { name, state }.unit(Rank::Rest)).collect();
-    let kind = if reach.unlisted.is_some() { AnswerKind::Delta } else { AnswerKind::Full };
+    let unnamed = reach.blocked.iter().any(|blocked| blocked.login.is_none());
+    let kind =
+        if reach.unlisted.is_some() || unnamed { AnswerKind::Delta } else { AnswerKind::Full };
     Ok(UnitRows { found, kind, access: reach.problem(client), ..UnitRows::full(Vec::new()) })
 }
 

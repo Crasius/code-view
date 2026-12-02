@@ -879,6 +879,26 @@ fn units_found_through_a_found_unit_leave_with_it() {
     assert_eq!(shown(&store, &overview), Vec::<u64>::new());
 }
 
+/// Two found units that find each other keep neither in the list: once the reach drops one, both
+/// leave, since the recipe reaches neither any more.
+#[test]
+fn found_units_that_find_each_other_leave_together() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:x"]));
+    store.merge_answer(&unit_key("owner:x"), at(1), finds(&["owner:y"]));
+    let finds_back = UnitRows { found: vec![unit("owner:x")], ..full(vec![row(1)]) };
+    store.merge_answer(&unit_key("owner:y"), at(2), finds_back);
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:x", "owner:y"]);
+    assert_eq!(shown(&store, &overview), [1]);
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&[]));
+    assert_eq!(units_of(&store, &overview), ["reach"]);
+    assert!(!holds(&store, "owner:x") && !holds(&store, "owner:y"));
+    assert_eq!(shown(&store, &overview), Vec::<u64>::new());
+}
+
 /// Regression (second review of the Azure DevOps units): a recipe change kept the units the old
 /// recipe's reach found, so a role list planned anew under "keep all" showed everybody's rows of
 /// them. Found units leave with their finder; a change of the keep alone keeps them.

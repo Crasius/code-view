@@ -1,7 +1,8 @@
 //! The units an answer found belong to the unit that found them, in the whole app on the scripted
 //! GitHub host across a restart: an organization the reach no longer names leaves the overview
 //! with its rows, and organizations the token can no longer list stay, with the reach saying why.
-//! Each test asserts what the overview shows, its list's units and the host's request log.
+//! Each test asserts what the overview shows and its list's units; the restart holds the reach's
+//! organization list until the saved units are back, so each test starts from the restored unit.
 
 use egui_kittest::Harness;
 use review_core::{PullRequestScope, StateFilter};
@@ -53,7 +54,21 @@ fn units(harness: &Harness<'_, ReviewApp>) -> Vec<String> {
     view.map(|view| view.units.iter().map(|note| note.id.to_string()).collect()).unwrap_or_default()
 }
 
-/// A first run on two organizations: both rows show and the lists reach the disk.
+/// Whether an entry file on the disk saves `unit` as found by the reach: the pair as the entry
+/// layout writes it.
+fn saves_found(paths: &AppPaths, unit: &str) -> bool {
+    let pair = format!("[\"reach:open\",\"{unit}\"]");
+    let Ok(files) = std::fs::read_dir(paths.cold_cache_dir().join("list-entry")) else {
+        return false;
+    };
+    files.flatten().any(|file| {
+        std::fs::read(file.path())
+            .is_ok_and(|bytes| bytes.windows(pair.len()).any(|window| window == pair.as_bytes()))
+    })
+}
+
+/// A first run on two organizations: both rows show and the lists reach the disk, the entry with
+/// the organization the reach found.
 fn first_run(host: &GitHubListHost, scratch: &ScratchDir) -> AppPaths {
     let paths = saved_paths(scratch, &[host.connection(CONNECTION, "Scripted GitHub")]);
     let (kept, left) = (row_of(host, "org-01"), row_of(host, LEFT));
@@ -68,19 +83,27 @@ fn first_run(host: &GitHubListHost, scratch: &ScratchDir) -> AppPaths {
     };
     // The user's two role searches, the reach, and the units of the user and the two organizations.
     wait_until(&mut harness, "the lists on the disk", |_| {
-        files("list-unit") >= 6 && files("list-entry") >= 1
+        files("list-unit") >= 6 && saves_found(&paths, &format!("owner:{LEFT}:open"))
     });
     paths
 }
 
-/// The app started again on `paths`, until the reach's answer landed.
+/// The app started again on `paths`: the reach's organization list is held until the saved units
+/// are back, the organization `LEFT` among them, then the run goes on until the reach's answer
+/// landed.
 fn restarted(host: &GitHubListHost, paths: AppPaths) -> Harness<'static, ReviewApp> {
     let log = host.script().log();
     log.enter("restart");
+    let held = host.script().hold(ORGANIZATIONS);
     let builder = Harness::builder().with_size([1440.0, 900.0]).with_step_dt(0.25);
     let mut harness = startup::first_frames(builder, |creation| {
         ReviewApp::new(creation, paths, cv_providers::create_provider)
     });
+    let restored = format!("owner:{LEFT}:open");
+    wait_until(&mut harness, "the saved organization unit, the reach held", |harness| {
+        units(harness).contains(&restored) && held.waiting() >= 1
+    });
+    held.release();
     wait_until(&mut harness, "the reach's answer", |harness| {
         log.count("restart", ORGANIZATIONS) >= 1 && harness.state().services.lists.quiet()
     });
@@ -91,8 +114,9 @@ fn restarted(host: &GitHubListHost, paths: AppPaths) -> Harness<'static, ReviewA
 }
 
 /// Regression (second review of the Azure DevOps units): units a reach found never left. The user
-/// left an organization between two runs; the reach's next answer no longer names it, and its unit
-/// and rows leave the overview without a request for it. The other organization stays.
+/// left an organization between two runs; its unit comes back from the disk, the reach's next
+/// answer no longer names it, and its unit and rows leave the overview. The other organization
+/// stays.
 #[test]
 fn an_organization_the_reach_no_longer_names_leaves_the_overview() {
     let host = GitHubListHost::start(World::generated(2, 1, 3));
