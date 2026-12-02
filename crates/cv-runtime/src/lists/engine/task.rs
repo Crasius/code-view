@@ -24,7 +24,9 @@ pub(super) struct Batch {
     /// The most urgent class of its units.
     class: Class,
     units: Vec<(UnitKey, UnitRequest)>,
-    /// Every unit used up its retry steps (`policy::is_past_the_steps`): a retry at the interval.
+    /// Every unit holds a network or server failure and used up its retry steps
+    /// (`policy::is_past_the_steps`): a retry at the interval. After undecodable answers, the
+    /// first whole network failure is asked again as one request at the first step.
     is_past_the_steps: bool,
 }
 
@@ -48,7 +50,11 @@ pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
         };
         let (connection, kind, api) = (&facts.key.connection, facts.unit.kind, facts.unit.api);
         let room = facts.unit.batch.max(1);
-        let is_past_the_steps = policy::is_past_the_steps(facts.failures);
+        let is_past_the_steps = facts
+            .error
+            .as_ref()
+            .is_some_and(|error| matches!(error.kind, ErrorKind::Network | ErrorKind::Server))
+            && policy::is_past_the_steps(facts.failures);
         let open = batches.iter_mut().find(|batch| {
             batch.connection == *connection
                 && batch.kind == kind
