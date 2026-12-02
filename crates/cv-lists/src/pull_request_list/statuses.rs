@@ -12,19 +12,24 @@
 //! - Azure DevOps: one request per pull request for its policy evaluations (with a token: policies
 //!   need sign-in even on public projects).
 //!
-//! An answer stays until the row's listing is answered again (Refresh, a revisit): then a row asks
-//! again only when the listing shows it changed (head, update time, state, votes), its checks were
-//! still running or the last attempt failed. So a running check shows its outcome with the list's
-//! next refresh, and settled rows cost nothing. The previous answer stays on screen meanwhile.
+//! One rule renews the answers, whatever relisted the row (Refresh, a revisit, the beat, a warm, a
+//! catch-up with another page's answer): a row whose listing answered after its last request
+//! ([`StatusRow::listed_at`]) asks again ([`RowStatuses::is_due`]), never while one runs. GitHub
+//! and GitLab rows ask on every relist: a vote need not change their listing. Azure DevOps lists
+//! votes but no update time, so its rows ask while not settled: the last attempt failed, the
+//! verdict is not passed (a failed row may have a check running; no checks counts as settled), or
+//! the listing changed (head, state, votes, rollup). The answer stays on screen meanwhile; a newer
+//! listing's rollup or votes that differ from it win until the next answer is in.
 //!
-//! A vote does not always change the listing: GitLab's list names only who is asked to review,
-//! GitHub's votes come with the checks, and an approval need not move the update time the listing
-//! shows (GitLab's, say). So a refresh of the page (the scheduler's beat, a return to the window, a warm)
-//! renews the answers ([`RowStatuses::renew`]): rows of those platforms ask again once their
-//! listing answered after it. Azure DevOps lists the votes, so its rows keep the rule above.
+//! Status requests per relist of a card with n rows on screen (`[observed]` in `request_budget`,
+//! `pr_list_status_walkthrough`): GitHub none for search rows, GitLab one per project, Azure DevOps
+//! one per unsettled row, at most n; GitHub rows its listing did not answer, one per repository
+//! (`[untested]`).
 //!
 //! A request the host's rate-limit pause holds back ([`RowStatuses::is_held`]) waits at the
 //! budget until the pause ends and stays running meanwhile; the row shows it as waiting.
+
+mod plan;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -33,12 +38,13 @@ use cv_base::platform::is_window_active;
 use cv_runtime::load::Load;
 use cv_services::Services;
 use cv_services::writes::Writes;
-use review_core::http::Api;
 use review_core::{
-    Check, CheckState, ProviderKind, PullRequestSummary, Reviewer, RowStatus, RunStatus,
+    Check, CheckState, ProviderKind, PullRequestSummary, ReviewVote, Reviewer, RowStatus,
+    RunStatus, WallTime,
 };
 
 use super::pauses::Pauses;
+use plan::{Plan, lists_votes, plan};
 
 /// Requests in flight at once; further rows wait their turn.
 const MAX_RUNNING: usize = 4;
@@ -53,9 +59,10 @@ pub(crate) struct StatusRow {
     pub number: u64,
     /// The pull request's storage key: answers are kept by it.
     pub storage_key: String,
-    /// When the listing that shows the row last answered ([`cv_services::Services::now`]).
-    pub listed_at: f64,
-    /// What the listing tells about the pull request: head, update time, state and votes.
+    /// When the listing that shows the row last answered, its own answer or another page's it
+    /// caught up with; `None` before any.
+    pub listed_at: Option<WallTime>,
+    /// What the listing tells about the pull request: head, update time, state, votes, rollup.
     pub fingerprint: u64,
 }
 
@@ -65,7 +72,7 @@ impl StatusRow {
         kind: ProviderKind,
         has_token: bool,
         storage_key: String,
-        listed_at: f64,
+        listed_at: Option<WallTime>,
         summary: &PullRequestSummary,
     ) -> Self {
         Self {
@@ -82,13 +89,14 @@ impl StatusRow {
 }
 
 /// What the listing tells about a pull request, as one number: two rows with the same one show
-/// the same head, update time, state, draft flag and votes.
+/// the same head, update time, state, draft flag, votes and combined checks.
 pub(super) fn fingerprint(summary: &PullRequestSummary) -> u64 {
     let mut hasher = DefaultHasher::new();
     summary.head_sha.hash(&mut hasher);
     summary.updated_at.hash(&mut hasher);
     summary.state.hash(&mut hasher);
     summary.is_draft.hash(&mut hasher);
+    summary.checks.hash(&mut hasher);
     for reviewer in &summary.reviewers {
         reviewer.identity.id.hash(&mut hasher);
         reviewer.vote.hash(&mut hasher);
@@ -108,51 +116,11 @@ pub(crate) enum ChecksShown<'a> {
     Unknown(&'a str),
 }
 
-/// How a row's checks come.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plan {
-    /// One request for the rows of a repository.
-    Batch,
-    /// One request per pull request.
-    Single,
-    /// Not asked for; the reason shows instead.
-    NotOffered(&'static str),
-}
-
-fn plan(row: &StatusRow) -> Plan {
-    match (row.kind, row.has_token) {
-        (ProviderKind::AzureDevOps, true) => Plan::Single,
-        (ProviderKind::GitHub | ProviderKind::GitLab, true) => Plan::Batch,
-        (ProviderKind::AzureDevOps, false) => Plan::NotOffered(
-            "Azure DevOps shows branch policies only to signed-in users. Add a token to see them here.",
-        ),
-        (ProviderKind::GitHub, false) => Plan::NotOffered(
-            "Without a token GitHub lists a repository's pull requests without their checks. Add a token to see them here.",
-        ),
-        (ProviderKind::GitLab, false) => Plan::NotOffered(
-            "Without a token GitLab allows only a few GraphQL requests an hour, so pipelines and approvals are not loaded here. Add a token to see them.",
-        ),
-    }
-}
-
-impl Plan {
-    /// The kind of request the row's checks go out with (see the module doc), whose rate-limit
-    /// pause holds them back.
-    fn api(self) -> Option<Api> {
-        match self {
-            Plan::Batch => Some(Api::GraphQl),
-            Plan::Single => Some(Api::Rest),
-            Plan::NotOffered(_) => None,
-        }
-    }
-}
-
-/// The platform's listing carries every reviewer's vote, so a vote changes the row's fingerprint.
-fn lists_votes(kind: ProviderKind) -> bool {
-    match kind {
-        ProviderKind::AzureDevOps => true,
-        ProviderKind::GitHub | ProviderKind::GitLab => false,
-    }
+/// The listed reviewers carry a vote (GitLab's name only who is asked) that `answered` lacks.
+fn has_other_votes(listed: &[Reviewer], answered: &[Reviewer]) -> bool {
+    let vote = |reviewer: &Reviewer| (reviewer.identity.id.clone(), reviewer.vote);
+    listed.iter().any(|reviewer| reviewer.vote != ReviewVote::None)
+        && listed.iter().map(vote).ne(answered.iter().map(vote))
 }
 
 #[derive(Default)]
@@ -162,19 +130,26 @@ pub(crate) struct RowStatuses {
     running: Vec<Running>,
     /// The last write of the user's the answers' reviewers show ([`Writes::last`]).
     writes_seen: u64,
-    /// When the page last refreshed ([`Self::renew`]): older answers of rows whose listing cannot
-    /// show a vote are asked again.
-    renewed_at: f64,
 }
 
 struct Entry {
     /// When the latest request for the row started.
-    requested_at: f64,
+    requested_at: WallTime,
+    /// When the request `latest` answered started: a listing after it may know better.
+    answer_asked_at: WallTime,
     /// The row's [`StatusRow::fingerprint`] then.
     fingerprint: u64,
     phase: Phase,
     /// The latest answer, shown while a newer one loads.
     latest: Option<RowStatus>,
+}
+
+impl Entry {
+    /// The row's listing answered after the request `latest` answered: where it shows otherwise,
+    /// it wins.
+    fn is_behind(&self, row: &StatusRow) -> bool {
+        row.listed_at > Some(self.answer_asked_at)
+    }
 }
 
 enum Phase {
@@ -190,40 +165,49 @@ struct Running {
 }
 
 impl RowStatuses {
-    /// What `row`'s checks indicator shows; `rollup` is the listing's combined state, if any.
+    /// What `row`'s checks indicator shows; `rollup` is the listing's combined state, if any. A
+    /// rollup listed after the answer's request that differs from its verdict wins.
     pub(crate) fn checks<'a>(
         &'a self,
         row: &StatusRow,
         rollup: Option<RunStatus>,
     ) -> ChecksShown<'a> {
+        let rollup = rollup.map(CheckState::from);
         if let Plan::NotOffered(reason) = plan(row) {
-            return rollup
-                .map_or(ChecksShown::Unknown(reason), |run| ChecksShown::Rollup(run.into()));
+            return rollup.map_or(ChecksShown::Unknown(reason), ChecksShown::Rollup);
         }
         let entry = self.entries.get(&row.storage_key);
-        match entry.map(|entry| (&entry.phase, entry.latest.as_ref())) {
-            Some((Phase::Failed(message), _)) => ChecksShown::Unknown(message),
-            Some((_, Some(status))) => ChecksShown::Known(status),
-            Some((Phase::Done, None)) => {
+        let is_overruled = |entry: &Entry, status: &RowStatus| {
+            entry.is_behind(row) && rollup.is_some_and(|state| status.verdict() != Some(state))
+        };
+        match entry.map(|entry| (entry, &entry.phase, entry.latest.as_ref())) {
+            Some((_, Phase::Failed(message), _)) => ChecksShown::Unknown(message),
+            Some((entry, _, Some(status))) if !is_overruled(entry, status) => {
+                ChecksShown::Known(status)
+            }
+            Some((_, Phase::Done, None)) => {
                 ChecksShown::Unknown("The platform did not report checks for this pull request.")
             }
-            Some((Phase::Running, None)) | None => {
-                rollup.map_or(ChecksShown::Loading, |run| ChecksShown::Rollup(run.into()))
-            }
+            Some(_) | None => rollup.map_or(ChecksShown::Loading, ChecksShown::Rollup),
         }
     }
 
-    /// The reviewers to show: the answer's where it brought votes the listing lacks, else `listed`.
+    /// The reviewers to show: the answer's where it brought votes the listing lacks, else `listed`;
+    /// `listed` also where the listing answered after the answer's request with other votes.
     pub(crate) fn reviewers<'a>(
         &'a self,
         row: &StatusRow,
         listed: &'a [Reviewer],
     ) -> &'a [Reviewer] {
-        self.entries
-            .get(&row.storage_key)
-            .and_then(|entry| entry.latest.as_ref())
-            .and_then(|status| status.reviewers.as_deref())
-            .unwrap_or(listed)
+        let Some(entry) = self.entries.get(&row.storage_key) else {
+            return listed;
+        };
+        match entry.latest.as_ref().and_then(|status| status.reviewers.as_deref()) {
+            Some(answered) if !(entry.is_behind(row) && has_other_votes(listed, answered)) => {
+                answered
+            }
+            Some(_) | None => listed,
+        }
     }
 
     /// The approvals the platform requires of the row, once its answer is in.
@@ -256,43 +240,39 @@ impl RowStatuses {
         }
     }
 
-    /// The page refreshed at `now`: answers older than that are asked again where the listing
-    /// cannot show a vote, once their listing answered after this.
-    pub(crate) fn renew(&mut self, now: f64) {
-        self.renewed_at = now;
-    }
-
-    /// Nothing asked for yet, or the listing answered since the last request and the row changed,
-    /// still had checks running, failed, or was renewed since; never while a request for it runs.
+    /// Nothing asked for yet, or the listing answered since the last request and the row is not
+    /// settled (module doc); never while a request for it runs.
     fn is_due(&self, row: &StatusRow) -> bool {
         let Some(entry) = self.entries.get(&row.storage_key) else {
             return true;
         };
-        let is_relisted = row.listed_at > entry.requested_at;
-        let is_unsettled = match &entry.phase {
+        let is_settled = match &entry.phase {
             Phase::Running => return false,
-            Phase::Failed(_) => true,
-            Phase::Done => entry
-                .latest
-                .as_ref()
-                .is_some_and(|status| status.verdict() == Some(CheckState::Pending)),
+            Phase::Failed(_) => false,
+            Phase::Done => {
+                let verdict = entry.latest.as_ref().and_then(RowStatus::verdict);
+                lists_votes(row.kind)
+                    && entry.fingerprint == row.fingerprint
+                    && verdict.is_none_or(|verdict| verdict == CheckState::Passed)
+            }
         };
-        let is_renewed = entry.requested_at < self.renewed_at && !lists_votes(row.kind);
-        is_relisted && (is_unsettled || is_renewed || entry.fingerprint != row.fingerprint)
+        row.listed_at > Some(entry.requested_at) && !is_settled
     }
 
-    fn start(&mut self, rows: &[&StatusRow], now: f64, load: Load<Vec<(u64, RowStatus)>>) {
+    fn start(&mut self, rows: &[&StatusRow], now: WallTime, load: Load<Vec<(u64, RowStatus)>>) {
         for row in rows {
-            let latest = self.entries.remove(&row.storage_key).and_then(|entry| entry.latest);
-            self.entries.insert(
-                row.storage_key.clone(),
-                Entry {
-                    requested_at: now,
-                    fingerprint: row.fingerprint,
-                    phase: Phase::Running,
-                    latest,
-                },
-            );
+            let earlier = self.entries.remove(&row.storage_key);
+            let answer_asked_at = earlier.as_ref().map_or(now, |entry| entry.answer_asked_at);
+            let latest = earlier.and_then(|entry| entry.latest);
+            let fingerprint = row.fingerprint;
+            let entry = Entry {
+                requested_at: now,
+                answer_asked_at,
+                fingerprint,
+                phase: Phase::Running,
+                latest,
+            };
+            self.entries.insert(row.storage_key.clone(), entry);
         }
         let rows = rows.iter().map(|row| (row.storage_key.clone(), row.number)).collect();
         self.running.push(Running { rows, load });
@@ -317,6 +297,7 @@ impl RowStatuses {
                 match &load {
                     Load::Ready(answers) => {
                         entry.phase = Phase::Done;
+                        entry.answer_asked_at = entry.requested_at;
                         entry.latest = answers
                             .iter()
                             .find(|(answered, _)| *answered == number)
@@ -362,8 +343,10 @@ impl RowStatuses {
     /// `row`'s entry in `phase` with the answer `latest`, asked for when its listing answered.
     #[cfg(test)]
     fn insert_for_test(&mut self, row: &StatusRow, phase: Phase, latest: Option<RowStatus>) {
+        let asked_at = row.listed_at.unwrap_or(WallTime::from_unix_millis(0));
+        let fingerprint = row.fingerprint;
         let entry =
-            Entry { requested_at: row.listed_at, fingerprint: row.fingerprint, phase, latest };
+            Entry { requested_at: asked_at, answer_asked_at: asked_at, fingerprint, phase, latest };
         self.entries.insert(row.storage_key.clone(), entry);
     }
 }
@@ -375,7 +358,7 @@ pub(crate) fn want(statuses: &mut RowStatuses, services: &mut Services, visible:
     if !is_active {
         return;
     }
-    let now = services.now();
+    let now = services.wall_now();
     for row in visible {
         if statuses.running.len() >= MAX_RUNNING || !statuses.is_due(row) {
             continue;
@@ -413,6 +396,7 @@ pub(crate) fn want(statuses: &mut RowStatuses, services: &mut Services, visible:
 #[cfg(test)]
 mod tests {
     use review_core::Check;
+    use review_core::http::Api;
 
     use super::*;
 
@@ -424,13 +408,28 @@ mod tests {
             repository_key: "group/app".into(),
             number: 7,
             storage_key: "c|group/app|7".into(),
-            listed_at: 10.0,
+            listed_at: Some(at(10)),
             fingerprint: 1,
         }
     }
 
+    /// `seconds` after the epoch.
+    fn at(seconds: i64) -> WallTime {
+        WallTime::from_unix_millis(seconds * 1000)
+    }
+
     fn status(state: CheckState) -> RowStatus {
         RowStatus { checks: vec![Check::new("build", state)], ..RowStatus::default() }
+    }
+
+    fn reviewer(id: &str, vote: ReviewVote) -> Reviewer {
+        let identity = review_core::UserIdentity {
+            id: id.into(),
+            display_name: id.into(),
+            login: None,
+            avatar_url: None,
+        };
+        Reviewer { identity, vote, is_required: false, is_group: false }
     }
 
     #[test]
@@ -440,20 +439,24 @@ mod tests {
         assert!(statuses.is_due(&listed), "never asked");
         statuses.answered_for_test(&listed, status(CheckState::Passed));
         assert!(!statuses.is_due(&listed));
-        let relisted = StatusRow { listed_at: 30.0, ..listed.clone() };
-        assert!(!statuses.is_due(&relisted), "listed again, unchanged and settled");
+        let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
+        assert!(!statuses.is_due(&relisted), "listed again, unchanged and passed");
         let pushed = StatusRow { fingerprint: 2, ..relisted };
-        assert!(statuses.is_due(&pushed), "a push, an update or a vote");
+        assert!(statuses.is_due(&pushed), "a push, an update, a vote or a new rollup");
         assert!(
-            !statuses.is_due(&StatusRow { listed_at: 10.0, ..pushed }),
+            !statuses.is_due(&StatusRow { listed_at: Some(at(10)), ..pushed }),
             "the listing has not answered since the request"
         );
+        let no_checks = StatusRow { storage_key: "c|group/app|8".into(), number: 8, ..listed };
+        statuses.answered_for_test(&no_checks, RowStatus::default());
+        let relisted = StatusRow { listed_at: Some(at(30)), ..no_checks };
+        assert!(!statuses.is_due(&relisted), "no checks, no verdict to follow");
     }
 
-    /// A GitLab approval may leave the listing as it was: after a refresh of the page its rows ask
-    /// again once their listing answered. Azure DevOps lists the votes, so its rows do not.
+    /// A vote may leave the listing as it was where it does not list them (GitLab, GitHub): their
+    /// rows ask again with every relist. Azure DevOps lists the votes, so a passed row does not.
     #[test]
-    fn a_refresh_renews_the_votes_the_listing_cannot_show() {
+    fn a_relist_renews_the_votes_the_listing_cannot_show() {
         for (kind, asks_again) in [
             (ProviderKind::GitLab, true),
             (ProviderKind::GitHub, true),
@@ -462,12 +465,105 @@ mod tests {
             let mut statuses = RowStatuses::default();
             let listed = row(kind, true);
             statuses.answered_for_test(&listed, status(CheckState::Passed));
-            let relisted = StatusRow { listed_at: 30.0, ..listed.clone() };
-            assert!(!statuses.is_due(&relisted), "{kind:?}: unchanged and settled");
-            statuses.renew(20.0);
             assert!(!statuses.is_due(&listed), "{kind:?}: the listing has not answered since");
+            let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
             assert_eq!(statuses.is_due(&relisted), asks_again, "{kind:?}");
         }
+    }
+
+    /// F5, a revisit, a warm, a beat and a catch-up all move the listing time, which alone renews
+    /// the rows.
+    #[test]
+    fn a_revisit_renews_row_statuses() {
+        for kind in [ProviderKind::GitLab, ProviderKind::GitHub] {
+            let mut statuses = RowStatuses::default();
+            let listed = row(kind, true);
+            statuses.answered_for_test(&listed, status(CheckState::Passed));
+            let revisited = StatusRow { listed_at: Some(at(30)), ..listed };
+            assert!(statuses.is_due(&revisited), "{kind:?}: settled, unchanged, relisted");
+        }
+    }
+
+    #[test]
+    fn a_failed_row_with_a_running_check_is_asked_again() {
+        for kind in [ProviderKind::AzureDevOps, ProviderKind::GitLab, ProviderKind::GitHub] {
+            let mut statuses = RowStatuses::default();
+            let listed = row(kind, true);
+            let checks = vec![
+                Check::new("lint", CheckState::Failed),
+                Check::new("build", CheckState::Pending),
+            ];
+            let failed = RowStatus { checks, ..RowStatus::default() };
+            assert_eq!(failed.verdict(), Some(CheckState::Failed), "failed outranks running");
+            statuses.answered_for_test(&listed, failed);
+            let relisted = StatusRow { listed_at: Some(at(30)), ..listed };
+            assert!(statuses.is_due(&relisted), "{kind:?}: the running check may still pass");
+        }
+    }
+
+    #[test]
+    fn an_azure_row_not_passed_is_asked_again_on_relist() {
+        for state in [CheckState::Failed, CheckState::Pending, CheckState::Neutral] {
+            let mut statuses = RowStatuses::default();
+            let listed = row(ProviderKind::AzureDevOps, true);
+            statuses.answered_for_test(&listed, status(state));
+            assert!(!statuses.is_due(&listed), "{state:?}: not relisted");
+            let relisted = StatusRow { listed_at: Some(at(30)), ..listed };
+            assert!(statuses.is_due(&relisted), "{state:?}: a re-queued policy may pass now");
+        }
+        let mut summary = cv_testkit::samples::summary("group/app", 7);
+        let before = fingerprint(&summary);
+        summary.checks = Some(RunStatus::Succeeded);
+        assert_ne!(fingerprint(&summary), before, "the listing's rollup changes the fingerprint");
+    }
+
+    #[test]
+    fn a_row_with_a_request_in_flight_is_not_asked_twice() {
+        for kind in [ProviderKind::AzureDevOps, ProviderKind::GitLab, ProviderKind::GitHub] {
+            let mut statuses = RowStatuses::default();
+            let listed = row(kind, true);
+            statuses.running_for_test(&listed);
+            let relisted = StatusRow { listed_at: Some(at(30)), fingerprint: 2, ..listed };
+            assert!(!statuses.is_due(&relisted), "{kind:?}: relisted and changed, but on its way");
+        }
+    }
+
+    /// The listing answered after the answer's request: its rollup and its votes win where they
+    /// differ, also while the next request runs; the answer wins again once it is newer.
+    #[test]
+    fn a_listing_newer_than_a_row_status_wins() {
+        let mut statuses = RowStatuses::default();
+        let listed = row(ProviderKind::GitHub, true);
+        let ann_pending = vec![reviewer("ann", ReviewVote::None)];
+        let answer =
+            RowStatus { reviewers: Some(ann_pending.clone()), ..status(CheckState::Failed) };
+        statuses.answered_for_test(&listed, answer.clone());
+        let passed = Some(RunStatus::Succeeded);
+        let ann_approved = vec![reviewer("ann", ReviewVote::Approved)];
+        assert_eq!(statuses.checks(&listed, passed), ChecksShown::Known(&answer), "not newer");
+        assert_eq!(statuses.reviewers(&listed, &ann_approved), ann_pending.as_slice());
+
+        let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
+        assert_eq!(statuses.checks(&relisted, passed), ChecksShown::Rollup(CheckState::Passed));
+        let failed = Some(RunStatus::Failed);
+        assert_eq!(statuses.checks(&relisted, failed), ChecksShown::Known(&answer), "the same");
+        assert_eq!(statuses.checks(&relisted, None), ChecksShown::Known(&answer), "no rollup");
+        assert_eq!(statuses.reviewers(&relisted, &ann_approved), ann_approved.as_slice());
+        let asked_only = [reviewer("ann", ReviewVote::None), reviewer("bo", ReviewVote::None)];
+        assert_eq!(
+            statuses.reviewers(&relisted, &asked_only),
+            ann_pending.as_slice(),
+            "a listing without votes keeps the answer's"
+        );
+
+        statuses.start(&[&relisted], at(40), Load::Idle);
+        assert_eq!(
+            statuses.checks(&relisted, passed),
+            ChecksShown::Rollup(CheckState::Passed),
+            "the old answer stays overruled while the next one loads"
+        );
+        statuses.answered_for_test(&relisted, answer.clone());
+        assert_eq!(statuses.checks(&relisted, passed), ChecksShown::Known(&answer), "newer now");
     }
 
     #[test]
@@ -476,7 +572,7 @@ mod tests {
         let listed = row(ProviderKind::GitLab, true);
         statuses.answered_for_test(&listed, status(CheckState::Pending));
         assert!(!statuses.is_due(&listed));
-        let relisted = StatusRow { listed_at: 30.0, ..listed.clone() };
+        let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
         assert!(statuses.is_due(&relisted), "a running check shows its outcome after a refresh");
         statuses.failed_for_test(&listed, "403 Forbidden");
         assert_eq!(statuses.checks(&listed, None), ChecksShown::Unknown("403 Forbidden"));

@@ -1038,13 +1038,14 @@ fn assert_list_phases(fixture: &Fixture) {
     );
     assert_eq!(listed.get(GRAPHQL).copied(), Some(1), "{listed:?}");
     assert_eq!(listed.get(STATUSES).copied(), Some(1), "{listed:?}");
-    // The revisit refreshes the list once; then the card on screen refreshes every interval, each
-    // time with its rows' checks and votes (one GraphQL request for the project's rows).
+    // The revisit refreshes the list once; then the card on screen refreshes every interval. Every
+    // relist, the revisit's too, renews its rows' checks and votes (one GraphQL request for the
+    // project's rows).
     let revisit = fixture.recorder.endpoints("Back to list + idle (5 min)");
     let beats = usize::try_from(300 / LIST_INTERVAL.as_secs()).expect("a few beats");
     assert_eq!(revisit.get(GROUP_LISTING).copied(), Some(1 + beats), "{revisit:?}");
-    assert_eq!(revisit.get(STATUSES).copied(), Some(beats), "{revisit:?}");
-    assert_eq!(count("Back to list + idle (5 min)"), 1 + 2 * beats, "{revisit:?}");
+    assert_eq!(revisit.get(STATUSES).copied(), Some(1 + beats), "{revisit:?}");
+    assert_eq!(count("Back to list + idle (5 min)"), 2 * (1 + beats), "{revisit:?}");
 }
 
 /// The overview loads the merge request once; the Files tab reads its diffs from the mirror and

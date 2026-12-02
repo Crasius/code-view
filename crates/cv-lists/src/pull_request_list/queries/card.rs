@@ -38,7 +38,6 @@ impl ConnectionResult {
             has_token: true,
             base_url: String::new(),
             load: Live::seeded(Some(rows)),
-            answered_at: 0.0,
             cache_key: String::new(),
             ask: super::ask(review_core::PullRequestScope::Visible, StateFilter::Open, None),
             units: vec![unit],
@@ -71,7 +70,6 @@ impl ConnectionResult {
             base_url: connection.base_url().to_owned(),
             changes: RowChanges::new(cached.as_deref()),
             load: Live::seeded(cached),
-            answered_at: 0.0,
             ask,
             units,
             asked_at: 0.0,
@@ -125,12 +123,6 @@ impl ConnectionResult {
     /// its answer lands.
     pub(crate) fn is_checking(&self) -> bool {
         self.load.is_refreshing() && self.demand.is_users()
-    }
-
-    /// When the provider last answered in this run ([`cv_services::Services::now`]); 0 while the
-    /// rows come from the page cache. Rows ask for their checks again once it moves.
-    pub(crate) fn listed_at(&self) -> f64 {
-        self.answered_at
     }
 
     /// The rows the host changed since the user last saw them.

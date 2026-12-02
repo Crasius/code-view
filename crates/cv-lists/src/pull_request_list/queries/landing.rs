@@ -97,7 +97,6 @@ fn land(
         return;
     }
     result.changes.answered(&shown);
-    result.answered_at = now;
     // The cache's own stamp: one clock read per answer, so a page on the same key catches up to
     // exactly this time.
     result.answered = Answered::of(cache, &result.cache_key);

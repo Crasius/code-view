@@ -177,7 +177,7 @@ fn gitlab_asks_the_rows_on_screen_in_one_request() {
     assert_eq!(
         refreshed.get("POST /api/graphql statuses"),
         Some(&1),
-        "the rows still running, in one request: {refreshed:?}"
+        "every row on screen asks again with the relist, in one request: {refreshed:?}"
     );
     host.report(&["listed", "refresh"]);
 }
@@ -234,10 +234,12 @@ fn azure_devops_policies_votes_and_a_denied_policy() {
     });
     wait_idle(&mut harness);
     let refreshed = host.endpoints("refresh");
+    // A relist asks again every row on screen that has not passed (statuses' module doc): the
+    // failed (!2), the running (!3) and the denied (!4) one; the passed rows stay.
     assert_eq!(
         refreshed.get(evaluations),
-        Some(&2),
-        "only the running and the denied row ask again: {refreshed:?}"
+        Some(&3),
+        "only the rows that have not passed ask again: {refreshed:?}"
     );
     assert!(!refreshed.contains_key("GET /north/Web/_apis/git/repositories/site"));
     host.report(&["listed", "refresh"]);
