@@ -931,18 +931,18 @@ mod tests {
     }
 
     /// Records the delay of every repaint `ctx` is asked for.
-    fn observe_repaints(ctx: &egui::Context) -> Arc<std::sync::Mutex<Vec<Duration>>> {
-        let delays = Arc::new(std::sync::Mutex::new(Vec::new()));
+    fn observe_repaints(ctx: &egui::Context) -> Arc<Mutex<Vec<Duration>>> {
+        let delays = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&delays);
         ctx.set_repaint_observer(move |info| {
-            seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(info.delay);
+            seen.lock().unwrap_or_else(PoisonError::into_inner).push(info.delay);
         });
         delays
     }
 
     /// The delays recorded since the last take.
-    fn take(delays: &std::sync::Mutex<Vec<Duration>>) -> Vec<Duration> {
-        std::mem::take(&mut *delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    fn take(delays: &Mutex<Vec<Duration>>) -> Vec<Duration> {
+        std::mem::take(&mut *delays.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Regression (review of prl-schedule's fix rounds, finding 9): no test failed when the renewal

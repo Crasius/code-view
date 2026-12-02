@@ -171,8 +171,8 @@ impl Schedule {
     /// The `background` units, whatever their rank, take what the seen ones leave of the whole
     /// ceiling, never less than the background's share, a tenth of it, which the seen units give
     /// up. Near the own units' saturation that tenth moves the others from `base` to `bound`: 30
-    /// own and 3 other units at 120 s keep 120 s alone, and beside a background list the others
-    /// wait 900 s and the own units 122 s. The common case has no background list, and it keeps
+    /// own and 3 other units at 120 s all keep 120 s without a background list; beside one the
+    /// others wait 900 s and the own units 122 s. The common case has no background list, and it keeps
     /// the whole ceiling for what is seen.
     pub(super) fn shares(&self, base: Duration, seen: &[&UnitFacts], background: usize) -> Shares {
         let Some(ceiling) = self.ceiling else {
