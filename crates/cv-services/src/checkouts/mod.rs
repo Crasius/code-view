@@ -118,7 +118,8 @@ impl Checkouts {
 
     /// The pull request's head moved to `head` (the page saw it): the checkout follows it silently
     /// where that is safe. Once per head, unless the update ended without a verdict: then again
-    /// when its retry is due at `now` (egui's input time). The frame that lands the failed update
+    /// when its retry is due at `now` (egui's input time), a bounded number of times (`upkeep`).
+    /// The frame that lands the failed update
     /// asks for the wake at that time; each later frame before it asks again. Never while its
     /// checkout or another update runs.
     pub fn follow_head(
@@ -136,17 +137,15 @@ impl Checkouts {
             return;
         }
         if !self.upkeep.wants_update(key, head, now) {
-            if let Some(retry_at) = self.upkeep.retry_at(key, head) {
-                let wait = std::time::Duration::from_secs_f64((retry_at - now).max(0.0));
-                background.ctx().request_repaint_after(wait);
-            }
+            self.upkeep.wake_for_retry(key, head, now, &background.ctx());
             return;
         }
         let record = record.clone();
         self.upkeep.update(&record, key, mirror.clone(), head, background);
     }
 
-    /// "Update checkout" and "Update it": tries again for `head`, whatever was tried before.
+    /// "Update checkout" and "Update it": tries again for `head`, whatever was tried before, and
+    /// gives the timer its tries of the head again.
     pub fn update_now(
         &mut self,
         key: &PullRequestKey,
@@ -160,6 +159,7 @@ impl Checkouts {
         if self.jobs.get(key).is_some_and(Job::is_running) || self.is_busy(key) {
             return;
         }
+        self.upkeep.count_again(key);
         self.upkeep.update(&record, key, mirror.clone(), head, background);
     }
 
@@ -302,24 +302,7 @@ pub(crate) fn poll(services: &mut Services) {
     let ctx = services.background.ctx();
     let changes = services.checkouts.upkeep.poll(&ctx);
     for change in changes {
-        let records = &mut services.checkouts.records;
-        let saved = match change {
-            upkeep::Change::Updated { key, head, log } => records
-                .change(&key.connection_id, &key.repository_key, key.number, |record| {
-                    record.head = head;
-                    record.append_log(log);
-                })
-                .map(drop),
-            upkeep::Change::Stayed { key, log } => records
-                .change(&key.connection_id, &key.repository_key, key.number, |record| {
-                    record.append_log(log);
-                })
-                .map(drop),
-            upkeep::Change::Removed(key) => {
-                records.remove(&key.connection_id, &key.repository_key, key.number)
-            }
-        };
-        if let Err(error) = saved {
+        if let Err(error) = change.apply(&mut services.checkouts.records) {
             save_failed(services, &error);
         }
     }

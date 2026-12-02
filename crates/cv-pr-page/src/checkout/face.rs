@@ -2,6 +2,7 @@
 //! says a checkout exists (and how far behind it is).
 
 use egui::{Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use review_git::checkout::Blocked;
 use review_store::checkouts::CheckoutRecord;
 
 use super::{REMOVAL_ID, is_removable};
@@ -105,8 +106,8 @@ pub(super) fn face(ui: &mut Ui, state: Face, is_open: bool, compact: bool) -> Re
 }
 
 /// The chip after the branches: "Checked out", or in the warning colors "Checked out · 2 commits
-/// behind" or, when the distance could not be told (git failed before it could, or the branch is
-/// gone), "Checked out · Not updated" with the reason in its tooltip; the path in its tooltip.
+/// behind" or, for any other blocked update ([`ChipState::NotUpdated`]), "Checked out · Not
+/// updated" with the reason in its tooltip; the path in its tooltip.
 /// Nothing without a checkout. Once the pull request is merged or closed (`is_finished`), a
 /// worktree the app made offers its removal beside it when it did not go by itself
 /// ([`cv_services::checkouts::finished`]); the tooltip says why.
@@ -144,26 +145,41 @@ pub(crate) fn chip(ui: &mut Ui, key: &PullRequestKey, services: &Services, is_fi
 
 const NOT_UPDATED: &str = "Checked out · Not updated";
 
-/// What the chip says about the last update.
+/// What the chip says about the last update. The menu offers "Update checkout" exactly when the
+/// chip is not plain ([`update_entry`]).
 #[derive(Debug, PartialEq, Eq)]
 enum ChipState {
-    /// No blocked update, or one with nothing to catch up.
+    /// No blocked update, or local commits on a branch that holds the head already.
     Current,
     /// A blocked update and the commits the checkout lacks.
     Behind(usize),
-    /// A blocked update whose distance could not be told (git failed before it could, or the
-    /// branch is gone), and why it was blocked.
+    /// A blocked update with nothing behind that still has work to do (changed files or a
+    /// refusal after a force-push back) or whose distance could not be told (git failed before
+    /// it could, or the branch is gone), and why it was blocked.
     NotUpdated(String),
 }
 
 fn chip_state(status: Option<&Status>) -> ChipState {
-    match status {
-        Some(Status { blocked: Some(blocked), behind, .. }) => match behind {
-            Some(0) => ChipState::Current,
-            Some(behind) => ChipState::Behind(*behind),
-            None => ChipState::NotUpdated(reason(blocked)),
-        },
-        _ => ChipState::Current,
+    let Some(Status { blocked: Some(blocked), behind, .. }) = status else {
+        return ChipState::Current;
+    };
+    match behind {
+        Some(0) if matches!(blocked, Blocked::LocalCommits(_)) => ChipState::Current,
+        Some(behind) if *behind > 0 => ChipState::Behind(*behind),
+        _ => ChipState::NotUpdated(reason(blocked)),
+    }
+}
+
+/// The second line of the menu's "Update checkout", which the menu offers exactly when the chip
+/// is not plain: "2 behind · {reason}" for a known distance, the reason alone otherwise.
+pub(super) fn update_entry(status: Option<&Status>) -> Option<String> {
+    match chip_state(status) {
+        ChipState::Current => None,
+        ChipState::Behind(behind) => {
+            let blocked = status?.blocked.as_ref()?;
+            Some(format!("{behind} behind · {}", reason(blocked)))
+        }
+        ChipState::NotUpdated(why) => Some(why),
     }
 }
 
@@ -207,7 +223,7 @@ fn offered_removal<'a>(
 mod tests {
     use review_git::checkout::Blocked;
 
-    use super::{ChipState, Status, chip_state};
+    use super::{ChipState, Status, chip_state, update_entry};
 
     /// Regression: a failed update left `behind` at 0 and the chip said a clean "Checked out"
     /// on a stale checkout. A blocked update whose distance is unknown says "Not updated" with
@@ -221,7 +237,10 @@ mod tests {
         };
         assert_eq!(chip_state(None), ChipState::Current);
         assert_eq!(chip_state(Some(&Status::default())), ChipState::Current);
-        assert_eq!(chip_state(Some(&blocked(Some(0)))), ChipState::Current);
+        assert_eq!(
+            chip_state(Some(&blocked(Some(0)))),
+            ChipState::NotUpdated("git refused: cannot lock ref".into())
+        );
         assert_eq!(chip_state(Some(&blocked(Some(2)))), ChipState::Behind(2));
         assert_eq!(
             chip_state(Some(&blocked(None))),
@@ -231,5 +250,53 @@ mod tests {
         // "Checked out", and "Update checkout" stays offered for once the branch is back.
         let gone = Status { behind: None, blocked: Some(Blocked::NoBranch), is_updating: false };
         assert_eq!(chip_state(Some(&gone)), ChipState::NotUpdated("the branch is gone".into()));
+    }
+
+    /// Regression: a blocked update with nothing behind showed a plain "Checked out" chip while
+    /// the menu offered "Update checkout". Nothing behind is current only when the branch holds
+    /// the head already (local commits on top of it); changed files or a refusal after a
+    /// force-push back still have work to do, so the chip says "Not updated".
+    #[test]
+    fn nothing_behind_is_current_only_when_the_branch_holds_the_head() {
+        let at_zero =
+            |blocked| Status { behind: Some(0), blocked: Some(blocked), is_updating: false };
+        let local = at_zero(Blocked::LocalCommits(vec!["abc1234  Notes".into()]));
+        assert_eq!(chip_state(Some(&local)), ChipState::Current);
+        assert_eq!(update_entry(Some(&local)), None, "the menu agrees: nothing to update");
+        let changed = at_zero(Blocked::Changed(vec!["a.rs".into()]));
+        assert_eq!(
+            chip_state(Some(&changed)),
+            ChipState::NotUpdated("1 changed file in the checkout".into())
+        );
+        assert_eq!(update_entry(Some(&changed)).as_deref(), Some("1 changed file in the checkout"));
+        let unknown = Status { behind: None, ..local };
+        assert_eq!(
+            chip_state(Some(&unknown)),
+            ChipState::NotUpdated("1 local commit not in the pull request".into())
+        );
+        assert!(update_entry(Some(&unknown)).is_some(), "an unknown distance keeps the entry");
+    }
+
+    /// The menu offers "Update checkout" whenever an update is blocked and the chip is not plain;
+    /// its second line puts a known distance before the reason and gives the reason alone for an
+    /// unknown one or nothing behind.
+    #[test]
+    fn the_menu_offers_the_update_whenever_it_is_blocked() {
+        let refused = |behind| Status {
+            behind,
+            blocked: Some(Blocked::Refused("cannot lock ref".into())),
+            is_updating: false,
+        };
+        assert_eq!(update_entry(None), None);
+        assert_eq!(update_entry(Some(&Status::default())), None, "nothing blocked, no entry");
+        let entry = |status: &Status| update_entry(Some(status));
+        assert_eq!(entry(&refused(None)).as_deref(), Some("git refused: cannot lock ref"));
+        assert_eq!(entry(&refused(Some(0))).as_deref(), Some("git refused: cannot lock ref"));
+        assert_eq!(
+            entry(&refused(Some(2))).as_deref(),
+            Some("2 behind · git refused: cannot lock ref")
+        );
+        let gone = Status { behind: None, blocked: Some(Blocked::NoBranch), is_updating: false };
+        assert_eq!(entry(&gone).as_deref(), Some("the branch is gone"));
     }
 }

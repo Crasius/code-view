@@ -6,10 +6,11 @@ use egui::epaint::CornerRadius;
 use egui::{Align2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use review_store::checkouts::{CheckoutRecord, OpenWith};
 
+use super::face::update_entry;
 use super::{Act, CARET_WIDTH, View, is_removable};
 use cv_base::theme::{self, icons, style};
-use cv_services::checkouts::{self, Status, reason};
-use cv_widgets::{buttons, focus, progress_log, row};
+use cv_services::checkouts::{self, Status};
+use cv_widgets::{buttons, elide, focus, progress_log, row};
 
 const MENU_WIDTH: f32 = 320.0;
 const LOG_HEIGHT: f32 = 260.0;
@@ -165,12 +166,8 @@ fn menu(
             act = Some(Act::Open(with));
         }
     }
-    if let Some(Status { blocked: Some(blocked), behind, .. }) = status {
+    if let Some(subtitle) = update_entry(status) {
         ui.separator();
-        let subtitle = match behind {
-            Some(behind) if *behind > 0 => format!("{behind} behind · {}", reason(blocked)),
-            _ => reason(blocked),
-        };
         if entry(ui, icons::ARROWS_CLOCKWISE, "Update checkout", Some(&subtitle), None, true)
             .clicked()
         {
@@ -210,7 +207,8 @@ fn marker(main: OpenWith, with: OpenWith) -> Option<&'static str> {
     (main == with).then_some("last used")
 }
 
-/// A menu entry with a second line and a marker on the right ("last used").
+/// A menu entry with a second line and a marker on the right ("last used"). The second line is
+/// cut to the row; the whole of it is the entry's hover text then, and always its value.
 fn entry(
     ui: &mut Ui,
     icon: &str,
@@ -220,7 +218,7 @@ fn entry(
     is_enabled: bool,
 ) -> egui::Response {
     let palette = theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(
+    let (rect, mut response) = ui.allocate_exact_size(
         vec2(ui.available_width(), ROW_HEIGHT),
         if is_enabled { Sense::click() } else { Sense::hover() },
     );
@@ -256,23 +254,29 @@ fn entry(
         egui::FontId::proportional(style::BODY_SIZE),
         color,
     );
+    let right = match marker {
+        Some(marker) => {
+            let painted = ui.painter().text(
+                pos2(rect.right() - style::SPACE_S, rect.center().y),
+                Align2::RIGHT_CENTER,
+                marker,
+                egui::FontId::proportional(style::SMALL_SIZE),
+                palette.text_secondary,
+            );
+            painted.left() - style::SPACE_S
+        }
+        None => rect.right() - style::SPACE_S,
+    };
     if let Some(subtitle) = subtitle {
-        ui.painter().text(
-            pos2(left, subtitle_y),
-            Align2::LEFT_CENTER,
-            subtitle,
-            egui::FontId::proportional(style::SMALL_SIZE),
-            palette.text_secondary,
-        );
-    }
-    if let Some(marker) = marker {
-        ui.painter().text(
-            pos2(rect.right() - style::SPACE_S, rect.center().y),
-            Align2::RIGHT_CENTER,
-            marker,
-            egui::FontId::proportional(style::SMALL_SIZE),
-            palette.text_secondary,
-        );
+        let font = egui::FontId::proportional(style::SMALL_SIZE);
+        let galley =
+            elide::line(ui.painter(), subtitle, font, palette.text_secondary, right - left);
+        let is_cut = galley.elided;
+        let top = subtitle_y - galley.size().y / 2.0;
+        ui.painter().galley(pos2(left, top), galley, palette.text_secondary);
+        if is_cut {
+            response = response.on_hover_text(subtitle);
+        }
     }
     focus::ring(ui, &response, rect);
     response
@@ -314,3 +318,7 @@ pub(super) fn log(ui: &mut Ui, record: &CheckoutRecord) -> Option<Act> {
     }
     act
 }
+
+#[cfg(test)]
+#[path = "ready_tests.rs"]
+mod tests;
