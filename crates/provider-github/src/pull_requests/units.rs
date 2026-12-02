@@ -87,7 +87,9 @@
 //!   single sign-on says so on its own unit (`access`); an organization the search could not name
 //!   says so on every unit of its batch. A token that cannot list its organizations (`GET
 //!   /user/orgs` answers 403, or an empty list to a fine-grained token, \[docs\] "List organizations
-//!   for the authenticated user") makes the reach say so with the way out (`owners.rs`).
+//!   for the authenticated user") makes the reach say so with the way out (`owners.rs`). Its answer
+//!   is then a delta, so the organizations an earlier answer found stay; otherwise it is full, and
+//!   the list drops an organization the reach no longer names, with its rows.
 //! - Repositories list through the conditional cache (a page answered 304 brings its cached
 //!   body). Their rows carry neither checks nor votes: rows on screen get both through
 //!   `row_statuses`, and the listing forgets what an earlier search kept for its rows.
@@ -104,8 +106,8 @@ use futures_util::FutureExt as _;
 use futures_util::future::{self, BoxFuture, join_all};
 use review_core::http::Api;
 use review_core::listing::{
-    Keep, ListAsk, ListUnit, Listed, Rank, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest,
-    UnitRows,
+    AnswerKind, Keep, ListAsk, ListUnit, Listed, Rank, Truncated, UnitAnswer, UnitId, UnitKind,
+    UnitRequest, UnitRows,
 };
 use review_core::{ProviderError, PullRequestScope, Result, StateFilter};
 
@@ -519,7 +521,11 @@ fn unknown(request: &UnitRequest) -> ProviderError {
     ProviderError::Local(format!("GitHub lists no unit {}.", request.unit.id))
 }
 
-/// The owners the token reaches as units of `state`; with chosen owners only the login.
+/// The owners the token reaches as units of `state`; with chosen owners only the login. A full
+/// answer names every owner, so the list store drops an organization it no longer names. When the
+/// organizations could not be listed (`owners::Unlisted`) the answer is a delta: the own account is
+/// added and the organizations found before stay, since a token that cannot list them can often
+/// still search them; the access problem says what to do.
 async fn reach(client: &GitHubClient, state: StateFilter) -> Result<UnitRows> {
     client.require_token("Listing your organizations")?;
     if chosen_owners(client).next().is_some() {
@@ -531,7 +537,8 @@ async fn reach(client: &GitHubClient, state: StateFilter) -> Result<UnitRows> {
     let names =
         std::iter::once(reach.login.clone()).chain(reach.organizations.clone()).chain(named);
     let found = names.map(|name| Spec::Owner { name, state }.unit(Rank::Rest)).collect();
-    Ok(UnitRows { found, access: reach.problem(client), ..UnitRows::full(Vec::new()) })
+    let kind = if reach.unlisted.is_some() { AnswerKind::Delta } else { AnswerKind::Full };
+    Ok(UnitRows { found, kind, access: reach.problem(client), ..UnitRows::full(Vec::new()) })
 }
 
 #[cfg(test)]
