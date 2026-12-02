@@ -118,8 +118,9 @@ impl Checkouts {
 
     /// The pull request's head moved to `head` (the page saw it): the checkout follows it silently
     /// where that is safe. Once per head, unless the update ended without a verdict: then again
-    /// when its retry is due at `now` (egui's input time), for which an idle window is woken.
-    /// Never while its checkout or another update runs.
+    /// when its retry is due at `now` (egui's input time). The frame that lands the failed update
+    /// asks for the wake at that time; each later frame before it asks again. Never while its
+    /// checkout or another update runs.
     pub fn follow_head(
         &mut self,
         key: &PullRequestKey,
@@ -293,12 +294,13 @@ pub fn terminal_name(settings: &CheckoutSettings) -> String {
 }
 
 /// Moves finished checkouts, updates, removals, lookups and folder dialogs into the state; a
-/// finished checkout opens what it was asked to. Call once per frame.
+/// finished checkout opens what it was asked to. Call once per frame. An update that failed without
+/// a verdict wakes the app's context (the one `Background` holds) at its retry time.
 pub(crate) fn poll(services: &mut Services) {
     services.checkouts.clones.poll();
     poll_finished(services);
-    let now = services.background.ctx().input(|input| input.time);
-    let changes = services.checkouts.upkeep.poll(now);
+    let ctx = services.background.ctx();
+    let changes = services.checkouts.upkeep.poll(&ctx);
     for change in changes {
         let records = &mut services.checkouts.records;
         let saved = match change {

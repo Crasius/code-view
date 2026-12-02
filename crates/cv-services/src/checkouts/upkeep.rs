@@ -7,7 +7,8 @@
 //! An update that ends without a verdict (git failed while it supplied the head, the task was
 //! lost) is tried again on the frames' clock after [`retry_delay`]; one with a verdict (updated,
 //! local commits, changed files, no branch, a refused merge or reset) waits for the next head or
-//! the user's "Update checkout".
+//! the user's "Update checkout". The update that lands without a verdict asks for a repaint at
+//! its retry time, so an idle window wakes for it.
 //!
 //! Removing a worktree also lives here: asked once, and once more when the worktree has changes.
 
@@ -31,7 +32,8 @@ use cv_widgets::progress_log::{ProgressLog, redact, timestamp};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
     /// Commits of the pull request the checkout lacks; `None` when that could not be told (git
-    /// failed before the head reached the clone, or while it counted).
+    /// failed before the head reached the clone or while it counted, the task was lost, or the
+    /// branch is gone).
     pub behind: Option<usize>,
     /// Why the last update changed nothing.
     pub blocked: Option<Blocked>,
@@ -214,8 +216,10 @@ impl Upkeep {
         self.removal_states.remove(key);
     }
 
-    /// Applies finished updates and removals; `now` is egui's input time of the frame.
-    pub(super) fn poll(&mut self, now: f64) -> Vec<Change> {
+    /// Applies finished updates and removals; `ctx` is the frame's, whose input time is the clock
+    /// a retry is due on and which is woken at that time.
+    pub(super) fn poll(&mut self, ctx: &egui::Context) -> Vec<Change> {
+        let now = ctx.input(|input| input.time);
         let mut changes = Vec::new();
         let mut finished = Vec::new();
         for (key, task) in &mut self.updates {
@@ -227,7 +231,7 @@ impl Upkeep {
         }
         for (key, result) in finished {
             self.updates.remove(&key);
-            changes.push(self.updated(key, result, now));
+            changes.push(self.updated(key, result, ctx, now));
         }
         let mut removed = Vec::new();
         for (key, task) in &mut self.removals {
@@ -260,18 +264,27 @@ impl Upkeep {
     }
 
     /// Lands a finished update (`None`: its task was lost); `now` is egui's input time, from which
-    /// an update without a verdict is tried again.
-    fn updated(&mut self, key: PullRequestKey, result: Option<UpdateResult>, now: f64) -> Change {
+    /// an update without a verdict is tried again, and `ctx` is woken at that retry.
+    fn updated(
+        &mut self,
+        key: PullRequestKey,
+        result: Option<UpdateResult>,
+        ctx: &egui::Context,
+        now: f64,
+    ) -> Change {
         let has_verdict = result.as_ref().is_some_and(|result| result.outcome.is_ok());
         if let Some(tried) = self.tried.get_mut(&key) {
             if has_verdict {
                 tried.failures = 0;
             } else {
                 tried.failures = tried.failures.saturating_add(1);
-                tried.retry_at = Some(now + retry_delay(tried.failures));
+                let delay = retry_delay(tried.failures);
+                tried.retry_at = Some(now + delay);
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay));
             }
         }
         let Some(result) = result else {
+            // Lost tasks keep the sentinel message; `reason` words it without blaming git.
             let blocked = Blocked::Refused(TASK_LOST.into());
             let stamp = timestamp(time::OffsetDateTime::now_utc());
             let log = vec![format!("{stamp}  Not updated: {}", reason(&blocked))];
@@ -328,6 +341,10 @@ pub fn reason(blocked: &Blocked) -> String {
             let commits = counted(commits.len(), "local commit", "local commits");
             format!("{commits} not in the pull request")
         }
+        // A lost task: git refused nothing, and the update is tried again on its own.
+        Blocked::Refused(message) if message == TASK_LOST => {
+            "the update stopped unexpectedly; trying again".to_owned()
+        }
         Blocked::Refused(message) => {
             // git's own error line, not the progress lines a fetch writes before it.
             let mut lines = message.lines();
@@ -344,6 +361,9 @@ pub fn reason(blocked: &Blocked) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
+
     use review_git::checkout::{Blocked, CheckoutError, UpdateOutcome};
 
     use super::{Change, UpdateResult, Upkeep};
@@ -357,16 +377,34 @@ mod tests {
         UpdateResult { outcome, head: "def".into(), behind: None, log: Vec::new() }
     }
 
+    /// A context that records the delay of every repaint request made on it.
+    fn watched_context() -> (egui::Context, Arc<Mutex<Vec<Duration>>>) {
+        let ctx = egui::Context::default();
+        let delays = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&delays);
+        ctx.set_repaint_observer(move |info| {
+            seen.lock().unwrap_or_else(PoisonError::into_inner).push(info.delay);
+        });
+        (ctx, delays)
+    }
+
+    fn taken(delays: &Mutex<Vec<Duration>>) -> Vec<Duration> {
+        std::mem::take(&mut *delays.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Regression: an update that failed while git supplied the head was marked as tried for that
     /// head and never tried again, so the checkout stayed stale until the next push. Without a
-    /// verdict it is wanted again once the backoff passed (10 s, then 20 s); a verdict (local
-    /// commits) is never retried on a timer.
+    /// verdict it is wanted again once the backoff passed (10 s, then 20 s), and the frame that
+    /// lands it asks for a repaint at that time so an idle window wakes; a verdict (local
+    /// commits) is never retried on a timer and wakes nothing.
     #[test]
     fn an_update_without_a_verdict_is_tried_again_after_its_backoff() {
         let (key, mut upkeep) = (key(), Upkeep::default());
+        let (ctx, delays) = watched_context();
         upkeep.starts(&key, "def");
         let failed = Err(CheckoutError::Git("cannot lock ref 'refs/codeview/pull/7/head'".into()));
-        upkeep.updated(key.clone(), Some(result(failed)), 100.0);
+        upkeep.updated(key.clone(), Some(result(failed)), &ctx, 100.0);
+        assert_eq!(taken(&delays), [Duration::from_secs(10)], "the window wakes at the retry");
         assert!(!upkeep.wants_update(&key, "def", 109.0), "not before the backoff");
         assert_eq!(upkeep.retry_at(&key, "def"), Some(110.0));
         assert!(upkeep.wants_update(&key, "def", 110.0), "tried again once it passed");
@@ -374,15 +412,31 @@ mod tests {
 
         upkeep.starts(&key, "def");
         assert!(!upkeep.wants_update(&key, "def", 1_000.0), "not while it runs");
-        upkeep.updated(key.clone(), None, 120.0);
+        let change = upkeep.updated(key.clone(), None, &ctx, 120.0);
         assert_eq!(upkeep.retry_at(&key, "def"), Some(140.0), "a lost task doubles the wait");
+        assert_eq!(taken(&delays), [Duration::from_secs(20)]);
+        let Change::Stayed { log, .. } = change else {
+            panic!("a lost update leaves the checkout");
+        };
+        let [line] = log.as_slice() else {
+            panic!("one line for the lost update: {log:?}");
+        };
+        assert!(
+            line.ends_with("Not updated: the update stopped unexpectedly; trying again"),
+            "a lost task blames no git: {line}"
+        );
+        let status = upkeep.status(&key).expect("a lost update has a status");
+        let blocked = status.blocked.as_ref().expect("a lost update is blocked");
+        assert_eq!(super::reason(blocked), "the update stopped unexpectedly; trying again");
+        assert_eq!(status.behind, None, "nobody counted the distance");
 
         upkeep.starts(&key, "def");
         let local =
             Ok(UpdateOutcome::Blocked(Blocked::LocalCommits(vec!["abc1234  Notes".into()])));
-        upkeep.updated(key.clone(), Some(result(local)), 200.0);
+        upkeep.updated(key.clone(), Some(result(local)), &ctx, 200.0);
         assert!(!upkeep.wants_update(&key, "def", 1.0e9), "a verdict is never retried");
         assert_eq!(upkeep.retry_at(&key, "def"), None);
+        assert!(taken(&delays).is_empty(), "a verdict wakes nothing");
     }
 
     /// A failed fetch's message starts with its progress; the reason names git's error line.
@@ -411,7 +465,7 @@ mod tests {
         assert!(!shown.contains("ghp_secret123"), "the menu shows it redacted too: {shown}");
         let refusal = Ok(UpdateOutcome::Blocked(Blocked::Refused(refused.into())));
         let result = UpdateResult { behind: Some(2), ..result(refusal) };
-        let change = Upkeep::default().updated(key, Some(result), 0.0);
+        let change = Upkeep::default().updated(key, Some(result), &egui::Context::default(), 0.0);
         let Change::Stayed { log, .. } = change else {
             panic!("the checkout stays when git refuses");
         };

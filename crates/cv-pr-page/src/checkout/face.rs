@@ -105,11 +105,11 @@ pub(super) fn face(ui: &mut Ui, state: Face, is_open: bool, compact: bool) -> Re
 }
 
 /// The chip after the branches: "Checked out", or in the warning colors "Checked out · 2 commits
-/// behind" or, when the update failed before the distance could be told, "Checked out · Not
-/// updated" with the reason in its tooltip; the path in its tooltip. Nothing without a checkout.
-/// Once the pull request is merged or
-/// closed (`is_finished`), a worktree the app made offers its removal beside it when it did not go
-/// by itself ([`cv_services::checkouts::finished`]); the tooltip says why.
+/// behind" or, when the distance could not be told (git failed before it could, or the branch is
+/// gone), "Checked out · Not updated" with the reason in its tooltip; the path in its tooltip.
+/// Nothing without a checkout. Once the pull request is merged or closed (`is_finished`), a
+/// worktree the app made offers its removal beside it when it did not go by itself
+/// ([`cv_services::checkouts::finished`]); the tooltip says why.
 pub(crate) fn chip(ui: &mut Ui, key: &PullRequestKey, services: &Services, is_finished: bool) {
     let Some(record) = services.checkouts.record(key) else {
         return;
@@ -151,7 +151,8 @@ enum ChipState {
     Current,
     /// A blocked update and the commits the checkout lacks.
     Behind(usize),
-    /// A blocked update whose distance could not be told, and why it was blocked.
+    /// A blocked update whose distance could not be told (git failed before it could, or the
+    /// branch is gone), and why it was blocked.
     NotUpdated(String),
 }
 
@@ -226,5 +227,9 @@ mod tests {
             chip_state(Some(&blocked(None))),
             ChipState::NotUpdated("git refused: cannot lock ref".into())
         );
+        // A branch that is gone has no distance either: the chip says so instead of a clean
+        // "Checked out", and "Update checkout" stays offered for once the branch is back.
+        let gone = Status { behind: None, blocked: Some(Blocked::NoBranch), is_updating: false };
+        assert_eq!(chip_state(Some(&gone)), ChipState::NotUpdated("the branch is gone".into()));
     }
 }
