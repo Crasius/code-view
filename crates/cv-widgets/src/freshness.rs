@@ -245,7 +245,15 @@ fn label_and_mark(
     let mark_width = mark_width(label.mark);
     let room = row.available_width() - mark_width;
     let font = FontId::proportional(style::SMALL_SIZE);
-    let galley = elide::line(row.painter(), label.text, font, label.tone, room);
+    // A label that fits is laid out unwrapped: a truncating layout reports a width floored below
+    // the text's own when the room exceeds it by less than about half a point, and the status
+    // would then be allocated narrower than the label it draws.
+    let whole = row.painter().layout_no_wrap(label.text.to_owned(), font.clone(), label.tone);
+    let galley = if whole.size().x <= room {
+        whole
+    } else {
+        elide::line(row.painter(), label.text, font, label.tone, room)
+    };
     let (text_rect, status) =
         row.allocate_exact_size(vec2(galley.size().x, HEIGHT), Sense::hover());
     status.widget_info(|| {
