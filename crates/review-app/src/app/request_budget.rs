@@ -698,12 +698,15 @@ fn the_overview_asks_only_for_cards_on_screen() {
         writeln!(report, "{phase}: {lane} + {cards}").unwrap();
     }
     println!("{report}");
-    // Was `opened < 3`. With a token "All" asks the user's own lists beside the group's; they
-    // answer first and empty, the first connection card draws shorter than its skeleton, and the
-    // cards below come on screen and load: every connection card loads at the open (observed: the
-    // starred project once and all three group listings). Pinned until the card keeps its skeleton
-    // height while a unit of its list has not answered (cv-lists, the lead's decision).
-    assert_eq!(hits("opened"), (1, 3), "the open asks every connection card: {report}");
+    // The open asks the cards on screen with their skeletons: the Favorites card and, below it, the
+    // first two connection cards; the third starts below the fold. The number cannot move: a card
+    // keeps its skeleton's height until every unit of its list answered (with a token "All" asks
+    // the user's own lists beside the group's, and they answer first and empty), and every list
+    // here ends with 30 rows, so the change of height once complete makes a card taller: no card
+    // below comes on screen.
+    // Before, a card drew shorter as soon as its own lists answered, and whether the third card
+    // loaded depended on which answer came first (1 + 3, or 1 + 2 in 2 of about 10 runs).
+    assert_eq!(hits("opened"), (1, 2), "the open asks the cards on screen: {report}");
     assert_eq!(hits("refresh"), (1, 0), "Refresh asks the card on screen: {report}");
     assert_eq!(hits("revisit"), (1, 0), "a revisit refreshes the card on screen: {report}");
     assert_eq!(hits("periodic"), (1, 0), "the card on screen refreshes on its own: {report}");

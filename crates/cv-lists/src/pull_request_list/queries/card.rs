@@ -152,7 +152,7 @@ impl ConnectionResult {
     }
 
     /// A unit of the card is on its first load: it has neither rows nor an error yet.
-    pub(super) fn is_unanswered(&self) -> bool {
+    pub(in crate::pull_request_list) fn is_unanswered(&self) -> bool {
         self.shown.notes.is_unanswered
     }
 

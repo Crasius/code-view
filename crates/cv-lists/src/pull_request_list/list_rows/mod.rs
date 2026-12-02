@@ -65,13 +65,17 @@ use super::statuses::{RowStatuses, StatusRow};
 use super::warm::AheadRow;
 
 const ROW_HEIGHT: f32 = 72.0;
-const HEADER_HEIGHT: f32 = 48.0;
-const EMPTY_HEIGHT: f32 = 56.0;
+pub(super) const HEADER_HEIGHT: f32 = 48.0;
+pub(super) const EMPTY_HEIGHT: f32 = 56.0;
 const MESSAGE_HEIGHT: f32 = 112.0;
-const GROUP_GAP: f32 = 16.0;
+pub(super) const GROUP_GAP: f32 = 16.0;
 /// Left of the cards; on the right the scroll gutter comes on top (see [`style::SCROLL_GUTTER`]).
 pub(super) const SIDE_MARGIN: f32 = 24.0;
+/// The placeholder rows of a card whose list has not answered yet: our number. A card never draws
+/// shorter than these while a unit of its list has not answered ([`cards`]), so nothing below it
+/// moves up before its list is complete.
 const SKELETON_ROWS: usize = 4;
+pub(super) const SKELETON_HEIGHT: f32 = SKELETON_ROWS as f32 * ROW_HEIGHT;
 /// Inner padding of a row, left and right.
 const ROW_PADDING: f32 = 20.0;
 const COLUMN_GAP: f32 = 20.0;
