@@ -165,13 +165,13 @@ impl State {
             .units
             .iter()
             .flat_map(|(stamp, units)| units.iter().map(move |(id, record)| (stamp, id, record)))
-            .filter(|(stamp, id, _)| {
-                shown.contains_key(&(*stamp, *id)) && !leased.contains(&(*stamp, *id))
-            })
-            .map(|(stamp, id, record)| {
-                let used = shown.get(&(stamp, id)).copied().max(record.answered_at);
-                let used = used.unwrap_or(WallTime::from_unix_millis(i64::MIN));
-                (used, stamp.clone(), id.clone(), record.bytes)
+            .filter_map(|(stamp, id, record)| {
+                let shown_at = *shown.get(&(stamp, id))?;
+                if leased.contains(&(stamp, id)) {
+                    return None;
+                }
+                let used = shown_at.max(record.answered_at.unwrap_or(shown_at));
+                Some((used, stamp.clone(), id.clone(), record.bytes))
             })
             .collect();
         drop((leased, shown));

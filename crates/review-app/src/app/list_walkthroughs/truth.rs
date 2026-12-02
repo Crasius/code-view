@@ -142,25 +142,35 @@ fn a_quiet_refresh_moves_checked_and_not_last_activity() {
 /// After a restart, rows from the disk say they are this computer's copy, with their age, while
 /// the host has not answered yet. A fresh answer never says so: the overview's list has three
 /// units (the group's listing and the two role lists), its rows show with the group's answer and
-/// its slot says "Checked" only once every unit answered. The role lists answer late on purpose,
-/// so the frames between always come.
+/// its slot says "Checked" only once every unit answered. The host holds the role lists until the
+/// group's rows show, so the frames between always come.
 #[test]
 fn rows_of_an_earlier_run_say_saved_with_their_age() {
     let host = GitLabProject::start(2);
-    host.delay_role_lists(Duration::from_secs(3));
+    host.hold_role_lists();
     let scratch = ScratchDir::new("truth-saved-rows");
     let paths = saved_paths(&scratch, &[host.connection("saved")]);
     {
         let builder = Harness::builder().with_size([1440.0, 900.0]);
         let mut harness = app_with(builder, paths.clone(), cv_providers::create_provider);
-        let (rows_first, said_saved) = (Cell::new(false), Cell::new(false));
-        wait_until_unsettled(&mut harness, "every unit's answer", |harness| {
-            let is_checked = has(harness, "Pull requests: Checked");
-            rows_first.set(rows_first.get() || (has(harness, "Change 2") && !is_checked));
+        let said_saved = Cell::new(false);
+        let saw = |harness: &Harness<'_, ReviewApp>| {
             said_saved.set(said_saved.get() || has(harness, "Pull requests: Saved"));
-            is_checked
+        };
+        wait_until_unsettled(&mut harness, "the group's rows", |harness| {
+            saw(harness);
+            has(harness, "Change 2")
         });
-        assert!(rows_first.get(), "the group's rows showed before the role lists answered");
+        assert!(
+            !has(&harness, "Pull requests: Checked"),
+            "the slot waits for the held role lists: {}",
+            label_with(&harness, "Pull requests: ")
+        );
+        host.release_role_lists();
+        wait_until_unsettled(&mut harness, "every unit's answer", |harness| {
+            saw(harness);
+            has(harness, "Pull requests: Checked")
+        });
         assert!(!said_saved.get(), "a fresh answer is no saved copy");
         assert!(has(&harness, "Change 2"));
         wait_idle(&mut harness);
