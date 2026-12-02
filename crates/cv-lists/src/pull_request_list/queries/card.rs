@@ -152,7 +152,7 @@ impl ConnectionResult {
     }
 
     /// A unit of the card is on its first load: it has neither rows nor an error yet.
-    pub(super) fn is_unanswered(&self) -> bool {
+    pub(in crate::pull_request_list) fn is_unanswered(&self) -> bool {
         self.shown.notes.is_unanswered
     }
 
@@ -223,6 +223,13 @@ impl ConnectionResult {
     #[cfg(test)]
     pub(crate) fn without_rows(mut self) -> Self {
         self.shown.rows = None;
+        self.shown.notes.is_unanswered = true;
+        self
+    }
+
+    /// A unit of the card has not answered yet, beside the units whose rows it shows.
+    #[cfg(test)]
+    pub(crate) fn unanswered_for_test(mut self) -> Self {
         self.shown.notes.is_unanswered = true;
         self
     }

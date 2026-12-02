@@ -367,7 +367,9 @@ fn the_failed_sources_list_names_each_source_and_its_action() {
     settle(&mut harness);
     assert_eq!(host.asked(&favorite_unit("acme/c")), 2, "the retried source");
     assert_eq!(host.asked(&favorite_unit("acme/a")), 1, "no other source");
-    assert_eq!(host.asked(&favorite_unit("acme/b")), 1);
+    let journal: Vec<String> =
+        harness.state_mut().services().lists.journal().map(str::to_owned).collect();
+    assert_eq!(host.asked(&favorite_unit("acme/b")), 1, "{journal:#?}");
 }
 
 /// Regression: when every source failed in a different way, the lane showed the most pressing

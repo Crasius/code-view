@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use cv_testkit::Clicks;
+use egui::ViewportId;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -13,6 +14,7 @@ use review_store::RepositorySections;
 use time::OffsetDateTime;
 
 use super::{Scene, harness, row, scene};
+use crate::pull_request_list::pauses::Pauses;
 use crate::pull_request_list::queries::{
     ConnectionQueries, ConnectionResult, Moment, card_freshness,
 };
@@ -119,6 +121,33 @@ fn a_card_held_by_the_graphql_pause_says_waiting_with_the_time() {
     harness.state_mut().moment = Moment::at(NOW).holding("gh", Api::Rest, 5 * MINUTE);
     harness.run();
     assert!(has(&harness, "gh: Checked 3 min ago"));
+}
+
+/// Regression (review of prl-list-races): a card with the rows of one unit while a pause holds the
+/// other kept its skeleton's height with a skeleton that shimmered for the whole pause. It keeps
+/// the height with the still "Waiting" note and placeholder rows held still: nothing below moves
+/// up, and no frame is asked for the sweep.
+#[test]
+fn a_card_a_pause_holds_in_part_keeps_its_height_and_holds_still() {
+    use super::super::{GROUP_GAP, HEADER_HEIGHT, SKELETON_HEIGHT};
+    let held = card("gl", ProviderKind::GitLab, vec![row(1)], 3 * MINUTE).unanswered_for_test();
+    let below = card("gh", ProviderKind::GitHub, vec![row(2)], MINUTE);
+    let mut scene = with_cards(vec![held, below]);
+    scene.pauses = Pauses::of_test("gl", Api::Rest);
+    scene.moment = Moment::at(NOW).holding("gl", Api::Rest, 5 * MINUTE);
+    let mut harness = harness(1300.0, scene);
+    harness.run();
+    let waiting = "Waiting for GitLab to accept requests again";
+    assert!(harness.query_by_label_contains(waiting).is_some(), "the still note");
+    // The chips of the two cards' headers.
+    let top = |label: &str| harness.get_by_label_contains(label).rect().top();
+    let (held_top, below_top) = (top("gl: Waiting for GitLab"), top("gh: Checked"));
+    assert!(
+        below_top - held_top >= HEADER_HEIGHT + SKELETON_HEIGHT + GROUP_GAP,
+        "not shorter than its skeleton: {held_top} {below_top}"
+    );
+    let delay = harness.output().viewport_output[&ViewportId::ROOT].repaint_delay;
+    assert!(delay > Duration::from_millis(1), "no sweep asks for frames: {delay:?}");
 }
 
 /// Rows from this computer's copy of an earlier run say so, with their age.

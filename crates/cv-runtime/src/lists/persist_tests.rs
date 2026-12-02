@@ -4,12 +4,14 @@ use std::time::Duration;
 
 use cv_testkit::ScratchDir;
 use cv_testkit::clock::ManualClock;
-use review_core::listing::UnitRows;
-use review_core::{Clock, PullRequestSummary, StateFilter};
+use review_core::listing::{AnswerKind, Keep, UnitRows};
+use review_core::{Clock, PullRequestScope, PullRequestSummary, StateFilter, UserIdentity};
 
 use crate::cache::cold::ColdTier;
-use crate::lists::fixture::{at, full, key, planned, row, shown, store, unit, unit_key};
-use crate::lists::{ListState, ListStore, Origin, restore};
+use crate::lists::fixture::{
+    at, full, key, planned, planned_keeping, row, shown, store, unit, unit_key,
+};
+use crate::lists::{ListKey, ListState, ListStore, Origin, restore};
 
 /// The next run: a store of its own that took in what `cold` holds at `clock`'s time.
 fn next_run(cold: &ColdTier, clock: &ManualClock) -> ListStore {
@@ -92,6 +94,212 @@ fn the_unit_list_of_the_last_run_is_restored() {
     assert_eq!(shown(&restarted, &open), [4]);
     let owner = restarted.facts().into_iter().find(|facts| facts.key == unit_key("owner:acme"));
     assert_eq!(owner.map(|facts| facts.unit), Some(unit("owner:acme")));
+}
+
+/// A full answer of `ids` found units and no rows.
+fn finds(ids: &[&str]) -> UnitRows {
+    UnitRows { found: ids.iter().map(|id| unit(id)).collect(), ..full(Vec::new()) }
+}
+
+/// The unit ids the list of `key` names now.
+fn units_of(store: &ListStore, key: &ListKey) -> Vec<String> {
+    store.units_of(key).iter().map(|unit| unit.unit.to_string()).collect()
+}
+
+/// A saved run: "Created by me" under the reach `reach:a`, which found the shared `listing`; the
+/// listing holds a row by "me" and one by someone else.
+fn saved_role_list(cold: &ColdTier) -> (ListKey, ManualClock) {
+    let (store, clock) = store();
+    let mine = ListKey { scope: PullRequestScope::CreatedByMe, ..key(StateFilter::Open) };
+    planned_keeping(&store, &mine, &["reach:a"], Keep::AuthoredBy("me".into()));
+    store.merge_answer(&unit_key("reach:a"), at(0), finds(&["listing"]));
+    let by = |number: u64, login: &str| PullRequestSummary {
+        author: UserIdentity { login: Some(login.into()), ..UserIdentity::default() },
+        ..row(number)
+    };
+    store.merge_answer(&unit_key("listing"), at(1), full(vec![by(1, "me"), by(2, "other")]));
+    assert_eq!(shown(&store, &mine), [1]);
+    store.save(cold);
+    cold.flush();
+    (mine, clock)
+}
+
+/// Regression (second review of the Azure DevOps units): the units an earlier run's reach found
+/// were adopted under any recipe, so a role list planned at the next start under another recipe
+/// and "keep all" showed everybody's rows. A restored found unit joins only a list that names its
+/// finder, whether the page plans the list before or after the restore lands.
+#[test]
+fn a_restored_found_unit_is_not_adopted_under_another_recipe() {
+    let dir = ScratchDir::new("lists-found-other-recipe");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (mine, clock) = saved_role_list(&cold);
+
+    let restored_first = next_run(&cold, &clock);
+    planned(&restored_first, &mine, &["reach:b"]);
+    let planned_first = ListStore::new(std::sync::Arc::new(clock.clone()));
+    planned(&planned_first, &mine, &["reach:b"]);
+    planned_first.adopt(restore(&cold, clock.wall()));
+
+    for (order, store) in
+        [("restore, then plan", restored_first), ("plan, then restore", planned_first)]
+    {
+        assert_eq!(units_of(&store, &mine), ["reach:b"], "{order}");
+        assert_eq!(shown(&store, &mine), Vec::<u64>::new(), "{order}");
+    }
+}
+
+/// A list planned under another recipe that still holds the finder takes the restored units it
+/// found (rule 6 as built: a pair joins wherever its finder is a unit of the entry), whether the
+/// page plans the list before or after the restore lands.
+#[test]
+fn a_restored_found_unit_joins_another_recipe_that_holds_its_finder() {
+    let dir = ScratchDir::new("lists-found-shared-finder");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a"]));
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(4)]));
+    assert_eq!(shown(&store, &open), [4]);
+    store.save(&cold);
+    cold.flush();
+
+    let restored_first = next_run(&cold, &clock);
+    planned(&restored_first, &open, &["reach", "other"]);
+    let planned_first = ListStore::new(std::sync::Arc::new(clock.clone()));
+    planned(&planned_first, &open, &["reach", "other"]);
+    planned_first.adopt(restore(&cold, clock.wall()));
+
+    for (order, store) in
+        [("restore, then plan", restored_first), ("plan, then restore", planned_first)]
+    {
+        assert_eq!(units_of(&store, &open), ["reach", "other", "owner:a"], "{order}");
+        assert_eq!(shown(&store, &open), [4], "{order}");
+    }
+}
+
+/// Regression (review of prl-found-units): a list the page planned and showed before the restore
+/// landed was marked as written when the restore came, though its file still held the old recipe.
+/// So the next start read the old recipe again and not the unit files of the new one. A list
+/// planned under another recipe is written once after the restore, and the start after has its
+/// rows.
+#[test]
+fn a_list_shown_before_the_restore_is_saved_under_the_recipe_it_has_now() {
+    let dir = ScratchDir::new("lists-planned-before-restore");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a"]));
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(4)]));
+    assert_eq!(shown(&store, &open), [4]);
+    store.save(&cold);
+    cold.flush();
+
+    // The app's order: the page plans and shows the list, then the restore lands.
+    let second = ListStore::new(std::sync::Arc::new(clock.clone()));
+    planned(&second, &open, &["reach", "other"]);
+    assert!(second.view(&open).is_some(), "shown before the restore");
+    second.adopt(restore(&cold, clock.wall()));
+    second.merge_answer(&unit_key("other"), at(60), full(vec![row(7)]));
+    assert_eq!(units_of(&second, &open), ["reach", "other", "owner:a"]);
+    second.save(&cold);
+    cold.flush();
+
+    let third = next_run(&cold, &clock);
+    assert_eq!(units_of(&third, &open), ["reach", "other", "owner:a"]);
+    let mut rows = shown(&third, &open);
+    rows.sort_unstable();
+    assert_eq!(rows, [4, 7], "the rows of the unit only the new recipe names, from the disk");
+}
+
+/// Regression guard (review of prl-found-units): a change of the found units is written at once,
+/// not only five minutes on: a full answer that adds or drops one and a delta that adds one each
+/// reach the entry file at the next save.
+#[test]
+fn a_change_of_the_found_units_is_saved_at_once() {
+    let dir = ScratchDir::new("lists-found-saved-at-once");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["reach"]);
+    assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+    let saved = || {
+        store.save(&cold);
+        cold.flush();
+        units_of(&next_run(&cold, &clock), &open)
+    };
+    assert_eq!(saved(), ["reach"], "on the disk without found units");
+
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:acme", "owner:gone"]));
+    store.merge_answer(&unit_key("owner:acme"), at(1), full(vec![row(4)]));
+    store.merge_answer(&unit_key("owner:gone"), at(1), full(vec![row(5)]));
+    assert_eq!(saved(), ["reach", "owner:acme", "owner:gone"], "a full answer that adds");
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&["owner:acme"]));
+    assert_eq!(saved(), ["reach", "owner:acme"], "a full answer that drops");
+
+    let delta = UnitRows { kind: AnswerKind::Delta, ..finds(&["owner:late"]) };
+    store.merge_answer(&unit_key("reach"), at(120), delta);
+    store.merge_answer(&unit_key("owner:late"), at(121), full(vec![row(6)]));
+    assert_eq!(saved(), ["reach", "owner:acme", "owner:late"], "a delta that adds");
+}
+
+/// A restored found unit leaves at its finder's first full answer that no longer names it.
+#[test]
+fn a_restored_found_unit_leaves_when_its_finder_no_longer_names_it() {
+    let dir = ScratchDir::new("lists-found-leaves");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:acme", "owner:gone"]));
+    store.merge_answer(&unit_key("owner:acme"), at(1), full(vec![row(4)]));
+    store.merge_answer(&unit_key("owner:gone"), at(1), full(vec![row(5)]));
+    assert_eq!(shown(&store, &open), [4, 5]);
+    store.save(&cold);
+    cold.flush();
+
+    let restarted = next_run(&cold, &clock);
+    planned(&restarted, &open, &["reach"]);
+    assert_eq!(units_of(&restarted, &open), ["reach", "owner:acme", "owner:gone"]);
+    restarted.merge_answer(&unit_key("reach"), at(3_600), finds(&["owner:acme"]));
+    assert_eq!(units_of(&restarted, &open), ["reach", "owner:acme"]);
+    assert_eq!(shown(&restarted, &open), [4]);
+}
+
+/// An entry file of the layout before the finders were saved is skipped: that start has no saved
+/// list, the next one has.
+#[test]
+fn an_entry_file_of_the_old_layout_is_skipped() {
+    let dir = ScratchDir::new("lists-old-entry");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["repo:acme/app"]);
+    store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![row(1)]));
+    assert_eq!(shown(&store, &open), [1]);
+    store.save(&cold);
+    let old = serde_json::json!({
+        "connection": { "id": open.connection.id, "digest": open.connection.digest },
+        "scope": open.scope, "state": open.state, "repository": open.repository,
+        "keep": Keep::All, "recipe": ["repo:acme/app"], "found": [],
+        "shown_at": at(0).unix_millis(),
+    });
+    let payload = serde_json::to_vec(&old).ok();
+    cold.write(super::ENTRY_KIND, 1, super::entry_file(&open), move || payload);
+    cold.flush();
+
+    let restarted = next_run(&cold, &clock);
+    assert!(restarted.view(&open).is_none(), "the old entry file is not read");
+
+    planned(&restarted, &open, &["repo:acme/app"]);
+    restarted.merge_answer(&unit_key("repo:acme/app"), at(60), full(vec![row(1)]));
+    assert_eq!(shown(&restarted, &open), [1]);
+    restarted.save(&cold);
+    cold.flush();
+    let third = next_run(&cold, &clock);
+    assert_eq!(shown(&third, &open), [1], "the start after it has its saved list");
 }
 
 /// A unit is written again at once when its rows changed, and only every five minutes when only

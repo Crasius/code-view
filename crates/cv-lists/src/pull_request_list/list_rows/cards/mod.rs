@@ -13,13 +13,14 @@ use review_store::SectionCard;
 use super::super::favorites::FavoriteQueries;
 use super::super::queries::{ConnectionQueries, ConnectionResult, card_freshness};
 use super::{
-    CardRefresh, FAVORITES_KEY, FavoritesLane, Group, Header, Hosts, Row, RowFilter, SKELETON_ROWS,
-    filter, leaving,
+    CardRefresh, FAVORITES_KEY, FavoritesLane, Group, Header, Hosts, ROW_HEIGHT, Row, RowFilter,
+    SKELETON_HEIGHT, SKELETON_ROWS, filter, leaving, row_height,
 };
 
 /// A connection's card: skeleton rows until its first answer, a note when it failed or waits for
-/// the host's rate limit, then its matching rows, and a footer when a unit stopped at its row
-/// limit.
+/// the host's rate limit, then its matching rows, and a footer when a unit stopped at its row limit.
+/// While a unit has not answered, the note or the rows keep the skeleton's height
+/// ([`keep_skeleton_height`]); while a pause holds the connection, below a still "Waiting" note.
 pub(crate) fn connection<'a>(
     ui: &Ui,
     queries: &ConnectionQueries,
@@ -42,6 +43,8 @@ pub(crate) fn connection<'a>(
     );
     let mut body = Vec::new();
     let mut count = None;
+    // A pause can last minutes; a still note says why instead of a skeleton shimmering on.
+    let is_held = hosts.pauses.holds_any(&result.connection_id);
     if let Some(pull_requests) = result.rows() {
         let mut matching: Vec<&PullRequestSummary> = pull_requests
             .iter()
@@ -51,7 +54,8 @@ pub(crate) fn connection<'a>(
             filter::favorites_first(&mut matching, &result.connection_id, hosts.favorites);
         }
         count = Some(matching.len());
-        if matching.is_empty() {
+        let is_complete = !result.is_unanswered();
+        if matching.is_empty() && is_complete {
             body.push(Row::Empty { is_filtered: !pull_requests.is_empty() });
         }
         body.extend(matching.into_iter().map(|pull_request| Row::Item(result, pull_request)));
@@ -59,12 +63,21 @@ pub(crate) fn connection<'a>(
         if let Some(grouping) = hosts.sections {
             sections::split(&mut body, SectionCard::Connection, grouping);
         }
+        if !is_complete {
+            if is_held {
+                body.push(Row::Waiting(result.kind));
+            }
+            keep_skeleton_height(&mut body, is_held);
+        }
         body.extend(result.truncated().map(Row::Footer));
     } else if result.error().is_some() {
         body.push(Row::Message(result));
-    } else if hosts.pauses.holds_any(&result.connection_id) {
-        // A pause can last minutes; a still note says why instead of a skeleton shimmering on.
+        if result.is_unanswered() {
+            keep_skeleton_height(&mut body, is_held);
+        }
+    } else if is_held {
         body.push(Row::Waiting(result.kind));
+        keep_skeleton_height(&mut body, true);
     } else {
         body.extend((0..SKELETON_ROWS).map(Row::Skeleton));
     }
@@ -76,7 +89,8 @@ pub(crate) fn connection<'a>(
 /// The Favorites card: skeleton rows until one starred repository answered (or failed, or waits
 /// for its host's rate limit); then the rows of every repository that answered, mixed, most
 /// recently updated first, each repository's as it answers, and below them what failed or waits.
-/// A repository still loading adds no row; the lane's chip says it loads. What the role hides
+/// A repository still loading adds no row; the lane's chip says it loads, and the lane keeps its
+/// skeleton's height until every repository answered ([`keep_skeleton_height`]). What the role hides
 /// leads the card from the start, so it stays put while the rest loads.
 pub(crate) fn favorites<'a>(
     ui: &Ui,
@@ -126,7 +140,8 @@ pub(crate) fn favorites<'a>(
                 }
             })
             .collect();
-        let has_all_answered = cards.iter().all(is_answered);
+        let is_complete = !cards.iter().any(ConnectionResult::is_unanswered);
+        let has_all_answered = is_complete && cards.iter().all(is_answered);
         if matching.is_empty() && unanswered.is_empty() && has_all_answered {
             body.push(Row::Empty { is_filtered: loaded > 0 });
         }
@@ -139,8 +154,28 @@ pub(crate) fn favorites<'a>(
             sections::split(&mut body, SectionCard::Favorites, grouping);
         }
         body.extend(unanswered);
+        if !is_complete {
+            // Only paused repositories left: their notes say why, and nothing shimmers on.
+            let is_held = cards.iter().filter(|card| card.is_unanswered()).all(is_waiting);
+            keep_skeleton_height(&mut body, is_held);
+        }
     }
     let refresh = CardRefresh::of_favorites(queries, hosts.pauses);
     let freshness = card_freshness::roll_up(queries.cards(), hosts.moment);
     Group { header, count, body, opening, opacity, refresh, freshness }
+}
+
+/// A card whose list has a unit that has not answered yet keeps the height of its skeleton: the
+/// rows that are there, then placeholder rows below them. So nothing below the card moves up, and
+/// no card below comes on screen and loads, before the list is complete; the card changes its
+/// height once, when the last unit answered or failed. `is_held`: only a pause holds what is
+/// missing, so the placeholder rows hold still ([`Row::Held`]).
+fn keep_skeleton_height(body: &mut Vec<Row<'_>>, is_held: bool) {
+    let mut height: f32 = body.iter().map(row_height).sum();
+    let mut seed = 0;
+    while height < SKELETON_HEIGHT {
+        body.push(if is_held { Row::Held(seed) } else { Row::Skeleton(seed) });
+        seed += 1;
+        height += ROW_HEIGHT;
+    }
 }

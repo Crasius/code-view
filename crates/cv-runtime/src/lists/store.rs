@@ -87,8 +87,10 @@ impl ListStore {
     }
 
     /// The units `listed` plans for `key`, asked within `window` (the page's activity window;
-    /// `None` leaves it to the provider): new units join, known ones take the new label and rank;
-    /// the units answers found stay. A recipe of a connection that left is dropped.
+    /// `None` leaves it to the provider): new units join, known ones take the new label and rank.
+    /// The units answers found stay while a unit of the new recipe still reaches them as their
+    /// finder; the others leave with their rows (`Entry::plan`). A recipe of a connection that
+    /// left is dropped.
     pub fn set_recipe(&self, key: &ListKey, listed: Listed, window: Option<Window>) {
         let mut state = self.lock();
         if !state.is_current(&key.connection) {
@@ -103,12 +105,7 @@ impl ListStore {
             .entry(key.clone())
             .or_insert_with(|| Entry::new(Vec::new(), keep.clone()));
         entry.window = window;
-        if entry.recipe != recipe || entry.keep != keep {
-            entry.found.retain(|id| !recipe.contains(id));
-            entry.recipe = recipe;
-            entry.keep = keep;
-            entry.content += 1;
-        }
+        entry.plan(recipe, keep);
         state.prune();
     }
 
@@ -285,7 +282,7 @@ impl ListStore {
             tick,
         );
         record.weigh(rows);
-        state.add_found(unit, found, tick);
+        state.take_found(unit, found, kind, tick);
         state.evict();
         Merged::Taken
     }

@@ -4,8 +4,8 @@
 //! host for a walkthrough that needs only a list and its merge requests. A host with answers of
 //! its own keeps its own router.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use review_core::{Connection, ProviderKind};
@@ -14,6 +14,7 @@ use wiremock::{Request, Respond, ResponseTemplate};
 
 use super::mock_host::MockHost;
 use super::recording::iids;
+use super::relay::Hold;
 use super::walkthrough::LIMIT;
 use cv_testkit::samples;
 
@@ -73,17 +74,31 @@ pub(super) struct GitLabProject {
     host: MockHost,
     /// How long every answer takes, in milliseconds.
     delay: Arc<AtomicU64>,
+    /// Keeps the answers of the user's own lists across GitLab (the role lists) while closed.
+    role_lists: Arc<RoleLists>,
 }
 
 impl GitLabProject {
     pub(super) fn start(count: u64) -> Self {
         let delay = Arc::new(AtomicU64::new(0));
-        let host = MockHost::start(|base_url| Answers {
-            base_url: base_url.to_owned(),
-            count,
-            delay: delay.clone(),
-        });
-        Self { host, delay }
+        let role_lists = Arc::new(RoleLists::default());
+        let host = MockHost::relayed(
+            |base_url| Answers { base_url: base_url.to_owned(), count, delay: delay.clone() },
+            role_lists.clone(),
+        );
+        Self { host, delay, role_lists }
+    }
+
+    /// From now on the role lists' answers wait until [`Self::release_role_lists`], so the group's
+    /// listing lands first whatever the machine's load.
+    pub(super) fn hold_role_lists(&self) {
+        *self.role_lists.lock() = true;
+    }
+
+    /// Lets the held role lists' answers go out, and the later ones at once.
+    pub(super) fn release_role_lists(&self) {
+        *self.role_lists.lock() = false;
+        self.role_lists.opened.notify_all();
     }
 
     /// A connection `id` to the host, with a token.
@@ -100,6 +115,39 @@ impl GitLabProject {
     pub(super) fn hold_answers(&self) {
         let held = LIMIT + Duration::from_secs(60);
         self.delay.store(u64::try_from(held.as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+}
+
+/// Whether the role lists' answers are held, and the signal that they no longer are.
+#[derive(Default)]
+struct RoleLists {
+    is_held: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl RoleLists {
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.is_held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Holds the answer to a request for the role lists (`GET /api/v4/merge_requests?..`) while held.
+impl Hold for RoleLists {
+    fn holds(&self, line: &[u8]) -> bool {
+        let Some(target) = line.strip_prefix(b"GET /api/v4/merge_requests") else {
+            return false;
+        };
+        (target.starts_with(b"?") || target.starts_with(b" ")) && *self.lock()
+    }
+
+    /// Bounded, so a test that never lets go fails its wait instead of leaving the relay's thread
+    /// waiting.
+    fn release(&self) {
+        let held = self.lock();
+        let _bounded = self
+            .opened
+            .wait_timeout_while(held, LIMIT, |is_held| *is_held)
+            .unwrap_or_else(PoisonError::into_inner);
     }
 }
 

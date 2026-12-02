@@ -10,8 +10,9 @@
 //! - A load asks a [`UnitRequest`] and gets a [`UnitAnswer`]: every row of the unit
 //!   ([`AnswerKind::Full`]) or what changed since a time ([`AnswerKind::Delta`]), whether the unit
 //!   stopped at its row limit ([`Truncated`]), the window it applied, the page size that passed,
-//!   further units the answer found (the owners a reach lookup names) and an access problem that
-//!   hid part of it (an organisation blocked by single sign-on).
+//!   further units the answer found (the owners a reach lookup names; a full answer names all of
+//!   them, a delta only adds) and an access problem that hid part of it (an organisation blocked
+//!   by single sign-on).
 //! - [`ErrorKind::of`] sorts a failure by what happens next: a limit waits for the host's time, a
 //!   refused token or a missing repository waits for the owner, a network or server failure is
 //!   retried.
@@ -192,7 +193,10 @@ pub struct UnitRows {
     pub window: Option<Window>,
     /// The page size that passed, to start the next load with.
     pub page_size: Option<usize>,
-    /// Further units the answer names (the owners a reach lookup found).
+    /// Further units the answer names (the owners a reach lookup found). A [`AnswerKind::Full`]
+    /// answer names every unit its unit finds: the list store drops the units it found before and
+    /// no longer names, with their rows. A unit that cannot name them all fails or answers
+    /// [`AnswerKind::Delta`], which only adds.
     pub found: Vec<ListUnit>,
     /// Part of the unit the token could not see (an organisation blocked by single sign-on).
     pub access: Option<AccessProblem>,
