@@ -144,36 +144,48 @@ const NOT_UPDATED: &str = "Pull requests: Not updated";
 /// The list's own refresh fails twice, then the host answers. The card says "Not updated" with
 /// Retry and the time of its next try, the engine retries at its steps (5 s, then 15 s, each
 /// +-20 %, `cv_runtime::lists::policy`) and no sooner, and the rows come back checked just now
-/// without a click, with no retry after. From the first refresh on, time moves frame by frame with
+/// without a click, with no retry after. The group listing's very first request fails once too, so
+/// that it is asked last of its refresh (see the test). From then on, time moves frame by frame with
 /// every load landed in its frame ([`frame`]): a step is measured from the frame that sent the
 /// failed request, which is the failure's time in the app.
 #[test]
 fn a_failed_listing_recovers_without_a_click() {
     let host = GitLabListHost::start(World::generated(1, 1, 2));
     let scratch = ScratchDir::new("one-truth-failed-listing");
+    // Beside the group listing the overview lists the user's created and review lists. A unit's
+    // first failure is retried at once when another unit of its connection answers a request sent
+    // after it (rule 6 of `cv_runtime::lists::policy`): a neighbour asked after the group listing
+    // in the refresh that fails would wake it before its step. Ranked last, the group listing is
+    // asked last of a round unless a neighbour came due later, which happens when that neighbour
+    // waited for a free slot at the start. The group listing's first request fails once: it is
+    // asked again after every neighbour was asked, so it comes due last at its refresh.
+    host.script().fail(LISTING, 500, 1);
     let mut harness = host.harness(&scratch);
     // The hover on the chip comes two minutes after the last input: a return, which refreshes the
-    // shown lists (`cv_shell::attention`). The overview's other units (the user's created and
-    // review lists) would answer that refresh after the failure and wake the failed group listing
-    // at once (rule 6 of `cv_runtime::lists::policy`), so no step could be measured. The hover
+    // shown lists (`cv_shell::attention`) and so asks the neighbours after the failure. The hover
     // reads the chip; it is no return here.
     harness.state_mut().attention = Attention::without_pauses();
     let row = row_label(&host, "org-01/repo-01", 2);
-    wait_until(&mut harness, "the first rows", |harness| has(harness, &row));
-    let shown = time(&harness);
     let log = host.script().log();
-    assert_eq!(log.count(START, LISTING), 1, "{log}");
+    wait_until(&mut harness, "the first rows", |harness| has(harness, &row));
+    let shown = frames_until(&mut harness, "the group listing asked again", |_| {
+        log.count(START, LISTING) >= 2
+    });
+    assert_eq!(log.count(START, LISTING), 2, "{log}");
 
-    // The first listing was asked at egui time zero or later, and by the time its rows showed:
-    // its refresh is due no sooner than the interval after zero, and no later than the longest
-    // interval after the rows showed.
+    // The group listing was last asked at egui time zero or later, and by `shown`: its refresh is
+    // due no sooner than the interval after zero, and no later than the longest interval after
+    // `shown`.
     host.script().fail(LISTING, 500, 2);
-    let failed = frames_until(&mut harness, "the refresh", |_| log.count(START, LISTING) >= 2);
+    let failed = frames_until(&mut harness, "the refresh", |_| log.count(START, LISTING) >= 3);
     let interval = LIST_INTERVAL.as_secs_f64();
     assert!(failed >= interval, "nothing within the interval, refreshed at {failed} s: {log}");
     let longest = interval * (1.0 + Schedule::today().interval_jitter);
-    assert!(failed < shown + longest + STEP, "refreshed {failed} s after rows at {shown} s: {log}");
-    assert_eq!(log.count(START, LISTING), 2, "{log}");
+    assert!(
+        failed < shown + longest + STEP,
+        "refreshed {failed} s after the ask at {shown}: {log}"
+    );
+    assert_eq!(log.count(START, LISTING), 3, "{log}");
     frames_until(&mut harness, "the failed refresh", |harness| has(harness, NOT_UPDATED));
     assert!(has(&harness, &row), "the rows stay");
     assert!(has(&harness, "Retry Pull requests"), "the chip offers Retry");
@@ -183,17 +195,17 @@ fn a_failed_listing_recovers_without_a_click() {
     });
 
     // First step: 5 s +-20 % after the failure; it fails again as it lands.
-    let failed_again = retry_at_step(&mut harness, &host, failed, (4.0, 6.0), 3);
+    let failed_again = retry_at_step(&mut harness, &host, failed, (4.0, 6.0), 4);
     // Second step: 15 s +-20 % after the second failure; the host answers it.
-    retry_at_step(&mut harness, &host, failed_again, (12.0, 18.0), 4);
+    retry_at_step(&mut harness, &host, failed_again, (12.0, 18.0), 5);
     wait_until(&mut harness, "the rows checked again", |harness| {
         has(harness, "Pull requests: Checked just now")
     });
-    assert_eq!(log.count(START, LISTING), 4, "no click: {log}");
+    assert_eq!(log.count(START, LISTING), 5, "no click: {log}");
     assert!(!has(&harness, NOT_UPDATED), "the failure is gone with the answer");
     assert!(has(&harness, &row));
     pump(&mut harness, 30.0);
-    assert_eq!(log.count(START, LISTING), 4, "no retry after the answer: {log}");
+    assert_eq!(log.count(START, LISTING), 5, "no retry after the answer: {log}");
 }
 
 /// Two starred repositories; one is gone on the host. Its source says so with the way out

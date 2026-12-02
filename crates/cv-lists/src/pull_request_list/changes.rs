@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(looks.get(), 0, "no marks, no look");
 
         let pushed = review_core::PullRequestSummary { head_sha: Some("pushed".into()), ..row(1) };
-        changes.answered(&[pushed.clone()]);
+        changes.answered(std::slice::from_ref(&pushed));
         changes.seen_on_page(1, unseen);
         changes.seen_on_page(1, unseen);
         assert_eq!(looks.get(), 1, "one look while the count stands still");
