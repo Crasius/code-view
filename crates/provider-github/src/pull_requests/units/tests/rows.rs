@@ -88,7 +88,7 @@ fn assert_reports(unit: &ListUnit, row: &PullRequestSummary) {
     let voted = row.reviewers.iter().any(|reviewer| reviewer.vote != ReviewVote::None);
     let said = match reports.reviewers {
         ReviewerReport::Unreported => (false, false),
-        ReviewerReport::Asked | ReviewerReport::Requested => (true, false),
+        ReviewerReport::Asked => (true, false),
         ReviewerReport::WithVotes => (true, true),
     };
     let id = unit.id.as_str();
@@ -125,16 +125,23 @@ async fn each_unit_says_what_its_rows_report() {
         .await;
     let mine = provider_with_token(&server);
     let owners = provider(&server, &["acme"], Some(TOKEN));
+    let (visible, role) = (PullRequestScope::Visible, PullRequestScope::ReviewRequested);
     let cases = [
-        (&mine, query(PullRequestScope::Visible), "mine:involved:open"),
-        (&owners, query(PullRequestScope::Visible), "owner:acme:open"),
-        (&mine, in_repository("acme/app", PullRequestScope::ReviewRequested), ""),
-        (&mine, in_repository("acme/app", PullRequestScope::Repository), "repo:acme/app:open"),
+        (&mine, query(visible), "mine:involved:open", ReviewerReport::WithVotes),
+        (&owners, query(visible), "owner:acme:open", ReviewerReport::Unreported),
+        (&mine, in_repository("acme/app", role), "", ReviewerReport::WithVotes),
+        (
+            &mine,
+            in_repository("acme/app", PullRequestScope::Repository),
+            "repo:acme/app:open",
+            ReviewerReport::Asked,
+        ),
     ];
 
-    for (provider, ask, id) in cases {
+    for (provider, ask, id, reviewers) in cases {
         let units = provider.list_units(&ask).units;
         let unit = if id.is_empty() { units[0].clone() } else { unit(provider, &ask, id) };
+        assert_eq!(unit.reports.reviewers, reviewers, "{}", unit.id);
         let rows = answer(provider, UnitRequest::full(unit.clone())).await.expect("rows").rows;
         assert_eq!(rows.len(), 1, "{}", unit.id);
         assert_reports(&unit, &rows[0]);

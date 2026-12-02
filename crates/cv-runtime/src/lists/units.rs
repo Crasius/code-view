@@ -14,9 +14,12 @@
 //!   failure is taken, clears that failure and serves that request; otherwise every load would be
 //!   refused and the unit asked again until the clock caught up.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use review_core::listing::{AnswerKind, ErrorKind, ListUnit, Truncated, Window};
+use review_core::listing::{
+    AnswerKind, ErrorKind, ListUnit, ReviewerReport, Truncated, UnitId, Window,
+};
 use review_core::{AccessProblem, ProviderError, WallTime};
 
 use super::policy::SHOWN;
@@ -308,6 +311,22 @@ impl UnitRecord {
             self.pending = None;
         }
     }
+}
+
+/// The rows listed now by those `units` of one connection, other than `except`, whose rows name
+/// every reviewer with their vote: over such a row, a listing that names only who is asked keeps
+/// the held reviewers (the module doc of `rows.rs`).
+pub(crate) fn listed_with_votes<'a>(
+    units: &'a HashMap<UnitId, UnitRecord>,
+    except: &UnitId,
+) -> HashSet<&'a PullRequestKey> {
+    units
+        .iter()
+        .filter(|(id, record)| {
+            *id != except && record.unit.reports.reviewers == ReviewerReport::WithVotes
+        })
+        .flat_map(|(_, record)| &record.ids)
+        .collect()
 }
 
 #[cfg(test)]

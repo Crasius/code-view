@@ -11,7 +11,8 @@ use review_core::{
 
 use crate::cache::cold::ColdTier;
 use crate::lists::fixture::{
-    at, full, key, planned, planned_keeping, planned_reporting, row, shown, store, unit, unit_key,
+    at, full, key, planned, planned_keeping, planned_reporting, pr, row, shown, store, unit,
+    unit_key, updated,
 };
 use crate::lists::{ListKey, ListState, ListStore, Origin, restore};
 
@@ -325,7 +326,6 @@ fn what_a_unit_reports_survives_a_restart() {
     let units = [
         ("nothing", Reports::NOTHING),
         ("asked", Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING }),
-        ("requested", Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING }),
         ("votes", Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING }),
         ("checks", Reports { checks: true, ..Reports::NOTHING }),
         ("lines", Reports { line_counts: true, ..Reports::NOTHING }),
@@ -343,36 +343,6 @@ fn what_a_unit_reports_survives_a_restart() {
     cold.flush();
 
     assert_eq!(reports_of(&next_run(&cold, &clock), &open), expected);
-}
-
-/// A unit file of the layout before units said what they report decodes as a unit that reports
-/// nothing, so the update drops no saved list and its rows merge as before.
-#[test]
-fn a_saved_unit_without_the_flag_reports_nothing() {
-    let dir = ScratchDir::new("lists-reports-old-unit");
-    let cold = ColdTier::new(&dir.app_paths());
-    let (store, clock) = store();
-    let open = key(StateFilter::Open);
-    let votes = Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING };
-    planned_reporting(&store, &open, &[("org", votes)]);
-    store.merge_answer(&unit_key("org"), at(0), full(vec![row(1)]));
-    assert_eq!(shown(&store, &open), [1]);
-    store.save(&cold);
-    let old = serde_json::json!({
-        "connection": { "id": open.connection.id, "digest": open.connection.digest },
-        "unit": { "id": "org", "label": "org", "rank": "Rest", "api": "rest",
-            "kind": "Repository", "repository": null, "batch": 1 },
-        "asked_at": at(0).unix_millis(), "answered_at": at(0).unix_millis(), "full_at": null,
-        "truncated": null, "window": null, "page_size": null, "rows": [row(1)],
-    });
-    let payload = serde_json::to_vec(&old).ok();
-    let file = super::unit_file(&open.connection, &unit_key("org").unit);
-    cold.write(super::UNIT_KIND, super::UNIT_VERSION, file, move || payload);
-    cold.flush();
-
-    let restarted = next_run(&cold, &clock);
-    assert_eq!(shown(&restarted, &open), [1], "the saved list comes back");
-    assert_eq!(reports_of(&restarted, &open), [("org".to_owned(), Reports::NOTHING)]);
 }
 
 /// A saved unit that reports nothing takes what this run's recipe says it reports, whether the
@@ -405,11 +375,119 @@ fn this_runs_recipe_replaces_what_a_saved_unit_reports() {
         [("restore, then plan", restored_first), ("plan, then restore", planned_first)]
     {
         assert_eq!(reports_of(&store, &open), [("org".to_owned(), votes)], "{order}");
-        let restored = store.row(&crate::lists::fixture::pr(1)).unwrap().reviewers.len();
+        let restored = store.row(&pr(1)).unwrap().reviewers.len();
         assert_eq!(restored, 1, "{order}: the saved row names its reviewer");
         store.merge_answer(&unit_key("org"), at(60), full(vec![row(1)]));
-        let reviewers = store.row(&crate::lists::fixture::pr(1)).unwrap().reviewers.len();
+        let reviewers = store.row(&pr(1)).unwrap().reviewers.len();
         assert_eq!(reviewers, 0, "{order}: the reviewer was removed");
+    }
+}
+
+/// A unit file of the layout before units said what they report is skipped once, the flag or
+/// not, and so is a unit file of this layout without it (malformed): that start shows the list
+/// without the unit's rows. A file of this layout with the flag comes back.
+#[test]
+fn a_unit_file_of_the_old_version_is_skipped() {
+    let dir = ScratchDir::new("lists-reports-old-unit");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["org"]);
+    store.merge_answer(&unit_key("org"), at(0), full(vec![row(1)]));
+    assert_eq!(shown(&store, &open), [1]);
+    store.save(&cold);
+    cold.flush();
+    let saved = |reports: Option<Reports>| {
+        let mut unit = serde_json::json!({ "id": "org", "label": "org", "rank": "Rest",
+            "api": "rest", "kind": "Repository", "repository": null, "batch": 1 });
+        if let Some(reports) = reports {
+            unit["reports"] = serde_json::json!(reports);
+        }
+        serde_json::json!({
+            "connection": { "id": open.connection.id, "digest": open.connection.digest },
+            "unit": unit,
+            "asked_at": at(0).unix_millis(), "answered_at": at(0).unix_millis(), "full_at": null,
+            "truncated": null, "window": null, "page_size": null, "rows": [row(1)],
+        })
+    };
+    let file = super::unit_file(&open.connection, &unit_key("org").unit);
+    let this = super::UNIT_VERSION;
+
+    for (layout, version, reports, rows) in [
+        ("this version with the flag", this, Some(Reports::NOTHING), vec![1]),
+        ("the old version without the flag", 1, None, Vec::new()),
+        ("the old version with the flag", 1, Some(Reports::NOTHING), Vec::new()),
+        ("this version without the flag", this, None, Vec::new()),
+    ] {
+        let payload = serde_json::to_vec(&saved(reports)).ok();
+        cold.write(super::UNIT_KIND, version, file.clone(), move || payload);
+        cold.flush();
+        assert_eq!(shown(&next_run(&cold, &clock), &open), rows, "{layout}");
+    }
+}
+
+/// Pull request 1 at minute 1 with ann's approval and cy, who commented without a vote.
+fn reviewed_by_ann_and_cy() -> PullRequestSummary {
+    let reviewer = |login: &str, vote| Reviewer {
+        identity: UserIdentity {
+            id: login.into(),
+            login: Some(login.into()),
+            ..Default::default()
+        },
+        vote,
+        is_required: false,
+        is_group: false,
+    };
+    let reviewers = vec![reviewer("ann", ReviewVote::Approved), reviewer("cy", ReviewVote::None)];
+    PullRequestSummary { reviewers, ..updated(row(1), 1) }
+}
+
+/// Regression (second review of prl-row-reports, entries 2, 6 and 7): which source brought a row's
+/// reviewers was rebuilt at a restore by the order the units were adopted in and their ask times,
+/// so after a restart a REST answer could drop the commenter a full answer brought, and the next
+/// full answer brought them back. Who lists the row decides, in every adoption order and whichever
+/// unit was asked last.
+#[test]
+fn a_full_rows_reviewers_survive_a_restart() {
+    let full = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+    let rest = Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING };
+    let orders: [(&str, [(&str, Reports); 2]); 2] = [
+        ("search adopted first", [("search", full), ("rest", rest)]),
+        ("rest adopted first", [("rest", rest), ("search", full)]),
+    ];
+    for (order, units) in orders {
+        for (last, first) in [("rest", "search"), ("search", "rest")] {
+            let dir = ScratchDir::new(&format!("lists-reviewers-restart-{}-{last}", units[0].0));
+            let cold = ColdTier::new(&dir.app_paths());
+            let (store, clock) = store();
+            // Every ask lies in the past: a held ask after now would give way to any copy.
+            clock.advance(Duration::from_secs(60));
+            let open = key(StateFilter::Open);
+            planned_reporting(&store, &open, &units);
+            store.merge_answer(&unit_key(first), at(10), full_of(first));
+            store.merge_answer(&unit_key(last), at(20), full_of(last));
+            assert_eq!(store.row(&pr(1)).unwrap().reviewers.len(), 2, "{order}, {last} last");
+            assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+            store.save(&cold);
+            cold.flush();
+
+            let restarted = next_run(&cold, &clock);
+            let before = restarted.row(&pr(1)).unwrap();
+            restarted.merge_answer(&unit_key("rest"), at(30), full_of("rest"));
+            let after = restarted.row(&pr(1)).unwrap();
+            assert_eq!(after.reviewers, reviewed_by_ann_and_cy().reviewers, "{order}, {last} last");
+            assert!(std::sync::Arc::ptr_eq(&before, &after), "{order}, {last} last: unchanged");
+        }
+    }
+}
+
+/// The answer of `unit` for pull request 1: the full search names ann and cy, the REST listing
+/// names nobody (no request is pending).
+fn full_of(unit: &str) -> UnitRows {
+    if unit == "search" {
+        full(vec![reviewed_by_ann_and_cy()])
+    } else {
+        full(vec![updated(row(1), 1)])
     }
 }
 

@@ -151,13 +151,12 @@ impl Reports {
 pub enum ReviewerReport {
     /// The rows leave the reviewers out: an empty list says nothing.
     Unreported,
-    /// The rows name every reviewer, without votes (GitLab's listings): an empty list means there
-    /// is no reviewer, and a vote another source brought is not in it.
+    /// The rows name who is asked, without votes: every reviewer (GitLab's listings) or the
+    /// pending review requests (GitHub's REST listing). An empty list means nobody is asked; a
+    /// vote another source brought is not in it, and on GitHub a reviewer by a review or a
+    /// comment is not either. The list store keeps the held reviewers over such a row while a
+    /// unit with votes lists it (`cv_runtime::lists`, `rows.rs`).
     Asked,
-    /// The rows name only the pending review requests (GitHub's REST listing): an empty list
-    /// means no request is pending, and a reviewer missing from it may still be one by a review
-    /// or comment the rows leave out.
-    Requested,
     /// The rows name every reviewer with their vote: an empty list means there is no reviewer.
     WithVotes,
 }

@@ -17,19 +17,16 @@
 //! - A file of another layout version does not decode and is skipped: a cache has no migration.
 //!   Entry files moved to [`ENTRY_VERSION`] 2 when they began to save each found unit's finder; a
 //!   start that finds only version 1 entries restores no list, once.
-//! - What a unit's rows report (`ListUnit::reports`) came after [`UNIT_VERSION`] 1 and kept it: a
-//!   unit file without it decodes as a unit that reports nothing. That is safe because it is how
-//!   every source merged before (an empty reviewer list and a missing check result kept the held
-//!   values), the restored rows merge by what the saved unit reported, and this run's recipe
-//!   replaces the saved `ListUnit` when the page plans its list (`State::add_units`, before or
-//!   after the restore lands), so the unit's first answer of this run merges by what it reports
-//!   now. A unit found by an earlier run's answer (GitHub's owner units, Azure DevOps' project
-//!   and deeper units) takes it only with its finder's next answer that names it; an answer of the
-//!   finder that is a delta finding nothing does not replace found units (`State::take_found`). Until then
-//!   its answers merge by the old rule: a check result, a reviewer and the held reviewers'
-//!   provenance (`RowRecord::has_votes`, which old units never set) stay as they did before the
-//!   update. That is a one-time window after the update, accepted to keep the saved lists; a new
-//!   [`UNIT_VERSION`] would close it at the cost of restoring no list once.
+//! - Unit files moved to [`UNIT_VERSION`] 2 when what a unit's rows report
+//!   (`ListUnit::reports`) became part of the saved unit, without a fallback: a unit file of
+//!   version 1 is skipped once, and one of version 2 without it is malformed and skipped like any
+//!   other malformed file. A restored unit keeps its saved description until a recipe or its
+//!   finder names it again (`State::add_units`), and its saved rows merge by it at adoption, so
+//!   **a build that changes what a unit's rows report raises [`UNIT_VERSION`]**. The entry files
+//!   hold unit ids only (the recipe and the found pairs), never a description.
+//! - At adoption the saved rows merge as an answer of their unit does: the reviewers a listing
+//!   names without votes keep the held ones while another unit with votes lists the row
+//!   (`units::listed_with_votes` over the units adopted so far; the module doc of `rows.rs`).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -37,21 +34,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use review_core::http::Api;
-use review_core::listing::{Keep, ListUnit, Reports, Truncated, UnitId, Window};
+use review_core::listing::{Keep, ListUnit, Truncated, UnitId, Window};
 use review_core::{PullRequestSummary, WallTime};
 use serde_json::{Value, json};
 
 use super::entry::{ConnectionStamp, Entry, ListKey};
 use super::rows::{Observation, Source};
 use super::state::{State, key_of};
-use super::units::{Origin, SavedMark, UnitRecord};
+use super::units::{Origin, SavedMark, UnitRecord, listed_with_votes};
 use crate::cache::cold::ColdTier;
 use crate::cache::memory::debug_weight;
 
 const UNIT_KIND: &str = "list-unit";
 const ENTRY_KIND: &str = "list-entry";
-/// The layout version of the unit files.
-const UNIT_VERSION: u32 = 1;
+/// The layout version of the unit files: 2 saves what the unit's rows report (module doc).
+const UNIT_VERSION: u32 = 2;
 /// The layout version of the entry files: 2 saves the found units as (finder, unit) pairs.
 const ENTRY_VERSION: u32 = 2;
 /// How often a unit whose answer time alone moved is written again: our number.
@@ -213,18 +210,24 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
         }
         let State { units, rows, .. } = &mut *state;
         let held = units.entry(form.connection.clone()).or_default();
-        let record =
-            held.entry(form.unit.id.clone()).or_insert_with(|| UnitRecord::new(form.unit.clone()));
-        if record.origin.is_some() {
+        if held.get(&form.unit.id).is_some_and(|record| record.origin.is_some()) {
             continue;
         }
+        let keys: Vec<_> = form.rows.iter().map(|row| key_of(&form.connection, row)).collect();
+        let voted: Vec<bool> = {
+            let listed = listed_with_votes(held, &form.unit.id);
+            keys.iter().map(|key| listed.contains(key)).collect()
+        };
+        let record =
+            held.entry(form.unit.id.clone()).or_insert_with(|| UnitRecord::new(form.unit.clone()));
         let asked = form.asked_at.unwrap_or(form.answered_at);
         // The saved rows report what the unit that answered them reported then.
         let observation = Observation { asked, source: Source::Listing(form.unit.reports) };
         record.ids.clear();
-        for (row, weight) in form.rows.into_iter().zip(weights) {
-            let key = key_of(&form.connection, &row);
-            rows.observe(&key, Arc::unwrap_or_clone(row), observation, weight, now);
+        for (((row, weight), key), is_voted) in
+            form.rows.into_iter().zip(weights).zip(keys).zip(voted)
+        {
+            rows.observe(&key, Arc::unwrap_or_clone(row), observation, weight, now, is_voted);
             record.ids.push(key);
         }
         record.weigh(rows);
@@ -372,11 +375,7 @@ fn decode_list_unit(value: &Value) -> Option<ListUnit> {
         kind: serde_json::from_value(value.get("kind")?.clone()).ok()?,
         repository: serde_json::from_value(value.get("repository")?.clone()).ok()?,
         batch: usize::try_from(value.get("batch")?.as_u64()?).ok()?,
-        // A unit saved before units said what they report reports nothing (module doc).
-        reports: match value.get("reports") {
-            None => Reports::NOTHING,
-            Some(reports) => serde_json::from_value(reports.clone()).ok()?,
-        },
+        reports: serde_json::from_value(value.get("reports")?.clone()).ok()?,
     })
 }
 

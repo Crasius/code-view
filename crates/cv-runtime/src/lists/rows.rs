@@ -19,26 +19,35 @@
 //!   copy what they do not:
 //!   - Checks and line counts a unit reports stand as answered, a missing value included (a
 //!     GitHub search row without a rollup after a push to a commit that starts no workflow).
-//!     Those it does not report (a REST listing) stay while the head is the same.
+//!     Those it does not report (GitHub's REST listing) stay unless the row proves another
+//!     commit, by the proof a detail uses (below): both name a head, the heads differ, and the
+//!     held copy is older. A GitHub search row names no head, so the held head stays beside the
+//!     search's new checks; a REST row with the new head and the search's update time keeps them.
 //!   - Reviewers with their votes (Azure DevOps, GitHub's full search node) stand, an empty list
 //!     included: a removed reviewer leaves.
-//!   - Every reviewer without votes (GitLab's listings): the held reviewers whose vote is in stay,
-//!     the held ones without a vote give way to the answer's. A reviewer asked again keeps the
-//!     vote, as GitHub's full row shows them.
-//!   - Only the pending requests (GitHub's REST listing): over reviewers an answer with votes
-//!     brought, every held reviewer stays and the requests it does not name are added, since a
-//!     reviewer the requests leave out may be one by a review or comment (the full row names
-//!     commenters, dismissed reviewers and bots without a vote); a request taken back leaves with
-//!     the next answer with votes. Over reviewers no such answer brought (a row only the REST
-//!     listing names), the rule above: the held votes stay and the requests stand.
-//!     Who brought the held reviewers is the record's (`RowRecord::has_votes`), so a row stays the
-//!     same while a full and a REST answer take turns.
+//!   - Who is asked, without votes (GitLab's listings: every reviewer; GitHub's REST listing: the
+//!     pending requests) depends on who lists the row now, which the store works out at each
+//!     merge and at the adoption of saved units (`ListStore::merge_answer`, `persist::adopt`):
+//!     - While another unit of the connection whose rows name every reviewer with their vote
+//!       lists the row, the held reviewers stay as they are and the answer's are not merged in.
+//!       That unit names the whole set; a second source that added to it would change the row
+//!       back and forth with every answer wherever the two map a request differently (a bot's or
+//!       a mannequin's request, which GitHub's full node drops, or more than its page of twenty
+//!       requests). A request the host added shows with that unit's next answer.
+//!     - While none does, the held reviewers whose vote is in stay and the held ones without a
+//!       vote give way to the answer's. A reviewer asked again keeps the vote, as GitHub's full
+//!       row shows them; a request taken back leaves.
 //!   - No reviewers (GitHub's slim owner node): the held list stays when the row names none.
 //!   - The head and target commits a row does not name stay.
 //!
-//!   A unit that reports nothing ([`Reports::NOTHING`], also a unit saved before units said what
-//!   they report) keeps the held reviewers when it names none and the held checks and line counts
-//!   while the head is the same, and takes what it does name.
+//!   A unit that reports nothing ([`Reports::NOTHING`]) keeps the held reviewers when it names
+//!   none and the held checks and line counts unless the row proves another commit, and takes
+//!   what it does name.
+//!
+//!   Known and not built: a row that only a unit without a reviewer report lists (GitHub's slim
+//!   owner node) keeps the reviewers it held, whoever brought them; GitHub's full node names at
+//!   most its page of requests and drops a bot's and a mannequin's, so such a request shows on
+//!   a row a full unit lists only once no full unit lists it.
 //! - **A detail** (the pull request page's read) changes only what a detail owns
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
@@ -134,10 +143,6 @@ struct RowRecord {
     observation: Observation,
     /// The bytes of the observed copy, weighed by the caller before the lock.
     weight: usize,
-    /// The held reviewers stand on an answer that named every reviewer with their vote, with the
-    /// requests a [`ReviewerReport::Requested`] answer added since: they stay until the next
-    /// such answer (module doc).
-    has_votes: bool,
 }
 
 /// An overlay as the row table holds it.
@@ -166,7 +171,9 @@ pub(crate) struct Rows {
 
 impl Rows {
     /// Takes `row`, asked for at `asked` and weighing `weight` bytes, in by the merge guard at
-    /// `now`; true when the copy lists show changed.
+    /// `now`; true when the copy lists show changed. `is_voted_elsewhere`: a unit of the same
+    /// connection other than the answering one, whose rows name every reviewer with their vote,
+    /// lists the row now (the store asks its units; module doc). A detail does not read it.
     pub(crate) fn observe(
         &mut self,
         key: &PullRequestKey,
@@ -174,25 +181,21 @@ impl Rows {
         observation: Observation,
         weight: usize,
         now: WallTime,
+        is_voted_elsewhere: bool,
     ) -> bool {
         let Some(held) = self.records.get(key) else {
-            let has_votes = matches!(
-                observation.source,
-                Source::Listing(Reports { reviewers: ReviewerReport::WithVotes, .. })
-            );
             let shown = Arc::new(self.overlaid(key, &row));
             let observed = Arc::new(row);
-            let record = RowRecord { observed, shown, observation, weight, has_votes };
+            let record = RowRecord { observed, shown, observation, weight };
             self.records.insert(key.clone(), record);
             return true;
         };
         let held_asked = held.observation.asked;
-        let (row, has_votes) = match observation.source {
+        let row = match observation.source {
             Source::Listing(reports) => {
-                let has_votes = has_votes_after(reports.reviewers, &row, held.has_votes);
-                (listing_over(row, &held.observed, held.has_votes, reports), has_votes)
+                listing_over(row, &held.observed, reports, is_voted_elsewhere)
             }
-            Source::Detail => (detail_over(&row, &held.observed), held.has_votes),
+            Source::Detail => detail_over(&row, &held.observed),
         };
         if !takes_over(&row, observation.asked, &held.observed, held_asked, now) {
             return false;
@@ -208,7 +211,6 @@ impl Rows {
             held.weight = weight;
         }
         held.observation = observation;
-        held.has_votes = has_votes;
         replace_if_changed(&mut held.shown, shown)
     }
 
@@ -332,21 +334,19 @@ fn takes_over(
 
 /// A listing's `row` over `held` by what its unit `reports` (module doc): what it reports stands,
 /// what it does not keeps the held value (the reviewers when it names none, the checks and line
-/// counts while the head is the same), and the commits it does not name stay. `has_votes`: the
-/// held reviewers stand on an answer with votes ([`RowRecord::has_votes`]).
+/// counts unless the row proves another commit), and the commits it does not name stay.
+/// `is_voted_elsewhere`: another unit whose rows name every reviewer with their vote lists the row
+/// now ([`Rows::observe`]).
 fn listing_over(
     mut row: PullRequestSummary,
     held: &PullRequestSummary,
-    has_votes: bool,
     reports: Reports,
+    is_voted_elsewhere: bool,
 ) -> PullRequestSummary {
     match reports.reviewers {
-        ReviewerReport::Requested if has_votes => {
-            row.reviewers = requested_over(row.reviewers, &held.reviewers);
-        }
-        ReviewerReport::Asked | ReviewerReport::Requested => {
-            row.reviewers = asked_over(row.reviewers, &held.reviewers);
-        }
+        // That unit names the whole set; who is asked shows with its next answer.
+        ReviewerReport::Asked if is_voted_elsewhere => row.reviewers.clone_from(&held.reviewers),
+        ReviewerReport::Asked => row.reviewers = asked_over(row.reviewers, &held.reviewers),
         ReviewerReport::Unreported if row.reviewers.is_empty() => {
             row.reviewers.clone_from(&held.reviewers);
         }
@@ -354,8 +354,7 @@ fn listing_over(
         // still brought.
         ReviewerReport::WithVotes | ReviewerReport::Unreported => {}
     }
-    let head = row.head_sha.as_ref().or(held.head_sha.as_ref());
-    if head == held.head_sha.as_ref() {
+    if !is_other_commit(&row, held) {
         if !reports.checks {
             row.checks = row.checks.or(held.checks);
         }
@@ -372,40 +371,31 @@ fn listing_over(
     row
 }
 
-/// Whether the reviewers after a listing whose rows report `report` and name `row`'s stand on an
-/// answer with votes, when the held ones did by `has_votes` ([`RowRecord::has_votes`]).
-fn has_votes_after(report: ReviewerReport, row: &PullRequestSummary, has_votes: bool) -> bool {
-    match report {
-        ReviewerReport::WithVotes => true,
-        ReviewerReport::Requested => has_votes,
-        ReviewerReport::Unreported if row.reviewers.is_empty() => has_votes,
-        ReviewerReport::Asked | ReviewerReport::Unreported => false,
-    }
+/// Whether `incoming` proves another commit than `held`, so the held checks and line counts are
+/// not its own: both name a head, the heads differ, and the held copy is older (its update time
+/// is earlier, or one of the two carries none). The one proof for a listing that reports neither
+/// and for a detail (module doc).
+fn is_other_commit(incoming: &PullRequestSummary, held: &PullRequestSummary) -> bool {
+    let is_other_head = matches!(
+        (&incoming.head_sha, &held.head_sha),
+        (Some(head), Some(held_head)) if head != held_head
+    );
+    let is_held_older = match (incoming.updated_at, held.updated_at) {
+        (Some(incoming), Some(kept)) => kept < incoming,
+        _ => true,
+    };
+    is_other_head && is_held_older
 }
 
-/// The reviewers after a listing that names every reviewer without votes (`asked`; also a
-/// listing of requests over reviewers no answer with votes brought): the `held` reviewers whose
-/// vote is in stay, as they were, then everyone asked who is not among them. A held reviewer
-/// without a vote is asked or gone by the answer. A reviewer asked again keeps the vote, as
-/// GitHub's full row shows one (its reviews come first and a request of the same person adds
-/// nothing).
+/// The reviewers after a listing that names who is asked, without votes, over a row no unit with
+/// votes lists now: the `held` reviewers whose vote is in stay, as they were, then everyone asked
+/// who is not among them. A held reviewer without a vote is asked or gone by the answer. A
+/// reviewer asked again keeps the vote, as GitHub's full row shows one (its reviews come first
+/// and a request of the same person adds nothing).
 fn asked_over(asked: Vec<Reviewer>, held: &[Reviewer]) -> Vec<Reviewer> {
-    let kept = held.iter().filter(|reviewer| reviewer.vote != ReviewVote::None).cloned().collect();
-    with_new(kept, asked)
-}
-
-/// The reviewers after a listing of the pending `requested` reviews over `held` reviewers an
-/// answer with votes brought: every held reviewer stays, as they were, since one the requests do
-/// not name may be one by a review or comment (GitHub's full row names commenters, dismissed
-/// reviewers and bots without a vote); then every requested one who is not among them. The next
-/// answer with votes drops a request that was taken back.
-fn requested_over(requested: Vec<Reviewer>, held: &[Reviewer]) -> Vec<Reviewer> {
-    with_new(held.to_vec(), requested)
-}
-
-/// `kept`, then each of `named` who is not among them.
-fn with_new(mut kept: Vec<Reviewer>, named: Vec<Reviewer>) -> Vec<Reviewer> {
-    for reviewer in named {
+    let mut kept: Vec<Reviewer> =
+        held.iter().filter(|reviewer| reviewer.vote != ReviewVote::None).cloned().collect();
+    for reviewer in asked {
         if !kept.iter().any(|it| is_same_reviewer(it, &reviewer)) {
             kept.push(reviewer);
         }
@@ -428,18 +418,9 @@ fn is_same_reviewer(one: &Reviewer, other: &Reviewer) -> bool {
 
 /// The held observed copy with what a `detail` owns (module doc): the shared fields
 /// ([`take_shared`]) and the commits it names. The checks and line counts go only when the detail
-/// proves another commit: both name a head, they differ, and the held copy is older than the
-/// detail (its update time is earlier, or one of the two carries none).
+/// proves another commit ([`is_other_commit`]).
 fn detail_over(detail: &PullRequestSummary, held: &PullRequestSummary) -> PullRequestSummary {
-    let is_other_head = matches!(
-        (&detail.head_sha, &held.head_sha),
-        (Some(head), Some(held_head)) if head != held_head
-    );
-    let is_held_older = match (detail.updated_at, held.updated_at) {
-        (Some(incoming), Some(kept)) => kept < incoming,
-        _ => true,
-    };
-    let is_other_commit = is_other_head && is_held_older;
+    let is_other_commit = is_other_commit(detail, held);
     let mut row = held.clone();
     take_shared(&mut row, detail);
     if detail.head_sha.is_some() {

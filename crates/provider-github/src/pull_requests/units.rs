@@ -97,9 +97,9 @@
 //!   a repository role unit) reports the head commit's rollup, the line counts and every reviewer
 //!   with their vote (`mapping::search`: `from_search` over the review requests and both review
 //!   lists). The slim node (an owner unit) reports the rollup and the line counts and no reviewer.
-//!   A REST row (a `repo:{key}` unit) names only the pending requests (`requested_reviewers`,
-//!   `requested_teams`, no reviews: `ReviewerReport::Requested`) and carries neither a rollup nor line counts (the listing has
-//!   no `additions`). `login` and `reach` list no rows.
+//!   A REST row (a `repo:{key}` unit) names only who is asked (`requested_reviewers`,
+//!   `requested_teams`, no reviews: `ReviewerReport::Asked`) and carries neither a rollup nor line
+//!   counts (the listing has no `additions`). `login` and `reach` list no rows.
 //! - Whether a unit says `Truncated` is decided by whether the host named a further page when the
 //!   walk stopped (a search also by `issueCount` at its limit), never by the row count alone.
 //!
@@ -314,7 +314,7 @@ impl Spec {
                 Reports { checks: true, line_counts: true, reviewers: ReviewerReport::Unreported }
             }
             Self::Repository { .. } => {
-                Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING }
+                Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING }
             }
             Self::Login | Self::Reach { .. } => Reports::NOTHING,
         }
