@@ -1,7 +1,7 @@
 //! The lists' disk form, in kinds of their own in the cold tier: one file per unit (its rows in the
 //! host's order, when it was asked for and answered, its truncation, window, page size, label and
-//! rank) and one per entry (its recipe, the units answers found, its keep rule, when it was last
-//! shown). Errors are not saved: a new run asks again.
+//! rank) and one per entry (its recipe, the units answers found as (finder, unit) pairs, its keep
+//! rule, when it was last shown). Errors are not saved: a new run asks again.
 //!
 //! - Saving takes a snapshot under the store's lock (the rows are shared, not copied) and encodes
 //!   it on the cold tier's writer thread. A unit is written when what it holds changed, or every
@@ -10,8 +10,12 @@
 //! - [`restore`] is a plain blocking function for a background task: it reads the entries shown
 //!   within [`RESTORE_WITHIN`] and the units they name, and decodes and weighs them there. The
 //!   store then [adopts](super::ListStore::adopt) what it holds no newer answer of; a restored
-//!   unit keeps its true answer time and says its rows are saved.
-//! - A file of another layout does not decode and is skipped: a cache has no migration.
+//!   unit keeps its true answer time and says its rows are saved. A restored found unit joins
+//!   only an entry that names its finder (`Entry::adopt_found`), so a list planned under another
+//!   recipe, before or after the restore, takes none of the old recipe's found units.
+//! - A file of another layout version does not decode and is skipped: a cache has no migration.
+//!   Entry files moved to [`ENTRY_VERSION`] 2 when they began to save each found unit's finder; a
+//!   start that finds only version 1 entries restores no list, once.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -32,7 +36,10 @@ use crate::cache::memory::debug_weight;
 
 const UNIT_KIND: &str = "list-unit";
 const ENTRY_KIND: &str = "list-entry";
-const VERSION: u32 = 1;
+/// The layout version of the unit files.
+const UNIT_VERSION: u32 = 1;
+/// The layout version of the entry files: 2 saves the found units as (finder, unit) pairs.
+const ENTRY_VERSION: u32 = 2;
 /// How often a unit whose answer time alone moved is written again: our number.
 const TIME_ONLY_EVERY: Duration = Duration::from_mins(5);
 /// Entries not shown for this long are not restored: our number. A list shown a week ago is
@@ -58,7 +65,8 @@ struct UnitForm {
 struct EntryForm {
     key: ListKey,
     recipe: Vec<UnitId>,
-    found: Vec<UnitId>,
+    /// (finder, unit), in the order the units were found.
+    found: Vec<(UnitId, UnitId)>,
     keep: Keep,
     shown_at: WallTime,
 }
@@ -125,7 +133,7 @@ pub(crate) fn snapshot(state: &mut State, now: WallTime) -> Snapshot {
         entry_forms.push(EntryForm {
             key: key.clone(),
             recipe: entry.recipe.clone(),
-            found: entry.found.clone(),
+            found: entry.found.pairs(),
             keep: entry.keep.clone(),
             shown_at,
         });
@@ -144,11 +152,11 @@ impl Snapshot {
             let handled = move || {
                 written.fetch_sub(1, Ordering::SeqCst);
             };
-            cold.write_then(UNIT_KIND, VERSION, key, move || encode_unit(&form), handled);
+            cold.write_then(UNIT_KIND, UNIT_VERSION, key, move || encode_unit(&form), handled);
         }
         for form in self.entries {
             let key = entry_file(&form.key);
-            cold.write(ENTRY_KIND, VERSION, key, move || encode_entry(&form));
+            cold.write(ENTRY_KIND, ENTRY_VERSION, key, move || encode_entry(&form));
         }
     }
 }
@@ -157,7 +165,7 @@ impl Snapshot {
 /// disk and decodes: a background task only.
 pub fn restore(cold: &ColdTier, now: WallTime) -> Restored {
     let entries: Vec<EntryForm> = cold
-        .read_all(ENTRY_KIND, VERSION, ENTRY_BYTES)
+        .read_all(ENTRY_KIND, ENTRY_VERSION, ENTRY_BYTES)
         .into_iter()
         .filter_map(|(_, bytes)| decode_entry(&bytes))
         .filter(|entry| now.since(entry.shown_at) < RESTORE_WITHIN)
@@ -165,9 +173,10 @@ pub fn restore(cold: &ColdTier, now: WallTime) -> Restored {
     let mut read: HashSet<String> = HashSet::new();
     let mut units = Vec::new();
     for entry in &entries {
-        for id in entry.recipe.iter().chain(&entry.found) {
+        for id in entry.recipe.iter().chain(entry.found.iter().map(|(_, id)| id)) {
             let key = unit_file(&entry.key.connection, id);
-            let Some(bytes) = read.insert(key.clone()).then(|| cold.read(UNIT_KIND, VERSION, &key))
+            let Some(bytes) =
+                read.insert(key.clone()).then(|| cold.read(UNIT_KIND, UNIT_VERSION, &key))
             else {
                 continue;
             };
@@ -223,17 +232,20 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
         }
         let EntryForm { key, recipe, found, keep, shown_at } = form;
         let held = state.units.get(&key.connection);
-        let found: Vec<UnitId> =
-            found.into_iter().filter(|id| held.is_some_and(|held| held.contains_key(id))).collect();
+        let found: Vec<(UnitId, UnitId)> = found
+            .into_iter()
+            .filter(|(_, id)| held.is_some_and(|held| held.contains_key(id)))
+            .collect();
+        // A held entry (the page planned it before the restore landed) stays unwritten: its file
+        // may hold another recipe, keep or shown time, so the next save writes it once.
+        let is_held = state.entries.contains_key(&key);
         let entry = state.entries.entry(key).or_insert_with(|| {
             let mut entry = Entry::new(recipe, keep);
             entry.shown_at = Some(shown_at);
             entry
         });
-        for id in &found {
-            entry.add_found(id);
-        }
-        if entry.saved.is_none() {
+        entry.adopt_found(&found);
+        if !is_held {
             entry.saved = Some((entry.content, entry.shown_at));
         }
     }
@@ -296,7 +308,7 @@ fn encode_entry(form: &EntryForm) -> Option<Vec<u8>> {
         "repository": form.key.repository,
         "keep": form.keep,
         "recipe": ids(&form.recipe),
-        "found": ids(&form.found),
+        "found": form.found.iter().map(|(finder, unit)| [finder.as_str(), unit.as_str()]).collect::<Vec<_>>(),
         "shown_at": form.shown_at.unix_millis(),
     });
     serde_json::to_vec(&value).ok()
@@ -362,10 +374,19 @@ fn decode_entry(bytes: &[u8]) -> Option<EntryForm> {
     Some(EntryForm {
         key,
         recipe: ids("recipe")?,
-        found: ids("found")?,
+        found: decode_pairs(value.get("found")?)?,
         keep: serde_json::from_value(value.get("keep")?.clone()).ok()?,
         shown_at: WallTime::from_unix_millis(value.get("shown_at")?.as_i64()?),
     })
+}
+
+/// `[[finder, unit], ...]`.
+fn decode_pairs(value: &Value) -> Option<Vec<(UnitId, UnitId)>> {
+    let pair = |pair: &Value| match pair.as_array()?.as_slice() {
+        [finder, unit] => Some((UnitId::new(finder.as_str()?), UnitId::new(unit.as_str()?))),
+        _ => None,
+    };
+    value.as_array()?.iter().map(pair).collect()
 }
 
 fn decode_stamp(value: &Value) -> Option<ConnectionStamp> {

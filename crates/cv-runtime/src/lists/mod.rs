@@ -19,7 +19,9 @@
 //!   open list without a request.
 //! - **Unit state** (`units.rs`): only a unit's own answer moves its time or clears its error; a
 //!   failed unit keeps its ids, rows and time; a pending load is cleared only by a fetch started at
-//!   or after it. Units an answer finds join every entry that names the unit that found them.
+//!   or after it. Units an answer finds join every entry that names the unit that found them and
+//!   belong to it there: its full answer replaces what it found, a delta adds, a failure keeps
+//!   them, and they leave with it when a new recipe no longer reaches it (`entry.rs`).
 //! - **List age** is the oldest answer among the entry's units; **list state** names what the
 //!   owner can act on first.
 //! - **Leases** (`leases.rs`): holders replace their whole lease set; units no lease reaches are
