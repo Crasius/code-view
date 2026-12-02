@@ -496,9 +496,10 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
 /// units of an Azure DevOps organization behind its 404: asked every 17 h in a visible window),
 /// while the own units kept 120 s and sent more than the ceiling. The own units slow down too: the
 /// others wait at most the longest away interval (900 s, ours) and the connection stays at or under
-/// its room (1,000 an hour, 900 beside a background list). The one exception: where the others
-/// alone use up the room at that bound (300 others ask 1,200 an hour at 900 s), every seen unit
-/// shares the room evenly, and the others wait longer than the bound.
+/// its room (1,000 an hour, 900 beside a background list). The one exception: where every seen
+/// unit at that bound would exceed the room (more than 250 seen units at 1,000 an hour), every
+/// seen unit shares the room evenly and waits longer than the bound. The own units never wait
+/// longer than the others.
 #[test]
 fn own_units_past_the_ceiling_slow_too_and_the_others_stay_bounded() {
     let connection = |own: u32, others: u32, background: bool| {
@@ -518,16 +519,30 @@ fn own_units_past_the_ceiling_slow_too_and_the_others_stay_bounded() {
         Decision::Wait { until, reason: Reason::Fresh } => until.since(at(0)).as_secs_f64(),
         other => panic!("{id}: {other:?}"),
     };
+    // Regression (review of prl-schedule-followups' fix round, entry 3): past 250 seen units (225
+    // beside a background list) the own units got what the others left at 900 s, which made them
+    // slower than the others (1,800 s against 900 s for 100 own and 200 others; 4,500 s for 5 own
+    // and 249 others), and one unit more switched to the even share (918 s), a jump by a factor
+    // of five. The rows from (100, 200) on lie past that edge, (5, 245) at it.
     let cases = [
         (37, 17, false, 1_000.0, false),
         (33, 15, true, 900.0, false),
+        (5, 244, false, 1_000.0, false),
+        (5, 245, false, 1_000.0, false),
         (2, 300, false, 1_000.0, true),
+        (100, 200, false, 1_000.0, true),
+        (5, 246, false, 1_000.0, true),
+        (5, 249, false, 1_000.0, true),
+        (5, 250, false, 1_000.0, true),
+        (2, 224, true, 900.0, true),
     ];
+    let mut own_intervals = HashMap::new();
     for (own, others, background, room, is_even) in cases {
         let case = connection(own, others, background);
         let (kept, stretched) = (interval(&case, "mine:0"), interval(&case, "project:0"));
+        // Whole milliseconds on both sides of one share.
+        assert!(kept <= stretched + 0.002, "{own} own, {others} others: {kept} s, {stretched} s");
         if is_even {
-            // Whole milliseconds on both sides of one share.
             assert!(
                 (kept - stretched).abs() < 0.002,
                 "{others} others: {kept} s and {stretched} s"
@@ -538,6 +553,13 @@ fn own_units_past_the_ceiling_slow_too_and_the_others_stay_bounded() {
         let hourly = f64::from(own) * 3_600.0 / kept + f64::from(others) * 3_600.0 / stretched;
         // Due times count whole milliseconds: an interval may lie up to 1 ms short of its share.
         assert!(hourly <= room + 0.1, "{own} own every {kept} s: {hourly} requests an hour");
+        own_intervals.insert((own, others, background), kept);
+    }
+    // One unit more or less on either side of an edge moves the own units' interval by less than
+    // two per cent.
+    for (fewer, more) in [(245, 246), (249, 250)] {
+        let (before, after) = (own_intervals[&(5, fewer, false)], own_intervals[&(5, more, false)]);
+        assert!((after - before).abs() < before * 0.02, "{fewer} to {more}: {before} s, {after} s");
     }
 }
 

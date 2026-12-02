@@ -13,10 +13,13 @@
 //! macOS sleep, and the Azure CLI may hand out a sign-in with less than the timer left. Such a
 //! renewal starts no sooner than a floor after the last start, whatever started that one (the
 //! timer or a lapse), so a failing Azure CLI is not started in every pass. The floor is
-//! `LAPSE_FLOOR` and doubles whenever the renewals end without a sign-in (failed or lost), up to
-//! `RENEW_EVERY`; one that brings a sign-in sets it back (our own numbers): a signed-out or
-//! offline Azure CLI is not started, nor a minimized window woken for it, every minute without
-//! end. An expiry that cannot be read is due only with the timer.
+//! `LAPSE_FLOOR` and doubles whenever the renewals end without a sign-in, up to `RENEW_EVERY`;
+//! one that brings a sign-in sets it back (our own numbers): a signed-out or offline Azure CLI is
+//! not started, nor a minimized window woken for it, every minute without end. A renewal brings a
+//! sign-in only when, its answer saved, the stored sign-in outlasts `TRUST_MARGIN` or its expiry
+//! cannot be read: one that failed, was lost, handed back the stored sign-in that is about to
+//! lapse (a clock running ahead of the host's), or gave a new one that could not be saved or
+//! lapses as soon, ends without one. An expiry that cannot be read is due only with the timer.
 //! A renewal makes its own connection wait only when the stored sign-in cannot be trusted to
 //! outlast it: its expiry (the JWT's `exp`, `provider_azure::setup::token_expiry`) is unreadable
 //! or no more than `TRUST_MARGIN` away. Then the scheduled refreshes of that connection
@@ -62,7 +65,7 @@ pub(crate) struct CliRenewal {
     /// When the last renewal started, on the services' monotonic clock; `None` before the first.
     last_started: Option<Duration>,
     /// How long after `last_started` a renewal for a lapsing sign-in may start: `LAPSE_FLOOR`,
-    /// doubled by each renewal that failed or was lost since the last that succeeded.
+    /// doubled by each renewal since the last that brought a sign-in (module doc).
     floor: Duration,
     /// The renewals in flight.
     running: Vec<Running>,
@@ -148,9 +151,9 @@ impl CliRenewal {
     }
 
     /// Lands the renewals that ended and releases the connections they hold: a done one after its
-    /// token was saved, a lost one (the task panicked) as it is. Renewals that end with a sign-in
-    /// set the floor back to `LAPSE_FLOOR`; ending with none, failed or lost, doubles it, up to
-    /// `RENEW_EVERY` (module doc).
+    /// token was saved, a lost one (the task panicked) as it is. Renewals that brought a sign-in
+    /// set the floor back to `LAPSE_FLOOR`; ending without one doubles it, up to `RENEW_EVERY`
+    /// (module doc).
     fn collect(&mut self, services: &mut Services) {
         let mut ended = Vec::new();
         self.running.retain_mut(|running| {
@@ -162,13 +165,15 @@ impl CliRenewal {
             ended.push((running.connection_id.clone(), running.is_holding, result));
             false
         });
-        if !ended.is_empty() {
-            let brought = ended.iter().any(|(_, _, result)| matches!(result, Some(Ok(_))));
-            self.floor =
-                if brought { LAPSE_FLOOR } else { self.floor.saturating_mul(2).min(RENEW_EVERY) };
+        if ended.is_empty() {
+            return;
         }
+        let mut answered = Vec::new();
         for (connection_id, is_holding, result) in ended {
             if let Some(result) = result {
+                if result.is_ok() {
+                    answered.push(connection_id.clone());
+                }
                 apply(services, &connection_id, result);
             }
             if is_holding {
@@ -176,6 +181,15 @@ impl CliRenewal {
                 services.lists.release(&connection_id);
             }
         }
+        // Read after the answers were saved: what the connections hold now.
+        let now = services.wall_now();
+        let brought = answered.iter().any(|connection_id| {
+            services
+                .connection(connection_id)
+                .is_some_and(|connection| holds_a_sign_in(connection, now))
+        });
+        self.floor =
+            if brought { LAPSE_FLOOR } else { self.floor.saturating_mul(2).min(RENEW_EVERY) };
     }
 }
 
@@ -183,6 +197,17 @@ impl CliRenewal {
 /// need not wait for the renewal (module doc). An unreadable expiry is not trusted.
 fn outlasts_renewal(connection: &Connection, now: WallTime) -> bool {
     connection.token().and_then(token_expiry).is_some_and(|expiry| expiry > now.plus(TRUST_MARGIN))
+}
+
+/// After a renewal of `connection` answered and its answer was saved: the renewal brought a
+/// sign-in, so the connection holds one that needs no renewal by lapse (module doc). A connection that no longer signs in with the Azure CLI (the user saved
+/// another token meanwhile) needs no renewal, and an unreadable expiry is due only with the timer.
+fn holds_a_sign_in(connection: &Connection, now: WallTime) -> bool {
+    !uses_azure_cli(connection)
+        || connection
+            .token()
+            .and_then(token_expiry)
+            .is_none_or(|expiry| expiry > now.plus(TRUST_MARGIN))
 }
 
 /// Only the Azure CLI option stores JWTs; personal access tokens never look like one.
@@ -739,9 +764,68 @@ mod tests {
         rig.clock.advance(Duration::from_mins(2));
         rig.hidden_frame();
         assert_eq!(rig.asks.load(Ordering::SeqCst), 3, "two failures wait four minutes");
+
+        // Signed in again: the next renewal brings a sign-in with eight minutes left when it lands.
+        // Regression (review of prl-schedule-followups' fix round, entry 2): no test failed when a
+        // sign-in kept the doubled floor.
+        let now = i64::try_from(rig.clock.wall().since(START).as_secs()).expect("minutes");
+        let signed_in = sign_in_expiring(now + 10 * 60);
+        cli.send_replace(Some(Ok(signed_in.clone())));
         rig.clock.advance(Duration::from_mins(2));
         rig.hidden_frame();
         assert_eq!(rig.asks.load(Ordering::SeqCst), 4, "then it renews again");
+        rig.idle();
+        rig.hidden_frame();
+        assert_eq!(rig.token(), Some(signed_in.as_str()), "the new sign-in is saved");
+        // The machine sleeps nine minutes (the wall clock passes the new sign-in's expiry less the
+        // margin), and a minute passes on the monotonic clock: a minute after the last start.
+        rig.clock.jump_wall(9 * 60 * 1000);
+        rig.clock.advance(Duration::from_mins(1));
+        rig.hidden_frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 5, "a sign-in set the floor back");
+    }
+
+    /// Regression (review of prl-schedule-followups' fix round, entry 1): any answer of the Azure
+    /// CLI set the floor back, also the stored sign-in that is about to lapse (a wall clock that
+    /// runs ahead of the host's), so the Azure CLI started every minute and held the connection
+    /// each time. Such an answer brings no sign-in: the next renewal waits 2, then 4 minutes.
+    #[test]
+    fn a_renewal_that_answers_the_lapsing_sign_in_backs_off() {
+        let lapsing = sign_in_expiring(60);
+        assert_answers_back_off("renewal-answers-the-lapsing-sign-in", &lapsing, &lapsing);
+    }
+
+    /// A new sign-in that lapses as soon is saved and brings no sign-in either.
+    #[test]
+    fn a_renewal_that_answers_a_sign_in_as_short_backs_off() {
+        let lapsing = sign_in_expiring(60);
+        let as_short = sign_in_expiring(90);
+        assert_answers_back_off("renewal-answers-a-short-sign-in", &lapsing, &as_short);
+    }
+
+    /// A stored sign-in inside the margin renews on the first pass; the scripted Azure CLI answers
+    /// `answer` at once to every ask, which leaves a sign-in inside the margin: after the first
+    /// answer the renewals start 2, then 4 minutes apart, not every minute.
+    fn assert_answers_back_off(name: &str, stored: &str, answer: &str) {
+        let dir = ScratchDir::new(name);
+        let mut rig = Rig::new(&dir, stored);
+        let asks = |rig: &Rig| rig.asks.load(Ordering::SeqCst);
+        rig.hidden_frame();
+        assert_eq!(asks(&rig), 1, "the lapsing sign-in renews at once");
+        rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(answer.to_owned())));
+        rig.idle();
+        rig.hidden_frame();
+        assert_eq!(rig.token(), Some(answer), "the answer is stored");
+        for (floor, count) in [(2, 2), (4, 3)] {
+            rig.clock.advance(Duration::from_mins(floor - 1));
+            rig.hidden_frame();
+            assert_eq!(asks(&rig), count - 1, "an answer inside the margin doubles the floor");
+            rig.clock.advance(Duration::from_mins(1));
+            rig.hidden_frame();
+            assert_eq!(asks(&rig), count, "renewed after {floor} minutes");
+            rig.idle();
+            rig.hidden_frame();
+        }
     }
 
     /// Records the delay of every repaint `ctx` is asked for.

@@ -5,11 +5,14 @@
 //! neither shown nor kept for one tick, and the next frame loaded every kept list whose answer was
 //! older than 20 s. A row's click (taken after the tick) is the case that never had the gap.
 //!
-//! Each case, on the scripted GitLab host with a starred repository: the overview settles; 60 s
-//! later (older than the 20 s a lease that appears loads at, younger than the interval) the page
-//! is left; for the next 40 s the host gets no listing and the lists' journal no line; the next
-//! listing comes at the interval. Time moves with the frames (`FrameClock`); each frame of the last
-//! wait lets its loads land, so the listing is dated at the frame that sent it
+//! Each case, on the scripted GitLab host with a starred repository: the overview settles; at 60 s
+//! on the frames' clock, or 25 s after the page settled where that is later (older than the 20 s
+//! a lease that appears loads at, younger than the interval), the page is left; for the next 40 s,
+//! never past the interval after time 0 (every listing was asked at or after it, so no kept list
+//! is due before), the host gets no listing and the lists' journal no line; the next listing comes
+//! at the interval. The quiet window is bounded by the schedule, not by how long a loaded machine
+//! took to settle the page. Time moves with the frames (`FrameClock`); each frame of the last two
+//! waits lets its loads land, so the listing is dated at the frame that sent it
 //! (`walkthrough::frame_and_land`).
 //! Two cases, the overview and a repository page, minimize the window after leaving: its frames
 //! run `App::logic` alone, as eframe runs a minimized window, and the restore asks nothing either.
@@ -79,7 +82,21 @@ fn a_page_left_and_then_hidden_asks_nothing() {
     let host = GitLabListHost::start(World::generated(1, 1, 2));
     let scratch = ScratchDir::new("leaving-then-hidden");
     let harness = app_on(&host, &scratch, CONNECTION, &[STAR]);
-    let page = Page { repository: STAR, listings: 3, kept: LISTINGS, hidden: true };
+    let page = Page { repository: STAR, listings: 3, kept: LISTINGS, hidden: true, slow: 0.0 };
+    leaves_quietly(harness, &host, Leave::Rail, &page);
+}
+
+/// Regression (review of prl-schedule-followups' fix round, entry 6): the quiet window ran 40 s
+/// from a leave 60 s after the page settled, so a page that took long to settle (frames stepped
+/// while a loaded machine answered) reached the kept lists' scheduled load at 120 s plus its
+/// jitter inside the window, and the walkthrough failed on a correct build. Here the page settles
+/// 25 s of frames late, as such a machine's waits would: leaving still asks nothing.
+#[test]
+fn a_slow_start_still_leaves_quietly() {
+    let host = GitLabListHost::start(World::generated(1, 1, 2));
+    let scratch = ScratchDir::new("leaving-after-a-slow-start");
+    let harness = app_on(&host, &scratch, CONNECTION, &[STAR]);
+    let page = Page { repository: STAR, listings: 3, kept: LISTINGS, hidden: false, slow: 25.0 };
     leaves_quietly(harness, &host, Leave::Rail, &page);
 }
 
@@ -100,6 +117,7 @@ fn leaving_a_repository_page_by_the_rail_asks_nothing() {
         listings: 1,
         kept: "/api/v4/projects/org-01%2Frepo-02/merge_requests",
         hidden: false,
+        slow: 0.0,
     };
     leaves_quietly(harness, &host, Leave::Rail, &page);
 }
@@ -122,6 +140,7 @@ fn a_repository_page_left_and_then_hidden_asks_nothing() {
         listings: 1,
         kept: "/api/v4/projects/org-01%2Frepo-02/merge_requests",
         hidden: true,
+        slow: 0.0,
     };
     leaves_quietly(harness, &host, Leave::Rail, &page);
 }
@@ -131,7 +150,7 @@ fn leaving_asks_nothing(leave: Leave, name: &str) {
     let scratch = ScratchDir::new(name);
     let harness = app_on(&host, &scratch, CONNECTION, &[STAR]);
     // The group, the user's lists, the star.
-    let page = Page { repository: STAR, listings: 3, kept: LISTINGS, hidden: false };
+    let page = Page { repository: STAR, listings: 3, kept: LISTINGS, hidden: false, slow: 0.0 };
     leaves_quietly(harness, &host, leave, &page);
 }
 
@@ -145,10 +164,23 @@ struct Page<'a> {
     kept: &'a str,
     /// The window is minimized for 20 s once the page was left, then restored.
     hidden: bool,
+    /// Simulated seconds the page takes to settle beyond its own waits, as frames stepped while a
+    /// loaded machine answers would add.
+    slow: f64,
 }
 
-/// The page shown settles on a row of its repository; 60 s later it is left by `leave`, and nothing
-/// is asked until its kept listing comes at the interval.
+/// When the page is left, on the frames' clock, at the earliest.
+const LEAVE_AT: f64 = 60.0;
+/// How much older than the 20 s a lease that appears loads at the page's answers are at the leave,
+/// at the least (ours).
+const OLDER_THAN_ON_LEASE: f64 = 25.0;
+/// How long the window is minimized after the leave in the hidden cases.
+const HIDDEN_FOR: f64 = 20.0;
+/// How long the quiet window after the leave lasts where the schedule leaves room.
+const QUIET_FOR: f64 = 40.0;
+
+/// The page shown settles on a row of its repository; at [`LEAVE_AT`] (or later, module doc) it is
+/// left by `leave`, and nothing is asked until its kept listing comes at the interval.
 fn leaves_quietly(
     mut harness: Harness<'static, ReviewApp>,
     host: &GitLabListHost,
@@ -168,16 +200,30 @@ fn leaves_quietly(
     let shown = harness.state().route.clone();
     let log = host.script().log();
     assert!(log.count(START, LISTINGS) >= page.listings, "the page's listings: {log}");
-    // Every listing so far was asked at or before this time, and at or after 0.
+    if page.slow > 0.0 {
+        pump(&mut harness, page.slow);
+    }
+    // Every listing so far was asked and answered at or before this time, and at or after 0: none
+    // is due again before the interval.
     let settled = time(&harness);
+    let interval = LIST_INTERVAL.as_secs_f64();
+    let longest = interval * (1.0 + Schedule::unseen().interval_jitter);
 
     log.enter("before");
-    pump(&mut harness, 60.0);
+    let leave_at = LEAVE_AT.max(settled + OLDER_THAN_ON_LEASE);
+    pump(&mut harness, leave_at - settled);
     assert_eq!(log.count("before", LISTINGS), 0, "inside the interval: {log}");
     let journal = journal_lines(&harness);
 
     log.enter("left");
     let left = time(&harness);
+    let quiet_end = (left + QUIET_FOR).min(interval - STEP);
+    let hidden = if page.hidden { HIDDEN_FOR } else { 0.0 };
+    assert!(
+        quiet_end - left >= hidden + 10.0,
+        "the page settled at {settled} s, so the quiet window after the leave at {left} s ends \
+         at {quiet_end} s, before the interval: too short to tell a reload on leaving apart"
+    );
     match leave {
         Leave::Rail => {
             let rail = harness.get_by_role_and_label(Role::Button, "Settings and connections");
@@ -201,18 +247,16 @@ fn leaves_quietly(
     frames_until(&mut harness, "the page left", is_left);
     if page.hidden {
         set_minimized(&mut harness, true);
-        frames_to(&mut harness, left, 20.0);
+        frames_to(&mut harness, left, HIDDEN_FOR);
         set_minimized(&mut harness, false);
     }
-    frames_to(&mut harness, left, 40.0);
+    frames_to(&mut harness, left, quiet_end - left);
     let how = format!("{leave:?}, hidden: {}", page.hidden);
     assert_eq!(log.count("left", LISTINGS), 0, "leaving asks nothing ({how}): {log}");
     assert_eq!(journal_lines(&harness), journal, "nor loads or holds anything ({how})");
 
     // The kept lists load at their interval, counted from their last ask: the page's own listing,
     // so a page that kept nothing after it was left fails here.
-    let interval = LIST_INTERVAL.as_secs_f64();
-    let longest = interval * (1.0 + Schedule::unseen().interval_jitter);
     let is_kept_load = |harness: &Harness<'_, ReviewApp>| {
         log.count("left", page.kept) > 0 || time(harness) >= settled + longest + STEP
     };

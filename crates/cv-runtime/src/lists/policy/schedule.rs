@@ -145,16 +145,25 @@ impl Schedule {
 
     /// How a connection's counted units share the idle ceiling (D26) at `base`: the units leased
     /// to be seen (`seen`: shown and kept) share its room among themselves, the ceiling less
-    /// [`BACKGROUND_SHARE`] of it while a `background` unit exists.
+    /// [`BACKGROUND_SHARE`] of it while a `background` unit exists. With `own` `Mine` and `Named`
+    /// units, `others` `Favorite` and `Rest` units, `room` and `bound` ([`LONGEST_STRETCH`], or
+    /// `base` where that is longer), each an hour's requests at an interval:
     ///
-    /// - Their `Mine` and `Named` units keep `base` and their `Favorite` and `Rest` units stretch
-    ///   to what is left: 2 own and 90 other units at 120 s give the 90 others 345 s (386 s beside
-    ///   a background list); 3 own and 50 others give the others 198 s (222 s).
-    /// - The others never wait longer than [`LONGEST_STRETCH`] (or `base` where that is longer):
-    ///   once the own units alone would leave less, the own units slow down too, to what the
-    ///   others leave at that bound, so the connection stays inside its room. 37 own and 17 others
-    ///   at 120 s give the others 900 s and the own units 143 s (160 s beside a background list).
-    /// - Where the others at that bound alone use up the room, every seen unit shares it evenly.
+    /// - Every seen unit at `base` fits the room: all keep `base`.
+    /// - Up to `own` at `base` plus `others` at `bound` = `room`: the own units keep `base` and the
+    ///   others stretch to what is left. 2 own and 90 other units at 120 s give the 90 others
+    ///   345 s (386 s beside a background list); 3 own and 50 others give the others 198 s (222 s).
+    /// - Up to (`own` + `others`) at `bound` = `room`: the others wait `bound` and the own units
+    ///   slow down too, to what the others leave, never past `bound`, so the connection stays
+    ///   inside its room. 37 own and 17 others at 120 s give the others 900 s and the own units
+    ///   143 s (160 s beside a background list). At a room of 1,000 an hour and 900 s this holds
+    ///   up to 250 seen units (225 beside a background list).
+    /// - Past that every seen unit shares the room evenly, and waits longer than `bound`.
+    ///
+    /// The intervals are continuous at each edge: the others reach `base`, then `bound`, as the
+    /// second region begins and ends; the own units reach `base`, then `bound`, as the third one
+    /// begins and ends, where the even share is `bound` too. So the own units never wait longer
+    /// than the others, and one unit joining or leaving moves an interval by one unit's share.
     ///
     /// The `background` units, whatever their rank, take what the seen ones leave of the whole
     /// ceiling, never less than the background's share: a list nobody sees slows one on screen by
@@ -180,7 +189,7 @@ impl Schedule {
             (base_secs, base_secs)
         } else if kept * per_unit + at_bound <= room {
             (base_secs, others * HOUR / (room - kept * per_unit))
-        } else if at_bound < room {
+        } else if (kept + others) * HOUR / bound <= room {
             (kept * HOUR / (room - at_bound), bound)
         } else {
             let even = (kept + others) * HOUR / room;

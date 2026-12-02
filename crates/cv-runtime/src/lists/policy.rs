@@ -208,10 +208,10 @@ impl Candidate<'_> {
 }
 
 /// The interval of each counted unit: the connection's base, slowed while the window is unseen
-/// or the owner is away, stretched under the idle ceiling for `Favorite` and `Rest` units, and for
+/// or the owner is away, stretched under the idle ceiling for `Favorite` and `Rest` units, for
 /// `Mine` and `Named` ones too once those alone would leave the others less than the longest
-/// stretch; the background's units share what the shown and kept ones leave of it
-/// (`Schedule::shares`).
+/// stretch, and evenly for all of them once all at that stretch would exceed the ceiling; the
+/// background's units share what the shown and kept ones leave of it (`Schedule::shares`).
 fn intervals<'a>(inputs: &Inputs<'a>) -> HashMap<&'a UnitKey, Duration> {
     let schedule = inputs.schedule;
     let mut by_connection: HashMap<&ConnectionStamp, Vec<&UnitFacts>> = HashMap::new();
