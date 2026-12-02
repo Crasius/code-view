@@ -18,9 +18,10 @@ use async_trait::async_trait;
 use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use review_core::listing::ListAsk;
 use review_core::{
     Capabilities, Connection, MergeStrategy, ProviderError, ProviderKind, PullRequestDetail,
-    PullRequestQuery, PullRequestSummary, Result, ReviewVote, Reviewer, UserIdentity,
+    PullRequestSummary, Result, ReviewVote, Reviewer, UserIdentity,
 };
 use tokio::sync::watch;
 
@@ -368,10 +369,7 @@ impl Script for SelfReviewScript {
         }
     }
 
-    async fn list_pull_requests(
-        &self,
-        _query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    async fn rows(&self, _ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
         Ok((1..=4).rev().map(|number| summary(number, self.reviewers(number))).collect())
     }
 

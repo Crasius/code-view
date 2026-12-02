@@ -7,18 +7,23 @@
 //! The wrapper exists because the orphan rule refuses `impl<S: Script> Provider for S` (E0210):
 //! `Provider` is review-core's trait, `S` any type.
 
+mod units;
+
 use std::sync::LazyLock;
 
 use async_trait::async_trait;
+use review_core::listing::{Keep, ListAsk, Listed, UnitAnswer, UnitRequest, UnitRows};
 use review_core::setup::{self, AccessProblem, AccessReport, ScopeCandidate};
 use review_core::{
     Capabilities, GitRemote, ItemRef, Label, LinkedItem, MergeOptions, MergePolicy, MergeStrategy,
     NewThread, PipelineJob, PipelineRun, Provider, ProviderError, PullRequestDetail,
-    PullRequestQuery, PullRequestRevision, PullRequestSummary, RepositoryInfo, RerunAction, Result,
-    ReviewThread, ReviewVote, RunningLogs, ThreadComment, ThreadStatus, Unreported, UserIdentity,
+    PullRequestRevision, PullRequestSummary, RepositoryInfo, RerunAction, Result, ReviewThread,
+    ReviewVote, RunningLogs, ThreadComment, ThreadStatus, Unreported, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
+use self::units::ask_of;
+pub use self::units::{Hold, UnitAnswers, ask_unit, unit};
 use crate::samples;
 
 /// What [`Script`] answers when a test scripts no capabilities: votes Approved and None, the merge
@@ -62,11 +67,24 @@ pub trait Script: Send + Sync {
         refused("git_remote")
     }
 
-    async fn list_pull_requests(
-        &self,
-        _query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    /// The rows of `ask`, for the default units: [`Self::list_units`] makes one unit of each ask,
+    /// and [`Self::load_unit`] answers it with these rows.
+    async fn rows(&self, _ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
         Ok(Vec::new())
+    }
+
+    /// One unit per ask ([`ask_unit`]), keeping every row.
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        Listed { units: vec![ask_unit(ask)], keep: Keep::All }
+    }
+
+    /// One unit's answer; [`Provider::load_units`] asks each unit here, one after another. The
+    /// default answers a unit of [`ask_unit`] with [`Self::rows`] and refuses any other.
+    async fn load_unit(&self, request: &UnitRequest) -> Result<UnitRows> {
+        match ask_of(&request.unit.id) {
+            Some(ask) => Ok(UnitRows::full(self.rows(&ask).await?, usize::MAX)),
+            None => refused("load_unit"),
+        }
     }
 
     async fn pull_request(&self, _repo: &str, _number: u64) -> Result<PullRequestDetail> {
@@ -270,11 +288,17 @@ impl<S: Script> Provider for Scripted<S> {
         self.0.git_remote(repo).await
     }
 
-    async fn list_pull_requests(
-        &self,
-        query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
-        self.0.list_pull_requests(query).await
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        self.0.list_units(ask)
+    }
+
+    async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
+        let mut answers = Vec::with_capacity(requests.len());
+        for request in requests {
+            let outcome = self.0.load_unit(request).await;
+            answers.push(UnitAnswer { unit: request.unit.id.clone(), outcome });
+        }
+        answers
     }
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
@@ -454,13 +478,16 @@ impl<S: Script> Provider for Scripted<S> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
+    use review_core::listing::{AnswerKind, Keep, ListAsk, Listed, UnitRequest, UnitRows};
     use review_core::{
         MergeOptions, MergeStrategy, Provider, ProviderError, PullRequestDetail,
-        PullRequestRevision, ReviewThread, ThreadStatus,
+        PullRequestRevision, PullRequestScope, PullRequestSummary, ReviewThread, StateFilter,
+        ThreadStatus,
     };
 
-    use super::{Script, Scripted};
+    use super::{Hold, Script, Scripted, UnitAnswers, unit};
     use crate::samples;
 
     struct PullRequestWithThread;
@@ -513,6 +540,90 @@ mod tests {
 
             let revision = provider.revision("acme/app", 7).await.expect("revision");
             assert_eq!(revision, PullRequestRevision::of(&detail, &threads));
+        });
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime")
+    }
+
+    fn ask(repository: Option<&str>) -> ListAsk {
+        ListAsk {
+            scope: PullRequestScope::Repository,
+            state: StateFilter::Open,
+            repository: repository.map(str::to_owned),
+            repositories: Vec::new(),
+            window: None,
+        }
+    }
+
+    /// Answers a repository's list with one row of that repository.
+    struct RepositoryRows;
+
+    #[async_trait::async_trait]
+    impl Script for RepositoryRows {
+        async fn rows(&self, ask: &ListAsk) -> review_core::Result<Vec<PullRequestSummary>> {
+            let key = ask.repository.as_deref().unwrap_or("none");
+            Ok(vec![samples::summary(key, 1)])
+        }
+    }
+
+    #[test]
+    fn a_script_that_returns_rows_lists_one_unit() {
+        let provider: Arc<dyn Provider> = Arc::new(Scripted(RepositoryRows));
+        let listed = provider.list_units(&ask(Some("acme/app")));
+        assert_eq!(listed.units.len(), 1);
+        assert_eq!(listed.units[0].repository.as_deref(), Some("acme/app"));
+        let requests: Vec<UnitRequest> = listed.units.into_iter().map(UnitRequest::full).collect();
+        let answers = runtime().block_on(provider.load_units(&requests));
+        let [answer] = answers.as_slice() else { panic!("one answer: {answers:?}") };
+        let rows = answer.outcome.as_ref().expect("the script's rows");
+        assert_eq!(rows.kind, AnswerKind::Full);
+        let keys: Vec<&str> = rows.rows.iter().map(|row| row.repository_key.as_str()).collect();
+        assert_eq!(keys, ["acme/app"], "the rows of the ask the unit names");
+    }
+
+    /// Lists two units of its own and answers them from [`UnitAnswers`].
+    struct TwoUnits(UnitAnswers);
+
+    #[async_trait::async_trait]
+    impl Script for TwoUnits {
+        fn list_units(&self, _ask: &ListAsk) -> Listed {
+            Listed { units: vec![unit("group:a"), unit("group:b")], keep: Keep::All }
+        }
+
+        async fn load_unit(&self, request: &UnitRequest) -> review_core::Result<UnitRows> {
+            self.0.answer(request).await
+        }
+    }
+
+    #[test]
+    fn a_script_can_fail_one_unit_and_hold_another() {
+        let hold = Hold::default();
+        let answers = UnitAnswers::default()
+            .failing(
+                "group:a",
+                ProviderError::Status { status: 500, path: "/a".into(), body: String::new() },
+            )
+            .rows("group:b", vec![samples::summary("acme/app", 2)])
+            .held("group:b", &hold);
+        let provider: Arc<dyn Provider> = Arc::new(Scripted(TwoUnits(answers)));
+        let requests: Vec<UnitRequest> =
+            provider.list_units(&ask(None)).units.into_iter().map(UnitRequest::full).collect();
+        runtime().block_on(async {
+            let load = provider.load_units(&requests);
+            tokio::pin!(load);
+            let early = tokio::time::timeout(Duration::from_millis(50), &mut load).await;
+            assert!(early.is_err(), "group:b waits for its release");
+            hold.release();
+            let answers = load.await;
+            let outcomes: Vec<(&str, bool)> = answers
+                .iter()
+                .map(|answer| (answer.unit.as_str(), answer.outcome.is_ok()))
+                .collect();
+            assert_eq!(outcomes, [("group:a", false), ("group:b", true)], "each alone");
+            let rows = answers[1].outcome.as_ref().map(|rows| rows.rows.len());
+            assert_eq!(rows.ok(), Some(1));
         });
     }
 }

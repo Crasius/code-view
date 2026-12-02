@@ -7,91 +7,39 @@ pub(crate) mod merge_policy;
 pub(crate) mod reviews;
 pub(crate) mod revision;
 pub(crate) mod statuses;
+pub(crate) mod units;
 
 use review_core::{
     AutoComplete, DiffStat, MergeStatus, MergeStrategy, ProviderError, PullRequestDetail,
-    PullRequestQuery, PullRequestScope, PullRequestState, PullRequestSummary, Result, StateFilter,
+    PullRequestState, PullRequestSummary, Result, StateFilter,
 };
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::client::{ApiClient, group_path, merge_request_path, project_path};
+use crate::client::{ApiClient, merge_request_path};
 use crate::dto::{ApprovalsDto, MergeRequestDto, ReviewerDto, UserDto};
 use crate::graphql::Nodes;
 
 use self::labels::to_label;
 use self::reviews::combine_reviewers;
 
-pub(crate) async fn list(
+/// One listing of merge requests in `state`: `path` with the filter `extra`, newest created
+/// first, at most `top`.
+pub(crate) async fn listing(
     client: &ApiClient,
-    organizations: &[String],
-    query: &PullRequestQuery,
+    path: &str,
+    state: StateFilter,
+    extra: &[(&'static str, String)],
+    top: usize,
 ) -> Result<Vec<PullRequestSummary>> {
-    let top = query.top.max(1);
-    let base = vec![
-        ("state", state_param(query.state).to_owned()),
+    let base = [
+        ("state", state_param(state).to_owned()),
         ("order_by", "created_at".to_owned()),
         ("sort", "desc".to_owned()),
         ("with_labels_details", "true".to_owned()),
     ];
-    let with = |extra: &[(&'static str, String)]| [base.as_slice(), extra].concat();
-    // Each (path, parameters) pair is one listing; together they make up the scope.
-    let listings: Vec<(String, Vec<(&str, String)>)> = match query.scope {
-        PullRequestScope::Repository => {
-            let repo = query.repository_key.as_deref().ok_or_else(|| {
-                ProviderError::Local(
-                    "Listing a repository's merge requests needs a repository.".to_owned(),
-                )
-            })?;
-            vec![(format!("{}/merge_requests", project_path(repo)), base.clone())]
-        }
-        // Groups bound "everything" (the group endpoint includes subgroups and needs no token
-        // for public groups); without groups only what involves the user is bounded.
-        PullRequestScope::Visible if !organizations.is_empty() => group_paths(organizations)
-            .into_iter()
-            .map(|path| (path, with(&[("scope", "all".to_owned())])))
-            .collect(),
-        PullRequestScope::Visible => {
-            let me = client.me().await?;
-            vec![
-                ("/merge_requests".to_owned(), with(&[("scope", "created_by_me".to_owned())])),
-                ("/merge_requests".to_owned(), with(&[("scope", "assigned_to_me".to_owned())])),
-                (
-                    "/merge_requests".to_owned(),
-                    with(&[("scope", "all".to_owned()), ("reviewer_id", me.id.to_string())]),
-                ),
-            ]
-        }
-        PullRequestScope::CreatedByMe => {
-            client.require_token("Listing your merge requests")?;
-            let params = with(&[("scope", "created_by_me".to_owned())]);
-            user_paths(organizations, query.repository_key.as_deref())
-                .into_iter()
-                .map(|path| (path, params.clone()))
-                .collect()
-        }
-        PullRequestScope::ReviewRequested => {
-            let me = client.me().await?;
-            let params = with(&[("scope", "all".to_owned()), ("reviewer_id", me.id.to_string())]);
-            user_paths(organizations, query.repository_key.as_deref())
-                .into_iter()
-                .map(|path| (path, params.clone()))
-                .collect()
-        }
-    };
-    let mut merge_requests: Vec<MergeRequestDto> = Vec::new();
-    for (path, params) in &listings {
-        for merge_request in client.get_pages::<MergeRequestDto>(path, params, top).await? {
-            let is_known = merge_requests.iter().any(|known| {
-                known.project_id == merge_request.project_id && known.iid == merge_request.iid
-            });
-            if !is_known {
-                merge_requests.push(merge_request);
-            }
-        }
-    }
-    merge_requests.sort_by_key(|merge_request| std::cmp::Reverse(merge_request.created_at));
-    merge_requests.truncate(top);
+    let params = [base.as_slice(), extra].concat();
+    let merge_requests = client.get_pages::<MergeRequestDto>(path, &params, top).await?;
     let web_root = client.web_root();
     Ok(merge_requests
         .into_iter()
@@ -132,22 +80,6 @@ pub(crate) async fn with_votes(
 /// The merge request without reviewers' votes; enough for writes that need ids, SHAs or the title.
 pub(crate) async fn fetch(client: &ApiClient, repo: &str, iid: u64) -> Result<MergeRequestDto> {
     client.get(&merge_request_path(repo, iid), &[]).await
-}
-
-/// Where the user's merge requests are listed: the one project `repository_key` names, else the
-/// connection's groups, else everything the token sees.
-fn user_paths(organizations: &[String], repository_key: Option<&str>) -> Vec<String> {
-    if let Some(repository) = repository_key {
-        return vec![format!("{}/merge_requests", project_path(repository))];
-    }
-    if organizations.is_empty() {
-        return vec!["/merge_requests".to_owned()];
-    }
-    group_paths(organizations)
-}
-
-fn group_paths(organizations: &[String]) -> Vec<String> {
-    organizations.iter().map(|group| format!("{}/merge_requests", group_path(group))).collect()
 }
 
 fn state_param(state: StateFilter) -> &'static str {

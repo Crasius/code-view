@@ -3,11 +3,12 @@ use tokio::io::AsyncWrite;
 
 use crate::error::{ProviderError, Result};
 use crate::http;
+use crate::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use crate::model::{
     DiffStat, GitRemote, ItemRef, Label, LinkedItem, MergeOptions, MergePolicy, MergeStrategy,
-    NewThread, PipelineJob, PipelineRun, PullRequestDetail, PullRequestQuery, PullRequestRevision,
-    PullRequestScope, PullRequestSummary, RepositoryInfo, RerunAction, ReviewThread, ReviewVote,
-    RowStatus, RunningLogs, StateFilter, ThreadComment, ThreadStatus, Unreported, UserIdentity,
+    NewThread, PipelineJob, PipelineRun, PullRequestDetail, PullRequestRevision, RepositoryInfo,
+    RerunAction, ReviewThread, ReviewVote, RowStatus, RunningLogs, ThreadComment, ThreadStatus,
+    Unreported, UserIdentity,
 };
 use crate::setup::{self, AccessProblem, AccessReport, ScopeCandidate};
 
@@ -66,35 +67,16 @@ pub trait Provider: Send + Sync {
 
     // --- pull requests ------------------------------------------------------------------
 
-    /// Newest first.
-    async fn list_pull_requests(&self, query: &PullRequestQuery)
-    -> Result<Vec<PullRequestSummary>>;
+    /// The units that list `ask` and which of their rows the list keeps, without a request
+    /// ([`crate::listing`]). Repositories of [`ListAsk::repositories`] become units of one
+    /// repository each; units whose [`ListUnit::batch`](crate::listing::ListUnit::batch) is above
+    /// one are answered together by one request where [`Self::load_units`] gets them together.
+    fn list_units(&self, ask: &ListAsk) -> Listed;
 
-    /// True when [`Self::list_repositories_pull_requests`] lists several repositories in fewer
-    /// requests than one per repository (GitHub's search with a token). Where it is false, callers
-    /// list each repository with [`PullRequestQuery::in_repository`] instead.
-    fn lists_repositories_together(&self) -> bool {
-        false
-    }
-
-    /// Pull requests in `state` of every repository in `repositories` ([`RepositoryInfo::key`]s)
-    /// that `role` keeps (see [`PullRequestQuery::in_repository`]), most recently updated first, at
-    /// most `top` per repository. The default asks per repository.
-    async fn list_repositories_pull_requests(
-        &self,
-        repositories: &[String],
-        role: PullRequestScope,
-        state: StateFilter,
-        top: usize,
-    ) -> Result<Vec<PullRequestSummary>> {
-        let mut rows = Vec::new();
-        for repository in repositories {
-            let query = PullRequestQuery::in_repository(repository.clone(), role, state, top);
-            rows.extend(self.list_pull_requests(&query).await?);
-        }
-        rows.sort_by_key(|row| std::cmp::Reverse(row.last_activity()));
-        Ok(rows)
-    }
+    /// Loads every unit of `requests`, one answer each in their order. Each unit answers or fails
+    /// alone: a failing unit leaves the other answers intact; a request that answers several units
+    /// together fails each of them when it fails.
+    async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer>;
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail>;
 
@@ -181,7 +163,7 @@ pub trait Provider: Send + Sync {
     /// `user` is a login, username or e-mail as the user types it; the provider resolves it.
     async fn add_reviewer(&self, repo: &str, number: u64, user: &str) -> Result<()>;
 
-    /// `reviewer_id` is a [`UserIdentity::id`] from [`PullRequestSummary::reviewers`].
+    /// `reviewer_id` is a [`UserIdentity::id`] from [`crate::PullRequestSummary::reviewers`].
     async fn remove_reviewer(&self, repo: &str, number: u64, reviewer_id: &str) -> Result<()>;
 
     // --- threads ------------------------------------------------------------------------
@@ -374,12 +356,5 @@ pub trait Provider: Send + Sync {
     /// Explains a 401/403 in terms of the token (which permission is missing), else `None`.
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         setup::generic_denial(error)
-    }
-
-    /// What the latest successful [`Self::list_pull_requests`] silently left out because the token
-    /// lacks access (GitHub drops organizations behind SAML single sign-on from search results),
-    /// with the actions that fix it. `None` when the listing was complete.
-    fn partial_access(&self) -> Option<AccessProblem> {
-        None
     }
 }

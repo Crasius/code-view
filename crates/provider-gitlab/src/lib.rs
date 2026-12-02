@@ -20,18 +20,19 @@ mod repositories;
 pub mod setup;
 
 use async_trait::async_trait;
+use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
     AccessProblem, AccessReport, Capabilities, Connection, DiffStat, GitRemote, ItemRef, Label,
     LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewThread, PipelineJob, PipelineRun,
-    Provider, ProviderError, PullRequestDetail, PullRequestQuery, PullRequestRevision,
-    PullRequestSummary, RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus,
-    RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity,
+    Provider, ProviderError, PullRequestDetail, PullRequestRevision, RepositoryInfo, RerunAction,
+    Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ThreadComment,
+    ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
 use crate::client::ApiClient;
-use crate::merge_requests::{labels, lifecycle, merge_policy, reviews, revision};
+use crate::merge_requests::{labels, lifecycle, merge_policy, reviews, revision, units};
 use crate::repositories::Projects;
 
 pub struct GitLabProvider {
@@ -83,11 +84,12 @@ impl Provider for GitLabProvider {
         repositories::git_remote(&self.client, &self.projects, repo).await
     }
 
-    async fn list_pull_requests(
-        &self,
-        query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
-        merge_requests::list(&self.client, &self.organizations, query).await
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        units::list(&self.organizations, ask)
+    }
+
+    async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
+        units::load(&self.client, requests).await
     }
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {

@@ -159,6 +159,13 @@ pub struct UnitRequest {
     pub page_size: Option<usize>,
 }
 
+impl UnitRequest {
+    /// A load of every row of `unit`, without a window, at the provider's page size.
+    pub fn full(unit: ListUnit) -> Self {
+        Self { unit, mode: Mode::Full, window: None, page_size: None }
+    }
+}
+
 /// Every row of the unit, or what changed on the host since a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -189,6 +196,24 @@ pub struct UnitRows {
     pub found: Vec<ListUnit>,
     /// Part of the unit the token could not see (an organisation blocked by single sign-on).
     pub access: Option<AccessProblem>,
+}
+
+impl UnitRows {
+    /// Every row of a unit, in the host's order, stopped at `limit` rows when it had more: a
+    /// unit whose load ended at `limit` says so ([`Truncated`]).
+    pub fn full(rows: Vec<PullRequestSummary>, limit: usize) -> Self {
+        let truncated =
+            (rows.len() >= limit).then_some(Truncated { shown: rows.len(), total: None });
+        Self {
+            rows,
+            kind: AnswerKind::Full,
+            truncated,
+            window: None,
+            page_size: None,
+            found: Vec::new(),
+            access: None,
+        }
+    }
 }
 
 /// Whether an answer lists the whole unit or only what changed.
@@ -250,6 +275,23 @@ impl ErrorKind {
 }
 
 impl StateFilter {
+    const NAMES: [(Self, &'static str); 4] = [
+        (Self::Open, "open"),
+        (Self::Merged, "merged"),
+        (Self::Closed, "closed"),
+        (Self::All, "all"),
+    ];
+
+    /// The short name a provider's unit ids carry ("open", "merged", "closed", "all").
+    pub fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|(state, _)| *state == self).map_or("", |(_, name)| name)
+    }
+
+    /// The filter [`Self::name`] names.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::NAMES.iter().find(|(_, known)| *known == name).map(|(state, _)| *state)
+    }
+
     /// Whether a list filtered by `self` lists a pull request in `state`.
     pub fn lists(self, state: PullRequestState) -> bool {
         match self {

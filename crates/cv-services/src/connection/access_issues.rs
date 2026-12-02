@@ -9,13 +9,13 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use async_trait::async_trait;
+use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
     AccessProblem, AccessReport, Capabilities, DiffStat, GitRemote, ItemRef, Label, LinkedItem,
     MergeOptions, MergePolicy, NewThread, PipelineJob, PipelineRun, Provider, ProviderError,
-    PullRequestDetail, PullRequestQuery, PullRequestRevision, PullRequestScope, PullRequestSummary,
-    RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus, ScopeCandidate,
-    StateFilter, ThreadComment, ThreadStatus, UserIdentity, http,
+    PullRequestDetail, PullRequestRevision, RepositoryInfo, RerunAction, Result, ReviewThread,
+    ReviewVote, RowStatus, ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity, http,
 };
 use tokio::io::AsyncWrite;
 
@@ -123,36 +123,27 @@ impl Provider for WatchedProvider {
         self.watch(self.current().git_remote(repo)).await
     }
 
-    /// A complete answer can still leave pull requests out (GitHub drops organizations behind SAML
-    /// single sign-on from searches); that is recorded like a denial, with the actions that fix it.
-    async fn list_pull_requests(
-        &self,
-        query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        self.current().list_units(ask)
+    }
+
+    /// Each unit's denial is recorded as a call's is. A unit that answered can still leave pull
+    /// requests out (GitHub drops organizations behind SAML single sign-on from searches); its
+    /// access problem is recorded like a denial, with the actions that fix it.
+    async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
         let provider = self.current();
-        let result = self.watch(provider.list_pull_requests(query)).await;
-        if result.is_ok()
-            && self.is_current(&provider)
-            && let Some(problem) = provider.partial_access()
-        {
-            self.issues.record(&self.connection_id, problem);
+        let answers =
+            http::for_connection(&self.connection_id, provider.load_units(requests)).await;
+        if self.is_current(&provider) {
+            let problems = answers.iter().filter_map(|answer| match &answer.outcome {
+                Ok(rows) => rows.access.clone(),
+                Err(error) => provider.explain_denial(error),
+            });
+            for problem in problems {
+                self.issues.record(&self.connection_id, problem);
+            }
         }
-        result
-    }
-
-    fn lists_repositories_together(&self) -> bool {
-        self.current().lists_repositories_together()
-    }
-
-    async fn list_repositories_pull_requests(
-        &self,
-        repositories: &[String],
-        role: PullRequestScope,
-        state: StateFilter,
-        top: usize,
-    ) -> Result<Vec<PullRequestSummary>> {
-        self.watch(self.current().list_repositories_pull_requests(repositories, role, state, top))
-            .await
+        answers
     }
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
@@ -379,10 +370,6 @@ impl Provider for WatchedProvider {
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         self.current().explain_denial(error)
     }
-
-    fn partial_access(&self) -> Option<AccessProblem> {
-        self.current().partial_access()
-    }
 }
 
 #[cfg(test)]
@@ -462,13 +449,17 @@ mod tests {
         let issues = AccessIssues::default();
         let inner = github(&server, "ghp_test-token", &["acme"]);
         let watched = WatchedProvider::new(inner, "watched".to_owned(), issues.clone());
-        let query = PullRequestQuery {
+        let ask = ListAsk {
             scope: review_core::PullRequestScope::Visible,
             state: review_core::StateFilter::Open,
-            repository_key: None,
-            top: 50,
+            repository: None,
+            repositories: Vec::new(),
+            window: None,
         };
-        watched.list_pull_requests(&query).await.expect("the listing itself succeeds");
+        let requests: Vec<UnitRequest> =
+            watched.list_units(&ask).units.into_iter().map(UnitRequest::full).collect();
+        let answers = watched.load_units(&requests).await;
+        assert!(answers.iter().all(|answer| answer.outcome.is_ok()), "the listing succeeds");
         let problem = issues.get("watched").expect("recorded for the banner");
         assert_eq!(problem.actions.len(), 1);
         assert_eq!(problem.actions[0].label, "Authorize for secure-corp");

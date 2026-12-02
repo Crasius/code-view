@@ -11,9 +11,10 @@ use async_trait::async_trait;
 use egui::Key;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use review_core::listing::ListAsk;
 use review_core::{
-    Connection, ProviderKind, PullRequestQuery, PullRequestScope, PullRequestSummary, Result,
-    ReviewVote, Reviewer, UserIdentity,
+    Connection, ProviderKind, PullRequestScope, PullRequestSummary, Result, ReviewVote, Reviewer,
+    UserIdentity,
 };
 use review_store::{AppPaths, ListPerson, PersonRole};
 
@@ -169,11 +170,8 @@ struct RepositoryScript;
 
 #[async_trait]
 impl Script for RepositoryScript {
-    async fn list_pull_requests(
-        &self,
-        query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
-        if query.scope != PullRequestScope::Repository {
+    async fn rows(&self, ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
+        if ask.scope != PullRequestScope::Repository {
             return Ok(Vec::new());
         }
         let (grace, linus) = (person("2", "Grace Hopper"), person("3", "Linus Torvalds"));

@@ -20,19 +20,19 @@ mod sso;
 mod threads;
 
 use async_trait::async_trait;
+use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
     AccessProblem, AccessReport, Capabilities, Connection, DiffStat, GitRemote, ItemRef, Label,
     LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewThread, PipelineJob, PipelineRun,
-    Provider, ProviderError, PullRequestDetail, PullRequestQuery, PullRequestRevision,
-    PullRequestScope, PullRequestSummary, RepositoryInfo, RerunAction, Result, ReviewThread,
-    ReviewVote, RowStatus, RunningLogs, ScopeCandidate, StateFilter, ThreadComment, ThreadStatus,
-    UserIdentity,
+    Provider, ProviderError, PullRequestDetail, PullRequestRevision, RepositoryInfo, RerunAction,
+    Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ThreadComment,
+    ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
 use crate::client::GitHubClient;
-use crate::pull_requests::{auto_merge, labels, lifecycle, merge_policy, reviews, revision};
+use crate::pull_requests::{auto_merge, labels, lifecycle, merge_policy, reviews, revision, units};
 use crate::threads::{edits as comment_edits, writes as thread_writes};
 
 pub struct GitHubProvider {
@@ -82,27 +82,14 @@ impl Provider for GitHubProvider {
         repositories::git_remote(self.client.connection(), repo)
     }
 
-    async fn list_pull_requests(
-        &self,
-        query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
-        pull_requests::list(&self.client, query).await
-    }
-
     /// With a token one search covers ten repositories; without one, search is closed and each
     /// repository lists through REST.
-    fn lists_repositories_together(&self) -> bool {
-        self.client.has_token()
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        units::list(&self.client, ask)
     }
 
-    async fn list_repositories_pull_requests(
-        &self,
-        repositories: &[String],
-        role: PullRequestScope,
-        state: StateFilter,
-        top: usize,
-    ) -> Result<Vec<PullRequestSummary>> {
-        pull_requests::list_repositories(&self.client, repositories, role, state, top).await
+    async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
+        units::load(&self.client, requests).await
     }
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
@@ -300,10 +287,6 @@ impl Provider for GitHubProvider {
 
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         setup::explain(self.client.connection(), error)
-    }
-
-    fn partial_access(&self) -> Option<AccessProblem> {
-        sso::problem(self.client.connection(), &self.client.partial())
     }
 
     async fn fetch_image(
