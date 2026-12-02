@@ -17,7 +17,7 @@ use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
 use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
-use super::rows::{Observation, Overlay, Source};
+use super::rows::{Incoming, Observation, Overlay};
 use super::state::{State, key_of};
 use super::units::{Answered, Origin, Pending, UnitError, Want};
 use crate::cache::cold::ColdTier;
@@ -230,6 +230,12 @@ impl ListStore {
         self.expired().rows.observation(key)
     }
 
+    /// The update time a full reviewer report named the held reviewers of `key` for.
+    #[cfg(test)]
+    pub(crate) fn named_for(&self, key: &PullRequestKey) -> Option<review_core::Timestamp> {
+        self.lock().rows.saved(key).and_then(|saved| saved.named_for())
+    }
+
     /// Up to `limit` rows, one per pull request, where `text` (any case) is in the title, author,
     /// repository or a label, or is the number (with or without `#`/`!`). The rows of that number
     /// lead and are never cut, then titles that start with the text, then the newest created
@@ -279,17 +285,20 @@ impl ListStore {
         if record.is_older(asked, now) {
             return Merged::Refused;
         }
-        let observation = Observation { asked, source: Source::Listing(record.unit.reports) };
+        let reports = record.unit.reports;
         let mut ids = Vec::with_capacity(weighed.len());
-        let mut is_changed = false;
+        // A change of the time a row's reviewers were named for alone is a change of the unit's
+        // disk form, not of what the lists show (module doc of `rows.rs`).
+        let mut is_saved_changed = false;
         for (key, weight, row) in weighed {
-            is_changed |= rows.observe(&key, row, observation, weight, now);
+            let incoming = Incoming::Listed(row, reports);
+            is_saved_changed |= rows.observe(&key, incoming, asked, weight, now).is_saved;
             ids.push(key);
         }
         // An answer asked at or after an overlay's expiry ends it, whether the unit still lists
         // the row or listed it before (a merge leaves the open list).
         rows.settle(asked, |key| ids.contains(key) || record.ids.contains(key));
-        if is_changed {
+        if is_saved_changed {
             record.content += 1;
         }
         record.answered(
@@ -355,8 +364,7 @@ impl ListStore {
         let Some(before) = state.rows.observed(key).cloned() else {
             return;
         };
-        let observation = Observation { asked, source: Source::Detail };
-        state.rows.observe(key, row, observation, weight, now);
+        state.rows.observe(key, Incoming::Detail(row), asked, weight, now);
         if state.rows.observed(key) != Some(&before) {
             let listing = state.units.values_mut().flat_map(HashMap::values_mut);
             for record in listing.filter(|record| record.ids.contains(key)) {

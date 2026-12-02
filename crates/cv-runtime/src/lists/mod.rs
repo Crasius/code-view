@@ -12,9 +12,11 @@
 //! - **Row merge guard** (`rows.rs`): an older observation never replaces a newer one, by the
 //!   host's update time where both carry one and by the time it was asked for otherwise; what a
 //!   unit says it reports stands as answered, an empty value included (the pending requests of
-//!   GitHub's REST listing only once the update time moved; `rows.rs`), and what it does not
-//!   report stays (checks and line counts while the head is the same); the user's writes lie on
-//!   top as overlays until they expire or a reload by hand; no answer retires them.
+//!   GitHub's REST listing only where the row names another update time than the one a full
+//!   reviewer report named the held reviewers for; `rows.rs`), and what it does not report stays
+//!   (checks and line counts while the head is the same); a saved copy adopted at a start stands
+//!   whole; the user's writes lie on top as overlays until they expire or a reload by hand; no
+//!   answer retires them.
 //! - **Membership** (`entry.rs`): a full answer replaces its unit's ids, a delta adds and updates.
 //!   A view lists a row when a unit of its entry names it, the entry's [`Keep`] rule holds and the
 //!   state filter lists the row's state now: a merge seen on the pull request page leaves every

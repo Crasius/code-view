@@ -7,7 +7,8 @@ use cv_testkit::ScratchDir;
 use cv_testkit::clock::ManualClock;
 use review_core::listing::{AnswerKind, Keep, Reports, ReviewerReport, UnitRows};
 use review_core::{
-    Clock, PullRequestScope, PullRequestSummary, ReviewVote, Reviewer, StateFilter, UserIdentity,
+    Clock, PullRequestScope, PullRequestSummary, ReviewVote, Reviewer, RunStatus, StateFilter,
+    Timestamp, UserIdentity,
 };
 
 use crate::cache::cold::ColdTier;
@@ -412,7 +413,7 @@ fn a_unit_file_of_the_old_version_is_skipped() {
             "connection": { "id": open.connection.id, "digest": open.connection.digest },
             "unit": unit,
             "asked_at": at(0).unix_millis(), "answered_at": at(0).unix_millis(), "full_at": null,
-            "truncated": null, "window": null, "page_size": null, "rows": [row(1)],
+            "truncated": null, "window": null, "page_size": null, "rows": [[row(1), null]],
         })
     };
     let file = super::unit_file(&open.connection, &unit_key("org").unit);
@@ -453,10 +454,10 @@ fn reviewed_by_ann_and_cy() -> PullRequestSummary {
 
 /// Regression guard (review of the second fix round of prl-row-reports): an answer bumps only the
 /// answering unit's content, so a REST unit's file keeps the copy of a shared row it answered,
-/// while the full unit's file holds the copy the full answer of the same batch brought after it.
-/// At a restart that adopts the full unit first, the REST copy takes over by the merge guard's
-/// equal ask time; at the full row's update time it keeps the full row's reviewers, in both orders
-/// of the recipe, before any answer of this run.
+/// while the full unit's file holds the copy the full answer of the same ask time brought after
+/// it. A saved copy stands whole, so at one update time and one ask time the units are adopted in
+/// the order their answers arrived: the full unit's file, the later table state, stands in both
+/// orders of the recipe, before any answer of this run.
 #[test]
 fn a_stale_rest_copy_on_disk_keeps_the_full_rows_reviewers() {
     let votes = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
@@ -479,6 +480,8 @@ fn a_stale_rest_copy_on_disk_keeps_the_full_rows_reviewers() {
         store.merge_answer(&unit_key("rest"), at(10), full(vec![dee]));
         store.save(&cold);
         cold.flush();
+        // The full answer arrives a second after the REST answer of the same ask time.
+        clock.advance(Duration::from_secs(1));
         store.merge_answer(&unit_key("search"), at(10), full(vec![reviewed_by_ann_and_cy()]));
         store.save(&cold);
         cold.flush();
@@ -661,4 +664,342 @@ fn a_unit_is_written_when_it_changed_or_five_minutes_on() {
     assert_eq!(answer_at(60, vec![row(1)]), Some(at(0)), "only the time moved");
     assert_eq!(answer_at(300, vec![row(1)]), Some(at(300)), "five minutes since the write");
     assert_eq!(answer_at(360, vec![row(1), row(2)]), Some(at(360)), "a new row");
+}
+
+/// GitHub's three kinds of unit for one row: the full search, the slim owner search and the REST
+/// repository listing.
+fn github_units() -> [(&'static str, Reports); 3] {
+    let full = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+    let slim = Reports { reviewers: ReviewerReport::Unreported, ..full };
+    let rest = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
+    [("search", full), ("owner", slim), ("rest", rest)]
+}
+
+/// Both orders of `units` in a recipe, and so in the files a restart adopts.
+fn both_orders(units: &[(&'static str, Reports)]) -> [Vec<(&'static str, Reports)>; 2] {
+    [units.to_vec(), units.iter().rev().copied().collect()]
+}
+
+/// Pull request 1 at `minutes`, naming `reviewers`.
+fn naming(minutes: u64, reviewers: &[Reviewer]) -> PullRequestSummary {
+    PullRequestSummary { reviewers: reviewers.to_vec(), ..updated(row(1), minutes) }
+}
+
+/// The update time of pull request 1 at `minutes`.
+fn minute(minutes: u64) -> Option<Timestamp> {
+    updated(row(1), minutes).updated_at
+}
+
+/// One copy of pull request 1: a unit's answer, or the page's detail.
+#[derive(Clone)]
+enum Step {
+    Answer(&'static str, PullRequestSummary),
+    Detail(PullRequestSummary),
+}
+
+/// The full search's answer at `minutes`, naming `reviewers`.
+fn full_at(minutes: u64, reviewers: &[Reviewer]) -> Step {
+    Step::Answer("search", naming(minutes, reviewers))
+}
+
+/// The slim owner search's answer at `minutes`: no reviewers.
+fn slim_at(minutes: u64) -> Step {
+    Step::Answer("owner", naming(minutes, &[]))
+}
+
+/// The REST listing's answer at `minutes`, naming the pending `requests`.
+fn rest_at(minutes: u64, requests: &[Reviewer]) -> Step {
+    Step::Answer("rest", naming(minutes, requests))
+}
+
+/// The page's detail at `minutes`, without reviewers.
+fn detail_at(minutes: u64) -> Step {
+    Step::Detail(naming(minutes, &[]))
+}
+
+/// Takes `step` in, asked at `asked` seconds, after the clock reached that time.
+fn play(store: &ListStore, clock: &ManualClock, step: &Step, asked: u64) {
+    clock.advance(at(asked).since(clock.wall()));
+    match step {
+        Step::Answer(unit, row) => {
+            store.merge_answer(&unit_key(unit), at(asked), full(vec![row.clone()]));
+        }
+        Step::Detail(row) => store.learn_row(&pr(1), row.clone(), at(asked)),
+    }
+}
+
+/// The row of pull request 1 and the time its reviewers were named for.
+fn named_row(store: &ListStore) -> (PullRequestSummary, Option<Timestamp>) {
+    let row = store.row(&pr(1)).expect("the row");
+    (PullRequestSummary::clone(&row), store.named_for(&pr(1)))
+}
+
+/// The ask times of a sequence's steps: 10, 20, 30, ... seconds.
+fn asks() -> impl Iterator<Item = u64> {
+    (1..).map(|step| step * 10)
+}
+
+/// The reviewer sequences of the brief, named: GitHub's full (ann approved, cy commented), slim,
+/// REST and detail copies at minutes 1 and 2.
+fn reviewer_sequences() -> Vec<(&'static str, Vec<Step>)> {
+    let ann = || reviewer("ann", ReviewVote::Approved);
+    let asked = |login: &str| reviewer(login, ReviewVote::None);
+    let first = || full_at(1, &[ann(), asked("cy")]);
+    let both = || full_at(2, &[ann(), asked("bob")]);
+    let bob = || rest_at(2, &[asked("bob")]);
+    vec![
+        ("detail", vec![first(), detail_at(2), bob(), both(), bob()]),
+        ("slim", vec![first(), slim_at(2), bob(), both(), bob()]),
+        ("rest-first", vec![first(), bob(), detail_at(2), slim_at(2), both(), bob()]),
+        (
+            "slim-brought",
+            vec![
+                slim_at(1),
+                rest_at(1, &[asked("dee")]),
+                slim_at(1),
+                full_at(1, &[ann()]),
+                rest_at(1, &[asked("dee")]),
+            ],
+        ),
+        (
+            "empty",
+            vec![
+                full_at(1, &[]),
+                rest_at(1, &[asked("bot")]),
+                full_at(1, &[]),
+                rest_at(2, &[asked("bot")]),
+                full_at(2, &[]),
+            ],
+        ),
+        ("rest-only", vec![rest_at(1, &[ann()]), detail_at(2), bob(), rest_at(2, &[])]),
+        (
+            "kept",
+            vec![first(), rest_at(1, &[]), slim_at(1), detail_at(1), first(), rest_at(1, &[])],
+        ),
+        (
+            "named-moved",
+            vec![first(), detail_at(2), full_at(2, &[ann(), asked("cy")]), rest_at(2, &[])],
+        ),
+    ]
+}
+
+/// A restart between any two answers of the reviewer sequences, in both adoption orders, gives
+/// after the adoption and after every later answer the row and the time its reviewers were named
+/// for that the live run gives; a file is written after every step. With the time derived from the
+/// saved row's update time, the detail sequence keeps ann and cy past REST at minute 2.
+#[test]
+fn a_restart_between_any_two_answers_gives_the_live_row() {
+    let open = key(StateFilter::Open);
+    for (name, steps) in reviewer_sequences() {
+        let (live, clock) = store();
+        planned_reporting(&live, &open, &github_units());
+        let mut expected = Vec::new();
+        for (step, asked) in steps.iter().zip(asks()) {
+            play(&live, &clock, step, asked);
+            expected.push(named_row(&live));
+        }
+        for (order, units) in both_orders(&github_units()).iter().enumerate() {
+            for cut in 1..steps.len() {
+                let dir = ScratchDir::new(&format!("lists-named-{name}-{order}-{cut}"));
+                let cold = ColdTier::new(&dir.app_paths());
+                let (store, clock) = store();
+                planned_reporting(&store, &open, units);
+                assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+                for (step, asked) in steps[..cut].iter().zip(asks()) {
+                    play(&store, &clock, step, asked);
+                    store.save(&cold);
+                    cold.flush();
+                }
+                let restarted = next_run(&cold, &clock);
+                planned_reporting(&restarted, &open, units);
+                let case = format!("{name}, order {order}, restarted after step {cut}");
+                assert_eq!(named_row(&restarted), expected[cut - 1], "{case}: adopted");
+                for (index, (step, asked)) in steps.iter().zip(asks()).enumerate().skip(cut) {
+                    play(&restarted, &clock, step, asked);
+                    assert_eq!(
+                        named_row(&restarted),
+                        expected[index],
+                        "{case}: step {}",
+                        index + 1
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Each saved row carries the time its reviewers were named for, in a unit of every report kind:
+/// the row's own time, an older one (a detail moved the row's), one a slim unit's file holds for a
+/// full source, and none.
+#[test]
+fn a_saved_row_keeps_the_time_its_reviewers_were_named_for() {
+    let dir = ScratchDir::new("lists-named-round-trip");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    let [search, owner, rest] = github_units();
+    let units = [
+        search,
+        owner,
+        rest,
+        ("asked", Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING }),
+        ("votes", Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING }),
+        ("nothing", Reports::NOTHING),
+    ];
+    planned_reporting(&store, &open, &units);
+    assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+    let numbered = |number: u64, minutes: Option<u64>| PullRequestSummary {
+        reviewers: vec![reviewer("ann", ReviewVote::Approved)],
+        ..minutes.map_or(row(number), |minutes| updated(row(number), minutes))
+    };
+    let slim = |row: PullRequestSummary| PullRequestSummary { reviewers: Vec::new(), ..row };
+    let answers = [
+        ("search", vec![numbered(1, Some(1)), numbered(2, None), numbered(6, Some(1))]),
+        ("owner", vec![slim(numbered(5, Some(1))), slim(numbered(6, Some(1)))]),
+        ("rest", vec![numbered(4, Some(1))]),
+        ("asked", vec![numbered(3, Some(1))]),
+        ("votes", vec![numbered(7, None)]),
+        ("nothing", vec![numbered(8, Some(1))]),
+    ];
+    for (asked, (unit, rows)) in (10..).zip(answers) {
+        store.merge_answer(&unit_key(unit), at(asked), full(rows));
+    }
+    store.learn_row(&pr(1), naming(2, &[]), at(30));
+    let named = |store: &ListStore| (1..=8).map(|n| store.named_for(&pr(n))).collect::<Vec<_>>();
+    let expected = [minute(1), None, minute(1), None, None, minute(1), None, None];
+    assert_eq!(named(&store), expected, "live");
+    store.save(&cold);
+    cold.flush();
+
+    let restarted = next_run(&cold, &clock);
+    assert_eq!(named(&restarted), expected, "after the restart");
+    assert_eq!(restarted.row(&pr(1)).unwrap().updated_at, minute(2), "the detail's time");
+}
+
+/// A unit file of this version whose rows are not `[row, named_for]` pairs is malformed: it is
+/// skipped, its list has no recipe until the page plans it again, and a file of pairs comes back.
+#[test]
+fn a_unit_file_whose_rows_carry_no_pair_is_skipped() {
+    let dir = ScratchDir::new("lists-named-no-pair");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["org"]);
+    store.merge_answer(&unit_key("org"), at(0), full(vec![row(1)]));
+    assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+    store.save(&cold);
+    cold.flush();
+    let file = super::unit_file(&open.connection, &unit_key("org").unit);
+    let saved = |rows: serde_json::Value| {
+        serde_json::json!({
+            "connection": { "id": open.connection.id, "digest": open.connection.digest },
+            "unit": { "id": "org", "label": "org", "rank": "Rest", "api": "rest",
+                "kind": "Repository", "repository": null, "batch": 1, "reports": Reports::NOTHING },
+            "asked_at": at(0).unix_millis(), "answered_at": at(0).unix_millis(), "full_at": null,
+            "truncated": null, "window": null, "page_size": null, "rows": rows,
+        })
+    };
+
+    for (layout, rows, rows_shown) in [
+        ("a plain row", serde_json::json!([row(1)]), Vec::new()),
+        ("a row alone in its pair", serde_json::json!([[row(1)]]), Vec::new()),
+        ("a text for the time", serde_json::json!([[row(1), "soon"]]), Vec::new()),
+        ("a third element", serde_json::json!([[row(1), null, null]]), Vec::new()),
+        ("a pair", serde_json::json!([[row(1), null]]), vec![1]),
+    ] {
+        let payload = serde_json::to_vec(&saved(rows)).ok();
+        cold.write(super::UNIT_KIND, super::UNIT_VERSION, file.clone(), move || payload);
+        cold.flush();
+        let restarted = next_run(&cold, &clock);
+        assert_eq!(restarted.has_recipe(&open), !rows_shown.is_empty(), "{layout}");
+        assert_eq!(shown(&restarted, &open), rows_shown, "{layout}");
+    }
+}
+
+/// A run that played `steps` with `units` and saved after each step.
+struct SavedRun {
+    _dir: ScratchDir,
+    cold: ColdTier,
+    store: ListStore,
+    clock: ManualClock,
+}
+
+/// Plays `steps` on a new store with `units` in its recipe, saving after each step.
+fn saved_after(name: &str, units: &[(&str, Reports)], steps: &[Step]) -> SavedRun {
+    let dir = ScratchDir::new(name);
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned_reporting(&store, &open, units);
+    assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+    for (step, asked) in steps.iter().zip(asks()) {
+        play(&store, &clock, step, asked);
+        store.save(&cold);
+        cold.flush();
+    }
+    SavedRun { _dir: dir, cold, store, clock }
+}
+
+/// A saved copy is the table's merged copy of its time and stands whole at adoption: an older
+/// file's request does not come back under a newer slim file's empty list a full source had named,
+/// and checks a commit proof had cleared do not come back from an older file, in both adoption
+/// orders.
+#[test]
+fn a_saved_copy_stands_whole() {
+    let dee = reviewer("dee", ReviewVote::None);
+    let checked = |head: Option<&str>, checks, minutes| PullRequestSummary {
+        head_sha: head.map(str::to_owned),
+        checks,
+        ..naming(minutes, &[])
+    };
+    for (order, units) in both_orders(&github_units()).iter().enumerate() {
+        let steps = [rest_at(1, std::slice::from_ref(&dee)), full_at(2, &[]), slim_at(2)];
+        let run = saved_after(&format!("lists-whole-{order}"), units, &steps);
+        // The full search no longer lists the row: its file goes without it.
+        run.clock.advance(Duration::from_secs(10));
+        run.store.merge_answer(&unit_key("search"), at(40), full(Vec::new()));
+        run.store.save(&run.cold);
+        run.cold.flush();
+        assert_eq!(run.store.named_for(&pr(1)), minute(2), "order {order}: live");
+        let (row, named_for) = named_row(&next_run(&run.cold, &run.clock));
+        assert_eq!((row.reviewers, named_for), (Vec::new(), minute(2)), "order {order}");
+
+        let steps = [
+            Step::Answer("search", checked(None, Some(RunStatus::Succeeded), 1)),
+            Step::Answer("rest", checked(Some("a"), None, 1)),
+            Step::Answer("rest", checked(Some("b"), None, 2)),
+        ];
+        let run = saved_after(&format!("lists-whole-checks-{order}"), units, &steps);
+        assert_eq!(run.store.row(&pr(1)).unwrap().checks, None, "order {order}: another commit");
+        let restarted = next_run(&run.cold, &run.clock);
+        let checks = restarted.row(&pr(1)).unwrap().checks;
+        assert_eq!(checks, None, "order {order}: not brought back from the older file");
+    }
+}
+
+/// A full answer that names the same reviewers for a moved update time (after a detail or a slim
+/// answer moved the row's) tells the lists no change, and its unit is saved with the new time:
+/// after a restart a REST answer at that time keeps the reviewers, as the live run does.
+#[test]
+fn a_full_answer_that_only_moves_the_named_time_is_saved() {
+    let open = key(StateFilter::Open);
+    let ann_and_cy = [reviewer("ann", ReviewVote::Approved), reviewer("cy", ReviewVote::None)];
+    for (name, between) in [("detail", detail_at(2)), ("slim", slim_at(2))] {
+        let steps = [full_at(1, &ann_and_cy), between];
+        let SavedRun { _dir, cold, store, clock } =
+            saved_after(&format!("lists-named-moved-{name}"), &github_units(), &steps);
+        let before = store.row(&pr(1)).unwrap();
+        play(&store, &clock, &full_at(2, &ann_and_cy), 30);
+        let after = store.row(&pr(1)).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &after), "{name}: the lists see no change");
+        assert_eq!(store.named_for(&pr(1)), minute(2), "{name}");
+        store.save(&cold);
+        cold.flush();
+
+        let restarted = next_run(&cold, &clock);
+        planned_reporting(&restarted, &open, &github_units());
+        play(&restarted, &clock, &rest_at(2, &[]), 40);
+        let reviewers = restarted.row(&pr(1)).unwrap().reviewers.clone();
+        assert_eq!(reviewers, ann_and_cy, "{name}: the REST answer at minute 2 keeps them");
+    }
 }

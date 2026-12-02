@@ -159,8 +159,8 @@ pub enum ReviewerReport {
     /// The rows name only the pending review requests (GitHub's REST repository listing): an
     /// empty list means no request is pending, and a reviewer missing from it may still be one by
     /// a review or a comment the rows leave out. The list store keeps the reviewers it held while
-    /// the row names the held copy's update time, and takes the requests as the reviewers once
-    /// it names another or none (`cv_runtime::lists`, `rows.rs`).
+    /// the row names the update time a full report named them for, and takes the requests as the
+    /// reviewers once it names another or none (`cv_runtime::lists`, `rows.rs`).
     Requested,
     /// The rows name every reviewer with their vote (GitHub's full search node, Azure DevOps): an
     /// empty list means there is no reviewer.

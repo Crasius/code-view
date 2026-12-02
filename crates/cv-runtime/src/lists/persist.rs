@@ -1,13 +1,16 @@
 //! The lists' disk form, in kinds of their own in the cold tier: one file per unit (its rows in the
-//! host's order, when it was asked for and answered, its truncation, window, page size, label,
-//! rank and what its rows report) and one per entry (its recipe, the units answers found as
-//! (finder, unit) pairs, its keep rule, when it was last shown). Errors are not saved: a new run
-//! asks again.
+//! host's order, each as the pair `[row, named_for]` of the table's merged copy and the update time
+//! a full reviewer report named its reviewers for (module doc of `rows.rs`), when it was asked for
+//! and answered, its truncation, window, page size, label, rank and what its rows report) and one
+//! per entry (its recipe, the units answers found as (finder, unit) pairs, its keep rule, when it
+//! was last shown). Errors are not saved: a new run asks again.
 //!
 //! - Saving takes a snapshot under the store's lock (the rows are shared, not copied) and encodes
 //!   it on the cold tier's writer thread. A unit is written when what it holds changed, or every
 //!   [`TIME_ONLY_EVERY`] when only its answer time moved, so a saved age is never older than that
-//!   by much and an idle list does not write every refresh.
+//!   by much and an idle list does not write every refresh. An answer that moves only the time a
+//!   row's reviewers were named for changes what its unit holds: it is written, while the lists
+//!   are told no change.
 //! - [`restore`] is a plain blocking function for a background task: it reads the entries shown
 //!   within [`RESTORE_WITHIN`] and the units they name, and decodes and weighs them there. The
 //!   store then [adopts](super::ListStore::adopt) what it holds no newer answer of; a restored
@@ -18,18 +21,22 @@
 //!   Entry files moved to [`ENTRY_VERSION`] 2 when they began to save each found unit's finder; a
 //!   start that finds only version 1 entries restores no list, once.
 //! - Unit files moved to [`UNIT_VERSION`] 2 when what a unit's rows report
-//!   (`ListUnit::reports`) became part of the saved unit, without a fallback: a unit file of
-//!   version 1 is skipped once, and one of version 2 without it is malformed and skipped like any
-//!   other malformed file. A restored unit keeps its saved description until a recipe or its
-//!   finder names it again (`State::add_units`), and its saved rows merge by it at adoption, so
-//!   **a build that changes what a unit's rows report raises [`UNIT_VERSION`]**. The entry files
-//!   hold unit ids only (the recipe and the found pairs), never a description.
-//! - At adoption the saved rows merge as an answer of their unit does, by what the unit reported
-//!   when it answered them (the module doc of `rows.rs`). That merge reads only the unit's own
-//!   copy and the held one, so the order in which the files are adopted decides no more than the
-//!   order of live answers would. An entry whose unit files were skipped comes back without
-//!   their records and counts as having no recipe (`ListStore::has_recipe`), so the page plans it
-//!   again and its units load.
+//!   (`ListUnit::reports`) and each row's `named_for` became part of the saved unit, without a
+//!   fallback: a unit file of version 1 is skipped once, and one of version 2 without them (a row
+//!   that is not a `[row, named_for]` pair) is malformed and skipped like any other malformed
+//!   file. A restored unit keeps its saved description for its live answers until a recipe or its
+//!   finder names it again (`State::add_units`), so **a build that changes what a unit's rows
+//!   report raises [`UNIT_VERSION`]**. The entry files hold unit ids only (the recipe and the
+//!   found pairs), never a description.
+//! - At adoption each saved row reaches the row merge as a saved copy with its saved `named_for`;
+//!   the unit's saved report does not decide how it merges. A saved copy is the table's merged
+//!   copy at the file's write, so the guard's copy stands whole (the module doc of `rows.rs`):
+//!   files of different ages merge by update time first, and at one update time the unit's ask
+//!   time stands in for the copy's age. At one update time and one ask time (two loads of one
+//!   tick) the units are adopted in the order their answers arrived, so the file of the later one,
+//!   which holds the later table state, stands. An entry whose unit files were skipped comes back
+//!   without their records and counts as having no recipe (`ListStore::has_recipe`), so the page
+//!   plans it again and its units load.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -38,11 +45,11 @@ use std::time::Duration;
 
 use review_core::http::Api;
 use review_core::listing::{Keep, ListUnit, Truncated, UnitId, Window};
-use review_core::{PullRequestSummary, WallTime};
+use review_core::{PullRequestSummary, Timestamp, WallTime};
 use serde_json::{Value, json};
 
 use super::entry::{ConnectionStamp, Entry, ListKey};
-use super::rows::{Observation, Source};
+use super::rows::{Incoming, Saved};
 use super::state::{State, key_of};
 use super::units::{Origin, SavedMark, UnitRecord};
 use crate::cache::cold::ColdTier;
@@ -50,7 +57,8 @@ use crate::cache::memory::debug_weight;
 
 const UNIT_KIND: &str = "list-unit";
 const ENTRY_KIND: &str = "list-entry";
-/// The layout version of the unit files: 2 saves what the unit's rows report (module doc).
+/// The layout version of the unit files: 2 saves what the unit's rows report and each row's
+/// `named_for` (module doc).
 const UNIT_VERSION: u32 = 2;
 /// The layout version of the entry files: 2 saves the found units as (finder, unit) pairs.
 const ENTRY_VERSION: u32 = 2;
@@ -66,7 +74,7 @@ const ENTRY_BYTES: u64 = 1024 * 1024;
 struct UnitForm {
     connection: ConnectionStamp,
     unit: ListUnit,
-    rows: Vec<Arc<PullRequestSummary>>,
+    rows: Vec<Saved>,
     asked_at: Option<WallTime>,
     answered_at: WallTime,
     full_at: Option<WallTime>,
@@ -121,7 +129,7 @@ pub(crate) fn snapshot(state: &mut State, now: WallTime) -> Snapshot {
             forms.push(UnitForm {
                 connection: stamp.clone(),
                 unit: record.unit.clone(),
-                rows: record.ids.iter().filter_map(|id| rows.observed(id).cloned()).collect(),
+                rows: record.ids.iter().filter_map(|id| rows.saved(id)).collect(),
                 asked_at: record.asked_at,
                 answered_at,
                 full_at: record.full_at,
@@ -197,7 +205,7 @@ pub fn restore(cold: &ColdTier, now: WallTime) -> Restored {
             let Some(form) = bytes.and_then(|bytes| decode_unit(&bytes)) else {
                 continue;
             };
-            let weights = form.rows.iter().map(|row| debug_weight(&**row)).collect();
+            let weights = form.rows.iter().map(|saved| debug_weight(saved.row())).collect();
             units.push((form, weights));
         }
     }
@@ -206,7 +214,10 @@ pub fn restore(cold: &ColdTier, now: WallTime) -> Restored {
 
 /// Takes `restored` into `state` at `now` (`ListStore::adopt`).
 pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
-    let Restored { units, entries } = restored;
+    let Restored { mut units, entries } = restored;
+    // In the order the units' answers arrived (stable): at one update time and one ask time the
+    // file of the unit that answered later holds the later table state (module doc).
+    units.sort_by_key(|(form, _)| form.answered_at);
     for (form, weights) in units {
         if !state.is_current(&form.connection) {
             continue;
@@ -219,12 +230,10 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
             continue;
         }
         let asked = form.asked_at.unwrap_or(form.answered_at);
-        // The saved rows report what the unit that answered them reported then.
-        let observation = Observation { asked, source: Source::Listing(form.unit.reports) };
         record.ids.clear();
-        for (row, weight) in form.rows.into_iter().zip(weights) {
-            let key = key_of(&form.connection, &row);
-            rows.observe(&key, Arc::unwrap_or_clone(row), observation, weight, now);
+        for (saved, weight) in form.rows.into_iter().zip(weights) {
+            let key = key_of(&form.connection, saved.row());
+            rows.observe(&key, Incoming::Saved(saved), asked, weight, now);
             record.ids.push(key);
         }
         record.weigh(rows);
@@ -288,7 +297,9 @@ fn api_text(api: Api) -> &'static str {
 }
 
 fn encode_unit(form: &UnitForm) -> Option<Vec<u8>> {
-    let rows: Vec<&PullRequestSummary> = form.rows.iter().map(|row| &**row).collect();
+    // Each row with the time its reviewers were named for: `[row, named_for]`.
+    let rows: Vec<(&PullRequestSummary, Option<Timestamp>)> =
+        form.rows.iter().map(|saved| (saved.row(), saved.named_for())).collect();
     let unit = &form.unit;
     let value = json!({
         "connection": { "id": form.connection.id, "digest": form.connection.digest },
@@ -342,12 +353,13 @@ fn decode_unit(bytes: &[u8]) -> Option<UnitForm> {
     let page_size: Option<usize> = serde_json::from_value(field("page_size")).ok()?;
     let connection = decode_stamp(value.get("connection")?)?;
     let unit = decode_list_unit(value.get("unit")?)?;
-    let rows: Vec<PullRequestSummary> =
+    // A row that is not such a pair does not decode, so the file is skipped (module doc).
+    let rows: Vec<(PullRequestSummary, Option<Timestamp>)> =
         serde_json::from_value(value.get_mut("rows").map(Value::take)?).ok()?;
     Some(UnitForm {
         connection,
         unit,
-        rows: rows.into_iter().map(Arc::new).collect(),
+        rows: rows.into_iter().map(|(row, named_for)| Saved::decoded(row, named_for)).collect(),
         asked_at,
         answered_at,
         full_at,
