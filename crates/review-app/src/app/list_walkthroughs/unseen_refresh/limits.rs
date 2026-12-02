@@ -4,6 +4,11 @@
 //! and each test waits for the gate's signal (`http::pause_of` turning to none), bounded. Only the
 //! retry's lower bound is asserted: it is the later of the pause's end (real time) and the first
 //! retry step after the failure (list time), and an upper bound would mix the two clocks.
+//!
+//! The frames under the pause guard the host's time ([`while_paused`]: no request reaches the
+//! host and no load runs into the limit again; list loads do not wait at the gate, so a load asked
+//! too early shows). The bound on the first retry step holds a retry back only when the pause is
+//! shorter than that step: as the tests are paced, the 2 s pause alone is about 25 s of list time.
 
 use std::time::Duration;
 
@@ -28,6 +33,13 @@ const PACE: Duration = Duration::from_millis(20);
 /// The shortest first retry step after a failure: 5 s less its jitter of 20 %
 /// (`cv_runtime::lists::policy`).
 const FIRST_STEP: f64 = 4.0;
+
+/// The slot once every list answered again.
+const CHECKED: &str = "Pull requests: Checked just now";
+
+/// How long after the retry every list held by the pause has loaded again (ours): the lists the
+/// pause held are due and start a stagger apart.
+const AFTER: f64 = 30.0;
 
 /// The lines of the lists' journal that say a load ran into a limit.
 fn limited_lines(harness: &Harness<'_, ReviewApp>) -> usize {
@@ -142,20 +154,14 @@ fn recovered(
     assert_eq!(slot(harness), CHECKED, "{}", journal(harness));
 }
 
-/// The slot once every list answered again.
-const CHECKED: &str = "Pull requests: Checked just now";
-
-/// How long after the retry every list held by the pause has loaded again (ours): the lists the
-/// pause held are due and start a stagger apart.
-const AFTER: f64 = 30.0;
-
 /// GitHub answers the first search with 200 and a `RATE_LIMITED` error, its GraphQL quota spent
 /// for 2 s. The slot says it waits for GitHub, no search reaches the host while the GraphQL pause
 /// holds, the limited search goes out again no sooner than the first retry step after the failure,
 /// and the rows come back checked just now without a click.
 #[test]
-#[ignore = "defect: review_core::http::report_limit pauses GraphQL for DEFAULT_LIMITED_WAIT (60 s) \
-            although the RATE_LIMITED answer's x-ratelimit-reset names the host's time (2 s here)"]
+#[ignore = "defect: review_core::http::report_limit raises a GraphQL pause the headers set to at \
+            least DEFAULT_LIMITED_WAIT (60 s), so a reset under 60 s away (2 s here) is waited \
+            out for 60 s"]
 fn a_graphql_limit_says_waiting_and_recovers_at_the_hosts_time() {
     let search = "/api/graphql#search";
     let host = GitHubListHost::start(World::generated(1, 1, 2));

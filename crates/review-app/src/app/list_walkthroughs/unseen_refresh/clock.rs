@@ -1,7 +1,7 @@
 //! A wall clock that jumps ahead alone, as after a sleep on Linux or macOS (the monotonic clock
 //! stood still): every list is older than its interval by the wall clock, and the app loads what is
-//! due without a burst. The request gate's pauses and quota readings count on the monotonic clock
-//! and are not part of this (handover, the deep review of `prl-schedule`: open).
+//! due without a burst. The request gate's pauses and quota readings count on the monotonic clock,
+//! so a wall-clock jump does not end them; no test here covers that.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};

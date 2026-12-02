@@ -232,8 +232,9 @@ pub(crate) enum LimitAnswer {
     /// `-Reset` (Unix seconds) and `-ResetTime` (an HTTP date).
     GitLab { retry_after: Duration },
     /// Azure DevOps blocking a request: 429 with `Retry-After` (seconds), `X-RateLimit-Resource`,
-    /// `-Limit`, `-Remaining: 0`, `-Reset` (Unix seconds) and its TF400733 message, the shape the
-    /// provider's own tests answer (`provider-azure/tests/api/rate_limits.rs`).
+    /// `-Remaining: 0` and its TF400733 message, as the provider's own tests answer
+    /// (`provider-azure/tests/api/rate_limits.rs`), and `-Limit` and `-Reset` (Unix seconds) as
+    /// Azure DevOps' documentation of its rate limits names them.
     AzureDevOps { retry_after: Duration },
 }
 
