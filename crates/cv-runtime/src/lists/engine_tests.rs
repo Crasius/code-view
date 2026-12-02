@@ -1,0 +1,434 @@
+//! The engine on a scripted fetcher and a manual clock: batches, landings, pauses, the quota,
+//! found units, the in-flight bound, the away steps and the journal.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use cv_testkit::clock::ManualClock;
+use review_core::ProviderError;
+use review_core::StateFilter;
+use review_core::http::{self, Class, QuotaReading};
+use review_core::listing::{ErrorKind, Keep, ListUnit, Listed, UnitAnswer, UnitKind, UnitRequest};
+
+use super::scripted::{Host, Scripted};
+use super::{Engine, JournalLine, Logged, Parts};
+use crate::background::Background;
+use crate::lists::fixture::{at, full, key, row, store, unit, unit_key};
+use crate::lists::policy::{KEPT, Presence, Reason, Refusal, SHOWN, Schedule};
+use crate::lists::{Lease, ListKey, ListState, ListStore, Want};
+
+const SEEN: Presence = Presence { visible: true, focused: true, last_input: Duration::ZERO };
+
+struct Rig {
+    store: ListStore,
+    clock: ManualClock,
+    engine: Engine,
+    host: Arc<Host>,
+    ctx: egui::Context,
+    /// Dropped last: the loads run on it.
+    _background: Background,
+}
+
+impl Rig {
+    /// An engine on today's schedule.
+    fn new(fetcher: Arc<Scripted>) -> Self {
+        Self::with(fetcher, Schedule::today())
+    }
+
+    fn with(fetcher: Arc<Scripted>, schedule: Schedule) -> Self {
+        let (store, clock) = store();
+        let ctx = egui::Context::default();
+        let background = Background::new(ctx.clone());
+        let host = Arc::new(Host::default());
+        let engine = Engine::new(Parts {
+            store: store.clone(),
+            fetcher,
+            gates: host.clone(),
+            spawner: background.spawner(),
+            clock: Arc::new(clock.clone()),
+            schedule,
+            seed: 7,
+        });
+        Self { store, clock, engine, host, ctx, _background: background }
+    }
+
+    /// Plans `units` for the open list and leases it as a shown card.
+    fn shown(&self, units: Vec<ListUnit>) -> ListKey {
+        self.leased(units, SHOWN)
+    }
+
+    /// Plans `units` for the open list and leases it in the store's `class`.
+    fn leased(&self, units: Vec<ListUnit>, class: u8) -> ListKey {
+        let open = key(StateFilter::Open);
+        self.store.set_recipe(&open, Listed { units, keep: Keep::All });
+        let lease = Lease { key: open.clone(), class, repositories: Vec::new() };
+        self.store.set_leases("page", vec![lease]);
+        open
+    }
+
+    fn tick(&mut self) -> Vec<JournalLine> {
+        self.engine.tick(SEEN, &self.ctx).journal
+    }
+
+    /// Waits until no load flies, then ticks: the lines of the loads that ended and of that tick.
+    fn settle(&mut self) -> Vec<JournalLine> {
+        cv_testkit::poll_until("the loads to land", || self.engine.quiet());
+        self.tick()
+    }
+}
+
+fn kind(id: &str, kind: UnitKind, batch: usize) -> ListUnit {
+    ListUnit { kind, batch, ..unit(id) }
+}
+
+/// Every request answered with one row.
+fn rows(requests: &[UnitRequest]) -> Vec<UnitAnswer> {
+    requests
+        .iter()
+        .map(|request| UnitAnswer {
+            unit: request.unit.id.clone(),
+            outcome: Ok(full(vec![row(1)])),
+        })
+        .collect()
+}
+
+fn failing(requests: &[UnitRequest], error: &ProviderError) -> Vec<UnitAnswer> {
+    requests
+        .iter()
+        .map(|request| UnitAnswer { unit: request.unit.id.clone(), outcome: Err(error.clone()) })
+        .collect()
+}
+
+fn server_error() -> ProviderError {
+    ProviderError::Status { status: 502, path: "/search".into(), body: String::new() }
+}
+
+/// Waits until the fetcher was called `count` times: a load task calls it on the runtime.
+fn sent(fetcher: &Scripted, count: usize) {
+    cv_testkit::poll_until("the loads to be sent", || fetcher.calls().len() == count);
+}
+
+fn held_by(lines: &[JournalLine], reason: Reason) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|line| line.logged == Logged::Held(reason))
+        .map(|line| line.unit.to_string())
+        .collect()
+}
+
+/// A search for three repositories that fails is asked again for each repository alone, and each
+/// lands on its own.
+#[test]
+fn a_batch_that_fails_is_asked_again_unit_by_unit() {
+    let fetcher = Scripted::new(|requests| {
+        if requests.len() > 1 { failing(requests, &server_error()) } else { rows(requests) }
+    });
+    let mut rig = Rig::new(fetcher.clone());
+    let ids = ["repo:a", "repo:b", "repo:c"];
+    let open = rig.shown(ids.iter().map(|id| kind(id, UnitKind::Repository, 3)).collect());
+
+    rig.tick();
+    let lines = rig.settle();
+
+    let alone: Vec<Vec<String>> = ids.iter().map(|id| vec![(*id).to_owned()]).collect();
+    let mut expected = vec![ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>()];
+    expected.extend(alone);
+    assert_eq!(fetcher.calls(), expected, "one search, then each repository alone");
+    assert_eq!(rig.store.view(&open).expect("planned").state, ListState::Checked);
+    let loaded = lines.iter().filter(|line| matches!(line.logged, Logged::Loaded { .. })).count();
+    assert_eq!(loaded, 3, "{lines:?}");
+}
+
+/// The page that wanted a load went away while it ran: the answer lands all the same.
+#[test]
+fn an_answer_lands_although_its_lease_is_gone() {
+    let fetcher = Scripted::held(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let open = rig.shown(vec![unit("repo:a")]);
+    rig.tick();
+    sent(&fetcher, 1);
+
+    rig.store.set_leases("page", Vec::new());
+    fetcher.release();
+    rig.settle();
+
+    let view = rig.store.view(&open).expect("planned");
+    assert_eq!(view.rows.iter().map(|row| row.number).collect::<Vec<_>>(), [1]);
+    assert_eq!(view.age, Some(at(0)));
+}
+
+/// A load meets the host's pause at the request gate itself (the policy saw none): the request
+/// fails at once instead of waiting the pause out, and the unit waits for the host's time, counts
+/// no failure, and is not asked again before that time.
+#[test]
+fn a_pause_inside_a_load_becomes_waiting() {
+    // Port 9 (discard) on loopback: nothing listens, and nothing is sent while the pause holds.
+    let origin = "http://127.0.0.1:9";
+    let url = format!("{origin}/pulls");
+    let _limited = http::report_limit(&url);
+    let fetcher = Scripted::through(url, rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let open = rig.shown(vec![unit("repo:a")]);
+
+    rig.tick();
+    let lines = rig.settle();
+
+    let facts = rig.store.facts().into_iter().next().expect("one unit");
+    let error = facts.error.expect("the load failed at the gate");
+    assert_eq!((facts.failures, error.kind), (0, ErrorKind::RateLimited), "{:?}", error.error);
+    let until = error.until().expect("a limit names the host's time");
+    let wait = until.since(at(0));
+    assert!((59..=60).contains(&wait.as_secs()), "the gate's pause of a minute: {wait:?}");
+    assert_eq!(rig.store.view(&open).expect("planned").state, ListState::Waiting { until });
+    assert_eq!(held_by(&lines, Reason::WaitingForHost), ["repo:a"]);
+    let next = rig.engine.tick(SEEN, &rig.ctx).next;
+    assert_eq!(next, Some(wait), "the frame of the host's time");
+    rig.clock.advance(wait.saturating_sub(Duration::from_secs(1)));
+    rig.tick();
+    assert!(rig.engine.quiet(), "not asked again before the host's time");
+    rig.clock.advance(Duration::from_secs(1));
+    rig.tick();
+    sent(&fetcher, 2);
+    cv_testkit::poll_until("the second load to end", || rig.engine.quiet());
+    http::resume(origin);
+}
+
+/// D15 through the engine: a kept list on a host whose quota runs low waits for the reset the host
+/// named, and loads once the window reset.
+#[test]
+fn a_low_quota_holds_a_kept_list_until_the_reset() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::with(fetcher.clone(), Schedule::unseen());
+    let reset = Duration::from_secs(600);
+    let low = QuotaReading { remaining: 10, limit: Some(5_000), resets_in: Some(reset) };
+    rig.host.set_quota(Some(low));
+    rig.leased(vec![unit("repo:a")], KEPT);
+
+    let tick = rig.engine.tick(SEEN, &rig.ctx);
+    assert_eq!(held_by(&tick.journal, Reason::Slowed), ["repo:a"]);
+    assert_eq!(tick.next, Some(reset), "the frame of the reset");
+    assert!(rig.engine.quiet());
+
+    rig.clock.advance(reset);
+    // The gate knows no quota once its window reset (`http::quota`).
+    rig.host.set_quota(None);
+    rig.tick();
+    sent(&fetcher, 1);
+}
+
+/// A batch goes out in the most urgent class of its units: the owner's refresh of one repository
+/// takes the shown one batched with it along.
+#[test]
+fn a_batch_takes_the_most_urgent_class_of_its_units() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let (open, closed) = (key(StateFilter::Open), key(StateFilter::Closed));
+    for (list, id) in [(&open, "repo:a"), (&closed, "repo:b")] {
+        let units = vec![kind(id, UnitKind::Repository, 2)];
+        rig.store.set_recipe(list, Listed { units, keep: Keep::All });
+    }
+    let lease = |key: &ListKey| Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
+    rig.store.set_leases("page", vec![lease(&open), lease(&closed)]);
+    rig.store.want(&[open], Want { by_user: true, class: 0 }, at(0));
+
+    rig.tick();
+    let lines = rig.settle();
+
+    assert_eq!(fetcher.calls(), [vec!["repo:a".to_owned(), "repo:b".to_owned()]]);
+    let classes: Vec<(String, Option<Class>)> =
+        lines.iter().map(|line| (line.unit.to_string(), line.class)).collect();
+    let user = Some(Class::User);
+    assert_eq!(classes, [("repo:a".to_owned(), user), ("repo:b".to_owned(), user)]);
+}
+
+/// An engine on the unseen schedule whose one unit waits for the owner (a 404): only the away
+/// steps give it a next time.
+fn settled_on_a_missing_unit() -> Rig {
+    let fetcher = Scripted::new(|requests| failing(requests, &not_found()));
+    let mut rig = Rig::with(fetcher, Schedule::unseen());
+    rig.shown(vec![unit("repo:gone")]);
+    rig.tick();
+    rig.settle();
+    rig
+}
+
+/// Input alone (a mouse move, a keystroke) decides nothing again: no store copy, no gate read.
+#[test]
+fn input_alone_decides_nothing_again() {
+    let mut rig = settled_on_a_missing_unit();
+    let reads = rig.host.reads();
+
+    rig.clock.advance(Duration::from_secs(10));
+    let moved = Presence { last_input: Duration::from_secs(10), ..SEEN };
+    rig.engine.tick(moved, &rig.ctx);
+    assert_eq!(rig.host.reads(), reads);
+}
+
+/// Crossing an away step changes the intervals: the tick asks for that step's frame and decides
+/// again there, then asks for the next step's.
+#[test]
+fn crossing_an_away_step_decides_again() {
+    let mut rig = settled_on_a_missing_unit();
+    let reads = rig.host.reads();
+
+    rig.clock.advance(Duration::from_secs(10));
+    let tick = rig.engine.tick(SEEN, &rig.ctx);
+    assert_eq!(tick.next, Some(Duration::from_secs(1_790)), "the 30 min step");
+
+    rig.clock.advance(Duration::from_secs(1_790));
+    let tick = rig.engine.tick(SEEN, &rig.ctx);
+    assert!(rig.host.reads() > reads, "the 30 min step decides again");
+    assert_eq!(tick.next, Some(Duration::from_mins(90)), "then the 2 h step");
+}
+
+/// A unit that leaves the store leaves the journal's memory of its hold.
+#[test]
+fn a_unit_that_leaves_the_store_is_forgotten_by_the_journal() {
+    let fetcher = Scripted::new(|requests| failing(requests, &not_found()));
+    let mut rig = Rig::new(fetcher);
+    rig.shown(vec![unit("repo:gone")]);
+    rig.tick();
+    let lines = rig.settle();
+    assert_eq!(held_by(&lines, Reason::NotRetried(Refusal::NotFound)), ["repo:gone"]);
+    assert!(rig.engine.logged.contains_key(&unit_key("repo:gone")));
+
+    rig.store.set_connections(&[]);
+    rig.tick();
+    assert!(rig.engine.logged.is_empty(), "{:?}", rig.engine.logged);
+}
+
+fn not_found() -> ProviderError {
+    ProviderError::Status { status: 404, path: "/x".into(), body: String::new() }
+}
+
+/// A reach lookup finds an owner: the owner's unit joins the list and loads at the next tick.
+#[test]
+fn found_units_are_loaded_on_the_next_tick() {
+    let fetcher = Scripted::new(|requests| {
+        requests
+            .iter()
+            .map(|request| {
+                let mut answer = full(Vec::new());
+                if request.unit.id.as_str() == "reach" {
+                    answer.found = vec![kind("owner:acme", UnitKind::Owner, 1)];
+                }
+                UnitAnswer { unit: request.unit.id.clone(), outcome: Ok(answer) }
+            })
+            .collect()
+    });
+    let mut rig = Rig::new(fetcher.clone());
+    rig.shown(vec![kind("reach", UnitKind::Reach, 1)]);
+
+    rig.tick();
+    rig.settle();
+    rig.settle();
+
+    assert_eq!(fetcher.calls(), [vec!["reach".to_owned()], vec!["owner:acme".to_owned()]]);
+    assert!(rig.store.facts().iter().all(|facts| facts.answered_at.is_some()));
+}
+
+/// Wave 4 switches the schedule by handing the engine another value: a hidden window loads
+/// nothing today and loads on the unseen schedule.
+#[test]
+fn a_new_schedule_takes_effect_at_the_next_tick() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    rig.shown(vec![unit("repo:a")]);
+    let hidden = Presence { visible: false, focused: false, last_input: Duration::ZERO };
+
+    rig.engine.tick(hidden, &rig.ctx);
+    assert!(rig.engine.quiet(), "today nothing loads in a hidden window");
+    rig.engine.set_schedule(Schedule::unseen());
+    rig.engine.tick(hidden, &rig.ctx);
+    sent(&fetcher, 1);
+}
+
+/// The engine is quiet only while no load flies.
+#[test]
+fn quiet_is_false_while_a_load_runs() {
+    let fetcher = Scripted::held(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    rig.shown(vec![unit("repo:a")]);
+    assert!(rig.engine.quiet());
+
+    rig.tick();
+    assert!(!rig.engine.quiet(), "a load flies");
+    rig.tick();
+    assert!(!rig.engine.quiet(), "a tick does not end it");
+
+    fetcher.release();
+    cv_testkit::poll_until("the load to land", || rig.engine.quiet());
+}
+
+/// Each load gives a line when it ends; each unit held for a reason the owner may ask about gives
+/// one line per reason, not one per tick.
+#[test]
+fn every_load_and_every_skip_gives_a_journal_line() {
+    let fetcher = Scripted::new(|requests| {
+        requests
+            .iter()
+            .map(|request| {
+                let outcome = if request.unit.id.as_str() == "repo:gone" {
+                    Err(not_found())
+                } else {
+                    Ok(full(vec![row(1)]))
+                };
+                UnitAnswer { unit: request.unit.id.clone(), outcome }
+            })
+            .collect()
+    });
+    let mut rig = Rig::new(fetcher);
+    rig.shown(vec![unit("repo:ok"), unit("repo:gone")]);
+
+    rig.tick();
+    let mut lines = rig.settle();
+    // A change of the store that asks for no load: the next tick decides again.
+    rig.store.retire_overlays();
+    lines.extend(rig.tick());
+
+    let outcome = |id: &str| {
+        lines
+            .iter()
+            .filter(|line| line.unit.as_str() == id)
+            .map(|line| line.logged.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(matches!(outcome("repo:ok").as_slice(), [Logged::Loaded { rows: 1, .. }]), "{lines:?}");
+    assert_eq!(
+        outcome("repo:gone"),
+        [
+            Logged::Failed { kind: ErrorKind::NotFound, took: Duration::ZERO },
+            Logged::Held(Reason::NotRetried(Refusal::NotFound))
+        ],
+        "the hold is written once although two ticks decided it"
+    );
+
+    rig.host
+        .set_pause(Some(http::Pause { resumes_in: Duration::from_secs(600), is_probing: false }));
+    rig.clock.advance(Duration::from_secs(200));
+    let lines = rig.tick();
+    assert_eq!(held_by(&lines, Reason::WaitingForHost), ["repo:ok"]);
+}
+
+/// Five owner units of one connection: three fly, two wait for a free place.
+#[test]
+fn at_most_three_owner_units_fly_per_connection() {
+    let fetcher = Scripted::held(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let owners = ["owner:a", "owner:b", "owner:c", "owner:d", "owner:e"];
+    rig.shown(owners.iter().map(|id| kind(id, UnitKind::Owner, 1)).collect());
+
+    let lines = rig.tick();
+    sent(&fetcher, 3);
+    assert_eq!(held_by(&lines, Reason::BoundReached), ["owner:d", "owner:e"]);
+    rig.store.retire_overlays();
+    rig.tick();
+    assert_eq!(fetcher.calls().len(), 3, "no tick lifts the bound while three fly");
+
+    fetcher.release();
+    rig.settle();
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 5);
+    assert!(rig.store.facts().iter().all(|facts| facts.answered_at.is_some()));
+    assert!(owners.iter().all(|id| rig.store.facts().iter().any(|f| f.key == unit_key(id))));
+}
