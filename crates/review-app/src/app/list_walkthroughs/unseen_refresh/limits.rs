@@ -3,7 +3,10 @@
 //! gate's and runs on real time (`review_core::http`), so the host asks for a short one (2 s, ours)
 //! and each test waits for the gate's signal (`http::pause_of` turning to none), bounded. Only the
 //! retry's lower bound is asserted: it is the later of the pause's end (real time) and the first
-//! retry step after the failure (list time), and an upper bound would mix the two clocks.
+//! retry step after the failure (list time), and an upper bound would mix the two clocks. The
+//! reading of the pause and the chip's "Waiting" both need the pause to hold, so the real time
+//! from the limit answer's headers to one more whole-app frame after the failure shows must stay
+//! under `PAUSE`.
 //!
 //! The frames under the pause guard the host's time ([`while_paused`]: no request reaches the
 //! host and no load runs into the limit again; list loads do not wait at the gate, so a load asked

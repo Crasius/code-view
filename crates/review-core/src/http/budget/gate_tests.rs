@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::{Gate, Pass, Slot};
+use super::{DEFAULT_LIMITED_WAIT, Gate, Pass, Slot};
 use crate::error::ProviderError;
 use crate::http;
 use crate::http::budget::test_host::{TestHost, Then};
@@ -301,6 +301,95 @@ async fn a_paused_gate_waits_until_resume_or_the_hosts_time() {
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(second.await.expect("woken"), Pass::Open);
     assert!(gate.pause_reading().is_none());
+}
+
+/// A limit a success answer's body reports ([`Gate::report_limit`]) on tokio's paused clock: the
+/// wait it returns and the time the pause has left, both exact.
+fn reported(gate: &Gate) -> (Duration, Duration) {
+    let wait = gate.report_limit(None);
+    (wait, gate.pause_reading().expect("paused").resumes_in)
+}
+
+/// Regression: a `RATE_LIMITED` body raised the pause its answer's headers named to our default,
+/// so a reset 2 s away was waited out for a minute.
+#[tokio::test(start_paused = true)]
+async fn a_reported_limit_keeps_the_reset_its_pause_named() {
+    let gate = gate();
+    gate.pause_named(Duration::from_secs(2), None);
+    assert_eq!(reported(&gate), (Duration::from_secs(2), Duration::from_secs(2)));
+}
+
+/// A pause that names no time (ours, or a limited status) is renewed to our default.
+#[tokio::test(start_paused = true)]
+async fn a_reported_limit_renews_a_default_pause_to_the_default() {
+    let gate = gate();
+    gate.pause(Duration::from_secs(30), None);
+    assert_eq!(reported(&gate), (DEFAULT_LIMITED_WAIT, DEFAULT_LIMITED_WAIT));
+}
+
+/// A reset an earlier answer of the same pause named stands while it lies ahead, also for the
+/// probe "Retry now" sent through that pause: 20 s, not the default's 60 s.
+#[tokio::test(start_paused = true)]
+async fn a_reported_limit_keeps_a_reset_an_earlier_answer_named() {
+    let gate = gate();
+    gate.pause_named(Duration::from_secs(20), None);
+    gate.probe();
+    let Ok(Pass::Probe(probe)) = gate.pass_without_waiting() else {
+        panic!("the request probes");
+    };
+    assert_eq!(reported(&gate), (Duration::from_secs(20), Duration::from_secs(20)));
+    gate.spend_probe(probe);
+}
+
+/// A later, shorter pause leaves the reset an earlier answer named: the limit keeps 10 minutes.
+#[tokio::test(start_paused = true)]
+async fn a_reported_limit_keeps_a_named_reset_through_a_shorter_pause() {
+    let gate = gate();
+    gate.pause_named(Duration::from_mins(10), None);
+    gate.pause(Duration::from_secs(30), None);
+    assert_eq!(reported(&gate), (Duration::from_mins(10), Duration::from_mins(10)));
+}
+
+/// A named time that passed does not stand: the pause that outlived it is renewed to the default.
+#[tokio::test(start_paused = true)]
+async fn a_reported_limit_after_its_named_reset_passed_waits_the_default() {
+    let gate = gate();
+    gate.pause(Duration::from_secs(30), None);
+    gate.pause_named(Duration::from_secs(2), None);
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(reported(&gate), (DEFAULT_LIMITED_WAIT, DEFAULT_LIMITED_WAIT));
+}
+
+/// A named time ends with its pause, whether "resume" ended it or the probe's success: a later
+/// limit with no time of its own waits the default, not the old 10 minutes.
+#[tokio::test(start_paused = true)]
+async fn a_named_reset_ends_with_its_pause() {
+    let resumed = gate();
+    resumed.pause_named(Duration::from_mins(10), None);
+    resumed.resume();
+    assert_eq!(reported(&resumed), (DEFAULT_LIMITED_WAIT, DEFAULT_LIMITED_WAIT), "resumed");
+
+    let probed = gate();
+    probed.pause_named(Duration::from_mins(10), None);
+    probed.probe();
+    let Ok(Pass::Probe(probe)) = probed.pass_without_waiting() else {
+        panic!("the request probes");
+    };
+    probed.probe_succeeded(probe);
+    assert_eq!(reported(&probed), (DEFAULT_LIMITED_WAIT, DEFAULT_LIMITED_WAIT), "probed");
+}
+
+/// A limit a body reports inside a connection's work names that connection in the pause.
+#[tokio::test(start_paused = true)]
+async fn a_reported_limit_names_its_connection() {
+    let origin = "https://reported-connection.test";
+    budget::resume(origin);
+    let url = format!("{origin}/api/graphql");
+    let error = http::for_connection("c1", async { budget::report_limit(&url) }).await;
+    assert!(matches!(error, ProviderError::RateLimited { .. }), "{error:?}");
+    let pause = super::of(origin, Api::GraphQl).pause_reading().expect("paused");
+    assert_eq!(pause.connections, ["c1"]);
+    budget::resume(origin);
 }
 
 /// Through the real send path, on real time: the host answers, so it is not the tokio clock
@@ -658,17 +747,17 @@ fn spent_for(reset_in: Duration) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// A host whose GraphQL answers 200 with a `RATE_LIMITED` body, with the headers of a quota spent
+/// A host whose GraphQL answers 200 with a `RATE_LIMITED` body and the headers of a quota spent
 /// until `reset_in` from now ([`spent_for`], built here so the time does not run down before the
-/// request) or with no rate-limit headers at all. A server of its own, outside wiremock's pool, and
-/// its origin's gate resumed: the OS may hand it a port an earlier test used, and gates are kept
-/// per origin, so a pause left there would otherwise be waited out.
-async fn limited_graphql(reset_in: Option<Duration>) -> (MockServer, String) {
+/// request). A server of its own, outside wiremock's pool, and its origin's gate resumed: the OS
+/// may hand it a port an earlier test used, and gates are kept per origin, so a pause left there
+/// would otherwise be waited out.
+async fn limited_graphql(reset_in: Duration) -> (MockServer, String) {
     let server = MockServer::builder().start().await;
     let origin = server.uri();
     budget::resume(&origin);
     let mut answer = ResponseTemplate::new(200).set_body_string(RATE_LIMITED);
-    for (name, value) in reset_in.map_or_else(Vec::new, spent_for) {
+    for (name, value) in spent_for(reset_in) {
         answer = answer.insert_header(name, value.as_str());
     }
     Mock::given(method("POST")).respond_with(answer).mount(&server).await;
@@ -706,59 +795,42 @@ fn seconds_left(pause: budget::Pause) -> u64 {
 }
 
 /// Regression: a `RATE_LIMITED` body raised the pause its answer's headers set to our default
-/// (60 s), so a reset 2 s away was waited out for a minute. The pause the headers set stands as
-/// they named it; an answer that names no time waits the default. Real time: the host answers, and
-/// nothing here waits a pause out.
+/// (60 s), so a reset seconds away was waited out for a minute. The whole path through a host, on
+/// real time; the rule itself is pinned exactly on the paused clock (the `a_reported_limit_*`
+/// tests). The headers name a reset 10 s away, read against the answer's `Date` in whole seconds:
+/// each second boundary between building the header and the answer takes a second off, and the
+/// error floors what is left. 5 to 10 s allow about four seconds of a stalled machine and still
+/// tell the named reset from the regression's 60 s.
 #[tokio::test]
 async fn a_graphql_limit_waits_for_the_reset_its_headers_name() {
-    let cases = [
-        ("a reset 2 s away", Some(Duration::from_secs(2)), 1..=3),
-        ("a reset ten minutes away", Some(Duration::from_mins(10)), 598..=601),
-        ("no rate-limit headers", None, 59..=60),
-    ];
-    for (case, reset_in, expected) in cases {
-        let (_server, origin) = limited_graphql(reset_in).await;
-        let (error, pause) = report_limited(&origin).await;
-        // The reset is read against the answer's `Date`, to the second: up to one more.
-        let left = seconds_left(pause);
-        assert!(expected.contains(&left), "{case}: paused for {:?}", pause.resumes_in);
-        assert!(
-            told(&error).is_some_and(|secs| expected.contains(&secs)),
-            "{case}: the error names the wait: {error:?}"
-        );
-        assert!(budget::pause_of(&origin, Api::Rest).is_none(), "{case}: REST goes on");
-        budget::resume(&origin);
-    }
+    let (_server, origin) = limited_graphql(Duration::from_secs(10)).await;
+    let (error, pause) = report_limited(&origin).await;
+    let expected = 5..=10;
+    assert!(expected.contains(&seconds_left(pause)), "paused for {:?}", pause.resumes_in);
+    assert!(
+        told(&error).is_some_and(|secs| expected.contains(&secs)),
+        "the error names the wait: {error:?}"
+    );
+    assert!(budget::pause_of(&origin, Api::Rest).is_none(), "REST goes on");
+    budget::resume(&origin);
 }
 
-/// A probe ("Retry now") whose answer reports the limit in its body, through an older pause: a
-/// reset its headers name keeps the older pause as it is (a probe's limit never shortens a pause,
-/// `gate.rs`), no time named renews the pause to at least the default, and a time an earlier
-/// answer of the same pause named that still lies ahead stands. The probe is spent either way.
+/// A probe ("Retry now") through an older default pause of 30 s, answered with a reset 10 s away
+/// in its headers and the limit in its body: the older pause stays as it is (a pause never
+/// shortens) and the limit spends the probe. Through a host, on real time; the other orders of
+/// pauses are pinned exactly on the paused clock (the `a_reported_limit_*` tests). 25 to 30 s
+/// allow about four seconds from the older pause to the reading on a stalled machine and still
+/// tell the older pause from the default's 60 s and the reset's 10 s.
 #[tokio::test]
-async fn a_probes_reported_limit_keeps_or_renews_the_older_pause() {
-    let older = Duration::from_secs(30);
-    let named = Duration::from_mins(10);
-    let cases = [
-        ("headers naming 2 s, older default", Some(Duration::from_secs(2)), false, 29..=30),
-        ("no headers, older default", None, false, 59..=60),
-        ("no headers, older named reset", None, true, 598..=600),
-    ];
-    for (case, reset_in, is_older_named, expected) in cases {
-        let (server, origin) = limited_graphql(reset_in).await;
-        let gate = super::of(&origin, Api::GraphQl);
-        if is_older_named {
-            gate.pause_named(named, None);
-        } else {
-            gate.pause(older, None);
-        }
-        budget::probe(&origin);
-        let (error, pause) = report_limited(&origin).await;
-        let left = seconds_left(pause);
-        assert!(expected.contains(&left), "{case}: paused for {:?}", pause.resumes_in);
-        assert!(told(&error).is_some_and(|secs| expected.contains(&secs)), "{case}: {error:?}");
-        assert_eq!(pause.probe, ProbeState::None, "{case}: the limit spent the probe");
-        assert_eq!(server.received_requests().await.unwrap_or_default().len(), 1, "{case}");
-        budget::resume(&origin);
-    }
+async fn a_probes_reported_limit_keeps_the_older_pause() {
+    let (server, origin) = limited_graphql(Duration::from_secs(10)).await;
+    super::of(&origin, Api::GraphQl).pause(Duration::from_secs(30), None);
+    budget::probe(&origin);
+    let (error, pause) = report_limited(&origin).await;
+    let expected = 25..=30;
+    assert!(expected.contains(&seconds_left(pause)), "paused for {:?}", pause.resumes_in);
+    assert!(told(&error).is_some_and(|secs| expected.contains(&secs)), "{error:?}");
+    assert_eq!(pause.probe, ProbeState::None, "the limit spent the probe");
+    assert_eq!(server.received_requests().await.unwrap_or_default().len(), 1);
+    budget::resume(&origin);
 }
