@@ -658,17 +658,21 @@ fn spent_for(reset_in: Duration) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// A host whose GraphQL answers 200 with a `RATE_LIMITED` body and `headers`. A server of its
-/// own, outside wiremock's pool: a pooled one comes back with its port, and so with the pause an
-/// earlier test left on its origin's gate.
-async fn limited_graphql(headers: Vec<(&'static str, String)>) -> MockServer {
+/// A host whose GraphQL answers 200 with a `RATE_LIMITED` body, with the headers of a quota spent
+/// until `reset_in` from now ([`spent_for`], built here so the time does not run down before the
+/// request) or with no rate-limit headers at all. A server of its own, outside wiremock's pool, and
+/// its origin's gate resumed: the OS may hand it a port an earlier test used, and gates are kept
+/// per origin, so a pause left there would otherwise be waited out.
+async fn limited_graphql(reset_in: Option<Duration>) -> (MockServer, String) {
     let server = MockServer::builder().start().await;
+    let origin = server.uri();
+    budget::resume(&origin);
     let mut answer = ResponseTemplate::new(200).set_body_string(RATE_LIMITED);
-    for (name, value) in headers {
+    for (name, value) in reset_in.map_or_else(Vec::new, spent_for) {
         answer = answer.insert_header(name, value.as_str());
     }
     Mock::given(method("POST")).respond_with(answer).mount(&server).await;
-    server
+    (server, origin)
 }
 
 /// One GraphQL read of `origin` as `provider-github`'s `graphql.rs` reads: the `RATE_LIMITED`
@@ -708,13 +712,12 @@ fn seconds_left(pause: budget::Pause) -> u64 {
 #[tokio::test]
 async fn a_graphql_limit_waits_for_the_reset_its_headers_name() {
     let cases = [
-        ("a reset 2 s away", spent_for(Duration::from_secs(2)), 1..=3),
-        ("a reset ten minutes away", spent_for(Duration::from_mins(10)), 598..=601),
-        ("no rate-limit headers", Vec::new(), 59..=60),
+        ("a reset 2 s away", Some(Duration::from_secs(2)), 1..=3),
+        ("a reset ten minutes away", Some(Duration::from_mins(10)), 598..=601),
+        ("no rate-limit headers", None, 59..=60),
     ];
-    for (case, headers, expected) in cases {
-        let server = limited_graphql(headers).await;
-        let origin = server.uri();
+    for (case, reset_in, expected) in cases {
+        let (_server, origin) = limited_graphql(reset_in).await;
         let (error, pause) = report_limited(&origin).await;
         // The reset is read against the answer's `Date`, to the second: up to one more.
         let left = seconds_left(pause);
@@ -737,13 +740,12 @@ async fn a_probes_reported_limit_keeps_or_renews_the_older_pause() {
     let older = Duration::from_secs(30);
     let named = Duration::from_mins(10);
     let cases = [
-        ("headers naming 2 s, older default", spent_for(Duration::from_secs(2)), false, 29..=30),
-        ("no headers, older default", Vec::new(), false, 59..=60),
-        ("no headers, older named reset", Vec::new(), true, 598..=600),
+        ("headers naming 2 s, older default", Some(Duration::from_secs(2)), false, 29..=30),
+        ("no headers, older default", None, false, 59..=60),
+        ("no headers, older named reset", None, true, 598..=600),
     ];
-    for (case, headers, is_older_named, expected) in cases {
-        let server = limited_graphql(headers).await;
-        let origin = server.uri();
+    for (case, reset_in, is_older_named, expected) in cases {
+        let (server, origin) = limited_graphql(reset_in).await;
         let gate = super::of(&origin, Api::GraphQl);
         if is_older_named {
             gate.pause_named(named, None);

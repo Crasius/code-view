@@ -221,19 +221,9 @@ impl Gate {
         let now = Instant::now();
         let until = now + wait.min(MAX_RETRY_AFTER);
         let mut state = self.lock();
-        let hold = state.hold(now);
-        let hold = match hold {
-            Some(hold) => {
-                hold.until = hold.until.max(until);
-                hold
-            }
-            None => state.hold.insert(Hold::new(until)),
-        };
+        let hold = extend_hold(&mut state, now, until, connection);
         if is_named {
             hold.named = Some(hold.named.map_or(until, |named| named.max(until)));
-        }
-        if let Some(connection) = connection {
-            hold.connections.insert(connection.to_owned());
         }
     }
 
@@ -244,13 +234,16 @@ impl Gate {
     /// headers before its body, so a reset they named is in the pause by now: it stands as the
     /// host named it. A named time that lies ahead from an earlier answer of the same pause stands
     /// as well, since that reset explains the limit too; a pause that names no time ahead (our
-    /// default, a limited status, or a named time already passed) gets at least the default.
+    /// default, a limited status, or a named time already passed) gets at least the default. It
+    /// reads and extends the pause under one lock, so no other answer's pause, resume or probe
+    /// lands between the decision and the pause it returns.
     pub(super) fn report_limit(&self, connection: Option<&str>) -> Duration {
         let now = Instant::now();
-        let named = self.lock().hold(now).and_then(|hold| hold.named).filter(|named| *named > now);
+        let mut state = self.lock();
+        let named = state.hold(now).and_then(|hold| hold.named).filter(|named| *named > now);
         let wait = named.map_or(DEFAULT_LIMITED_WAIT, |named| named - now);
-        self.pause(wait, connection);
-        self.pause_reading().map_or(wait, |pause| pause.resumes_in)
+        let until = now + wait.min(MAX_RETRY_AFTER);
+        extend_hold(&mut state, now, until, connection).until - now
     }
 
     /// Ends the pause; requests waiting it out go on.
@@ -341,6 +334,24 @@ impl Gate {
         let state = self.lock();
         super::Slots { held: state.held, queued: state.queue.len() }
     }
+}
+
+/// The pause in force at `now`, extended to end no sooner than `until` (or a new one until then),
+/// with `connection` among those that ran into the limit.
+fn extend_hold<'a>(
+    state: &'a mut State,
+    now: Instant,
+    until: Instant,
+    connection: Option<&str>,
+) -> &'a mut Hold {
+    // Ends a pause that expired by `now`: a new one starts without its probe and connections.
+    state.hold(now);
+    let hold = state.hold.get_or_insert_with(|| Hold::new(until));
+    hold.until = hold.until.max(until);
+    if let Some(connection) = connection {
+        hold.connections.insert(connection.to_owned());
+    }
+    hold
 }
 
 /// A request in the queue; going away there gives up its place, or the slot it was given.
