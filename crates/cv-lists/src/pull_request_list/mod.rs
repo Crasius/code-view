@@ -21,7 +21,10 @@
 //! Every frame, shown or not, the page also keeps its lists current (`keep`, D9): the overview the
 //! cards and the Favorites lane it leased when last shown, a repository page the lists of the
 //! [`RECENT_REPOSITORIES`] repositories used last (the one behind an open pull request among them),
-//! each with the cards of its last-used other state filter in the background. A page that is not
+//! one slot per repository in the state it was used in last, each with the cards of its last-used
+//! other state filter in the background. The kept sets keep their order from frame to frame, so
+//! an unchanged set costs the store nothing, and drop the lists of a connection whose stamp
+//! changed. A page that is not
 //! shown syncs its cards with their views every frame (`catch_up`). The owner's Refresh and Retry
 //! ask the leased cards at once and are owed to the others until they scroll in or are expanded,
 //! the failed ones aside: the page's Retry leases them until their load landed (`actions`,
@@ -125,6 +128,11 @@ pub(crate) fn toggle_favorite(services: &mut Services, connection_id: &str, repo
 
 /// Shows or hides the overview's Favorites lane and saves the choice; the page follows on its next
 /// frame.
+/// `a` and `b` are lists of the same repository of the same connection, whatever their state.
+fn is_same_repository(a: &ListKey, b: &ListKey) -> bool {
+    a.connection.id == b.connection.id && a.repository == b.repository
+}
+
 fn show_lane(services: &mut Services, is_shown: bool) {
     services.settings.favorites.is_lane_shown = is_shown;
     services.save_settings();
@@ -147,7 +155,8 @@ pub struct PullRequestListPage {
     /// The cards on screen the last frame the page was shown (`list_rows::Painted::cards`);
     /// `None` before its first frame.
     on_screen: Option<BTreeSet<String>>,
-    /// A repository page's lists of the repositories used last, the latest first.
+    /// A repository page's lists of the repositories used last, the latest first, one per
+    /// repository.
     recent: Vec<ListKey>,
 }
 
@@ -246,10 +255,13 @@ impl PullRequestListPage {
             self.favorites.leasing().keep(services, KEPT_LANE, &lane);
             return;
         }
+        // One slot per repository, in the state it was used in last: a state switch leaves the
+        // former state to the other state's background lease, not to a slot of the repositories.
         for key in self.queries.leasing().leased() {
-            self.recent.retain(|recent| recent != key);
+            self.recent.retain(|recent| !is_same_repository(recent, key));
             self.recent.insert(0, key.clone());
         }
+        self.recent.retain(|key| queries::leases::is_current(services, key));
         self.recent.truncate(RECENT_REPOSITORIES);
         self.queries.leasing().keep(services, KEPT_REPOSITORIES, &self.recent);
     }

@@ -83,6 +83,8 @@ pub struct Lists {
     epoch: u64,
     /// The monotonic time of the owner's last input: the away steps count from it.
     last_input: Duration,
+    /// The pass whose events [`Self::presence`] read last, by its input time ([`Self::presence`]).
+    read_pass: Option<u64>,
 }
 
 impl Lists {
@@ -124,6 +126,7 @@ impl Lists {
             exit_flush: EXIT_FLUSH,
             epoch: 0,
             last_input,
+            read_pass: None,
         }
     }
 
@@ -344,15 +347,23 @@ impl Lists {
     }
 
     /// The window as the schedule reads it: visible (`cv_base::platform::is_window_visible`) and
-    /// focused, unknown counting as both, and the owner's last input, noted when this frame has
-    /// some. Reads the clock: never inside an egui closure.
+    /// focused, unknown counting as both, and the owner's last input, noted when a pass not read
+    /// before has some. Reads the clock: never inside an egui closure.
+    ///
+    /// Each pass's events count once. A tick without a pass (`App::logic` of a minimized window,
+    /// egui's `Context::run_logic`) sees the window state of the new input but the events and the
+    /// time of the last pass [docs: egui 0.37 `run_logic`]; read again, a click on the minimize
+    /// button would keep the owner present for as long as the window stays minimized. A pass is
+    /// told by its input time, which moves at every pass and stays between them (the pass count
+    /// does not: it moves at a pass's end, so a tick after pass N and pass N+1 read the same).
     pub fn presence(&mut self, ctx: &egui::Context) -> Presence {
-        let (visible, focused, has_input) = ctx.input(|input| {
+        let (visible, focused, pass, has_input) = ctx.input(|input| {
             let viewport = input.viewport();
             let has_input = input.events.iter().any(is_owner_input);
-            (is_window_visible(viewport), viewport.focused.unwrap_or(true), has_input)
+            let pass = input.time.to_bits();
+            (is_window_visible(viewport), viewport.focused.unwrap_or(true), pass, has_input)
         });
-        if has_input {
+        if self.read_pass.replace(pass) != Some(pass) && has_input {
             self.last_input = self.clock.mono();
         }
         Presence { visible, focused, last_input: self.last_input }

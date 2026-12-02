@@ -613,7 +613,8 @@ pub(super) fn pump(harness: &mut Harness<'_, ReviewApp>, seconds: f64) {
 
 /// A frame with the window minimized, or restored and focused. A minimized window is not visible:
 /// the lists keep current at their slow interval. eframe runs only `App::logic` while minimized;
-/// the harness runs `ui` after it as in every frame, and both tick the lists.
+/// the harness runs `ui` after it as in every frame, and the lists tick once, in `logic`
+/// (`list_pages::tick_while_hidden`).
 pub(super) fn set_minimized(harness: &mut Harness<'_, ReviewApp>, is_minimized: bool) {
     let _step = cv_testkit::step(format!("a frame with the window minimized: {is_minimized}"));
     let viewport = harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();

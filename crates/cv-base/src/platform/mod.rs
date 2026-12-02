@@ -98,7 +98,10 @@ pub fn is_window_active(viewport: &egui::ViewportInfo) -> bool {
 /// `WindowEvent::Occluded`: macOS and X11, not Windows or Wayland \[docs\] (winit's
 /// `WindowEvent::Occluded`, Platform-specific). A covered window on Windows or Wayland therefore
 /// counts as visible \[docs\]; that a covered macOS or X11 window reports itself occluded in
-/// practice is \[untested\].
+/// practice is \[untested\]. On Wayland the compositor may also stop sending frames to a covered
+/// window; eframe 0.37 then runs only `App::logic` (its `MISSED_REDRAW_TIMEOUT`) \[docs\], while
+/// this still says visible, so what ticks only for a hidden window waits there until a frame is
+/// drawn again \[untested on a Wayland host\].
 pub fn is_window_visible(viewport: &egui::ViewportInfo) -> bool {
     viewport.visible().unwrap_or(true)
 }

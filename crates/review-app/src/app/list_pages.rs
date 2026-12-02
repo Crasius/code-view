@@ -36,6 +36,35 @@ pub(super) fn catch_up(
     }
 }
 
+/// `App::logic`: while the window is not visible the list pages catch up and the lists tick here,
+/// and true says so: `App::ui`, which eframe runs after it in a pass that also draws (kittest's
+/// frames, a hidden window asked to paint), then leaves the tick to it ([`end_frame`]), so a pass
+/// ticks once. A visible window's lists tick at the end of `App::ui`, after the page set its
+/// leases. On Wayland a covered window says it is visible (`platform::is_window_visible`): when the
+/// compositor withholds its frames eframe runs `App::logic` alone and the lists wait for the next
+/// drawn frame \[untested on a Wayland host\].
+pub(super) fn tick_while_hidden(
+    ctx: &egui::Context,
+    route: &Route,
+    services: &mut Services,
+    pages: ListPages<'_>,
+) -> bool {
+    if ctx.input(|input| platform::is_window_visible(input.viewport())) {
+        return false;
+    }
+    catch_up(ctx, route, services, pages);
+    services.end_frame(ctx);
+    true
+}
+
+/// The end of `App::ui`'s frame: the services' frame ends, unless `App::logic` ended it in this
+/// pass ([`tick_while_hidden`]).
+pub(super) fn end_frame(ctx: &egui::Context, services: &mut Services, is_ended: bool) {
+    if !is_ended {
+        services.end_frame(ctx);
+    }
+}
+
 /// The navigation entry of the list shown, clicked again: Refresh (F5).
 pub(super) fn reload_shown(route: &Route, services: &mut Services, pages: ListPages<'_>) {
     match (route, pages.repository) {

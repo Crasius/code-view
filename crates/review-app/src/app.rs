@@ -255,6 +255,8 @@ pub(crate) struct ReviewApp {
     browser_passes: passes::Recorder,
     /// The user's returns after a pause and their writes, which say what to refresh ahead.
     attention: Attention,
+    /// `App::logic` ticked the lists in this pass, so `App::ui` leaves them be (`list_pages`).
+    lists_ticked: bool,
     /// Last, so it drops after the pages: their last writes start on its runtime, whose drop
     /// waits for them ([`Background`](cv_runtime::background::Background)).
     services: Services,
@@ -311,6 +313,7 @@ impl ReviewApp {
             forwarded: ForwardedLinks::default(),
             browser_passes,
             attention: Attention::default(),
+            lists_ticked: false,
         }
     }
 
@@ -721,12 +724,10 @@ fn save_settings_on_close(ctx: &egui::Context, services: &mut Services) {
 impl eframe::App for ReviewApp {
     /// While the window is hidden eframe 0.37 runs this alone, no `ui` (`App::logic`; it also
     /// runs for the frame of `request_repaint_after`, at least 100 ms apart, \[observed\] in its
-    /// source): the list pages keep their lists current and the lists tick at their slow interval.
+    /// source): the list pages keep their lists current and the lists tick, once per pass.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !ctx.input(|input| platform::is_window_visible(input.viewport())) {
-            self.catch_up_lists(ctx);
-            self.services.end_frame(ctx);
-        }
+        let (route, services, pages) = self.list_pages();
+        self.lists_ticked = list_pages::tick_while_hidden(ctx, route, services, pages);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -782,7 +783,7 @@ impl eframe::App for ReviewApp {
             self.services.settings.comment_editors = editors;
             self.services.save_settings();
         }
-        self.services.end_frame(&ctx);
+        list_pages::end_frame(&ctx, &mut self.services, self.lists_ticked);
         self.services.image_clipboard.update(&ctx, &mut self.services.toasts);
         self.services.toasts.show(&ctx);
         cv_markdown::show_lightbox(&ctx);

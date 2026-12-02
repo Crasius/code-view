@@ -127,6 +127,13 @@ impl Rig {
         self.idle();
     }
 
+    /// One egui pass with `events`, as a drawn frame takes the owner's input; its frame does not end
+    /// here ([`Self::frame`]).
+    fn pass(&self, events: Vec<egui::Event>) {
+        let input = egui::RawInput { events, ..Default::default() };
+        self.ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
+    }
+
     fn idle(&self) {
         cv_testkit::poll_until("the background to settle", || {
             self.services.background.running() == 0
@@ -947,4 +954,76 @@ fn a_want_on_one_unit_leaves_the_others_alone() {
     rig.frame();
     rig.settle();
     assert_eq!(units.asked()[2..], ["mine:a"], "only the retried source was asked");
+}
+
+/// A press of the primary button.
+fn click() -> egui::Event {
+    egui::Event::PointerButton {
+        pos: egui::Pos2::ZERO,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    }
+}
+
+/// Regression (review of prl-schedule, blocking 2): while minimized eframe runs `App::logic` alone,
+/// which sees the window state of the new input but the events of the last drawn pass. The service
+/// read those again at every tick, so a click on the minimize button kept the owner present for as
+/// long as the window stayed minimized, and the away steps never came. A pass's input counts once.
+#[test]
+fn a_passs_input_counts_once_while_the_window_stays_minimized() {
+    let dir = ScratchDir::new("lists-input-once");
+    let units = Units::new(UnitAnswers::default());
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    rig.clock.advance(Duration::from_mins(1));
+    rig.pass(vec![click()]);
+    let clicked = rig.clock.mono();
+    assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, clicked, "the click counts");
+
+    let mut minimized = egui::RawInput::default();
+    minimized.viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(true);
+    for _ in 0..3 {
+        rig.clock.advance(Duration::from_mins(15));
+        let _output = rig.ctx.run_logic(&minimized, |_| {});
+        let presence = rig.services.lists.presence(&rig.ctx);
+        assert!(!presence.visible, "minimized");
+        assert_eq!(presence.last_input, clicked, "the click counted once");
+    }
+}
+
+/// Regression (review of prl-schedule, blocking 4): no test saw the service note the owner's
+/// input, so the away steps could stay on or off for good unnoticed. 30 min without input stretch a
+/// shown unit's interval from 120 s to 300 s (ours); a key brings it back to 120 s.
+#[test]
+fn the_away_steps_follow_the_owners_input() {
+    let dir = ScratchDir::new("lists-away-steps");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 1);
+
+    rig.clock.advance(Duration::from_mins(31));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "due after its interval");
+    // Past 120 s and its jitter (up to 10 %, ours), short of 300 s.
+    rig.clock.advance(Duration::from_secs(150));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "away for 30 min: due at 300 s");
+
+    let key_press = egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    };
+    rig.pass(vec![key_press]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "back: due at 120 s again");
 }

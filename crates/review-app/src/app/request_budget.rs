@@ -205,15 +205,23 @@ fn a_minimized_window_refreshes_slowly_and_catches_up_on_return() {
 
 /// Regression (startup-unfocused-and-cli-hold, the start-up half): an app started behind other
 /// windows (from a terminal, by the browser extension) waited for the focus before its lists
-/// loaded. A visible window loads them focused or not. The window loses the focus after kittest's
-/// first frames, before the saved units are read, so the first decision is an unfocused one
-/// (\[untested\] that the read never lands within those frames).
+/// loaded. A visible window loads them focused or not. kittest's first frames are focused, so the
+/// connection is held from the app's construction until the window lost the focus: the lists'
+/// first decision to load is an unfocused one.
 #[test]
 fn a_start_in_the_background_loads_the_lists() {
     let fixture = Fixture::new("background-start", 30);
     fixture.recorder.enter("started");
-    let mut harness = fixture.loading_harness();
+    let (paths, held) = (fixture.paths.clone(), fixture.connection_id.clone());
+    let mut harness = startup::first_frames(long_session_builder(), move |creation| {
+        let mut app = ReviewApp::new(creation, paths, cv_providers::create_provider);
+        app.services.lists.hold(&held);
+        app
+    });
+    harness.state_mut().attention = Attention::without_pauses();
     set_focus(&mut harness, false);
+    assert_eq!(fixture.recorder.endpoints("started").get(GROUP_LISTING), None, "held");
+    harness.state_mut().services.lists.release(&fixture.connection_id);
     wait_until_unsettled(&mut harness, "the pull request list", |harness| {
         has(harness, "Change 27")
     });
@@ -868,7 +876,8 @@ fn the_overview_asks_only_for_cards_on_screen() {
     // screen, once.
     let (lane, scrolled) = hits("scrolled");
     assert_eq!(lane, 0, "the Favorites card is off screen now: {report}");
-    assert!((1..=3).contains(&scrolled), "the cards that scrolled in load: {report}");
+    let journal = fixture.journal();
+    assert!((1..=3).contains(&scrolled), "the cards that scrolled in load: {report}{journal}");
     let (lane, below) = hits("refresh below");
     assert_eq!(lane, 0, "Refresh skips the Favorites card off screen: {report}");
     assert!((1..3).contains(&below), "Refresh asks the cards on screen, not all three: {report}");
@@ -1299,10 +1308,11 @@ fn api_writes(recorder: &Recorder) -> usize {
 fn assert_list_phases(fixture: &Fixture) {
     let count = |phase: &str| fixture.recorder.count(phase);
     let listed = fixture.recorder.endpoints("My pull requests (60 s)");
+    let journal = fixture.journal();
     assert_eq!(
         count("My pull requests (60 s)"),
         5,
-        "the group's listing and the user's created and review lists, one GraphQL request for its line counts and one for its rows' checks, no refresh within its interval: {listed:?}"
+        "the group's listing and the user's created and review lists, one GraphQL request for its line counts and one for its rows' checks, no refresh within its interval: {listed:?}{journal}"
     );
     assert_eq!(listed.get(MINE_LISTING).copied(), Some(2), "{listed:?}");
     assert_eq!(listed.get(GRAPHQL).copied(), Some(1), "{listed:?}");
@@ -1650,6 +1660,13 @@ impl Fixture {
                 u32::from_be_bytes(count.expect("a version 2 pack index")) as usize
             })
             .collect()
+    }
+
+    /// The lists' journal so far (`cv_services::lists::journal`), for a failure's message: which
+    /// unit loaded when, in which class.
+    fn journal(&self) -> String {
+        let text = std::fs::read_to_string(self.paths.list_journal_file()).unwrap_or_default();
+        format!("\n=== The lists' journal ===\n{text}")
     }
 
     fn report(&self, phases: &[(&str, f64)]) -> String {

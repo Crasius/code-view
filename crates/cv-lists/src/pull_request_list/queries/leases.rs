@@ -37,7 +37,9 @@ pub(crate) const BY_USER: Want = Want { by_user: true, class: 0 };
 /// One holder's last lease set and the refreshes it owes (module doc).
 #[derive(Default)]
 pub(crate) struct Leasing {
-    leased: HashSet<ListKey>,
+    /// The last lease set, in the order it was set: the kept leases built from it compare equal
+    /// from frame to frame, so an unchanged set costs the store nothing (`Lists::set_leases`).
+    leased: Vec<ListKey>,
     owed: HashSet<ListKey>,
     /// The keys the owner asked and not seen served yet, with when they were asked.
     asked: HashMap<ListKey, WallTime>,
@@ -66,7 +68,7 @@ impl Leasing {
         if !appeared.is_empty() {
             self.ask(services, appeared);
         }
-        self.leased = keys.into_iter().collect();
+        self.leased = keys;
     }
 
     /// The last lease set holds `key`.
@@ -96,20 +98,24 @@ impl Leasing {
     }
 
     /// Sets `holder`'s kept lists for this frame: `kept` in class [`KEPT`] and the last-used
-    /// other state's cards in class [`BACKGROUND`] (module doc).
+    /// other state's cards in class [`BACKGROUND`] (module doc), both in a stable order. A key of a
+    /// connection whose stamp changed since is left out: its lists are not the connection's now.
     pub(crate) fn keep(&self, services: &mut Services, holder: &str, kept: &[ListKey]) {
         let lease =
             |key: &ListKey, class| Lease { key: key.clone(), class, repositories: Vec::new() };
+        let kept: Vec<&ListKey> = kept.iter().filter(|key| is_current(services, key)).collect();
+        let other =
+            self.other.iter().filter(|key| !kept.contains(key) && is_current(services, key));
         let kept = kept.iter().map(|key| lease(key, KEPT));
-        let other = self.other.iter().map(|key| lease(key, BACKGROUND));
-        services.lists.set_leases(holder, kept.chain(other).collect());
+        let leases = kept.chain(other.map(|key| lease(key, BACKGROUND))).collect();
+        services.lists.set_leases(holder, leases);
     }
 
     /// The page switched to another state filter: the cards leased last become the other state's,
     /// kept current in the background, unless none was leased.
     pub(crate) fn switch_state(&mut self) {
         if !self.leased.is_empty() {
-            self.other = self.leased.drain().collect();
+            self.other = std::mem::take(&mut self.leased);
         }
     }
 
@@ -122,8 +128,7 @@ impl Leasing {
     /// a test needs to see the host's next answer.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn relist_for_test(&self, services: &Services) {
-        let keys: Vec<ListKey> = self.leased.iter().cloned().collect();
-        services.lists.refresh(&keys, Want { by_user: false, class: SHOWN });
+        services.lists.refresh(&self.leased, Want { by_user: false, class: SHOWN });
     }
 
     /// The cards were rebuilt: only the debts to cards that are still there stay.
@@ -141,8 +146,10 @@ impl Leasing {
     }
 
     /// Before the lease set `keys` is set: an ask that was served is done (a retried card leaves
-    /// the set with it); one whose card is in the set without the owner's want on it is owed again.
-    /// A card off the set keeps its ask: a load in flight may still serve it (module doc).
+    /// the set with it); one whose card is in the set without the owner's want on it and without a
+    /// load in flight is owed again. A card off the set keeps its ask, and so does one whose load
+    /// flies: that load may still serve it (module doc). A card that left the set while its load
+    /// flew lost the owner's want there, and came back before the load landed: it waits for it.
     fn follow_asks(&mut self, services: &Services, keys: &[ListKey]) {
         let lists = &services.lists;
         let mut served = Vec::new();
@@ -150,7 +157,7 @@ impl Leasing {
         for (key, at) in &self.asked {
             if lists.is_served(key, *at) {
                 served.push(key.clone());
-            } else if keys.contains(key) && !lists.is_checking(key) {
+            } else if keys.contains(key) && !lists.is_checking(key) && !lists.is_loading(key) {
                 owed.push(key.clone());
             }
         }
@@ -162,4 +169,9 @@ impl Leasing {
         }
         self.owed.extend(owed);
     }
+}
+
+/// `key` names its connection as it is configured now.
+pub(crate) fn is_current(services: &Services, key: &ListKey) -> bool {
+    services.lists.stamp(&key.connection.id).as_ref() == Some(&key.connection)
 }
