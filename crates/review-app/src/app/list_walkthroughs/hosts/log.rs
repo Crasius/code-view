@@ -8,7 +8,7 @@
 //! a pattern without `#` names the path whatever the unit.
 
 use std::fmt;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::super::super::recording::template;
 
@@ -50,43 +50,52 @@ impl fmt::Display for Entry {
     }
 }
 
-/// The requests of one host, in order, each under the phase entered last.
+/// The requests of one host, in order, each under the phase entered last. The phase and the
+/// entries share one lock, so a request's place and its phase agree: no request filed under a new
+/// phase comes before one filed under the phase before.
 pub(crate) struct RequestLog {
-    phase: Mutex<String>,
-    entries: Mutex<Vec<Entry>>,
+    state: Mutex<State>,
+}
+
+struct State {
+    phase: String,
+    entries: Vec<Entry>,
 }
 
 impl Default for RequestLog {
     fn default() -> Self {
-        Self { phase: Mutex::new(START.to_owned()), entries: Mutex::new(Vec::new()) }
+        Self { state: Mutex::new(State { phase: START.to_owned(), entries: Vec::new() }) }
     }
 }
 
 impl RequestLog {
     /// Files the requests from now on under `phase`.
     pub(crate) fn enter(&self, phase: &str) {
-        *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = phase.to_owned();
+        phase.clone_into(&mut self.state().phase);
     }
 
     /// Adds a request at the end, under the current phase.
     pub(super) fn record(&self, method: &str, path: &str, query: String, unit: &str) {
-        let phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let seq = entries.len();
-        entries.push(Entry {
-            seq,
-            phase,
+        let mut state = self.state();
+        let entry = Entry {
+            seq: state.entries.len(),
+            phase: state.phase.clone(),
             method: method.to_owned(),
             path: path.to_owned(),
             template: template(path),
             query,
             unit: unit.to_owned(),
-        });
+        };
+        state.entries.push(entry);
     }
 
     /// Every request so far, in order.
     pub(crate) fn entries(&self) -> Vec<Entry> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.state().entries.clone()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The requests of `phase`, in order.

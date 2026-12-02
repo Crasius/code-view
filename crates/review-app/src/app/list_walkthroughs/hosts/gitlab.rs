@@ -58,7 +58,7 @@ impl GitLabListHost {
     pub(crate) fn connection(&self, id: &str, name: &str) -> Connection {
         Connection {
             name: name.to_owned(),
-            organizations: self.script.world().owners.clone(),
+            organizations: self.script.read(|world| world.owners.clone()),
             token: Some("glpat-mock-only".to_owned()),
             ..samples::connection(id, ProviderKind::GitLab, &self.uri())
         }

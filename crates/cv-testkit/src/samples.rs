@@ -151,7 +151,8 @@ pub fn pull_requests(repository: &str, count: usize, newest: WallTime) -> Vec<Pu
 
 /// The [`AUTHORS`] entry pull request `number` takes, as an identity.
 fn author_of(number: u64) -> UserIdentity {
-    let index = usize::try_from((number - 1) % 4).expect("below four");
+    let count = u64::try_from(AUTHORS.len()).expect("a few authors");
+    let index = usize::try_from((number - 1) % count).expect("below the author count");
     let (login, name) = AUTHORS[index];
     UserIdentity {
         id: (index + 1).to_string(),

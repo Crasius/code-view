@@ -2,12 +2,13 @@
 //! itself through the app's loopback HTTP client, and one whole-app run per host in which the
 //! overview loads the scripted rows. They keep every feature in use before a walkthrough uses it.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::RequestBuilder;
 use reqwest::header::HeaderMap;
-use review_core::{PullRequestState, WallTime};
+use review_core::{PullRequestState, PullRequestSummary, WallTime};
 use serde_json::{Value, json};
+use time::format_description::well_known::Rfc3339;
 use tokio::runtime::Runtime;
 
 use super::super::walkthrough::{has, wait_until};
@@ -80,6 +81,17 @@ async fn answer(request: RequestBuilder) -> Answer {
     Answer { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
 }
 
+/// Now on the wall clock.
+fn now() -> WallTime {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970");
+    WallTime::from_unix_millis(i64::try_from(since.as_millis()).expect("millis fit"))
+}
+
+/// `at` as RFC 3339, as a search's `updated:>=` takes it.
+fn rfc3339(at: WallTime) -> String {
+    at.to_date_time().and_then(|at| at.format(&Rfc3339).ok()).expect("a time in range")
+}
+
 /// `{repository}#{number}` of a list entry whose key `reference` holds before `separator`, or
 /// whose search node names its repository.
 fn key_of(row: &Value, reference: &Value, separator: &str) -> String {
@@ -122,10 +134,13 @@ fn eighty_repositories_under_ten_owners_are_generated() {
         .map(|row| row.summary.number)
         .collect();
     assert_eq!(newest, [5, 4, 3], "the 3 newest of repository 17");
-    assert_eq!(
-        world.listed()[0].summary.repository_key,
-        "org-01/repo-01",
-        "repository 1 is newest"
+    let first = &world.listed()[0].summary;
+    assert_eq!(first.repository_key, "org-01/repo-01", "repository 1 is newest");
+    assert_eq!(first.updated_at, world.newest.to_date_time());
+    let age = now().since(world.newest);
+    assert!(
+        world.newest.unix_millis() % 60_000 == 0 && age < Duration::from_mins(2),
+        "the newest row is of this minute: {age:?} old"
     );
 
     let at = WallTime::from_unix_millis(1_796_040_000_000);
@@ -153,32 +168,41 @@ fn a_failure_rule_fails_the_path_the_given_times() {
 fn a_limit_answer_carries_the_hosts_headers() {
     let github = GitHubListHost::start(World::generated(1, 1, 1));
     let client = Client::to(github.uri());
-    let primary = LimitAnswer::GitHubPrimary {
-        status: 403,
-        reset_in: Duration::from_mins(1),
-        resource: "core",
-    };
-    github.script().limit("/api/v3/user", primary, 1);
-    let secondary = LimitAnswer::GitHubSecondary { retry_after: Duration::from_secs(30) };
-    github.script().limit("/api/v3/user", secondary, 1);
-    let answer = client.get("/api/v3/user");
-    assert_eq!((answer.status, answer.header("x-ratelimit-remaining")), (403, "0"));
-    assert_eq!(answer.header("x-ratelimit-resource"), "core");
-    let reset: u64 = answer.header("x-ratelimit-reset").parse().expect("Unix seconds");
-    let now =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970");
-    assert!(reset >= now.as_secs() + 50, "{reset} is a minute on");
-    let answer = client.get("/api/v3/user");
-    assert_eq!((answer.status, answer.header("retry-after")), (403, "30"));
+    let minute = Duration::from_mins(1);
+    for status in [403, 429] {
+        let primary = LimitAnswer::GitHubPrimary { status, reset_in: minute, resource: "core" };
+        github.script().limit("/api/v3/user", primary, 1);
+    }
+    for status in [403, 429] {
+        let secondary =
+            LimitAnswer::GitHubSecondary { status, retry_after: Duration::from_secs(30) };
+        github.script().limit("/api/v3/user", secondary, 1);
+    }
+    for status in [403, 429] {
+        let answer = client.get("/api/v3/user");
+        assert_eq!((answer.status, answer.header("x-ratelimit-remaining")), (status, "0"));
+        assert_eq!(answer.header("x-ratelimit-resource"), "core");
+        assert_reset_in_a_minute(&answer);
+    }
+    for status in [403, 429] {
+        let answer = client.get("/api/v3/user");
+        assert_eq!((answer.status, answer.header("retry-after")), (status, "30"));
+    }
     assert_eq!(client.get("/api/v3/user").status, 200, "each rule answers its count");
 
-    github.script().limit("/api/graphql#search", LimitAnswer::GraphQlRateLimited, 1);
+    let graphql = LimitAnswer::GraphQlRateLimited { reset_in: minute };
+    github.script().limit("/api/graphql#search", graphql, 1);
     let statuses_query = "query { repository(owner: $owner, name: $name) { pr1: pullRequest(number: 1) { number } } }";
     let statuses = client.graphql(statuses_query, &json!({ "owner": "org-01", "name": "repo-01" }));
     assert!(statuses.body["errors"].is_null(), "the rule names the search only: {}", statuses.body);
     let (limited, _) = search(&client, "is:pr is:open", 10, None);
     assert_eq!(limited.status, 200);
     assert_eq!(limited.body["errors"][0]["type"], "RATE_LIMITED");
+    let quota = ["x-ratelimit-limit", "x-ratelimit-used", "x-ratelimit-remaining"]
+        .map(|name| limited.header(name));
+    assert_eq!(quota, ["5000", "5000", "0"]);
+    assert_eq!(limited.header("x-ratelimit-resource"), "graphql");
+    assert_reset_in_a_minute(&limited);
 
     let gitlab = GitLabListHost::start(World::generated(1, 1, 1));
     let client = Client::to(gitlab.uri());
@@ -199,15 +223,27 @@ fn a_limit_answer_carries_the_hosts_headers() {
     assert!(answer.header("RateLimit-Reset").parse::<u64>().is_ok());
 }
 
+/// The answer's `x-ratelimit-reset` lies about a minute from now, in Unix seconds.
+fn assert_reset_in_a_minute(answer: &Answer) {
+    let reset: i64 = answer.header("x-ratelimit-reset").parse().expect("Unix seconds");
+    let now = now().unix_millis() / 1000;
+    assert!(reset >= now + 50, "{reset} is a minute on from {now}");
+}
+
 #[test]
 fn a_delayed_path_answers_after_its_delay() {
     let host = GitLabListHost::start(World::generated(1, 1, 1));
     let client = Client::to(host.uri());
-    let delay = Duration::from_millis(400);
+    let delay = Duration::from_secs(2);
     host.script().delay("/api/v4/user", delay);
     let started = Instant::now();
     assert_eq!(client.get("/api/v4/user").status, 200);
     assert!(started.elapsed() >= delay, "answered after {:?}", started.elapsed());
+
+    host.script().delay("/api/v4/user", Duration::ZERO);
+    let started = Instant::now();
+    assert_eq!(client.get("/api/v4/user").status, 200);
+    assert!(started.elapsed() < delay, "a zero delay ends it: {:?}", started.elapsed());
 }
 
 #[test]
@@ -224,6 +260,23 @@ fn a_held_path_answers_after_release() {
     let orgs = client.runtime.block_on(pending).expect("the request ends");
     assert_eq!(orgs.status, 200);
     assert_eq!(orgs.body.as_array().map(Vec::len), Some(2));
+    drop(held);
+
+    let again = host.script().hold("/api/v3/user");
+    let pending = client.runtime.spawn(answer(client.http.get(client.url("/api/v3/user"))));
+    cv_testkit::poll_until("the second hold", || again.waiting() == 1);
+    drop(again);
+    let me = client.runtime.block_on(pending).expect("the request ends");
+    assert_eq!(me.status, 200, "a dropped hold lets its answers go");
+    assert_eq!(client.get("/api/v3/user").status, 200, "and holds nothing after");
+}
+
+#[test]
+#[should_panic(expected = "one hold at a time")]
+fn a_second_open_hold_is_refused() {
+    let host = GitHubListHost::start(World::generated(1, 1, 1));
+    let _held = host.script().hold("/api/v3/user");
+    let _second = host.script().hold("/api/v3/user/orgs");
 }
 
 #[test]
@@ -238,7 +291,7 @@ fn an_unchanged_page_answers_304_and_a_changed_one_200() {
     let unchanged = client.get_if(pulls, &etag);
     assert_eq!((unchanged.status, unchanged.header("etag")), (304, etag.as_str()));
 
-    host.script().world().merge("org-01/repo-01", 2);
+    host.script().change(|world| world.merge("org-01/repo-01", 2));
     let changed = client.get_if(pulls, &etag);
     assert_eq!(changed.status, 200);
     assert_ne!(changed.header("etag"), etag);
@@ -250,8 +303,14 @@ fn an_unchanged_page_answers_304_and_a_changed_one_200() {
         .filter_map(|row| row["number"].as_u64())
         .collect();
     assert_eq!(numbers, [3, 1]);
-    let gone = "/api/v3/repos/org-01/repo-09/pulls";
-    assert_eq!(client.get(gone).status, 404, "a repository the world lacks");
+    let unknown = "/api/v3/repos/org-01/repo-09/pulls";
+    assert_eq!(client.get(unknown).status, 404, "a repository the world lacks");
+    host.script().change(|world| world.gone.insert("org-01/repo-01".to_owned()));
+    assert_eq!(client.get(pulls).status, 404, "a repository that is gone");
+
+    let orgs = client.get("/api/v3/user/orgs");
+    let unchanged = client.get_if("/api/v3/user/orgs", orgs.header("etag"));
+    assert_eq!((orgs.status, unchanged.status), (200, 304), "the organisations carry an ETag");
 }
 
 #[test]
@@ -306,12 +365,18 @@ fn the_search_follows_its_qualifiers() {
     let (_, rest) = search(&client, "is:pr org:org-01", 100, info["endCursor"].as_str());
     assert_eq!(rest.len(), 5, "the cursor goes on where the page ended");
 
-    host.script().world().merge("org-01/repo-01", 2);
+    let listed_at = now();
+    host.script().change(|world| world.merge("org-01/repo-01", 2));
     assert_eq!(count("is:pr is:merged"), 1);
     assert_eq!(count("is:pr is:closed is:unmerged"), 0);
     assert_eq!(count("is:pr is:open"), 15);
-    assert_eq!(count("is:pr org:org-01 updated:>=2026-12-01"), 0, "nothing after the newest");
-    assert_eq!(count("is:pr org:org-01 updated:>=2026-11-01"), 8);
+    let newest = host.script().read(|world| world.newest);
+    let since = |at: WallTime| format!("is:pr org:org-01 updated:>={}", rfc3339(at));
+    assert_eq!(count(&since(newest.plus(Duration::from_hours(24)))), 0, "nothing a day on");
+    let month = WallTime::from_unix_millis(newest.unix_millis() - 30 * 24 * 3_600_000);
+    assert_eq!(count(&since(month)), 8);
+    let delta = format!("{} is:merged", since(listed_at));
+    assert_eq!(count(&delta), 1, "a delta from before the merge finds the merged row");
     let (unknown, _) = search(&client, "is:pr label:bug", 100, None);
     assert!(
         unknown.body["errors"][0]["message"]
@@ -319,7 +384,7 @@ fn the_search_follows_its_qualifiers() {
             .is_some_and(|text| text.contains("label:bug"))
     );
 
-    host.script().world().sso_blocked.insert("org-02".to_owned());
+    host.script().change(|world| world.sso_blocked.insert("org-02".to_owned()));
     let (blocked, rows) = search(&client, "is:pr org:org-01 org:org-02", 100, None);
     assert!(rows.iter().all(|key| key.starts_with("org-01/")), "{rows:?}");
     assert_eq!(blocked.header("x-github-sso"), "partial-results; organizations=101");
@@ -345,7 +410,7 @@ fn gitlab_lists_by_scope_and_project() {
     let oldest = rows(&format!("{project}?order_by=created_at&sort=asc&per_page=1"));
     assert_eq!(oldest, ["org-01/repo-02#1"]);
 
-    host.script().world().gone.insert("org-01/repo-02".to_owned());
+    host.script().change(|world| world.gone.insert("org-01/repo-02".to_owned()));
     assert_eq!(client.get(project).status, 404, "a project that is gone");
     assert_eq!(
         rows("/api/v4/groups/org-01/merge_requests?per_page=100").len(),
@@ -367,8 +432,11 @@ fn row_statuses_answer_each_named_pull_request() {
         "ada"
     );
     assert!(repository["pr9"].is_null(), "no such pull request: {repository}");
-    let gone = client.graphql(document, &json!({ "owner": "org-01", "name": "repo-09" }));
-    assert_eq!(gone.body["errors"][0]["type"], "NOT_FOUND");
+    let unknown = client.graphql(document, &json!({ "owner": "org-01", "name": "repo-09" }));
+    assert_eq!(unknown.body["errors"][0]["type"], "NOT_FOUND");
+    github.script().change(|world| world.gone.insert("org-01/repo-01".to_owned()));
+    let gone = client.graphql(document, &json!({ "owner": "org-01", "name": "repo-01" }));
+    assert_eq!(gone.body["errors"][0]["type"], "NOT_FOUND", "a repository that is gone");
 
     let gitlab = GitLabListHost::start(World::generated(1, 1, 4));
     let client = Client::to(gitlab.uri());
@@ -402,17 +470,21 @@ fn a_merge_between_reads_leaves_the_open_list() {
         client.get(path).rows().into_iter().map(|key| key.replace("org-01/repo-01", "")).collect()
     };
     assert_eq!(numbers(open), ["#3", "#2", "#1"]);
-    host.script().world().merge("org-01/repo-01", 2);
+    host.script().change(|world| world.merge("org-01/repo-01", 2));
     assert_eq!(numbers(open), ["#3", "#1"]);
-    host.script().world().close("org-01/repo-01", 3);
+    host.script().change(|world| world.close("org-01/repo-01", 3));
     assert_eq!(numbers(open), ["#1"]);
-    host.script().world().push("org-01/repo-01", 1);
-    let added = samples::summary("org-01/repo-01", 4);
-    host.script().world().add(added);
-    assert_eq!(numbers(open), ["#4", "#1"], "the newest activity first");
+    host.script().change(|world| world.push("org-01/repo-01", 1));
+    let added = PullRequestSummary {
+        state: PullRequestState::Merged,
+        ..samples::summary("org-01/repo-01", 4)
+    };
+    host.script().change(|world| world.add(added));
+    assert_eq!(numbers(open), ["#4", "#1"], "the newest activity first; an added row is open");
     assert_eq!(numbers("/api/v4/groups/org-01/merge_requests?state=merged"), ["#2"]);
-    let world = host.script().world();
-    let pushed = world.rows.iter().find(|row| row.summary.number == 1).expect("row 1");
+    let pushed = host.script().read(|world| {
+        world.rows.iter().find(|row| row.summary.number == 1).expect("row 1").clone()
+    });
     assert_eq!((pushed.pushes, pushed.summary.state), (1, PullRequestState::Open));
     assert!(
         pushed.head().ends_with("100000001"),
@@ -454,7 +526,7 @@ fn the_log_keeps_order_and_phases() {
 #[test]
 fn the_github_overview_loads_the_scripted_rows() {
     let host = GitHubListHost::start(World::generated(2, 2, 3));
-    let newest = host.script().world().listed()[0].summary.clone();
+    let newest = host.script().read(|world| world.listed()[0].summary.clone());
     let scratch = ScratchDir::new("hosts-github-overview");
     let mut harness = host.harness(&scratch);
     let row = format!("{} {}", newest.number, newest.title);
@@ -467,7 +539,7 @@ fn the_github_overview_loads_the_scripted_rows() {
 #[test]
 fn the_gitlab_overview_loads_the_scripted_rows() {
     let host = GitLabListHost::start(World::generated(2, 2, 3));
-    let newest = host.script().world().listed()[0].summary.clone();
+    let newest = host.script().read(|world| world.listed()[0].summary.clone());
     let scratch = ScratchDir::new("hosts-gitlab-overview");
     let mut harness = host.harness(&scratch);
     let row = format!("{} {}", newest.number, newest.title);

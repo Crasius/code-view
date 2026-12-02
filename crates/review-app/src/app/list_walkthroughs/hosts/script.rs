@@ -24,9 +24,6 @@ use super::super::super::relay::Hold;
 use super::log::{RequestLog, matches};
 use cv_testkit::samples;
 
-/// The update time of a generated world's newest pull request: 2026-11-30 12:00 UTC.
-pub(crate) const NEWEST: WallTime = WallTime::from_unix_millis(1_796_040_000_000);
-
 /// How much older each next repository's newest pull request is in [`World::generated`].
 const REPOSITORY_SPACING: Duration = Duration::from_mins(1);
 
@@ -71,6 +68,10 @@ pub(crate) struct World {
     pub sso_blocked: BTreeSet<String>,
     /// Repositories that were deleted or that the token lost: their listings answer 404.
     pub gone: BTreeSet<String>,
+    /// The update time of the generated world's newest pull request: the wall clock's minute
+    /// when the world was made, so the app (which reads the real wall time) sees fresh rows and
+    /// a search by `updated:>=` some days back finds them whatever the date.
+    pub newest: WallTime,
     /// The newest activity so far; each mutation moves it on.
     activity: WallTime,
 }
@@ -78,9 +79,13 @@ pub(crate) struct World {
 impl World {
     /// `owners` owners with `repositories` repositories each and `pull_requests` open pull
     /// requests in each ([`samples`]); "me" is Ada. Repository `i` (in order) has its newest pull
-    /// request `i` minutes before [`NEWEST`]; each row asks the next author in
-    /// [`samples::AUTHORS`] to review it, so Ada reviews the rows Edsger wrote.
+    /// request `i` minutes before [`Self::newest`], now floored to the minute; each row asks the
+    /// next author in [`samples::AUTHORS`] to review it, so Ada reviews the rows Edsger wrote.
     pub(crate) fn generated(owners: usize, repositories: usize, pull_requests: usize) -> Self {
+        let newest = now();
+        let newest = WallTime::from_unix_millis(
+            newest.unix_millis() - newest.unix_millis().rem_euclid(MINUTE_MILLIS),
+        );
         let owners = samples::owners(owners);
         let repositories: Vec<String> =
             owners.iter().flat_map(|owner| samples::repositories(owner, repositories)).collect();
@@ -89,14 +94,15 @@ impl World {
             .iter()
             .zip(0_i64..)
             .flat_map(|(repository, index)| {
-                let newest = WallTime::from_unix_millis(NEWEST.unix_millis() - index * spacing);
-                samples::pull_requests(repository, pull_requests, newest)
+                let first = WallTime::from_unix_millis(newest.unix_millis() - index * spacing);
+                samples::pull_requests(repository, pull_requests, first)
             })
             .map(|summary| {
                 let author = samples::AUTHORS
                     .iter()
                     .position(|(login, _)| summary.author.login.as_deref() == Some(*login));
-                let reviewer = samples::AUTHORS[(author.unwrap_or_default() + 1) % 4].0;
+                let next = (author.unwrap_or_default() + 1) % samples::AUTHORS.len();
+                let reviewer = samples::AUTHORS[next].0;
                 Row { summary, requested: vec![reviewer.to_owned()], pushes: 0 }
             })
             .collect();
@@ -107,7 +113,8 @@ impl World {
             rows,
             sso_blocked: BTreeSet::new(),
             gone: BTreeSet::new(),
-            activity: NEWEST,
+            newest,
+            activity: newest,
         }
     }
 
@@ -159,7 +166,11 @@ impl World {
         assert!(self.has_repository(&summary.repository_key), "{} exists", summary.repository_key);
         let at = self.touch();
         let row = Row {
-            summary: PullRequestSummary { updated_at: Some(at), ..summary },
+            summary: PullRequestSummary {
+                state: PullRequestState::Open,
+                updated_at: Some(at),
+                ..summary
+            },
             requested: Vec::new(),
             pushes: 0,
         };
@@ -177,11 +188,21 @@ impl World {
         row.summary.updated_at = Some(at);
     }
 
-    /// Moves the activity on by [`MUTATION_STEP`] and returns it.
+    /// Moves the activity on by [`MUTATION_STEP`], at least to now, and returns it: a mutated row
+    /// is newer than any time the app listed at before, so a delta by `updated:>=` finds it.
     fn touch(&mut self) -> OffsetDateTime {
-        self.activity = self.activity.plus(MUTATION_STEP);
+        self.activity = self.activity.plus(MUTATION_STEP).max(now());
         self.activity.to_date_time().expect("a time in range")
     }
+}
+
+/// Milliseconds in a minute, the grain of [`World::newest`].
+const MINUTE_MILLIS: i64 = 60_000;
+
+/// Now on the wall clock, the clock the app dates its lists by.
+fn now() -> WallTime {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    WallTime::from_unix_millis(i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// A person's id on both hosts: their place in [`samples::AUTHORS`] from 1; 0 for anyone else.
@@ -201,10 +222,11 @@ pub(crate) enum LimitAnswer {
     /// GitHub's primary limit: `status` (403 or 429) with `x-ratelimit-remaining: 0`,
     /// `x-ratelimit-reset` `reset_in` from now (Unix seconds) and `x-ratelimit-resource`.
     GitHubPrimary { status: u16, reset_in: Duration, resource: &'static str },
-    /// GitHub's secondary limit: 403 with `retry-after` in seconds.
-    GitHubSecondary { retry_after: Duration },
-    /// GitHub GraphQL's spent quota: 200 without data and with a `RATE_LIMITED` error.
-    GraphQlRateLimited,
+    /// GitHub's secondary limit: `status` (403 or 429) with `retry-after` in seconds.
+    GitHubSecondary { status: u16, retry_after: Duration },
+    /// GitHub GraphQL's spent quota: 200 without data and with a `RATE_LIMITED` error, and the
+    /// `x-ratelimit-*` headers of the `graphql` resource with `x-ratelimit-reset` `reset_in` on.
+    GraphQlRateLimited { reset_in: Duration },
     /// GitLab: 429 with `Retry-After` and `RateLimit-Limit`, `-Observed`, `-Remaining: 0`,
     /// `-Reset` (Unix seconds) and `-ResetTime` (an HTTP date).
     GitLab { retry_after: Duration },
@@ -213,20 +235,19 @@ pub(crate) enum LimitAnswer {
 impl LimitAnswer {
     fn answer(self) -> ResponseTemplate {
         match self {
-            Self::GitHubPrimary { status, reset_in, resource } => ResponseTemplate::new(status)
-                .insert_header("x-ratelimit-limit", "5000")
-                .insert_header("x-ratelimit-used", "5000")
-                .insert_header("x-ratelimit-remaining", "0")
-                .insert_header("x-ratelimit-reset", unix_seconds(reset_in).to_string())
-                .insert_header("x-ratelimit-resource", resource)
-                .set_body_json(json!({ "message": "API rate limit exceeded" })),
-            Self::GitHubSecondary { retry_after } => ResponseTemplate::new(403)
+            Self::GitHubPrimary { status, reset_in, resource } => {
+                spent_quota(ResponseTemplate::new(status), reset_in, resource)
+                    .set_body_json(json!({ "message": "API rate limit exceeded" }))
+            }
+            Self::GitHubSecondary { status, retry_after } => ResponseTemplate::new(status)
                 .insert_header("retry-after", retry_after.as_secs().to_string())
                 .set_body_json(json!({ "message": "You have exceeded a secondary rate limit." })),
-            Self::GraphQlRateLimited => ResponseTemplate::new(200).set_body_json(json!({
-                "data": null,
-                "errors": [{ "type": "RATE_LIMITED", "message": "API rate limit exceeded" }]
-            })),
+            Self::GraphQlRateLimited { reset_in } => {
+                spent_quota(ResponseTemplate::new(200), reset_in, "graphql").set_body_json(json!({
+                    "data": null,
+                    "errors": [{ "type": "RATE_LIMITED", "message": "API rate limit exceeded" }]
+                }))
+            }
             Self::GitLab { retry_after } => {
                 let reset = unix_seconds(retry_after);
                 let reset_time = OffsetDateTime::from_unix_timestamp(reset)
@@ -245,6 +266,16 @@ impl LimitAnswer {
             }
         }
     }
+}
+
+/// GitHub's headers of a spent `resource` quota that resets `reset_in` from now.
+fn spent_quota(answer: ResponseTemplate, reset_in: Duration, resource: &str) -> ResponseTemplate {
+    answer
+        .insert_header("x-ratelimit-limit", "5000")
+        .insert_header("x-ratelimit-used", "5000")
+        .insert_header("x-ratelimit-remaining", "0")
+        .insert_header("x-ratelimit-reset", unix_seconds(reset_in).to_string())
+        .insert_header("x-ratelimit-resource", resource)
 }
 
 /// Unix seconds `after` from now.
@@ -293,8 +324,18 @@ impl Script {
         })
     }
 
-    /// The world, to read or change between two reads.
-    pub(crate) fn world(&self) -> MutexGuard<'_, World> {
+    /// What `read` takes from the world. The host answers under the same lock, so the world is
+    /// lent to a closure only: no guard outlives the statement and blocks the host's answers.
+    pub(crate) fn read<T>(&self, read: impl FnOnce(&World) -> T) -> T {
+        read(&self.world())
+    }
+
+    /// Changes the world between two reads ([`World::merge`], [`World::add`] and the like).
+    pub(crate) fn change<T>(&self, change: impl FnOnce(&mut World) -> T) -> T {
+        change(&mut self.world())
+    }
+
+    fn world(&self) -> MutexGuard<'_, World> {
         self.world.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
