@@ -11,28 +11,36 @@ pub(crate) mod revision;
 pub(crate) mod statuses;
 pub(crate) mod units;
 
+use std::collections::HashSet;
+
 use review_core::{
     DiffStat, MergeOptions, PullRequestDetail, PullRequestSummary, Result, StateFilter,
 };
 
-use crate::client::{GitHubClient, PER_PAGE, Paging, pages_for, per_page};
+use crate::client::{GitHubClient, Paging, Walk, pages_for, per_page};
 use crate::dto::pull_request::PullRequestDto;
 use crate::mapping::pull_request;
 use crate::repo_key::RepoKey;
 
-/// Extra pages scanned when merged/closed rows are filtered out of `state=closed`.
-const MAX_FILTER_PAGES: usize = 10;
-
 /// One repository's pull requests in `state` through REST, the most recently updated first
-/// (`sort=updated&direction=desc`, documented on "List pull requests"), at most `top`. Every page
-/// goes through the conditional cache: a page answered 304 contributes its cached body, so the
-/// answer is always the whole list.
+/// (`sort=updated&direction=desc`, \[docs\] "List pull requests"): in Open up to
+/// [`units::REPOSITORY_ROWS`], in any other state the newest [`units::SETTLED_ROWS`]. REST has no
+/// merged filter, so Merged and Closed page `state=closed` and keep their part, scanning at most
+/// [`units::SETTLED_SCAN_PAGES`] pages. `has_more`: the host named a further page when the walk
+/// stopped. Every page goes through the conditional cache: a page answered 304 contributes its
+/// cached body.
+///
+/// The rows carry neither checks nor every reviewer: the listing forgets what an earlier search
+/// kept for them, so `row_statuses` asks for the rows on screen. A pull request updated while the
+/// walk pages moves to the front and can slip past the pages still to read: a walk of more than one
+/// page reads the first page once more and adds the rows it had not seen (a 304 when nothing
+/// moved), and a row read twice is kept once. Not covered: a pull request that leaves the state
+/// during the walk moves the later ones up, so one of them can be skipped until the next load.
 pub(crate) async fn list_repository(
     client: &GitHubClient,
     key: &str,
     state: StateFilter,
-    top: usize,
-) -> Result<Vec<PullRequestSummary>> {
+) -> Result<Walk<PullRequestSummary>> {
     let repo = RepoKey::parse(key)?;
     let (api_state, keep): (&str, fn(&PullRequestDto) -> bool) = match state {
         StateFilter::Open => ("open", |_| true),
@@ -40,34 +48,34 @@ pub(crate) async fn list_repository(
         StateFilter::Merged => ("closed", |dto| dto.merged_at.is_some()),
         StateFilter::Closed => ("closed", |dto| dto.merged_at.is_none()),
     };
-    let is_filtered = matches!(state, StateFilter::Merged | StateFilter::Closed);
-    let max_pages = pages_for(top) + if is_filtered { MAX_FILTER_PAGES } else { 0 };
+    let (limit, max_pages) = match state {
+        StateFilter::Open => (units::REPOSITORY_ROWS, pages_for(units::REPOSITORY_ROWS)),
+        _ => (units::SETTLED_ROWS, units::SETTLED_SCAN_PAGES),
+    };
     let parameters = [
         ("state", api_state.to_owned()),
         ("sort", "updated".to_owned()),
         ("direction", "desc".to_owned()),
-        ("per_page", per_page(top)),
+        ("per_page", per_page(limit)),
     ];
-    let paging = Paging { limit: top, max_pages };
-    let mut rows = client
-        .collect_pages(
-            &format!("{}/pulls", repo.api_path()),
-            &parameters,
-            paging,
-            |page: Vec<PullRequestDto>| {
-                page.into_iter()
-                    .filter(keep)
-                    .map(|dto| pull_request::summary(dto, &[], key))
-                    .collect()
-            },
-        )
-        .await?;
-    client.forget_statuses(rows.iter().map(|row| (row.repository_key.as_str(), row.number)));
-    // Only the first page, the most recently updated rows a card shows first: the later rows'
-    // checks and reviewers come from `row_statuses` once they are on screen.
-    let first_page = rows.len().min(PER_PAGE);
-    statuses::attach(client, &mut rows[..first_page]).await;
-    Ok(rows)
+    let path = format!("{}/pulls", repo.api_path());
+    let rows = |page: Vec<PullRequestDto>| -> Vec<PullRequestSummary> {
+        page.into_iter().filter(keep).map(|dto| pull_request::summary(dto, &[], key)).collect()
+    };
+    let mut walk =
+        client.collect_walk(&path, &parameters, Paging { limit, max_pages }, rows).await?;
+    if walk.pages > 1 {
+        let again = client.collect_pages(&path, &parameters, Paging::pages(1), rows).await?;
+        let moved: Vec<PullRequestSummary> = again
+            .into_iter()
+            .filter(|row| !walk.items.iter().any(|seen| seen.number == row.number))
+            .collect();
+        walk.items = moved.into_iter().chain(walk.items).collect();
+    }
+    let mut seen = HashSet::new();
+    walk.items.retain(|row| seen.insert(row.number));
+    client.forget_statuses(walk.items.iter().map(|row| (row.repository_key.as_str(), row.number)));
+    Ok(walk)
 }
 
 pub(crate) async fn fetch(

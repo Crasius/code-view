@@ -1,42 +1,67 @@
 //! The searches of the list units: GraphQL `search(type: ISSUE, query, first, after)` with the
 //! documented issue-search qualifiers, paged by cursor to the unit's row limit.
 //!
-//! - A role unit asks the full node (checks with their contexts, reviews), so its rows' statuses
-//!   cost no request of their own; an owner unit asks the slim node (no contexts, no reviews) and
-//!   its rows' checks and votes come from `row_statuses` for the rows on screen.
+//! - A role search asks the full node (checks with their contexts, reviews), so its rows'
+//!   statuses cost no request of their own and the client keeps them; an owner search asks the
+//!   slim node (no contexts, no reviews): its rows name no reviewer, and their checks and votes
+//!   come from `row_statuses` for the rows on screen. A kept status is served only while a full
+//!   search's latest answer lists its row: a full search forgets the rows that left it, a slim
+//!   page the rows no full search lists, so a row that stays in a slim search after it left the
+//!   full ones has its status asked again, whichever unit answered first.
+//! - Cost, derived from the documented formula and not measured (\[docs\] GraphQL rate and query
+//!   limits: "Add up the number of requests needed to fulfill each unique connection in the call.
+//!   Assume every request will reach the first or last argument limits", "Divide the number by
+//!   100 and round the result to get the final aggregate cost", at least 1). The full node asks six
+//!   connections per pull request (labels, review requests, two review lists, the head commit, its
+//!   contexts): a page of `first` costs `1 + 6 × first` requests, 601 or 6 points at 100, 121 or 1
+//!   point at [`FIRST_REPOSITORY_PAGE`] 20. The slim node asks three (labels, review requests, the
+//!   head commit): 301 or 3 points at 100.
 //! - GitHub ends a GraphQL request that takes longer than ten seconds and answers 502 or 504
-//!   (docs: "If GitHub takes more than 10 seconds to process an API request, GitHub will terminate
+//!   (\[docs\] "If GitHub takes more than 10 seconds to process an API request, GitHub will terminate
 //!   the request", GraphQL rate and query limits, Timeouts). A full page can time out where a
-//!   smaller one passes (seen with a fine-grained token), so such a page is asked again at half its
-//!   size, down to [`MIN_SEARCH_PAGE`]; the size that passed goes back with the answer and the
-//!   unit's next load starts there.
-//! - The documented search limit of 30 requests per minute is stated for the REST search; the
-//!   GraphQL pages do not say whether `search` counts against it (docs: not stated), so owner
-//!   searches leave [`OWNER_SEARCH_SPACING`](crate::client::OWNER_SEARCH_SPACING) between each
-//!   other (ours; none against the tests' mock hosts). Role searches are two per list and go out
-//!   at once.
-//! - A search says how many results matched: `issueCount` (docs: "The total number of issues that
-//!   matched the search query. Regardless of the total number of matches, a maximum of 1,000
-//!   results will be available across all types", `SearchResultItemConnection`). A unit that
-//!   stopped at its limit with more matched says it is cut, whether or not the last page still
-//!   names a next one.
+//!   smaller one passes (\[observed\] with a fine-grained token), so such a page is asked again at
+//!   half the page size, down to [`MIN_SEARCH_PAGE`]; the size that passed goes back with the
+//!   answer and the unit's next load starts there. A smaller learned size is tried at its double
+//!   once [`PAGE_TRIAL_WAIT`] passed since the search last ran out of time or tried: the stored
+//!   size follows the host back up, and a host that stays slow costs one timed-out page per hour.
+//! - A search says how many results matched: `issueCount` (\[docs\] "The total number of issues
+//!   that matched the search query. Regardless of the total number of matches, a maximum of 1,000
+//!   results will be available across all types", `SearchResultItemConnection`). A null node (a
+//!   result single sign-on hides) counts as a fetched result. A search is cut when the host named a
+//!   next page when the walk stopped, or when it stopped at its limit with more matched than it
+//!   fetched, whether or not the last page still names a next one.
+//! - The results are sorted by update, so a pull request updated while a search pages moves to
+//!   the front and can slip past the pages still to read. A walk of more than one page reads its
+//!   first page once more at the end and adds the rows it had not seen; a row read twice (the
+//!   shift moved it onto the next page too) is kept once. Not covered: a pull request that leaves
+//!   the search during the walk (closed) moves the later ones up, so one of them can be skipped
+//!   until the next load.
+//!
+//! [`PAGE_TRIAL_WAIT`]: crate::client::PAGE_TRIAL_WAIT
+
+use std::collections::HashSet;
 
 use review_core::listing::Window;
 use review_core::{AccessProblem, ProviderError, PullRequestSummary, Result, StateFilter};
 use serde_json::json;
 
-use crate::client::{GitHubClient, PER_PAGE};
+use crate::client::{GitHubClient, PER_PAGE, RowKey};
 use crate::dto::search::SearchData;
 use crate::graphql::{self, ACTOR_FRAGMENT, Partial};
 use crate::mapping::search;
 use crate::sso;
 
-/// GitHub search returns at most 1,000 results (docs: "returning a maximum of 1,000 results",
+/// GitHub search returns at most 1,000 results (\[docs\] "returning a maximum of 1,000 results",
 /// GraphQL `search`).
 pub(super) const MAX_SEARCH_RESULTS: usize = 1000;
 
 /// The smallest search page a timed-out search is cut down to before its error is shown.
 const MIN_SEARCH_PAGE: usize = 10;
+
+/// The first page of a repository role search: one point with the full node by the documented
+/// formula (`1 + 6 × 20 = 121` requests, rounded to 1). Our own number; a typical answer of a
+/// role inside a few repositories fits it, and the search pages on only while the host names more.
+pub(super) const FIRST_REPOSITORY_PAGE: usize = 20;
 
 const FULL_NODE: &str = "number title url state isDraft createdAt updatedAt headRefName baseRefName
       author { ...actor }
@@ -80,32 +105,42 @@ pub(super) enum Node {
     Slim,
 }
 
-/// One search as a unit asks it.
+/// One search as a unit, or a batch of units, asks it.
 pub(super) struct Search<'a> {
     pub query: &'a str,
     pub node: Node,
     pub limit: usize,
-    /// The page size that passed last time, if smaller than [`PER_PAGE`].
+    /// Pages read at most: one for a unit in a state other than Open, which lists the newest.
+    pub max_pages: usize,
+    /// A smaller first page than the page size, for a search that usually answers few rows.
+    pub first_page: Option<usize>,
+    /// The page size that passed last time.
     pub page_size: Option<usize>,
-    /// Leaves the connection's owner search spacing to its other spaced searches.
-    pub is_spaced: bool,
 }
 
 /// What a search found.
 pub(super) struct Searched {
     pub rows: Vec<PullRequestSummary>,
-    /// The search had more than its limit let in.
+    /// The search had more than it read.
     pub has_more: bool,
     /// How many pull requests matched, as the host counts them.
     pub matched: Option<u64>,
-    /// The page size that passed, when a timeout made it smaller than [`PER_PAGE`].
+    /// The page size that passed: always when the load started from a learned one, else only
+    /// when a timeout made it smaller than [`PER_PAGE`].
     pub page_size: Option<usize>,
-    /// What SAML single sign-on hid from it.
-    pub access: Option<AccessProblem>,
+    /// The organizations SAML single sign-on hid from it.
+    pub blocked: Vec<sso::Blocked>,
+}
+
+impl Searched {
+    /// What single sign-on hid, as the access problem of a unit that answers the whole search.
+    pub(super) fn access(&self, client: &GitHubClient) -> Option<AccessProblem> {
+        sso::problem(client.connection(), &self.blocked)
+    }
 }
 
 /// `is:pr`, the state's qualifiers, `terms`, then the most recently updated first
-/// (`sort:updated`, documented on "Sorting search results" as the most recently updated first).
+/// (`sort:updated`, \[docs\] "Sorting search results": the most recently updated first).
 pub(super) fn query(state: StateFilter, terms: &[&str]) -> String {
     let state = match state {
         StateFilter::Open => "is:open",
@@ -131,7 +166,18 @@ pub(super) fn updated_since(window: Window) -> String {
     format!("updated:>={:04}-{month:02}-{:02}", first.year(), first.day())
 }
 
-/// One search, paged with the cursor until its limit or its end.
+/// One page as it was read.
+struct Page {
+    rows: Vec<PullRequestSummary>,
+    /// Results the page held, null nodes included.
+    fetched: usize,
+    cursor: Option<String>,
+    matched: Option<u64>,
+    blocked_ids: Vec<u64>,
+    is_saml_denied: bool,
+}
+
+/// One search, paged with the cursor until its limit or its end (module doc).
 pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<Searched> {
     let fields = match search.node {
         Node::Full => FULL_NODE,
@@ -146,79 +192,160 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
   }}
 }}{ACTOR_FRAGMENT}"
     );
-    let mut rows = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut page_size = search.page_size.unwrap_or(PER_PAGE).clamp(MIN_SEARCH_PAGE, PER_PAGE);
-    let mut blocked_ids: Vec<u64> = Vec::new();
-    let mut is_saml_denied = false;
-    let mut matched: Option<u64> = None;
-    while rows.len() < search.limit {
-        let first = (search.limit - rows.len()).min(page_size);
-        if search.is_spaced {
-            space(client).await;
+    let ask = |first: usize, cursor: Option<String>| {
+        read_page(client, &document, search.query, search.node, first, cursor)
+    };
+    let learned = search.page_size.map(|size| size.clamp(MIN_SEARCH_PAGE, PER_PAGE));
+    let mut page_size = match learned {
+        Some(size) if size < PER_PAGE && client.takes_page_trial(search.query) => {
+            (size * 2).min(PER_PAGE)
         }
-        let variables = json!({ "q": search.query, "first": first, "cursor": cursor });
-        let answer: Partial<SearchData> =
-            match graphql::execute_partial(client, "Searching pull requests", &document, variables)
-                .await
-            {
-                Ok(answer) => answer,
-                Err(error) if is_gateway_timeout(&error) && first / 2 >= MIN_SEARCH_PAGE => {
-                    page_size = first / 2;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-        for id in answer.blocked_ids {
-            if !blocked_ids.contains(&id) {
-                blocked_ids.push(id);
+        Some(size) => size,
+        None => PER_PAGE,
+    };
+    let mut walked = Walked::default();
+    let mut first_size = None;
+    while walked.fetched < search.limit {
+        let size = match (first_size, search.first_page) {
+            (None, Some(first_page)) => first_page.min(page_size),
+            _ => page_size,
+        };
+        let first = (search.limit - walked.fetched).min(size);
+        let page = match ask(first, walked.cursor.clone()).await {
+            Ok(page) => page,
+            Err(error) if is_gateway_timeout(&error) && page_size / 2 >= MIN_SEARCH_PAGE => {
+                page_size /= 2;
+                client.note_page_timeout(search.query);
+                continue;
             }
-        }
-        is_saml_denied |= answer.is_saml_denied;
-        matched = answer.data.search.issue_count.or(matched);
-        let (page, nodes) = answer.data.search.page.into_nodes();
-        let (found, statuses): (Vec<PullRequestSummary>, Vec<_>) = nodes
-            .into_iter()
-            .map(search::summary)
-            .map(|(row, status)| {
-                let key = (row.repository_key.clone(), row.number);
-                (row, (key, status))
-            })
-            .unzip();
-        if search.node == Node::Full {
-            client.remember_statuses(statuses);
-        }
-        rows.extend(found);
-        cursor = page.end_cursor.filter(|_| page.has_next_page);
-        if cursor.is_none() {
+            Err(error) => return Err(error),
+        };
+        walked.pages += 1;
+        first_size = first_size.or(Some(first));
+        if !walked.take(page) || walked.pages >= search.max_pages {
             break;
         }
     }
-    let mut blocked = sso::name_organizations(client, &blocked_ids).await;
-    if is_saml_denied && blocked.is_empty() {
-        blocked.push(sso::Blocked { login: None });
+    if walked.pages > 1
+        && let Some(first) = first_size
+    {
+        let again = ask(first, None).await?;
+        let mut moved: Vec<PullRequestSummary> = again
+            .rows
+            .into_iter()
+            .filter(|row| !walked.rows.iter().any(|seen| is_same(seen, row)))
+            .collect();
+        moved.append(&mut walked.rows);
+        walked.rows = moved;
     }
-    let shown = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-    let is_at_limit = rows.len() >= search.limit;
-    Ok(Searched {
-        has_more: cursor.is_some() || (is_at_limit && matched.is_some_and(|count| count > shown)),
-        matched,
-        rows,
-        page_size: (page_size < PER_PAGE).then_some(page_size),
-        access: sso::problem(client.connection(), &blocked),
-    })
+    let page_size = (learned.is_some() || page_size < PER_PAGE).then_some(page_size);
+    let found = walked.settle(client, search.limit, page_size).await;
+    if search.node == Node::Full {
+        client.settle_full_listing(search.query, found.rows.iter().map(row_key).collect());
+    }
+    Ok(found)
 }
 
-/// Waits until the connection's next spaced search may go out and books the one after it.
-async fn space(client: &GitHubClient) {
-    let at = {
-        let mut next = client.owner_search_at().lock().await;
-        let now = tokio::time::Instant::now();
-        let at = next.map_or(now, |next| next.max(now));
-        *next = Some(at + client.owner_search_spacing());
-        at
-    };
-    tokio::time::sleep_until(at).await;
+fn row_key(row: &PullRequestSummary) -> RowKey {
+    (row.repository_key.clone(), row.number)
+}
+
+/// What the pages of one walk brought.
+#[derive(Default)]
+struct Walked {
+    rows: Vec<PullRequestSummary>,
+    /// Results read, null nodes included.
+    fetched: usize,
+    pages: usize,
+    /// The next page the host named after the last one read.
+    cursor: Option<String>,
+    matched: Option<u64>,
+    blocked_ids: Vec<u64>,
+    is_saml_denied: bool,
+}
+
+impl Walked {
+    /// Adds `page`; whether the host named a next one.
+    fn take(&mut self, page: Page) -> bool {
+        self.fetched += page.fetched;
+        self.matched = page.matched.or(self.matched);
+        self.is_saml_denied |= page.is_saml_denied;
+        for id in page.blocked_ids {
+            if !self.blocked_ids.contains(&id) {
+                self.blocked_ids.push(id);
+            }
+        }
+        self.rows.extend(page.rows);
+        self.cursor = page.cursor;
+        self.cursor.is_some()
+    }
+
+    /// The search's answer: each row once, what single sign-on hid named, and whether it is cut.
+    async fn settle(
+        mut self,
+        client: &GitHubClient,
+        limit: usize,
+        page_size: Option<usize>,
+    ) -> Searched {
+        let mut seen = HashSet::new();
+        self.rows.retain(|row| seen.insert((row.repository_key.to_ascii_lowercase(), row.number)));
+        let mut blocked = sso::name_organizations(client, &self.blocked_ids).await;
+        if self.is_saml_denied && blocked.is_empty() {
+            blocked.push(sso::Blocked { login: None });
+        }
+        let fetched = u64::try_from(self.fetched).unwrap_or(u64::MAX);
+        let is_at_limit = self.fetched >= limit;
+        Searched {
+            has_more: self.cursor.is_some()
+                || (is_at_limit && self.matched.is_some_and(|count| count > fetched)),
+            matched: self.matched,
+            rows: self.rows,
+            page_size,
+            blocked,
+        }
+    }
+}
+
+fn is_same(one: &PullRequestSummary, other: &PullRequestSummary) -> bool {
+    one.number == other.number && one.repository_key.eq_ignore_ascii_case(&other.repository_key)
+}
+
+/// One page of `first` results after `cursor`. A full node's statuses are kept for its rows; a
+/// slim node drops what the client kept for them.
+async fn read_page(
+    client: &GitHubClient,
+    document: &str,
+    query: &str,
+    node: Node,
+    first: usize,
+    cursor: Option<String>,
+) -> Result<Page> {
+    let variables = json!({ "q": query, "first": first, "cursor": cursor });
+    let answer: Partial<SearchData> =
+        graphql::execute_partial(client, "Searching pull requests", document, variables).await?;
+    let fetched = answer.data.search.page.nodes.len();
+    let matched = answer.data.search.issue_count;
+    let (info, nodes) = answer.data.search.page.into_nodes();
+    let (rows, statuses): (Vec<PullRequestSummary>, Vec<_>) = nodes
+        .into_iter()
+        .map(|dto| search::summary(dto, node == Node::Full))
+        .map(|(row, status)| {
+            let key = (row.repository_key.clone(), row.number);
+            (row, (key, status))
+        })
+        .unzip();
+    match node {
+        Node::Full => client.remember_statuses(statuses),
+        Node::Slim => client.forget_unlisted_statuses(rows.iter().map(row_key)),
+    }
+    Ok(Page {
+        rows,
+        fetched,
+        cursor: info.end_cursor.filter(|_| info.has_next_page),
+        matched,
+        blocked_ids: answer.blocked_ids,
+        is_saml_denied: answer.is_saml_denied,
+    })
 }
 
 /// 502 Bad Gateway or 504 Gateway Timeout: the request ran out of time behind GitHub's gateway.
@@ -228,13 +355,10 @@ fn is_gateway_timeout(error: &ProviderError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use review_core::StateFilter;
     use review_core::listing::Window;
 
-    use super::{query, space, updated_since};
-    use crate::client::{GitHubClient, OWNER_SEARCH_SPACING, test_connection};
+    use super::{query, updated_since};
 
     #[test]
     fn queries_name_the_state_and_sort_by_update() {
@@ -263,21 +387,5 @@ mod tests {
         let since = updated_since(Window { days: 30 });
         let after = time::OffsetDateTime::now_utc().date();
         assert!(since == expected(before) || since == expected(after), "{since}");
-    }
-
-    /// Owner searches of one connection go out [`OWNER_SEARCH_SPACING`] apart: the first at once,
-    /// each next one booked behind the one before. On a paused clock, without a request.
-    #[tokio::test(start_paused = true)]
-    async fn owner_searches_go_out_spaced() {
-        let connection = test_connection("http://127.0.0.1:9", Some("token"));
-        let client = GitHubClient::new(connection, reqwest::Client::new())
-            .with_owner_search_spacing(OWNER_SEARCH_SPACING);
-        let start = tokio::time::Instant::now();
-        space(&client).await;
-        assert_eq!(start.elapsed(), Duration::ZERO, "the first goes out at once");
-        space(&client).await;
-        assert_eq!(start.elapsed(), OWNER_SEARCH_SPACING, "the second waits its spacing");
-        space(&client).await;
-        assert_eq!(start.elapsed(), OWNER_SEARCH_SPACING * 2);
     }
 }

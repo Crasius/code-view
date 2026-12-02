@@ -1,10 +1,20 @@
 //! Connection owners are organizations or users; the kind decides REST paths and search qualifiers.
+//!
+//! The reach of a connection that shows everything: the signed-in user and the organizations
+//! `GET /user/orgs` lists, looked up at most once per [`REACH_TTL`]. That listing needs the
+//! `read:org` or `user` scope of a classic or OAuth token (\[docs\] "this API requires at least user
+//! or read:org scope for OAuth app tokens and personal access tokens (classic)", "Requests with
+//! insufficient scope will receive a 403 Forbidden response") and lists nothing for a fine-grained
+//! token (\[docs\] "Requests using a fine-grained access token will receive a 200 Success response
+//! with an empty list", REST "List organizations for the authenticated user"). Both leave the
+//! organizations unknown, not empty: the reach lists the own account and says why the others are
+//! missing, with the way out ([`Reach::problem`]).
 
 use std::time::{Duration, Instant};
 
 use reqwest::Method;
 use reqwest::header::LINK;
-use review_core::{ProviderError, Result, http};
+use review_core::{AccessProblem, ProblemAction, ProviderError, Result, http};
 use serde::Deserialize;
 use urlencoding::encode;
 
@@ -68,6 +78,58 @@ pub(crate) struct Reach {
     pub organizations: Vec<String>,
     /// Organizations GitHub left out of `/user/orgs` because the token lacks their SAML SSO.
     pub blocked: Vec<Blocked>,
+    /// Why `/user/orgs` could not list the organizations; `None` when it did.
+    pub unlisted: Option<Unlisted>,
+}
+
+/// Why the token's organizations are unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unlisted {
+    /// A classic or OAuth token without `read:org` or `user`: 403.
+    MissingScope,
+    /// A fine-grained token: an empty list whatever it can see.
+    FineGrained,
+}
+
+impl Reach {
+    /// What the reach could not see: organizations it could not list, else those single sign-on
+    /// hid without a name of their own (a named one has its own unit, which says it).
+    pub(crate) fn problem(&self, client: &GitHubClient) -> Option<AccessProblem> {
+        let connection = client.connection();
+        let web = connection.base_url().trim_end_matches('/');
+        match self.unlisted {
+            Some(Unlisted::MissingScope) => Some(AccessProblem {
+                status: 403,
+                title: "Your organizations can't be listed: the token lacks the read:org scope."
+                    .to_owned(),
+                fix: "Add the read:org scope to the token on its page, or name the organizations                       in the connection's owners."
+                    .to_owned(),
+                actions: vec![ProblemAction {
+                    label: "Add read:org".to_owned(),
+                    url: format!("{web}/settings/tokens"),
+                    organization: None,
+                }],
+            }),
+            Some(Unlisted::FineGrained) => Some(AccessProblem {
+                status: 403,
+                title: "A fine-grained token can't list your organizations: only your own                         account is listed."
+                    .to_owned(),
+                fix: "Name the token's organization in the connection's owners with Fix.".to_owned(),
+                actions: Vec::new(),
+            }),
+            None => {
+                let unnamed: Vec<Blocked> =
+                    self.blocked.iter().filter(|blocked| blocked.login.is_none()).cloned().collect();
+                sso::problem(connection, &unnamed)
+            }
+        }
+    }
+}
+
+/// A fine-grained personal access token: \[docs\] "About authentication to GitHub", GitHub's token
+/// formats, `github_pat_`.
+fn is_fine_grained(client: &GitHubClient) -> bool {
+    client.connection().token().is_some_and(|token| token.starts_with("github_pat_"))
 }
 
 #[derive(Deserialize)]
@@ -107,11 +169,16 @@ async fn look_up_reach(client: &GitHubClient) -> Result<Reach> {
     let user: UserDto = client.get_json("/user").await?;
     client.remember_owner_kind(&user.login, OwnerKind::User);
     client.remember_login(&user.login);
-    let (organizations, blocked_ids) = match organizations(client).await {
-        Ok(found) => found,
-        // A classic token without `read:org` or `user` is refused (403, documented); the account
-        // alone is still useful.
-        Err(ProviderError::Status { status: 403, .. }) => (Vec::new(), Vec::new()),
+    let (organizations, blocked_ids, unlisted) = match organizations(client).await {
+        Ok((found, _)) if found.is_empty() && is_fine_grained(client) => {
+            (found, Vec::new(), Some(Unlisted::FineGrained))
+        }
+        Ok((found, blocked)) => (found, blocked, None),
+        // A classic token without `read:org` or `user` is refused (module doc): the account alone
+        // still lists, and the reach says why the organizations are missing.
+        Err(ProviderError::Status { status: 403, .. }) => {
+            (Vec::new(), Vec::new(), Some(Unlisted::MissingScope))
+        }
         Err(error) => return Err(error),
     };
     for organization in &organizations {
@@ -121,7 +188,7 @@ async fn look_up_reach(client: &GitHubClient) -> Result<Reach> {
     for login in blocked.iter().filter_map(|blocked| blocked.login.as_deref()) {
         client.remember_owner_kind(login, OwnerKind::Organization);
     }
-    Ok(Reach { login: user.login, organizations, blocked })
+    Ok(Reach { login: user.login, organizations, blocked, unlisted })
 }
 
 /// Pages of `GET /user/orgs` read at most: our own bound (5,000 organizations), so a host that

@@ -2,40 +2,87 @@
 //! host answers on its own, so the owner's own rows land after one round trip, one owner that
 //! fails keeps the others' rows, and a role switch reads the rows the shared units already hold.
 //!
-//! - `mine:involved:{state}`: `is:pr involves:@me` and `mine:review:{state}`:
-//!   `is:pr review-requested:@me` (GraphQL search, full node). (docs: "find issues and pull
-//!   requests you have created or have interacted with by following the desired qualifier with
-//!   @me" and "Any qualifier that works with a username allows you to limit your search" to your
-//!   own; `involves` is "a logical OR between the author, assignee, mentions, and commenter
-//!   qualifiers", `review-requested:USERNAME` "matches pull requests where a specific person is
-//!   requested for review"; searching-issues-and-pull-requests, also on GitHub Enterprise Server.)
-//!   Every page to the end, at most 1,000 rows (docs: the search maximum). "Created by me" keeps
-//!   the rows of `mine:involved` its login wrote (`Keep::AuthoredBy`), "Review requested" is
-//!   `mine:review`, "All" is both, `reach` and the owner units: a role switch sends nothing.
-//!   Before any answer named the login in this process, "Created by me" asks `author:@me`
-//!   (`mine:created:{state}`) and inside repositories searches each one
-//!   (`repo:{key}:{role}:{state}`), since a keep rule needs the login. The login lives in memory
-//!   only: each start learns it again from its first `reach`.
-//! - "Review requested" inside repositories always searches each one with
-//!   `review-requested:@me repo:{key}`, as `mine:review` does: the search drops a request once the
-//!   review is in (docs: "Requested reviewers are no longer listed in the search results after
-//!   they review a pull request") and matches a request through a team (docs: only
-//!   `user-review-requested:@me` is the one "directly been asked to review"). The REST rows name
-//!   reviewers whose review is in and no team member, so no keep rule on them can tell it.
-//! - `reach:{state}`: `GET /user` and every page of `GET /user/orgs`; no rows, the owner units it
-//!   finds (`found`). Reused for [`owners::REACH_TTL`], also while an organization is blocked by
-//!   single sign-on. With chosen owners it only learns the login.
-//! - `owner:{name}:{state}`: `is:pr org:{name}` or `user:{name}` (slim node), with
-//!   `updated:>={date}` when the load carries a window, which the answer names; at most
-//!   [`OWNER_ROWS`] rows. An organization single sign-on hides answers with its access problem.
-//! - `repo:{key}:{state}`: `GET /repos/{o}/{r}/pulls?state&sort=updated&direction=desc&per_page=100`
-//!   through the conditional cache (a page answered 304 brings its cached body), at most
-//!   [`REPOSITORY_ROWS`] rows. Without a token only these are named; an overview without a token
-//!   names `mine:involved`, which fails with the search's refusal without a request.
+//! The units, each with its request, its batch (units one load answers together), its node and
+//! its row limit. A unit in state Open pages to its limit; a unit in any other state lists the
+//! newest [`SETTLED_ROWS`] and no more, since a merged or closed list only grows. Every number
+//! named here is our own.
+//!
+//! | Unit id | Request | Batch | Node | Limit (Open / other states) |
+//! |---|---|---|---|---|
+//! | `mine:{role}:{state}` | GraphQL search `involves:@me`, `review-requested:@me` or `author:@me` | 1 | full | [`MAX_SEARCH_RESULTS`] / 100 |
+//! | `mine:{role}:{owners}:{state}` | the same with the chosen owners' `org:` and `user:` qualifiers | 1 | full | the same |
+//! | `login` | `GET /user`, once per session | 1 | - | no rows |
+//! | `reach:{state}` | `GET /user`, every page of `GET /user/orgs`; with chosen owners only the login | 1 | - | no rows, the owner units it finds |
+//! | `owner:{name}:{state}` | one search with the batch's `org:` and `user:` qualifiers, rows split by owner | [`SEARCH_BATCH`] | slim | [`OWNER_ROWS`] / 100 for the batch |
+//! | `repo:{key}:{state}` | `GET /repos/{o}/{r}/pulls?state&sort=updated&direction=desc&per_page=100` | 1 | REST | [`REPOSITORY_ROWS`] / 100 kept rows in at most [`SETTLED_SCAN_PAGES`] pages |
+//! | `repo:{key}:{role}:{state}` | one search with the role and the batch's `repo:` qualifiers, rows split by repository | [`SEARCH_BATCH`] | full, first page 20 | [`REPOSITORY_ROWS`] / 100 for the batch |
+//!
+//! The recipes: what [`list`] names for a list ("login" is whether an answer named the signed-in
+//! user's login in this process, "owners" whether the connection chose owners).
+//!
+//! | List | Filter | Login | Owners | Units | Keep |
+//! |---|---|---|---|---|---|
+//! | overview | All | any | none | `mine:involved`, `mine:review`, `reach`, the owners the reach found | all |
+//! | overview | All | any | chosen | `mine:involved:{owners}`, `mine:review:{owners}`, `reach` (login only), each chosen owner | all |
+//! | overview | Created by me | known | any | `mine:involved[:{owners}]` | authored by the login |
+//! | overview | Created by me | unknown | any | `mine:created[:{owners}]`, `login` | all |
+//! | overview | Review requested | any | any | `mine:review[:{owners}]` | all |
+//! | repository, Favorites | All | any | any | `repo:{key}` each | all |
+//! | repository, Favorites | Created by me | known | any | `repo:{key}` each | authored by the login |
+//! | repository, Favorites | Created by me | unknown | any | `repo:{key}:{role}` each, `login` | all |
+//! | repository, Favorites | Review requested | any | any | `repo:{key}:{role}` each | all |
+//! | any | any, no token | - | any | `repo:{key}` each; the overview `mine:involved`, which fails with the search's refusal without a request | all |
+//!
+//! - The roles (\[docs\] searching-issues-and-pull-requests, also on GitHub Enterprise Server: "find
+//!   issues and pull requests you have created or have interacted with by following the desired
+//!   qualifier with @me"; `involves` is "a logical OR between the author, assignee, mentions, and
+//!   commenter qualifiers", `review-requested:USERNAME` "matches pull requests where a specific
+//!   person is requested for review"). "Created by me" keeps the rows of `mine:involved` its login
+//!   wrote, "Review requested" is `mine:review`, "All" is both, `reach` and the owner units: a role
+//!   switch sends nothing.
+//! - A connection that chose owners lists nothing outside them: its role searches carry the
+//!   owners' qualifiers, and their ids name the owners, so rows of a narrowed and an unnarrowed
+//!   search never share a unit.
+//! - The login: a keep rule needs it, so until an answer named it in this process "Created by me"
+//!   asks `author:@me` (`mine:created`) and inside repositories searches them
+//!   (`repo:{key}:created_by_me`), and such a recipe also names the `login` unit: one `GET /user`
+//!   with no rows, failing alone, answered from memory once known. A list built after it answered
+//!   is the shared recipe (`repo:{key}` kept by author, which answers 304 while unchanged). Until
+//!   then a "Created by me" list costs one search per load more than "All" shares, and one
+//!   `GET /user` per session. The login lives in memory only: each start learns it again.
+//! - "Review requested" inside repositories always searches: the search drops a request once the
+//!   review is in (\[docs\] "Requested reviewers are no longer listed in the search results after
+//!   they review a pull request") and matches a request through a team (\[docs\] only
+//!   `user-review-requested:@me` is the one "directly been asked to review"). The REST rows name no
+//!   team member and no reviewer whose review is in, so no keep rule on them can tell it.
+//! - Batches. The engine fills one load with up to [`SEARCH_BATCH`] owner or repository role
+//!   units, and [`load`] asks each role and state of them as one search. Repeated `org:`, `user:`
+//!   and `repo:` qualifiers widen a search to any of them (\[untested\] against github.com: the
+//!   search page documents each qualifier alone; the release before the list units grouped
+//!   repositories this way). A search refused as a whole with a validation error (a repository or
+//!   owner the token cannot see) asks each unit of the batch alone in the same load, so one bad
+//!   unit fails alone. A batch cut at its limit makes each of its units say `Truncated` with its own
+//!   rows and no total; a unit alone in its search takes the search's `issueCount` as its total.
+//! - Owners. Thirteen owners (twelve organizations and the own account) are two owner searches per
+//!   load of the overview (ten and three), each one to three pages and, after more than one, its
+//!   first page once more, beside two role searches and the reach's two REST requests: a count per
+//!   load that needs no spacing between searches. That takes a load the engine fills with ten owner
+//!   units; while its in-flight bound for owner units (three, `cv-runtime`) also caps a load, the
+//!   thirteen are five searches of at most three owners. An organization blocked by
+//!   single sign-on says so on its own unit (`access`); an organization the search could not name
+//!   says so on every unit of its batch. A token that cannot list its organizations (`GET
+//!   /user/orgs` answers 403, or an empty list to a fine-grained token, \[docs\] "List organizations
+//!   for the authenticated user") makes the reach say so with the way out (`owners.rs`).
+//! - Repositories list through the conditional cache (a page answered 304 brings its cached
+//!   body). Their rows carry neither checks nor votes: rows on screen get both through
+//!   `row_statuses`, and the listing forgets what an earlier search kept for its rows.
+//! - Whether a unit says `Truncated` is decided by whether the host named a further page when the
+//!   walk stopped (a search also by `issueCount` at its limit), never by the row count alone.
 //!
 //! The ids name kind, owner or repository and state, so a unit always goes through the request
-//! it names. Every unit of a load answers on its own, the independent ones side by side.
+//! it names. Every load answers its units on their own, the independent ones side by side.
 
+mod batch;
 mod search;
 
 use futures_util::future::join_all;
@@ -49,22 +96,35 @@ use review_core::{ProviderError, PullRequestScope, Result, StateFilter};
 use self::search::{MAX_SEARCH_RESULTS, Node, Search};
 use crate::client::GitHubClient;
 use crate::owners;
-use crate::sso;
 
-/// Rows an owner unit lists at most: our own number.
+/// Rows an owner batch lists at most in state Open: our own number.
 pub(crate) const OWNER_ROWS: usize = 300;
 
-/// Rows a repository unit lists at most: our own number (ten pages of 100).
-pub(crate) const REPOSITORY_ROWS: usize = 1000;
+/// Rows a repository unit, or a batch of repository role units, lists at most in state Open: our
+/// own number. \[observed\] by the lead on 2026-12-02: one REST page of 100 open pull requests of a
+/// public repository is 2.05 to 2.41 MB, so three pages are up to about 7 MB per changed refresh.
+pub(crate) const REPOSITORY_ROWS: usize = 300;
+
+/// Rows a unit lists in any state but Open: the newest ones, our own number.
+pub(crate) const SETTLED_ROWS: usize = 100;
+
+/// Pages a repository unit scans at most for its client-side merged or closed filter: our own.
+pub(crate) const SETTLED_SCAN_PAGES: usize = 5;
+
+/// Owner or repository role units one load answers with one search: our own number.
+pub(crate) const SEARCH_BATCH: usize = 10;
 
 /// What a unit's id names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Spec {
-    /// `mine:involved`, `mine:review` or `mine:created`: the owner's role across the host.
+    /// `mine:{role}`: the owner's role across the host, or across the chosen `owners`.
     Mine {
         role: Role,
+        owners: Vec<String>,
         state: StateFilter,
     },
+    /// The signed-in user's login alone.
+    Login,
     Reach {
         state: StateFilter,
     },
@@ -77,7 +137,7 @@ enum Spec {
         key: String,
         state: StateFilter,
     },
-    /// The owner's role inside one repository, searched while the login is unknown.
+    /// The owner's role inside one repository, searched.
     RepositoryRole {
         key: String,
         role: PullRequestScope,
@@ -123,10 +183,26 @@ fn role_qualifier(role: PullRequestScope) -> &'static str {
     }
 }
 
+/// The rows a unit in `state` lists at most when it lists `open` rows in Open.
+fn limit(state: StateFilter, open: usize) -> usize {
+    if state == StateFilter::Open { open } else { SETTLED_ROWS }
+}
+
+/// The search pages a unit in `state` reads at most: in Open to its limit, else the first.
+fn max_pages(state: StateFilter) -> usize {
+    if state == StateFilter::Open { usize::MAX } else { 1 }
+}
+
 impl Spec {
     fn id(&self) -> UnitId {
         let id = match self {
-            Self::Mine { role, state } => format!("mine:{}:{}", role.name(), state.name()),
+            Self::Mine { role, owners, state } if owners.is_empty() => {
+                format!("mine:{}:{}", role.name(), state.name())
+            }
+            Self::Mine { role, owners, state } => {
+                format!("mine:{}:{}:{}", role.name(), owners.join(","), state.name())
+            }
+            Self::Login => "login".to_owned(),
             Self::Reach { state } => format!("reach:{}", state.name()),
             Self::Owner { name, state } => format!("owner:{name}:{}", state.name()),
             Self::Repository { key, state } => format!("repo:{key}:{}", state.name()),
@@ -139,11 +215,22 @@ impl Spec {
 
     /// The spec `id` names; `None` for an id this provider did not make.
     fn parse(id: &UnitId) -> Option<Self> {
+        if id.as_str() == "login" {
+            return Some(Self::Login);
+        }
         let (kind, rest) = id.as_str().split_once(':')?;
         let (rest, state) = rest.rsplit_once(':').unwrap_or(("", rest));
         let state = StateFilter::from_name(state)?;
         match kind {
-            "mine" => Some(Self::Mine { role: Role::from_name(rest)?, state }),
+            "mine" => {
+                let (role, owners) = rest.split_once(':').unwrap_or((rest, ""));
+                let owners: Vec<String> = owners.split(',').map(str::to_owned).collect();
+                let owners = if owners == [""] { Vec::new() } else { owners };
+                if owners.iter().any(String::is_empty) {
+                    return None;
+                }
+                Some(Self::Mine { role: Role::from_name(role)?, owners, state })
+            }
             "reach" if rest.is_empty() => Some(Self::Reach { state }),
             "owner" if !rest.is_empty() => Some(Self::Owner { name: rest.to_owned(), state }),
             "repo" => match rest.rsplit_once(':') {
@@ -159,27 +246,30 @@ impl Spec {
     }
 
     fn unit(&self, rank: Rank) -> ListUnit {
-        let (label, api, kind, repository) = match self {
+        let (label, api, kind, repository, batch) = match self {
             Self::Mine { role, .. } => {
                 let label = match role {
                     Role::Involved => "Involving you",
                     Role::Review => "Review requested",
                     Role::Created => "Created by me",
                 };
-                (label.to_owned(), Api::GraphQl, UnitKind::Role, None)
+                (label.to_owned(), Api::GraphQl, UnitKind::Role, None, 1)
             }
+            Self::Login => ("Your account".to_owned(), Api::Rest, UnitKind::Reach, None, 1),
             Self::Reach { .. } => {
-                ("Your organizations".to_owned(), Api::Rest, UnitKind::Reach, None)
+                ("Your organizations".to_owned(), Api::Rest, UnitKind::Reach, None, 1)
             }
-            Self::Owner { name, .. } => (name.clone(), Api::GraphQl, UnitKind::Owner, None),
+            Self::Owner { name, .. } => {
+                (name.clone(), Api::GraphQl, UnitKind::Owner, None, SEARCH_BATCH)
+            }
             Self::Repository { key, .. } => {
-                (key.clone(), Api::Rest, UnitKind::Repository, Some(key.clone()))
+                (key.clone(), Api::Rest, UnitKind::Repository, Some(key.clone()), 1)
             }
             Self::RepositoryRole { key, .. } => {
-                (key.clone(), Api::GraphQl, UnitKind::Repository, Some(key.clone()))
+                (key.clone(), Api::GraphQl, UnitKind::Repository, Some(key.clone()), SEARCH_BATCH)
             }
         };
-        ListUnit { id: self.id(), label, rank, api, kind, repository, batch: 1 }
+        ListUnit { id: self.id(), label, rank, api, kind, repository, batch }
     }
 }
 
@@ -188,19 +278,32 @@ pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
     let state = ask.state;
     let has_token = client.has_token();
     let login = client.login();
-    if !ask.repositories.is_empty() || ask.scope == PullRequestScope::Repository {
+    let needs_login = has_token && ask.scope == PullRequestScope::CreatedByMe && login.is_none();
+    let mut listed = if !ask.repositories.is_empty() || ask.scope == PullRequestScope::Repository {
         let (repositories, rank) = if ask.repositories.is_empty() {
             (ask.repository.iter().cloned().collect::<Vec<_>>(), Rank::Named)
         } else {
             (ask.repositories.clone(), Rank::Favorite)
         };
-        return in_repositories(&repositories, rank, ask.scope, state, has_token, login.as_deref());
-    }
-    if !has_token {
+        in_repositories(&repositories, rank, ask.scope, state, has_token, login.as_deref())
+    } else if !has_token {
         // The search needs a token: the overview's unit fails with its refusal, sending nothing.
-        let mine = Spec::Mine { role: Role::Involved, state };
-        return Listed { units: vec![mine.unit(Rank::Mine)], keep: Keep::All };
+        let mine = Spec::Mine { role: Role::Involved, owners: Vec::new(), state };
+        Listed { units: vec![mine.unit(Rank::Mine)], keep: Keep::All }
+    } else {
+        overview(client, ask, login)
+    };
+    if needs_login {
+        listed.units.push(Spec::Login.unit(Rank::Mine));
     }
+    listed
+}
+
+/// The overview's units with a token, also of a role narrowed to one repository.
+fn overview(client: &GitHubClient, ask: &ListAsk, login: Option<String>) -> Listed {
+    let state = ask.state;
+    let owners: Vec<String> = chosen_owners(client).collect();
+    let mine = |role: Role| Spec::Mine { role, owners: owners.clone(), state }.unit(Rank::Mine);
     match (ask.scope, &ask.repository, login) {
         (PullRequestScope::CreatedByMe | PullRequestScope::ReviewRequested, Some(key), login) => {
             in_repositories(
@@ -212,29 +315,25 @@ pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
                 login.as_deref(),
             )
         }
-        (PullRequestScope::CreatedByMe, None, Some(login)) => Listed {
-            units: vec![Spec::Mine { role: Role::Involved, state }.unit(Rank::Mine)],
-            keep: Keep::AuthoredBy(login),
-        },
-        (PullRequestScope::CreatedByMe, None, None) => Listed {
-            units: vec![Spec::Mine { role: Role::Created, state }.unit(Rank::Mine)],
-            keep: Keep::All,
-        },
-        (PullRequestScope::ReviewRequested, None, _) => Listed {
-            units: vec![Spec::Mine { role: Role::Review, state }.unit(Rank::Mine)],
-            keep: Keep::All,
-        },
+        (PullRequestScope::CreatedByMe, None, Some(login)) => {
+            Listed { units: vec![mine(Role::Involved)], keep: Keep::AuthoredBy(login) }
+        }
+        (PullRequestScope::CreatedByMe, None, None) => {
+            Listed { units: vec![mine(Role::Created)], keep: Keep::All }
+        }
+        (PullRequestScope::ReviewRequested, None, _) => {
+            Listed { units: vec![mine(Role::Review)], keep: Keep::All }
+        }
         // "All", also beside a repository: the roles, the reach and the chosen owners.
         _ => {
-            let fixed = [
-                Spec::Mine { role: Role::Involved, state },
-                Spec::Mine { role: Role::Review, state },
-                Spec::Reach { state },
-            ];
-            let chosen = chosen_owners(client).map(|name| Spec::Owner { name, state });
-            let units = fixed.into_iter().map(|spec| spec.unit(Rank::Mine));
-            let owners = chosen.map(|spec| spec.unit(Rank::Rest));
-            Listed { units: units.chain(owners).collect(), keep: Keep::All }
+            let roles = [mine(Role::Involved), mine(Role::Review)];
+            let reach = Spec::Reach { state }.unit(Rank::Mine);
+            let chosen = owners.iter().map(|name| Spec::Owner { name: name.clone(), state });
+            let units = roles.into_iter().chain([reach]);
+            Listed {
+                units: units.chain(chosen.map(|spec| spec.unit(Rank::Rest))).collect(),
+                keep: Keep::All,
+            }
         }
     }
 }
@@ -271,85 +370,101 @@ fn chosen_owners(client: &GitHubClient) -> impl Iterator<Item = String> + '_ {
     chosen.filter(|owner| !owner.is_empty()).map(str::to_owned)
 }
 
-/// Answers every unit of `requests` in their order, each on its own and side by side.
+/// Answers every unit of `requests` in their order: owner and repository role units of one role,
+/// state and window as one search each, every other unit on its own, all side by side.
 pub(crate) async fn load(client: &GitHubClient, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
-    join_all(requests.iter().map(|request| async move {
-        let outcome = match Spec::parse(&request.unit.id) {
+    let mut alone = Vec::new();
+    let mut groups: Vec<batch::Group> = Vec::new();
+    for request in requests {
+        match Spec::parse(&request.unit.id) {
+            Some(spec) => match batch::Group::key_of(&spec, request) {
+                Some(key) => match groups.iter_mut().find(|group| group.key == key) {
+                    Some(group) => group.add(spec, request),
+                    None => groups.push(batch::Group::new(key, spec, request)),
+                },
+                None => alone.push((request, Some(spec))),
+            },
+            None => alone.push((request, None)),
+        }
+    }
+    let singles = join_all(alone.into_iter().map(|(request, spec)| async move {
+        let outcome = match spec {
             Some(spec) => answer(client, spec, request).await,
-            None => Err(ProviderError::Local(format!("GitHub lists no unit {}.", request.unit.id))),
+            None => Err(unknown(request)),
         };
         UnitAnswer { unit: request.unit.id.clone(), outcome }
-    }))
-    .await
+    }));
+    let grouped = join_all(groups.iter().map(|group| group.answer(client)));
+    let (singles, grouped) = futures_util::future::join(singles, grouped).await;
+    let mut answers: Vec<UnitAnswer> =
+        singles.into_iter().chain(grouped.into_iter().flatten()).collect();
+    let order = |answer: &UnitAnswer| {
+        requests.iter().position(|request| request.unit.id == answer.unit).unwrap_or(usize::MAX)
+    };
+    answers.sort_by_key(order);
+    answers
 }
 
 async fn answer(client: &GitHubClient, spec: Spec, request: &UnitRequest) -> Result<UnitRows> {
     match spec {
-        Spec::Mine { role, state } => {
-            let query = search::query(state, &[role.qualifier()]);
-            role_search(client, &query, request).await
+        Spec::Mine { role, owners, state } => {
+            client.require_token("Listing pull requests across repositories")?;
+            let mut terms = vec![role.qualifier().to_owned()];
+            for owner in &owners {
+                terms.push(owners::owner_kind(client, owner).await?.search_qualifier(owner));
+            }
+            let terms: Vec<&str> = terms.iter().map(String::as_str).collect();
+            let query = search::query(state, &terms);
+            let search = Search {
+                query: &query,
+                node: Node::Full,
+                limit: limit(state, MAX_SEARCH_RESULTS),
+                max_pages: max_pages(state),
+                first_page: None,
+                page_size: request.page_size,
+            };
+            let found = search::pages(client, search).await?;
+            let access = found.access(client);
+            let shown = found.rows.len();
+            Ok(UnitRows {
+                truncated: found.has_more.then_some(Truncated { shown, total: found.matched }),
+                page_size: found.page_size,
+                access,
+                ..UnitRows::full(found.rows)
+            })
         }
-        Spec::RepositoryRole { key, role, state } => {
-            let repository = format!("repo:{key}");
-            let query = search::query(state, &[role_qualifier(role), &repository]);
-            role_search(client, &query, request).await
+        Spec::Login => {
+            client.require_token("Reading your account")?;
+            owners::login(client).await?;
+            Ok(UnitRows::full(Vec::new()))
         }
         Spec::Reach { state } => reach(client, state).await,
-        Spec::Owner { name, state } => owner(client, &name, state, request).await,
         Spec::Repository { key, state } => {
-            let rows = super::list_repository(client, &key, state, REPOSITORY_ROWS).await?;
-            Ok(UnitRows::full(rows).cut_at(REPOSITORY_ROWS))
+            let walk = super::list_repository(client, &key, state).await?;
+            let shown = walk.items.len();
+            Ok(UnitRows {
+                truncated: walk.has_more.then_some(Truncated { shown, total: None }),
+                ..UnitRows::full(walk.items)
+            })
+        }
+        // A batch of one: the units of a batch are answered together (`batch.rs`).
+        Spec::Owner { .. } | Spec::RepositoryRole { .. } => {
+            let key = batch::Group::key_of(&spec, request);
+            let group = key.map(|key| batch::Group::new(key, spec, request));
+            let answers = match group {
+                Some(group) => group.answer(client).await,
+                None => Vec::new(),
+            };
+            answers
+                .into_iter()
+                .next()
+                .map_or_else(|| Err(unknown(request)), |answer| answer.outcome)
         }
     }
 }
 
-/// A role search: the full node, every page to the search maximum.
-async fn role_search(
-    client: &GitHubClient,
-    query: &str,
-    request: &UnitRequest,
-) -> Result<UnitRows> {
-    client.require_token("Listing pull requests across repositories")?;
-    let search = Search {
-        query,
-        node: Node::Full,
-        limit: MAX_SEARCH_RESULTS,
-        page_size: request.page_size,
-        is_spaced: false,
-    };
-    Ok(rows_of(search::pages(client, search).await?))
-}
-
-/// An owner's search: the slim node, the asked window, at most [`OWNER_ROWS`] rows.
-async fn owner(
-    client: &GitHubClient,
-    name: &str,
-    state: StateFilter,
-    request: &UnitRequest,
-) -> Result<UnitRows> {
-    client.require_token("Listing pull requests across repositories")?;
-    let qualifier = owners::owner_kind(client, name).await?.search_qualifier(name);
-    let since = request.window.map(search::updated_since);
-    let terms: Vec<&str> = std::iter::once(qualifier.as_str()).chain(since.as_deref()).collect();
-    let query = search::query(state, &terms);
-    let search = Search {
-        query: &query,
-        node: Node::Slim,
-        limit: OWNER_ROWS,
-        page_size: request.page_size,
-        is_spaced: true,
-    };
-    Ok(UnitRows { window: request.window, ..rows_of(search::pages(client, search).await?) })
-}
-
-fn rows_of(found: search::Searched) -> UnitRows {
-    let shown = found.rows.len();
-    UnitRows {
-        truncated: found.has_more.then_some(Truncated { shown, total: found.matched }),
-        page_size: found.page_size,
-        access: found.access,
-        ..UnitRows::full(found.rows)
-    }
+fn unknown(request: &UnitRequest) -> ProviderError {
+    ProviderError::Local(format!("GitHub lists no unit {}.", request.unit.id))
 }
 
 /// The owners the token reaches as units of `state`; with chosen owners only the login.
@@ -361,16 +476,10 @@ async fn reach(client: &GitHubClient, state: StateFilter) -> Result<UnitRows> {
     }
     let reach = owners::reach(client).await?;
     let named = reach.blocked.iter().filter_map(|blocked| blocked.login.clone());
-    let names = std::iter::once(reach.login.clone()).chain(reach.organizations).chain(named);
+    let names =
+        std::iter::once(reach.login.clone()).chain(reach.organizations.clone()).chain(named);
     let found = names.map(|name| Spec::Owner { name, state }.unit(Rank::Rest)).collect();
-    // An organization that could not be named has no unit of its own: the reach says it.
-    let unnamed: Vec<sso::Blocked> =
-        reach.blocked.into_iter().filter(|blocked| blocked.login.is_none()).collect();
-    Ok(UnitRows {
-        found,
-        access: sso::problem(client.connection(), &unnamed),
-        ..UnitRows::full(Vec::new())
-    })
+    Ok(UnitRows { found, access: reach.problem(client), ..UnitRows::full(Vec::new()) })
 }
 
 #[cfg(test)]

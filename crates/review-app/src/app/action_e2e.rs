@@ -230,12 +230,18 @@ fn my_pull_requests_lists_every_host() {
     );
 
     // The default "All" chip lists everything open in the organisation, not only the user's own:
-    // each host gets a search of its own organisation, beside the searches of the user's roles.
-    let owner_search = |host: &GitHubHost, owner: &str| {
+    // each host gets a search of its own organisation, beside the searches of the user's roles,
+    // which the chosen organisation narrows too.
+    let queries = |host: &GitHubHost| -> Vec<String> {
         host.bodies("POST", "/api/graphql")
             .iter()
             .filter_map(|body| body["variables"]["q"].as_str().map(str::to_owned))
-            .find(|query| query.contains(&format!("org:{owner}")))
+            .collect()
+    };
+    let owner_search = |host: &GitHubHost, owner: &str| {
+        queries(host)
+            .into_iter()
+            .find(|query| query.contains(&format!("org:{owner}")) && !query.contains("@me"))
     };
     wait_until(&mut harness, "rows and owner searches of both hosts", |harness| {
         harness.query_by_label("11 Tidy the build").is_some()
@@ -244,8 +250,12 @@ fn my_pull_requests_lists_every_host() {
             && owner_search(&globex, "globex").is_some()
     });
     for (host, owner) in [(&acme, "acme"), (&globex, "globex")] {
-        let query = owner_search(host, owner).unwrap_or_default();
-        assert!(!query.contains("@me"), "{owner} searched with its own qualifier: {query}");
+        for query in queries(host) {
+            assert!(
+                query.contains(&format!("org:{owner}")),
+                "{owner} narrows every search: {query}"
+            );
+        }
     }
 }
 

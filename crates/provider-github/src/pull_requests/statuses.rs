@@ -1,23 +1,23 @@
 //! The checks of list rows ([`review_core::Provider::row_statuses`]).
 //!
-//! Search rows bring theirs: the search query selects the head commit's check rollup with its
-//! first page of check runs and statuses, and the review decision, and the client keeps them
-//! ([`GitHubClient::listed_status`]), so those rows cost no request. Rows of a repository's REST
-//! listing have neither checks nor votes, and name only the reviewers still asked for; one GraphQL
-//! request per [`ROWS_PER_QUERY`] of them asks each pull request under an alias
-//! (`pr7: pullRequest(number: 7)`), which also tells the required checks (`isRequired` takes the
-//! pull request as an argument, so only a query that names it can ask) and every user's latest
-//! review. The listing runs it for all its rows at once ([`attach`]), so the rows name everyone
-//! whose review is in before they are filtered by person, and their checks are answered from it.
-//! A number GitHub does not know comes back as `null` with a `NOT_FOUND` error and is left out
+//! Rows of a full-node search (the role units) bring theirs: the search query selects the head
+//! commit's check rollup with its first page of check runs and statuses, and the review decision,
+//! and the client keeps them ([`GitHubClient::listed_status`]), so those rows cost no request.
+//! Rows of a slim search (the owner units) and of a repository's REST listing have neither checks
+//! nor votes. A kept status is served only while a full search's latest answer lists its row (a
+//! REST listing drops it at once), so nothing stale is answered. For those rows, the ones on screen, one GraphQL request per [`ROWS_PER_QUERY`] asks
+//! each pull request under an alias (`pr7: pullRequest(number: 7)`), which also tells the required
+//! checks (`isRequired` takes the pull request as an argument, so only a query that names it can
+//! ask) and every user's latest review. A listing asks no status itself: a repository unit answers
+//! its rows at once, also off screen and when every page answered 304. A number GitHub does not
+//! know comes back as `null` with a `NOT_FOUND` error and is left out
 //! ([`graphql::execute_found`]). GraphQL needs a token: anonymous rows report nothing and keep the
 //! listed reviewers.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use futures_util::{StreamExt, stream};
-use review_core::{PullRequestSummary, Result, RowStatus, http};
+use review_core::{Result, RowStatus};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -30,10 +30,6 @@ use crate::repo_key::RepoKey;
 /// Pull requests one query asks for; each alias selects a few small connections, so 25 keep the
 /// query far below GitHub's node limit and its rate-limit cost at one point.
 const ROWS_PER_QUERY: usize = 25;
-
-/// Batches a listing's [`attach`] has in flight at once: a full page of 100 rows waits one round
-/// trip, and the host's budget (six requests at a time) keeps room for the others. Our own limit.
-const MAX_BATCHES_IN_FLIGHT: usize = 4;
 
 #[derive(Debug, Deserialize)]
 struct Data {
@@ -69,48 +65,6 @@ pub(crate) async fn row_statuses(
     }
     statuses.extend(fetch(client, repo, &unlisted).await?);
     Ok(statuses)
-}
-
-/// Gives the rows of a repository's REST listing everyone whose review is in, which that listing
-/// leaves out (it names only `requested_reviewers`): the rows' batched status query runs with the
-/// listing, its batches side by side (at most [`MAX_BATCHES_IN_FLIGHT`]), its reviewers replace the
-/// listed ones, and the client keeps its answers so the rows' [`row_statuses`] cost no further
-/// request. It adds to the listing and never holds it back: no token, a rate-limit pause or a
-/// failed batch leave that batch's rows as listed, and their checks are then asked for on their
-/// own, where a failure shows on the row.
-pub(crate) async fn attach(client: &GitHubClient, rows: &mut [PullRequestSummary]) {
-    let Some(repo) = rows.first().map(|row| row.repository_key.clone()) else {
-        return;
-    };
-    if !client.has_token() {
-        return;
-    }
-    let Ok(key) = RepoKey::parse(&repo) else {
-        return;
-    };
-    let numbers: Vec<u64> = rows.iter().map(|row| row.number).collect();
-    let key = &key;
-    // Owned batches: a closure taking a borrowed one is not general enough for the provider's
-    // `Send` future.
-    let chunks = numbers.chunks(ROWS_PER_QUERY).map(<[u64]>::to_vec);
-    let batches: Vec<Result<Vec<(u64, RowStatus)>>> = http::without_waiting(
-        stream::iter(chunks)
-            .map(|chunk| async move { fetch_chunk(client, key, &chunk).await })
-            .buffered(MAX_BATCHES_IN_FLIGHT)
-            .collect(),
-    )
-    .await;
-    let statuses: Vec<(u64, RowStatus)> =
-        batches.into_iter().filter_map(Result::ok).flatten().collect();
-    for (number, status) in &statuses {
-        let row = rows.iter_mut().find(|row| row.number == *number);
-        if let (Some(row), Some(reviewers)) = (row, &status.reviewers) {
-            row.reviewers.clone_from(reviewers);
-        }
-    }
-    client.remember_statuses(
-        statuses.into_iter().map(|(number, status)| ((repo.clone(), number), status)).collect(),
-    );
 }
 
 /// The statuses of `numbers` in `repo`, one GraphQL request per [`ROWS_PER_QUERY`] of them.

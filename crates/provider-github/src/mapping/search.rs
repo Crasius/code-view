@@ -9,8 +9,14 @@ use crate::dto::search::SearchPullRequestDto;
 use crate::mapping::{checks, identity, reviewers, run_status};
 
 /// The row and its checks: the search brings the head commit's check rollup and the review
-/// decision, so the row's checks need no request of their own.
-pub(crate) fn summary(mut dto: SearchPullRequestDto) -> (PullRequestSummary, RowStatus) {
+/// decision, so the row's checks need no request of their own. `has_reviews`: the node asked the
+/// reviews. A node without them (the slim node) names no reviewer at all, not only the ones still
+/// asked: the list store reads an empty list as "not reported" and keeps the votes a fuller row
+/// brought, where the requests alone would replace them.
+pub(crate) fn summary(
+    mut dto: SearchPullRequestDto,
+    has_reviews: bool,
+) -> (PullRequestSummary, RowStatus) {
     let rollup = dto
         .commits
         .take()
@@ -18,10 +24,14 @@ pub(crate) fn summary(mut dto: SearchPullRequestDto) -> (PullRequestSummary, Row
         .and_then(|node| node.commit.status_check_rollup);
     let checks = rollup.as_ref().map(|rollup| run_status::from_rollup_state(&rollup.state));
     let status = checks::row_status(rollup, dto.review_decision.as_deref());
-    (row(dto, checks), status)
+    (row(dto, checks, has_reviews), status)
 }
 
-fn row(dto: SearchPullRequestDto, checks: Option<RunStatus>) -> PullRequestSummary {
+fn row(
+    dto: SearchPullRequestDto,
+    checks: Option<RunStatus>,
+    has_reviews: bool,
+) -> PullRequestSummary {
     let state = match dto.state.as_str() {
         "MERGED" => PullRequestState::Merged,
         "CLOSED" => PullRequestState::Closed,
@@ -46,7 +56,11 @@ fn row(dto: SearchPullRequestDto, checks: Option<RunStatus>) -> PullRequestSumma
         updated_at: dto.updated_at,
         web_url: dto.url,
         labels: labels.into_iter().map(identity::label).collect(),
-        reviewers: reviewers::from_search(requests, opinions, latest),
+        reviewers: if has_reviews {
+            reviewers::from_search(requests, opinions, latest)
+        } else {
+            Vec::new()
+        },
         checks,
         diff_stat: DiffStat {
             lines: dto
@@ -72,7 +86,7 @@ mod tests {
         let (page, rows) = data.search.page.into_nodes();
         assert!(!page.has_next_page);
         let summaries: Vec<(PullRequestSummary, RowStatus)> =
-            rows.into_iter().map(summary).collect();
+            rows.into_iter().map(|row| summary(row, true)).collect();
         assert_eq!(summaries.len(), 1);
         let (row, status) = &summaries[0];
         assert_eq!(status.reported, Some(review_core::CheckState::Failed));

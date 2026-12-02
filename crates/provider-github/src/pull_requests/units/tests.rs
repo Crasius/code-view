@@ -1,8 +1,9 @@
 //! The list units of the GitHub provider against a mock GitHub Enterprise host: the role searches
 //! (`involves:@me`, `review-requested:@me`), the reach lookup, one search per owner and one REST
 //! list per repository, each answered on its own. `.expect(n)` is verified when the server drops.
-//! They sit inside the crate, where the test build leaves out the owner searches' spacing, so no
-//! test waits for it (`client::OWNER_SEARCH_SPACING`).
+//! The tests of the fixes of the second review sit in the child modules: `batches.rs` (the grouped
+//! searches, the chosen owners, the login unit), `walks.rs` (limits, cuts, page sizes, moved rows)
+//! and `rows.rs` (what a row carries, the reach's access problem, restored cases).
 
 use std::time::Duration;
 
@@ -64,8 +65,10 @@ fn provider(server: &MockServer, organizations: &[&str], token: Option<&str>) ->
 fn unit_ids_name_their_request() {
     let open = StateFilter::Open;
     let specs = [
-        Spec::Mine { role: Role::Involved, state: open },
-        Spec::Mine { role: Role::Review, state: StateFilter::Merged },
+        Spec::Mine { role: Role::Involved, owners: Vec::new(), state: open },
+        Spec::Mine { role: Role::Review, owners: Vec::new(), state: StateFilter::Merged },
+        Spec::Mine { role: Role::Created, owners: vec!["acme".into(), "mona".into()], state: open },
+        Spec::Login,
         Spec::Reach { state: open },
         Spec::Owner { name: "acme".into(), state: StateFilter::All },
         Spec::Repository { key: "acme/site".into(), state: StateFilter::Closed },
@@ -81,6 +84,8 @@ fn unit_ids_name_their_request() {
         [
             "mine:involved:open",
             "mine:review:merged",
+            "mine:created:acme,mona:open",
+            "login",
             "reach:open",
             "owner:acme:all",
             "repo:acme/site:closed",
@@ -90,7 +95,9 @@ fn unit_ids_name_their_request() {
     for spec in specs {
         assert_eq!(Spec::parse(&spec.id()), Some(spec));
     }
-    for unknown in ["all:visible:open", "reach", "owner::open", "mine:nobody:open"] {
+    for unknown in
+        ["all:visible:open", "reach", "owner::open", "mine:nobody:open", "mine:involved:a,,b:open"]
+    {
         assert_eq!(Spec::parse(&UnitId::new(unknown)), None, "{unknown}");
     }
 }
@@ -191,21 +198,6 @@ fn page_of(nodes: &[Value], has_next: bool) -> ResponseTemplate {
     }))
 }
 
-/// A search page of `nodes` from `matched` results in all (`issueCount`).
-fn counted_page(nodes: &[Value], has_next: bool, matched: u64) -> ResponseTemplate {
-    ok_json(json!({
-        "data": { "search": { "issueCount": matched,
-            "pageInfo": { "hasNextPage": has_next, "endCursor": "c" }, "nodes": nodes } }
-    }))
-}
-
-/// 100 search nodes of `acme/app`, numbered from `first`.
-fn hundred_nodes(first: u64) -> Vec<Value> {
-    (first..first + 100)
-        .map(|number| node("acme/app", number, "2026-10-01T10:00:00Z", None))
-        .collect()
-}
-
 /// The `page` query parameter of `request`; 1 without one.
 fn page_number(request: &Request) -> u64 {
     request
@@ -274,12 +266,12 @@ async fn own_rows_arrive_after_one_round_trip() {
         .respond_with(ok_json(json!({ "login": "acme", "type": "Organization" })))
         .mount(&server)
         .await;
-    graphql(INVOLVED)
+    graphql(r#""q":"is:pr is:open involves:@me org:acme sort:updated""#)
         .respond_with(results(&[node("acme/app", 5, "2026-10-01T10:00:00Z", None)]))
         .expect(1)
         .mount(&server)
         .await;
-    graphql(REVIEW)
+    graphql(r#""q":"is:pr is:open review-requested:@me org:acme sort:updated""#)
         .respond_with(results(&[node("acme/app", 6, "2026-10-01T10:00:00Z", None)]))
         .expect(1)
         .mount(&server)
@@ -288,7 +280,7 @@ async fn own_rows_arrive_after_one_round_trip() {
     let all = query(PullRequestScope::Visible);
     assert_eq!(
         ids(&provider.list_units(&all).units),
-        ["mine:involved:open", "mine:review:open", "reach:open", "owner:acme:open"]
+        ["mine:involved:acme:open", "mine:review:acme:open", "reach:open", "owner:acme:open"]
     );
     let request = |id: &str| UnitRequest::full(unit(&provider, &all, id));
     let reach = tokio::spawn({
@@ -300,7 +292,7 @@ async fn own_rows_arrive_after_one_round_trip() {
     let owner_request = request("owner:acme:open");
     let owner = tokio::spawn(async move { owner_provider.load_units(&[owner_request]).await });
 
-    let roles = [request("mine:involved:open"), request("mine:review:open")];
+    let roles = [request("mine:involved:acme:open"), request("mine:review:acme:open")];
     let answers = tokio::time::timeout(Duration::from_secs(10), provider.load_units(&roles))
         .await
         .expect("the role searches wait for nothing else");
@@ -319,20 +311,26 @@ fn provider_with_owner(server: &MockServer) -> GitHubProvider {
     provider(server, &["acme"], Some(TOKEN))
 }
 
-/// Regression (one-failing-unit-fails-card): one search error failed the whole overview. Each
-/// owner answers alone.
+/// Regression (one-failing-unit-fails-card): one search error failed the whole overview. The
+/// owners of a batch share one search; when the host refuses it for one owner the token cannot
+/// search (a validation error), each owner is asked alone in the same load and the others answer.
 #[tokio::test]
 async fn one_failing_owner_keeps_the_others() {
     let server = MockServer::start().await;
     mount_organization(&server, "acme").await;
     mount_organization(&server, "broken").await;
+    graphql(r#""q":"is:pr is:open org:acme org:broken sort:updated""#)
+        .respond_with(invalid_search())
+        .expect(1)
+        .mount(&server)
+        .await;
     graphql(r#""q":"is:pr is:open org:acme sort:updated""#)
         .respond_with(results(&[node("acme/app", 12, "2026-10-02T10:00:00Z", Some("SUCCESS"))]))
         .expect(1)
         .mount(&server)
         .await;
     graphql(r#""q":"is:pr is:open org:broken sort:updated""#)
-        .respond_with(ResponseTemplate::new(500))
+        .respond_with(invalid_search())
         .expect(1)
         .mount(&server)
         .await;
@@ -345,7 +343,14 @@ async fn one_failing_owner_keeps_the_others() {
     let acme = answers[0].outcome.as_ref().expect("acme answers");
     assert_eq!(numbers(&acme.rows), [12]);
     let broken = answers[1].outcome.as_ref().expect_err("broken fails");
-    assert_eq!(broken.status(), Some(500));
+    assert_eq!(broken.status(), Some(422));
+}
+
+/// GitHub's answer to a search that names a repository or owner the token cannot see: a
+/// validation error next to no data (\[untested\] the exact shape).
+pub(super) fn invalid_search() -> ResponseTemplate {
+    ok_json(json!({ "data": null, "errors": [{ "type": "INVALID",
+        "message": "The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them." }] }))
 }
 
 /// Regression: while an organization was blocked by single sign-on, every refresh asked
@@ -415,7 +420,7 @@ async fn an_old_pull_request_with_new_activity_is_listed() {
     graphql(INVOLVED)
         .and(body_string_contains(r#""cursor":null"#))
         .respond_with(page_of(&first_page, true))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     graphql(INVOLVED)
@@ -454,21 +459,40 @@ fn provider_with_token(server: &MockServer) -> GitHubProvider {
     provider(server, &[], Some(TOKEN))
 }
 
+/// A search of `served` results of `acme/app`, numbered from 1 and paged by an offset cursor: the
+/// host names a next page until `served` and counts `matched`.
+pub(super) struct Paged {
+    pub served: u64,
+    pub matched: u64,
+}
+
+impl Respond for Paged {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+        let first = body["variables"]["first"].as_u64().unwrap_or(100);
+        let offset =
+            body["variables"]["cursor"].as_str().and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
+        let end = (offset + first).min(self.served);
+        let nodes: Vec<Value> = (offset + 1..=end)
+            .map(|number| node("acme/app", number, "2026-10-01T10:00:00Z", None))
+            .collect();
+        ok_json(json!({ "data": { "search": { "issueCount": self.matched,
+            "pageInfo": { "hasNextPage": end < self.served, "endCursor": end.to_string() },
+            "nodes": nodes } } }))
+    }
+}
+
 /// A unit that reaches its row limit says so: the role search stops at the search maximum of
-/// 1,000 rows. The host may name no next page there although more matched; its `issueCount`
-/// tells, and becomes the total.
+/// 1,000 rows. The host names no next page there although more matched; its `issueCount` tells,
+/// and becomes the total. The walk read more than one page, so it reads the first once more.
 #[tokio::test]
 async fn a_unit_over_its_row_limit_says_truncated() {
     let server = MockServer::start().await;
-    let nodes = hundred_nodes(1);
     graphql(REVIEW)
-        .respond_with(counted_page(&nodes, true, 1500))
-        .up_to_n_times(9)
-        .with_priority(1)
-        .expect(9)
+        .respond_with(Paged { served: 1000, matched: 1500 })
+        .expect(11)
         .mount(&server)
         .await;
-    graphql(REVIEW).respond_with(counted_page(&nodes, false, 1500)).expect(1).mount(&server).await;
     let provider = provider(&server, &[], Some(TOKEN));
     let ask = query(PullRequestScope::ReviewRequested);
     assert_eq!(ids(&provider.list_units(&ask).units), ["mine:review:open"]);
@@ -480,14 +504,15 @@ async fn a_unit_over_its_row_limit_says_truncated() {
     assert_eq!(rows.truncated, Some(Truncated { shown: 1000, total: Some(1500) }));
 }
 
-/// An owner unit stops at its own limit of 300 rows and says so.
+/// An owner unit stops at its own limit of 300 rows and says so; alone in its search, it takes
+/// the search's count as its total.
 #[tokio::test]
 async fn an_owner_over_its_row_limit_says_truncated() {
     let server = MockServer::start().await;
     mount_organization(&server, "acme").await;
     graphql(r#""q":"is:pr is:open org:acme sort:updated""#)
-        .respond_with(counted_page(&hundred_nodes(1), true, 400))
-        .expect(3)
+        .respond_with(Paged { served: 400, matched: 400 })
+        .expect(4)
         .mount(&server)
         .await;
     let provider = provider(&server, &["acme"], Some(TOKEN));
@@ -525,22 +550,22 @@ impl Respond for BusyRepository {
     }
 }
 
-/// A repository unit stops at its limit of 1,000 rows and says so. Only its first page, the rows a
-/// card shows first, has its statuses asked with the listing: four batches of 25, not forty.
+/// Regression (entries 10, 22 of the second review): a repository unit asked the statuses of its
+/// first page with every load. It stops at its limit of 300 open rows, says so, and asks no status:
+/// three pages and the first once more, nothing else.
 #[tokio::test]
-async fn a_repository_over_its_row_limit_says_truncated_and_asks_one_pages_statuses() {
+async fn a_repository_over_its_row_limit_says_truncated_and_asks_no_status() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/contoso/app/pulls"))
         .respond_with(BusyRepository(server.uri()))
-        .expect(10)
+        .expect(4)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/api/graphql"))
-        .and(body_string_contains(": pullRequest(number: "))
         .respond_with(ok_json(json!({ "data": { "repository": {} } })))
-        .expect(4)
+        .expect(0)
         .mount(&server)
         .await;
     let provider = provider_with_token(&server);
@@ -548,21 +573,24 @@ async fn a_repository_over_its_row_limit_says_truncated_and_asks_one_pages_statu
     let busy = unit(&provider, &repository, "repo:contoso/app:open");
 
     let rows = answer(&provider, UnitRequest::full(busy)).await.expect("the repository");
-    assert_eq!(rows.rows.len(), 1000);
-    assert_eq!(rows.truncated, Some(Truncated { shown: 1000, total: None }));
+    assert_eq!(rows.rows.len(), 300);
+    assert_eq!(rows.truncated, Some(Truncated { shown: 300, total: None }));
+}
+
+fn timed_out() -> ResponseTemplate {
+    ResponseTemplate::new(504).set_body_string(
+        "<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body>nginx</body>\r\n</html>",
+    )
 }
 
 /// Regression (gateway-timeout-ladder-relearned): a search page that ran out of time behind
 /// GitHub's gateway was halved again on every load. The size that passed goes back with the
-/// answer, and the unit's next load starts there.
+/// answer, and the unit's next load starts there. Regression (entries 2, 12, 21 of the second
+/// review): the learned size never grew back. Once the trial wait passed, a load tries the double,
+/// and the size that passed replaces the stored one.
 #[tokio::test]
-async fn a_page_size_learned_from_a_504_is_kept_for_the_unit() {
+async fn a_page_size_learned_from_a_504_is_kept_and_grows_back() {
     let server = MockServer::start().await;
-    let timed_out = || {
-        ResponseTemplate::new(504).set_body_string(
-            "<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body>nginx</body>\r\n</html>",
-        )
-    };
     graphql(REVIEW)
         .and(body_string_contains(r#""first":100"#))
         .respond_with(timed_out())
@@ -577,19 +605,36 @@ async fn a_page_size_learned_from_a_504_is_kept_for_the_unit() {
         .await;
     let provider = provider(&server, &[], Some(TOKEN));
     let review = unit(&provider, &query(PullRequestScope::ReviewRequested), "mine:review:open");
+    let at =
+        |page_size: Option<usize>| UnitRequest { page_size, ..UnitRequest::full(review.clone()) };
 
-    let first = answer(&provider, UnitRequest::full(review.clone())).await.expect("50 passed");
-    assert_eq!(numbers(&first.rows), [5]);
-    assert_eq!(first.page_size, Some(50));
-    let again = UnitRequest { page_size: first.page_size, ..UnitRequest::full(review) };
-    let second = answer(&provider, again).await.expect("starts at 50");
+    let first = answer(&provider, at(None)).await.expect("50 passed");
+    assert_eq!((numbers(&first.rows), first.page_size), (vec![5], Some(50)));
+    let second = answer(&provider, at(first.page_size)).await.expect("starts at 50");
     assert_eq!((numbers(&second.rows), second.page_size), (vec![5], Some(50)));
     server.verify().await;
 
     server.reset().await;
+    graphql(REVIEW)
+        .and(body_string_contains(r#""first":100"#))
+        .respond_with(results(&[node("acme/app", 5, "2026-10-01T10:00:00Z", None)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    graphql(REVIEW)
+        .and(body_string_contains(r#""first":50"#))
+        .respond_with(timed_out())
+        .expect(0)
+        .mount(&server)
+        .await;
+    provider.client.forget_page_trials();
+    let grown = answer(&provider, at(Some(50))).await.expect("tries 100 again");
+    assert_eq!((numbers(&grown.rows), grown.page_size), (vec![5], Some(100)));
+    server.verify().await;
+
+    server.reset().await;
     graphql(REVIEW).respond_with(timed_out()).expect(4).mount(&server).await;
-    let review = unit(&provider, &query(PullRequestScope::ReviewRequested), "mine:review:open");
-    let error = answer(&provider, UnitRequest::full(review)).await.expect_err("every size");
+    let error = answer(&provider, at(None)).await.expect_err("every size");
     assert_eq!(error.to_string(), "504 Gateway Time-out (504 from /api/graphql)");
 }
 
@@ -608,11 +653,12 @@ async fn a_close_on_page_two_leaves_the_list_although_page_one_is_304() {
         "<{}/api/v3/repos/acme/app/pulls?state=open&sort=updated&direction=desc&per_page=100&page=2>; rel=\"next\"",
         server.uri()
     );
+    // Each load reads page 1 once more after page 2: three revalidations in all.
     pulls()
         .and(query_param_is_missing("page"))
         .and(header("if-none-match", "\"p1\""))
         .respond_with(ResponseTemplate::new(304).insert_header("etag", "\"p1\""))
-        .expect(1)
+        .expect(3)
         .with_priority(1)
         .mount(&server)
         .await;
@@ -768,7 +814,7 @@ async fn a_role_list_is_kept_from_the_shared_units() {
     let provider = provider(&server, &[], Some(TOKEN));
     let created = query(PullRequestScope::CreatedByMe);
     let before = provider.list_units(&created);
-    assert_eq!(ids(&before.units), ["mine:created:open"], "before the login is known");
+    assert_eq!(ids(&before.units), ["mine:created:open", "login"], "before the login is known");
     assert_eq!(before.keep, Keep::All);
     let all = query(PullRequestScope::Visible);
     answer(&provider, UnitRequest::full(unit(&provider, &all, "reach:open"))).await.expect("reach");
@@ -903,7 +949,7 @@ async fn a_rest_listing_asks_for_checks_an_earlier_search_listed() {
         .expect(1)
         .mount(&server)
         .await;
-    let provider = provider(&server, &["contoso"], Some(TOKEN));
+    let provider = provider_with_token(&server);
 
     let involved = unit(&provider, &query(PullRequestScope::Visible), "mine:involved:open");
     answer(&provider, UnitRequest::full(involved)).await.expect("search");
@@ -918,78 +964,11 @@ async fn a_rest_listing_asks_for_checks_an_earlier_search_listed() {
     );
 }
 
-/// A page of 30 rows asks for its statuses in two batches (25 and 5) side by side: each answer
-/// takes `BATCH_DELAY`, and the listing waits about one of them, not two. Every row gets the
-/// reviewer its batch names. A failed batch leaves only its own rows as the REST listing named them.
+/// The REST listing names only the reviewers still asked for (`cy` and a team). The rows'
+/// statuses name everyone whose review is in, with their latest opinion: ann approved and
+/// commented after, bob commented only. The listing itself asks no status.
 #[tokio::test]
-async fn a_pages_status_batches_go_out_side_by_side_and_each_attaches_its_rows() {
-    const BATCH_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
-    async fn mount_page(server: &MockServer) {
-        let rows: Vec<Value> = (1..=30)
-            .map(|number| {
-                let mut row = fixture("pull_request");
-                row["number"] = json!(number);
-                row
-            })
-            .collect();
-        Mock::given(method("GET"))
-            .and(path("/api/v3/repos/contoso/app/pulls"))
-            .respond_with(ok_json(Value::Array(rows)))
-            .mount(server)
-            .await;
-    }
-    let server = MockServer::start().await;
-    mount_page(&server).await;
-    let answer = |numbers: std::ops::RangeInclusive<u64>| {
-        let aliases: serde_json::Map<String, Value> = numbers
-            .map(|number| {
-                (format!("pr{number}"), json!({ "number": number, "reviewDecision": null,
-                    "latestReviews": { "nodes": [{ "state": "COMMENTED", "author": { "login": "ann", "databaseId": 1 } }] } }))
-            })
-            .collect();
-        ok_json(json!({ "data": { "repository": aliases } })).set_delay(BATCH_DELAY)
-    };
-    let batch = |first: u64| {
-        Mock::given(method("POST"))
-            .and(path("/api/graphql"))
-            .and(body_string_contains(format!("pr{first}: pullRequest(number: {first})")))
-    };
-    batch(1).respond_with(answer(1..=25)).expect(1).mount(&server).await;
-    batch(26).respond_with(answer(26..=30)).expect(1).mount(&server).await;
-    let provider = provider(&server, &["contoso"], Some(TOKEN));
-    let repository = in_repository("contoso/app", PullRequestScope::Repository);
-    let has_ann = |row: &review_core::PullRequestSummary| {
-        row.reviewers.iter().any(|reviewer| reviewer.identity.login.as_deref() == Some("ann"))
-    };
-
-    let started = std::time::Instant::now();
-    let listed = list(&provider, &repository).await.expect("REST listing");
-    let waited = started.elapsed();
-    assert_eq!(listed.len(), 30);
-    assert!(listed.iter().all(has_ann), "every batch attached its rows");
-    assert!(waited < BATCH_DELAY * 2, "one after the other takes two delays: {waited:?}");
-
-    server.reset().await;
-    mount_page(&server).await;
-    batch(1).respond_with(answer(1..=25)).expect(1).mount(&server).await;
-    batch(26)
-        .respond_with(ok_json(json!({ "data": null, "errors": [{
-            "type": "FORBIDDEN", "message": "Resource not accessible by integration"
-        }] })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let listed = list(&provider, &repository).await.expect("REST listing");
-    let attached: Vec<u64> =
-        listed.iter().filter(|row| has_ann(row)).map(|row| row.number).collect();
-    assert_eq!(attached, (1..=25).collect::<Vec<_>>(), "the failed batch's rows stay as listed");
-}
-
-/// The REST listing names only the reviewers still asked for (`cy` and a team). One status request
-/// for the listed rows adds everyone whose review is in, with their latest opinion: ann approved
-/// and commented after, bob commented only. The rows' checks then cost no further request.
-#[tokio::test]
-async fn a_rest_listing_names_everyone_whose_review_is_in() {
+async fn row_statuses_name_everyone_whose_review_is_in() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/contoso/app/pulls"))
@@ -1015,12 +994,19 @@ async fn a_rest_listing_names_everyone_whose_review_is_in() {
         .expect(1)
         .mount(&server)
         .await;
-    let provider = provider(&server, &["contoso"], Some(TOKEN));
+    let provider = provider_with_token(&server);
     let repository = in_repository("contoso/app", PullRequestScope::Repository);
 
     let rows = list(&provider, &repository).await.expect("REST listing");
-    let reviewers: Vec<(&str, ReviewVote)> = rows[0]
+    let listed: Vec<&str> =
+        rows[0].reviewers.iter().map(|reviewer| reviewer.identity.id.as_str()).collect();
+    assert_eq!(listed, ["3", "team:77"], "the reviewers the REST listing names");
+    let statuses = provider.row_statuses("contoso/app", &[1234]).await.expect("checks");
+    let reviewers: Vec<(&str, ReviewVote)> = statuses[0]
+        .1
         .reviewers
+        .as_deref()
+        .unwrap_or_default()
         .iter()
         .map(|reviewer| (reviewer.identity.id.as_str(), reviewer.vote))
         .collect();
@@ -1033,12 +1019,10 @@ async fn a_rest_listing_names_everyone_whose_review_is_in() {
             ("team:77", ReviewVote::None)
         ]
     );
-    let statuses = provider.row_statuses("contoso/app", &[1234]).await.expect("checks");
-    assert_eq!(statuses[0].1.reported, Some(CheckState::Passed), "answered from the listing");
+    assert_eq!(statuses[0].1.reported, Some(CheckState::Passed));
 }
 
-/// A status request that fails during the listing leaves the rows as listed; their checks are
-/// asked for again on their own, where the failure shows.
+/// A status request that fails leaves the listing as it is and shows its failure on the rows.
 #[tokio::test]
 async fn a_failed_status_request_keeps_the_rest_listing() {
     let server = MockServer::start().await;
@@ -1054,17 +1038,15 @@ async fn a_failed_status_request_keeps_the_rest_listing() {
         .respond_with(ok_json(json!({ "data": null, "errors": [{
             "type": "FORBIDDEN", "message": "Resource not accessible by integration"
         }] })))
-        .expect(2)
+        .expect(1)
         .mount(&server)
         .await;
-    let provider = provider(&server, &["contoso"], Some(TOKEN));
+    let provider = provider_with_token(&server);
     let repository = in_repository("contoso/app", PullRequestScope::Repository);
 
-    let rows = list(&provider, &repository).await.expect("the listing still answers");
-    let listed: Vec<&str> =
-        rows[0].reviewers.iter().map(|reviewer| reviewer.identity.id.as_str()).collect();
-    assert_eq!(listed, ["3", "team:77"], "the reviewers the REST listing names");
-    let error = provider.row_statuses("contoso/app", &[1234]).await.expect_err("asked again");
+    let rows = list(&provider, &repository).await.expect("the listing answers");
+    assert_eq!(numbers(&rows), [1234]);
+    let error = provider.row_statuses("contoso/app", &[1234]).await.expect_err("its failure");
     assert_eq!(error.status(), Some(403));
 }
 
@@ -1112,3 +1094,7 @@ async fn a_missing_pull_request_in_the_status_batch_is_left_out() {
     let error = provider.row_statuses("contoso/app", &[7, 8]).await.expect_err("not a missing row");
     assert_eq!(error.status(), Some(403));
 }
+
+mod batches;
+mod rows;
+mod walks;

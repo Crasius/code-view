@@ -1,6 +1,11 @@
-//! Request building: API roots, GitHub headers, auth and `Link`-header pagination.
+//! Request building: API roots, GitHub headers, auth and `Link`-header pagination, and what one
+//! connection keeps in memory between list loads: owner kinds, the reach, the login, the
+//! organization names single sign-on hid, the statuses the full-node searches brought (dropped
+//! by a REST listing of the same rows, and by a slim search or the full search itself once no
+//! full search's latest answer lists the row), and when a search last ran out of
+//! time at a page size ([`PAGE_TRIAL_WAIT`]). Nothing of it is saved; each start learns it again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -19,10 +24,9 @@ pub(crate) const PUBLIC_API_ROOT: &str = "https://api.github.com";
 /// Page size for every REST and GraphQL listing; GitHub's maximum.
 pub(crate) const PER_PAGE: usize = 100;
 
-/// Time between two owner searches of one connection: our own spacing, while the documentation
-/// does not say whether GraphQL `search` counts against the search limit of 30 per minute
-/// (`pull_requests::units::search`).
-pub(crate) const OWNER_SEARCH_SPACING: Duration = Duration::from_secs(2);
+/// How long a search page size that a gateway timeout made smaller is kept before a load tries the
+/// double again (`pull_requests::units::search`): our own number.
+pub(crate) const PAGE_TRIAL_WAIT: Duration = Duration::from_secs(3600);
 
 /// REST and GraphQL endpoints derived from the web root the user configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +68,15 @@ impl Paging {
     }
 }
 
+/// What a walk over `rel="next"` links read ([`GitHubClient::collect_walk`]).
+pub(crate) struct Walk<T> {
+    pub items: Vec<T>,
+    /// The host named a further page, or the limit cut a page, when the walk stopped.
+    pub has_more: bool,
+    /// Pages read.
+    pub pages: usize,
+}
+
 pub(crate) struct GitHubClient {
     http: Client,
     connection: Connection,
@@ -74,17 +87,23 @@ pub(crate) struct GitHubClient {
     reach: tokio::sync::Mutex<Option<(std::time::Instant, Reach)>>,
     /// The signed-in user's login, once any answer named it.
     login: Mutex<Option<String>>,
-    /// When the next owner search may go out (`units::search`, spacing of owner searches).
-    owner_search_at: tokio::sync::Mutex<Option<tokio::time::Instant>>,
-    /// The time between two owner searches: [`OWNER_SEARCH_SPACING`], none in the test builds
-    /// (the crate's own tests, `test-support`): their mock hosts count no search and answer at once.
-    owner_search_spacing: Duration,
+    /// When a search last ran out of time at a page size or tried a larger one, by its query: a
+    /// smaller learned size is tried larger again [`PAGE_TRIAL_WAIT`] after it.
+    page_trials: Mutex<HashMap<String, std::time::Instant>>,
     organization_logins: Mutex<HashMap<u64, String>>,
-    /// The checks of the rows the searches listed, by repository and number: what a list row's
-    /// checks are answered from without a request. Each search answer replaces its rows' entries;
-    /// at most [`MAX_LISTED_STATUSES`] are kept.
+    /// The checks of the rows the full-node searches listed, by repository and number: what a list
+    /// row's checks are answered from without a request. Each full search answer replaces its rows'
+    /// entries; a REST listing drops them, and so do a slim search and a full search that no longer
+    /// lists a row, unless a full search's latest answer still lists it. At most
+    /// [`MAX_LISTED_STATUSES`] are kept.
     listed_statuses: Mutex<HashMap<(String, u64), RowStatus>>,
+    /// The rows each full-node search listed in its latest answer, by its query: whether a
+    /// remembered status is still as current as the latest listing of its row.
+    full_listings: Mutex<HashMap<String, HashSet<RowKey>>>,
 }
+
+/// A row of a listing: its repository and number.
+pub(crate) type RowKey = (String, u64);
 
 /// Search results are capped at 1000 per search; a few searches' worth of rows stay known.
 const MAX_LISTED_STATUSES: usize = 5000;
@@ -99,14 +118,10 @@ impl GitHubClient {
             owner_kinds: Mutex::new(HashMap::new()),
             reach: tokio::sync::Mutex::new(None),
             login: Mutex::new(None),
-            owner_search_at: tokio::sync::Mutex::new(None),
-            owner_search_spacing: if cfg!(any(test, feature = "test-support")) {
-                Duration::ZERO
-            } else {
-                OWNER_SEARCH_SPACING
-            },
+            page_trials: Mutex::new(HashMap::new()),
             organization_logins: Mutex::new(HashMap::new()),
             listed_statuses: Mutex::new(HashMap::new()),
+            full_listings: Mutex::new(HashMap::new()),
         }
     }
 
@@ -161,28 +176,50 @@ impl GitHubClient {
         path: &str,
         query: &[(&str, String)],
         paging: Paging,
-        mut extract: impl FnMut(P) -> Vec<T>,
+        extract: impl FnMut(P) -> Vec<T>,
     ) -> Result<Vec<T>>
     where
         P: DeserializeOwned,
     {
-        let mut items = Vec::new();
+        Ok(self.collect_walk(path, query, paging, extract).await?.items)
+    }
+
+    /// [`Self::collect_pages`], also saying whether the host had more when the walk stopped and how
+    /// many pages it read.
+    pub(crate) async fn collect_walk<P, T>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        paging: Paging,
+        mut extract: impl FnMut(P) -> Vec<T>,
+    ) -> Result<Walk<T>>
+    where
+        P: DeserializeOwned,
+    {
+        let mut walk = Walk { items: Vec::new(), has_more: false, pages: 0 };
         let mut request = self.rest(Method::GET, path).query(query);
-        for _ in 0..paging.max_pages {
+        while walk.pages < paging.max_pages {
             // Conditional GETs: GitHub answers an unchanged page with a 304 that costs no quota.
             let fetched = http::fetch(request).await?;
+            walk.pages += 1;
             let page: P = fetched.json()?;
-            items.extend(extract(page));
-            if items.len() >= paging.limit {
-                items.truncate(paging.limit);
+            walk.items.extend(extract(page));
+            if walk.items.len() >= paging.limit {
+                walk.has_more = walk.items.len() > paging.limit || fetched.next_link.is_some();
+                walk.items.truncate(paging.limit);
                 break;
             }
             let Some(next) = fetched.next_link else {
                 break;
             };
+            if walk.pages >= paging.max_pages {
+                // The page bound ends the walk with this link still named.
+                walk.has_more = true;
+                break;
+            }
             request = self.request(Method::GET, self.same_origin(&next)?);
         }
-        Ok(items)
+        Ok(walk)
     }
 
     /// Pagination links must stay on the API host so the token never leaves it. Hosts compare
@@ -222,18 +259,27 @@ impl GitHubClient {
         *lock(&self.login) = Some(login.to_owned());
     }
 
-    pub(crate) fn owner_search_at(&self) -> &tokio::sync::Mutex<Option<tokio::time::Instant>> {
-        &self.owner_search_at
+    /// Whether the search `query`, whose learned page size is smaller than [`PER_PAGE`], tries a
+    /// larger one now: none ran out of time or tried for [`PAGE_TRIAL_WAIT`]. A yes books the try.
+    pub(crate) fn takes_page_trial(&self, query: &str) -> bool {
+        let mut trials = lock(&self.page_trials);
+        let now = std::time::Instant::now();
+        let is_due = trials.get(query).is_none_or(|at| now.duration_since(*at) >= PAGE_TRIAL_WAIT);
+        if is_due {
+            trials.insert(query.to_owned(), now);
+        }
+        is_due
     }
 
-    pub(crate) fn owner_search_spacing(&self) -> Duration {
-        self.owner_search_spacing
+    /// The search `query` ran out of time at a page size: no larger one for [`PAGE_TRIAL_WAIT`].
+    pub(crate) fn note_page_timeout(&self, query: &str) {
+        lock(&self.page_trials).insert(query.to_owned(), std::time::Instant::now());
     }
 
-    /// The client with `spacing` between its owner searches, whatever the build's default.
+    /// Forgets every page size trial, as if [`PAGE_TRIAL_WAIT`] had passed for each.
     #[cfg(test)]
-    pub(crate) fn with_owner_search_spacing(self, spacing: Duration) -> Self {
-        Self { owner_search_spacing: spacing, ..self }
+    pub(crate) fn forget_page_trials(&self) {
+        lock(&self.page_trials).clear();
     }
 
     pub(crate) fn cached_organization_login(&self, id: u64) -> Option<String> {
@@ -253,12 +299,38 @@ impl GitHubClient {
         cache.extend(statuses);
     }
 
-    /// Drops what a search listed for `rows`: a later listing without checks (REST) shows them,
-    /// so their checks are asked for again instead of answered from an older search.
+    /// Drops what a search listed for `rows`: a later listing without checks (REST) shows them, so
+    /// their checks are asked for again instead of answered from an older search.
     pub(crate) fn forget_statuses<'a>(&self, rows: impl IntoIterator<Item = (&'a str, u64)>) {
         let mut cache = lock(&self.listed_statuses);
         for (repo, number) in rows {
             cache.remove(&(repo.to_owned(), number));
+        }
+    }
+
+    /// The full-node search `query` answered with `rows`: the rows that left it lose their
+    /// remembered status unless another full search's latest answer lists them.
+    pub(crate) fn settle_full_listing(&self, query: &str, rows: HashSet<RowKey>) {
+        let mut listings = lock(&self.full_listings);
+        let left = listings.insert(query.to_owned(), rows).unwrap_or_default();
+        let mut cache = lock(&self.listed_statuses);
+        for key in left {
+            if !listings.values().any(|listed| listed.contains(&key)) {
+                cache.remove(&key);
+            }
+        }
+    }
+
+    /// A listing without checks (a slim search node) names `rows`: each loses its remembered
+    /// status unless a full search's latest answer lists it too, whose status is then as current.
+    /// Deterministic whichever of the two answered first.
+    pub(crate) fn forget_unlisted_statuses(&self, rows: impl IntoIterator<Item = RowKey>) {
+        let listings = lock(&self.full_listings);
+        let mut cache = lock(&self.listed_statuses);
+        for key in rows {
+            if !listings.values().any(|listed| listed.contains(&key)) {
+                cache.remove(&key);
+            }
         }
     }
 
