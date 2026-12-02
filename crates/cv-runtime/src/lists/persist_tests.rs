@@ -1,5 +1,6 @@
 //! The disk form: what an earlier run left, as the next run reads it back.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use cv_testkit::ScratchDir;
@@ -14,7 +15,10 @@ use crate::lists::fixture::{
     at, full, key, planned, planned_keeping, planned_reporting, pr, row, shown, store, unit,
     unit_key, updated,
 };
-use crate::lists::{ListKey, ListState, ListStore, Origin, restore};
+use crate::lists::policy::{Hosts, Inputs, Now, SHOWN, decide};
+use crate::lists::{
+    Decision, Lease, ListKey, ListState, ListStore, Origin, Presence, Schedule, restore,
+};
 
 /// The next run: a store of its own that took in what `cold` holds at `clock`'s time.
 fn next_run(cold: &ColdTier, clock: &ManualClock) -> ListStore {
@@ -614,9 +618,25 @@ fn an_entry_restored_without_its_unit_files_is_planned_again() {
     assert!(restarted.facts().is_empty(), "nothing would load it");
     planned(&restarted, &open, &["org"]);
     assert!(restarted.has_recipe(&open));
-    let facts = restarted.facts();
-    let org = facts.iter().find(|facts| facts.key == unit_key("org")).expect("its unit");
-    assert_eq!((org.answered_at, org.origin), (None, None), "never answered in this run: due");
+    let lease = Lease { key: open.clone(), class: SHOWN, repositories: Vec::new() };
+    restarted.set_leases("page", vec![lease]);
+    let now = Now { wall: clock.wall(), mono: Duration::ZERO };
+    let units = restarted.facts();
+    let leased_at = units.iter().map(|facts| (facts.key.clone(), clock.wall())).collect();
+    let decided = decide(&Inputs {
+        units: &units,
+        leased_at: &leased_at,
+        in_flight: &HashSet::new(),
+        requests: &HashMap::new(),
+        hosts: &Hosts::default(),
+        presence: Presence { visible: true, focused: true, last_input: Duration::ZERO },
+        now,
+        last_paced: None,
+        schedule: &Schedule::unseen(),
+        seed: 1,
+    });
+    let org = decided.iter().find(|decided| decided.key == unit_key("org")).expect("its unit");
+    assert!(matches!(org.decision, Decision::Load { .. }), "its unit is due: {org:?}");
 }
 
 /// A unit is written again at once when its rows changed, and only every five minutes when only

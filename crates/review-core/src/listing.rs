@@ -136,6 +136,7 @@ pub struct Reports {
     /// True: a row carries its line counts, and a row without them has none known to the host.
     /// False: a row without them says nothing about them.
     pub line_counts: bool,
+    /// What a row's reviewer list means, an empty one included ([`ReviewerReport`]).
     pub reviewers: ReviewerReport,
 }
 

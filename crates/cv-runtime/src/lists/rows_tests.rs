@@ -416,6 +416,45 @@ fn a_detail_between_a_full_and_a_rest_answer_keeps_the_row() {
     }
 }
 
+/// Known and not built (review of the third round of prl-row-reports, blocking entry): a detail or
+/// a slim answer at a newer update time keeps the held reviewers and takes the new time, so a REST
+/// answer at that time keeps reviewers reported for the older state, where the same REST answer
+/// landing first names its requests. Both orders are pinned; the exact rule needs the update time
+/// the held reviewers were reported for, which the record does not keep.
+#[test]
+fn a_requests_listing_after_a_newer_copy_without_reviewers_depends_on_the_order() {
+    let dee = || reviewed(updated(row(1), 2), &[reviewer("dee", ReviewVote::None)]);
+    let dee_read = [("dee".to_owned(), ReviewVote::None)];
+    let detail = PullRequestSummary { reviewers: Vec::new(), ..detail_of(updated(full_row(), 2)) };
+    let slim = PullRequestSummary { reviewers: Vec::new(), ..updated(full_row(), 2) };
+    for (between, is_detail, copy) in [("a detail", true, detail), ("a slim answer", false, slim)] {
+        let fully_listed = || {
+            let (listed, _clock) = store();
+            let units = [("search", FULL), ("owner", SLIM), ("rest", REST)];
+            planned_reporting(&listed, &key(StateFilter::Open), &units);
+            listed.merge_answer(&unit_key("search"), at(10), full(vec![full_row()]));
+            listed
+        };
+        let take = |listed: &crate::lists::ListStore, asked: u64| {
+            if is_detail {
+                listed.learn_row(&pr(1), copy.clone(), at(asked));
+            } else {
+                listed.merge_answer(&unit_key("owner"), at(asked), full(vec![copy.clone()]));
+            }
+        };
+
+        let first = fully_listed();
+        take(&first, 20);
+        first.merge_answer(&unit_key("rest"), at(30), full(vec![dee()]));
+        assert_eq!(reviewers_of(&first, 1), ann_and_cy_read(), "{between} first: the old ones");
+
+        let last = fully_listed();
+        last.merge_answer(&unit_key("rest"), at(20), full(vec![dee()]));
+        take(&last, 30);
+        assert_eq!(reviewers_of(&last, 1), dee_read, "the REST answer before {between}");
+    }
+}
+
 /// A source that does not report reviewers (GitHub's slim owner node) names none: the held list
 /// stays.
 #[test]

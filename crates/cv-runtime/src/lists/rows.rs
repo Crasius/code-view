@@ -26,14 +26,16 @@
 //!   - The reviewers after a copy takes over depend on three things only: what the answering
 //!     unit reports, the answer's row and the held copy. No other unit, no lease and no mark on
 //!     the record decide them, so an answer cannot be shielded by a unit that never answers
-//!     again, and the order of answers decides no more than the takeover rules above do.
+//!     again. The held reviewers can be older than the held update time (a detail or a slim
+//!     answer moves it and keeps them), and then the order of answers decides (Known and not
+//!     built, below).
 //!     - Reviewers with their votes (GitHub's full search node, Azure DevOps): the answer
 //!       stands, an empty list included.
 //!     - Every reviewer without votes (GitLab's listings): the answer stands, an empty list
 //!       included; votes come with the row statuses.
 //!     - The pending requests only (GitHub's REST repository listing): when the row and the held
-//!       copy name the same update time, the held reviewers stay. Nothing changed on the host
-//!       since the held copy, and a fuller source may have named more (who voted, who
+//!       copy name the same update time, the held reviewers stay. The pull request is in the
+//!       state the held copy names, and a fuller source may have named more (who voted, who
 //!       commented, a request this listing maps otherwise), so the two sources cannot change the
 //!       row back and forth. When the update times differ or one is missing, the answer stands:
 //!       the requests are the reviewers and the held votes go. The pull request changed and this
@@ -56,6 +58,11 @@
 //!     did so before units said what they report.
 //!   - At one update time a copy asked earlier does not take over from one asked later, whatever
 //!     each reports; the store did so before units said what they report.
+//!   - A detail or a slim answer at a newer update time keeps the held reviewers and takes the
+//!     new time, so a REST answer at that time keeps reviewers reported for an older state, where
+//!     the same REST answer landing first names its requests; the row stays so until a source
+//!     with a reviewer report answers or the update time moves. The exact rule needs the update
+//!     time the held reviewers were reported for, which the record does not keep.
 //!   - The rule for the pending requests rests on both of GitHub's APIs naming one update time
 //!     for one state of a pull request, which the scripted hosts do and nobody observed on the
 //!     host.
@@ -348,7 +355,7 @@ fn listing_over(
 ) -> PullRequestSummary {
     let is_held_state = row.updated_at.is_some() && row.updated_at == held.updated_at;
     match reports.reviewers {
-        // Nothing changed on the host since the held copy, which a fuller source may have named.
+        // The pull request is in the held copy's state, which a fuller source may have named.
         ReviewerReport::Requested if is_held_state => row.reviewers.clone_from(&held.reviewers),
         ReviewerReport::Unreported if row.reviewers.is_empty() => {
             row.reviewers.clone_from(&held.reviewers);
