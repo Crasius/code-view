@@ -172,6 +172,9 @@ pub struct ProblemAction {
     /// Button text: "Authorize for acme".
     pub label: String,
     pub url: String,
+    /// The organisation the link authorizes, where the host named it: a list says "Needs SSO for
+    /// {organization}" from it, never from the label.
+    pub organization: Option<String>,
 }
 
 /// One way to create a token, with the exact settings to choose on the platform's page.

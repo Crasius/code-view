@@ -35,6 +35,7 @@ mod size;
 use std::collections::BTreeSet;
 
 use cv_base::theme::{self, icons, style};
+use cv_runtime::lists::UnitKey;
 use cv_runtime::route::{Landing, Navigator, PullRequestKey, Route};
 use cv_services::diff_stats::{DiffStats, StatRow};
 use cv_services::self_review::{Identities, RowAsk, RowRequests};
@@ -42,6 +43,7 @@ use cv_services::writes::flights::Flights;
 use cv_widgets::numbers::number_prefix;
 use cv_widgets::states::{self, Action};
 use egui::{Rect, Stroke, StrokeKind, Ui, pos2, vec2};
+use review_core::listing::Truncated;
 use review_core::{ProviderKind, PullRequestSummary};
 use review_store::{Favorites, RepositorySections, SectionKey};
 
@@ -57,7 +59,9 @@ use self::keys::RowKeys;
 use super::favorites::{FavoriteQueries, HiddenFavorites};
 use super::interest::Interest;
 use super::pauses::Pauses;
-use super::queries::{CardFreshness, ConnectionQueries, ConnectionResult, Moment, key_of};
+use super::queries::{
+    CardFreshness, ConnectionQueries, ConnectionResult, Moment, card_freshness, key_of,
+};
 use super::statuses::{RowStatuses, StatusRow};
 use super::warm::AheadRow;
 
@@ -104,6 +108,8 @@ pub(crate) enum ListAction {
     RefreshCard(String),
     /// A waiting card's "Retry now": the origin whose rate-limit pause ends now.
     RetryNow(String),
+    /// A failed source's Retry, or "Retry all": these units alone, by the owner.
+    RetrySources(Vec<UnitKey>),
     /// Back to the overview's default filters: every role, active, all repositories.
     ClearFilters,
     /// Switch to the tab that lists pull requests in every state.
@@ -154,6 +160,8 @@ enum Row<'a> {
     HiddenFavorites(&'a HiddenFavorites),
     /// The header of a repository's rows ([`cards::sections`]).
     Section(Section<'a>),
+    /// The end of a card whose units stopped at their row limit ([`cards::footer`]).
+    Footer(Truncated),
 }
 
 /// What a card's header shows.
@@ -357,7 +365,8 @@ pub(crate) fn show(
                 let header = Rect::from_min_size(card.min, vec2(card.width(), HEADER_HEIGHT));
                 let is_collapsible =
                     queries.is_collapsible() || matches!(group.header, Header::Favorites { .. });
-                action = action.take().or(header::paint(ui, header, group, is_collapsible));
+                let picked = header::paint(ui, header, group, is_collapsible, drawn.navigator);
+                action = action.take().or(picked);
                 if group.opening > 0.0 {
                     ui.painter().hline(
                         card.x_range(),
@@ -440,7 +449,18 @@ fn paint_body(
         let is_last = index + 1 == group.body.len();
         match row {
             Row::Message(result) => {
-                action = action.take().or(notes::paint_message(ui, rect, result));
+                // A connection's card is its header's state; a starred repository's note in the
+                // Favorites card has a state of its own, which the lane's roll-up does not keep.
+                let own;
+                let state = match group.header {
+                    Header::Connection(_) => group.freshness.as_ref(),
+                    Header::Favorites { .. } => {
+                        own = card_freshness::of(result, hosts.moment);
+                        own.as_ref()
+                    }
+                };
+                let note = notes::paint_message(ui, rect, result, state, drawn.navigator);
+                action = action.take().or(note);
             }
             Row::Empty { is_filtered } => {
                 action = action.take().or(notes::paint_empty(
@@ -458,6 +478,7 @@ fn paint_body(
                 }
             }
             Row::HiddenFavorites(hidden) => notes::paint_hidden_favorites(ui, rect, hidden),
+            Row::Footer(truncated) => cards::footer::paint(ui, rect, *truncated, drawn.navigator),
             Row::Section(section) => {
                 let look = (is_last, opacity, hosts.moment);
                 let toggled = sections::paint(ui, rect, section, look, drawn.navigator);
@@ -578,9 +599,11 @@ fn paint_pull_request(
 
 fn row_height(row: &Row<'_>) -> f32 {
     match row {
-        Row::Empty { .. } | Row::Waiting(_) | Row::NoFavorites | Row::HiddenFavorites(_) => {
-            EMPTY_HEIGHT
-        }
+        Row::Empty { .. }
+        | Row::Waiting(_)
+        | Row::NoFavorites
+        | Row::HiddenFavorites(_)
+        | Row::Footer(_) => EMPTY_HEIGHT,
         Row::Message(_) => MESSAGE_HEIGHT,
         Row::Item(..) | Row::Skeleton(_) => ROW_HEIGHT,
         Row::Leaving(.., gone) => leaving::height(*gone),
@@ -630,6 +653,7 @@ pub(super) mod tests {
     use crate::pull_request_list::queries::{ConnectionQueries, ConnectionResult, Moment};
     use crate::pull_request_list::statuses::RowStatuses;
 
+    mod sources;
     mod truth;
 
     /// Row `number` of `group/app`, by "Ada" from `feature`: the meta line and branch tests read

@@ -2,12 +2,14 @@
 //! it up to date ([`sync`]).
 //!
 //! - **When the view's version moved**: the rows (one clone per change, never per frame), what the
-//!   unit notes say (the first failure, the age, a saved copy, the owner's pending refresh, a unit
-//!   on its first load, the APIs), the changed marks and the leaving rows, and the retention of the
-//!   merged and closed rows a new answer lists.
-//! - **Every frame, outside that check**: whether a load of the list runs and whether the page's
-//!   last lease set holds the card. Neither moves a view's version: a load that starts touches only
-//!   the engine's flight.
+//!   unit notes say (each unit as a source, `sources.rs`; the first failure, the age, a saved copy,
+//!   the owner's pending refresh, a unit on its first load, the APIs, the row limit a unit
+//!   reached), the changed marks and the leaving rows, and the retention of the merged and closed
+//!   rows a new answer lists.
+//! - **Every frame, outside that check**: whether a load of the list runs, whether the page's last
+//!   lease set holds the card, and when the engine retries a failed unit. None of them moves a
+//!   view's version: a load that starts touches only the engine's flight, a planned retry only the
+//!   engine.
 //!
 //! An own write is told from a host change by [`cv_services::writes::Writes::last`]: a new answer
 //! marks the rows the host changed, a write only follows them, and a row the write moved out of
@@ -18,12 +20,13 @@ use std::sync::Arc;
 
 use cv_services::Services;
 use review_core::http::Api;
-use review_core::listing::ErrorKind;
+use review_core::listing::{ErrorKind, Truncated};
 use review_core::{PullRequestState, PullRequestSummary, WallTime};
 
 use super::super::changes::RowChanges;
+use super::sources::Source;
 use super::{ConnectionResult, LEAVE_SECONDS, Leaving, key_of};
-use cv_runtime::lists::{ListKey, ListView, Origin};
+use cv_runtime::lists::{ListKey, ListView};
 
 /// The card's copy of its view (module doc).
 #[derive(Debug, Default)]
@@ -36,6 +39,10 @@ pub(crate) struct Shown {
     pub(super) is_loading: bool,
     /// The page's last lease set holds the card.
     pub(super) is_leased: bool,
+    /// The engine's earliest planned retry of a unit of the list.
+    pub(super) next_try: Option<WallTime>,
+    /// The rows shown of the units that stopped at their row limit, added up.
+    pub(super) truncated: Option<Truncated>,
     /// Each unit's answer time, in recipe order: a new answer moves one.
     answers: Vec<Option<WallTime>>,
     /// The view version this copy was taken at.
@@ -57,6 +64,8 @@ pub(crate) struct Notes {
     pub(super) is_checking: bool,
     /// A unit has neither an origin nor an error: it is on its first load.
     pub(super) is_unanswered: bool,
+    /// One per unit of the view, in recipe order.
+    pub(super) sources: Vec<Source>,
 }
 
 impl Shown {
@@ -90,6 +99,7 @@ pub(in crate::pull_request_list) fn sync(
     };
     card.shown.is_loading = services.lists.is_loading(&key);
     card.shown.is_leased = is_leased;
+    card.shown.next_try = services.lists.next_try(&key);
     let was_shown = card.shown.synced_at.is_some_and(|at| now - at < f64::from(LEAVE_SECONDS));
     card.shown.synced_at = Some(now);
     // Every sync, also one whose view did not move: a write elsewhere must not make this card's
@@ -179,10 +189,12 @@ fn take_notes(card: &mut ConnectionResult, view: &ListView, has_rows: bool) {
         if has_rows && notes.len() > 1 { format!("{}: {text}", note.label) } else { text }
     });
     card.shown.notes.age = view.age;
-    card.shown.notes.is_saved = notes.iter().any(|note| note.origin == Some(Origin::Restored));
+    card.shown.notes.is_saved = notes.iter().any(Source::is_saved);
     card.shown.notes.is_checking = notes.iter().any(|note| note.is_checking);
+    card.shown.notes.sources = notes.iter().map(Source::of).collect();
     card.shown.notes.is_unanswered =
-        notes.iter().any(|note| note.origin.is_none() && note.error.is_none());
+        card.shown.notes.sources.iter().any(|source| source.is_unanswered);
+    card.shown.truncated = view.truncated;
     let apis: Vec<Api> = notes.iter().filter_map(|note| note.api).collect();
     if !apis.is_empty() {
         card.apis = apis;

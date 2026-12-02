@@ -304,6 +304,18 @@ impl ListStore {
         }
     }
 
+    /// Asks for a load of `units` alone, at `now`: a retry of one source leaves the other units of
+    /// its lists as they are.
+    pub fn want_units(&self, units: &[UnitKey], want: Want, now: WallTime) {
+        let mut state = self.lock();
+        let tick = state.touch();
+        for unit in units {
+            if let Some(record) = state.unit_mut(unit) {
+                record.want(want, now, tick);
+            }
+        }
+    }
+
     /// What the policy reads about every unit the store holds.
     pub fn facts(&self) -> Vec<UnitFacts> {
         let state = self.lock();

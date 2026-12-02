@@ -31,6 +31,7 @@ mod card;
 pub(crate) mod card_freshness;
 mod connections;
 pub(crate) mod leases;
+pub(crate) mod sources;
 pub(crate) mod view;
 
 /// One connection's card: the list it shows, the page's copy of it and the rows on their way out

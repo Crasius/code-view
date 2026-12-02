@@ -256,6 +256,11 @@ impl PullRequestListPage {
         if let Some(origin) = &asks.resume {
             actions::retry_now(self, services, origin);
         }
+        if let Some(action) =
+            asks.way_out.and_then(|way| actions::way_out(way, ui.ctx(), navigator))
+        {
+            actions::apply(self, services, action);
+        }
         if asks.toggles_sections {
             let sections = &mut services.settings.repository_sections;
             sections.is_grouped = !sections.is_grouped;
