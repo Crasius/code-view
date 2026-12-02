@@ -26,11 +26,14 @@
 //! 6. A network or server failure is retried after 5 s, 15 s and 60 s, then at the interval, each
 //!    +-20 % ([`Schedule::retry_jitter`]). The units that failed in one request retry together:
 //!    from the last of their failures, with one jitter per request, so they share a request again.
-//!    An answer of another unit of the same connection and API after the unit's first failure in a
-//!    row wakes it at once, once per streak: a unit that failed again after that follows its steps
-//!    (`policy/retry.rs`). A refused token, a missing listing, an unsupported or undecodable one
-//!    wait for the owner; saving the connection's sign-in again (`ListStore::forget_refusals`)
-//!    drops a refused token's failure and asks for one load.
+//!    An answer of another unit of the same connection and API to a request sent after the unit's
+//!    first failure in a row wakes it at once, once per streak: a unit that failed again after
+//!    that follows its steps (`policy/retry.rs`). Once the steps are used up, a request whose
+//!    every unit failed (the host down, or one unit failing the shared request) is asked again
+//!    unit by unit once (`engine.rs`). A refused token, a missing listing, an unsupported or
+//!    undecodable one wait for the owner; saving the connection's sign-in again
+//!    (`ListStore::forget_refusals`) drops a refused token's failure and asks for one load, and a
+//!    refusal that a fetch sent before that save lands afterwards is retried once.
 //! 7. A lease that appears loads a unit whose answer arrived more than 20 s ago, and a copy saved
 //!    by an earlier run whatever its age; otherwise a unit is due once its interval passed since
 //!    its answer was asked for (since it arrived when no ask time is known, as in an older saved
@@ -70,6 +73,7 @@ use review_core::http::Class;
 use review_core::listing::{ErrorKind, Mode, Rank};
 
 use self::cross::cross;
+pub(crate) use self::retry::is_past_the_steps;
 use self::retry::{Failures, limit_wait, retry};
 use super::entry::{ConnectionStamp, UnitKey};
 use super::store::UnitFacts;

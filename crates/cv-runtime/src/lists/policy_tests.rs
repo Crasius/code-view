@@ -222,6 +222,44 @@ fn a_refused_token_is_not_retried() {
     assert_eq!(case.of(now(700), "repo:a"), load(Class::User, Cause::Asked));
 }
 
+/// Regression (review of prl-policy-fix, finding 12's gap): a fetch sent with the old token landed
+/// its 401 after the connection was saved again, and the unit waited for the owner after all. A
+/// refusal of a fetch sent before the saved want loads once; the next refusal waits again.
+#[test]
+fn a_refusal_that_lands_after_the_sign_in_was_saved_loads_once() {
+    let (store, clock) = leased_store();
+    clock.advance(Duration::from_secs(10));
+    let sent = at(10);
+    clock.advance(Duration::from_secs(5));
+    let saved = Want { by_user: false, class: KEPT };
+    store.forget_refusals(&stamp(), &[unit_key("repo:a")], saved);
+    let refused = || ProviderError::Status { status: 401, path: "/x".into(), body: String::new() };
+    store.fail_unit(&unit_key("repo:a"), sent, refused());
+
+    assert_eq!(decide_store(&store, now(15), &[]), load(Class::Visible, Cause::Retry));
+    clock.advance(Duration::from_secs(1));
+    store.fail_unit(&unit_key("repo:a"), at(16), refused());
+    let waits = Decision::Skip { reason: Reason::NotRetried(Refusal::SignIn) };
+    assert_eq!(decide_store(&store, now(600), &[]), waits, "refused with the new sign-in");
+}
+
+/// A refused unit no lease reaches when the sign-in is saved again loads once its lease appears.
+#[test]
+fn a_forgotten_refusal_without_a_lease_loads_when_its_lease_appears() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["repo:a"]);
+    let refused = ProviderError::Status { status: 403, path: "/x".into(), body: String::new() };
+    store.fail_unit(&unit_key("repo:a"), at(0), refused);
+    clock.advance(Duration::from_secs(5));
+    store.forget_refusals(&stamp(), &[], Want { by_user: false, class: KEPT });
+    let not_leased = Decision::Skip { reason: Reason::NotLeased };
+    assert_eq!(Case::new(store.facts()).of(now(5), "repo:a"), not_leased);
+
+    store.set_leases("page", vec![Lease { key: open, class: SHOWN, repositories: Vec::new() }]);
+    assert_eq!(Case::new(store.facts()).of(now(6), "repo:a"), load(Class::Visible, Cause::Asked));
+}
+
 /// While a host's pause holds nothing loads, the owner's refresh included; an armed probe lets one
 /// load through, the most urgent, and none while a load of that host still flies.
 #[test]
@@ -442,7 +480,8 @@ fn a_limit_time_in_the_future_waits_for_the_gate_alone() {
 #[test]
 fn a_success_on_an_origin_wakes_its_failed_units() {
     let network = || ProviderError::Network("reset".into());
-    let answered_later = UnitFacts { answered_at: Some(at(2)), ..facts("repo:b") };
+    let answered_later =
+        UnitFacts { asked_at: Some(at(1)), answered_at: Some(at(2)), ..facts("repo:b") };
     let case = Case::new(vec![failed("repo:a", network(), 1), answered_later]);
     assert_eq!(case.of(now(2), "repo:a"), load(Class::Visible, Cause::Retry));
 
@@ -466,8 +505,8 @@ fn a_woken_unit_that_fails_again_waits_for_its_step() {
     let mut case = Case::new(vec![failed("repo:a", network(), 1), facts("repo:b")]);
     let mut loads = Vec::new();
     for second in 1..=120 {
-        // Another unit of the connection and API answers every second.
-        case.units[1].answered_at = Some(at(second));
+        // Another unit of the connection and API is asked and answers every second.
+        (case.units[1].asked_at, case.units[1].answered_at) = (Some(at(second)), Some(at(second)));
         if matches!(case.of(now(second), "repo:a"), Decision::Load { .. }) {
             loads.push(second);
             let failing = &mut case.units[0];
@@ -477,6 +516,23 @@ fn a_woken_unit_that_fails_again_waits_for_its_step() {
         }
     }
     assert_eq!(loads, [1, 16, 76], "woken once, then after 15 s and 60 s");
+}
+
+/// Regression (review of prl-policy-fix): in a batch that failed in part the failed unit is asked
+/// again alone, and the units after it land later, so their answers arrived after its failure and
+/// woke it at once: a third request for the bad repository without the 5 s step. Only an answer
+/// to a request sent after the failure wakes it.
+#[test]
+fn an_answer_of_the_failed_units_own_batch_does_not_wake_it() {
+    let network = || ProviderError::Network("reset".into());
+    let mut failing = failed("repo:a", network(), 1);
+    let error = failing.error.as_mut().expect("failed");
+    (error.asked, error.at) = (at(10), at(11));
+    let same_batch =
+        UnitFacts { asked_at: Some(at(10)), answered_at: Some(at(12)), ..facts("repo:b") };
+    let case = Case::new(vec![failing, same_batch]);
+    let step = Decision::Wait { until: at(16), reason: Reason::RetryAt };
+    assert_eq!(case.of(now(12), "repo:a"), step);
 }
 
 /// D10: a window that is not visible keeps its lists current at 300 s, and a shown card's units

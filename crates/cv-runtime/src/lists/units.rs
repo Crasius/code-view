@@ -223,14 +223,25 @@ impl UnitRecord {
         self.rev = rev;
     }
 
-    /// Drops a sign-in failure (its connection's sign-in was saved again) and asks for a load with
-    /// `want` at `now`; false when the unit was not refused.
-    pub(crate) fn forget_refusal(&mut self, want: Want, now: WallTime, rev: u64) -> bool {
-        if self.error.as_ref().is_none_or(|error| error.kind != ErrorKind::Access) {
+    /// Its connection's sign-in was saved again: drops a sign-in failure and asks for a load with
+    /// `want` at `now`. A unit whose fetch flies (`is_flying`, sent with the old sign-in) is asked
+    /// too, so a refusal it still lands is retried once (rule 6 of the policy). False when the unit
+    /// was neither refused nor flying.
+    pub(crate) fn forget_refusal(
+        &mut self,
+        want: Want,
+        now: WallTime,
+        rev: u64,
+        is_flying: bool,
+    ) -> bool {
+        let is_refused = self.error.as_ref().is_some_and(|error| error.kind == ErrorKind::Access);
+        if !is_refused && !is_flying {
             return false;
         }
-        self.error = None;
-        self.failures = 0;
+        if is_refused {
+            self.error = None;
+            self.failures = 0;
+        }
         self.want(want, now, rev);
         true
     }

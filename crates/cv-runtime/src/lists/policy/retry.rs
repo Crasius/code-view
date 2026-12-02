@@ -1,8 +1,11 @@
 //! Rules 4 and 6 of the module doc of [`super`]: when a failed unit is due again.
 //!
 //! - A unit is woken by an answer of another unit of its connection and API once per failure
-//!   streak: only after its first failure. A unit that failed again after it follows its retry
-//!   steps, so one bad listing is not asked once per answer of its neighbours.
+//!   streak: only after its first failure, and only by a request sent after that failure (an
+//!   answer of its own batch that landed later proves nothing). A unit that failed again after it
+//!   follows its retry steps, so one bad listing is not asked once per answer of its neighbours.
+//! - A refused sign-in waits for the owner, unless a want was made after the refused fetch was
+//!   sent (its connection was saved again while it flew): one load serves that want.
 //! - Units that failed in one request (one connection, one ask time, as many failures in a row)
 //!   retry together: their retry counts from the last of their failures and draws its jitter per
 //!   request, not per unit, so they come due at one tick and share a request again.
@@ -27,9 +30,17 @@ const RETRY_DELAYS: [Duration; 3] =
 /// One failed request: its connection, its ask time and the failures in a row of its units.
 type Request<'a> = (&'a ConnectionStamp, WallTime, u32);
 
+/// Whether a request of units that hold `failures` failures in a row each is a retry at the
+/// interval: the retry steps are used up.
+pub(crate) fn is_past_the_steps(failures: u32) -> bool {
+    usize::try_from(failures).is_ok_and(|failures| failures > RETRY_DELAYS.len())
+}
+
 /// What the other units tell about a failed one, read once per decision.
 pub(super) struct Failures<'a> {
-    /// The newest answer per connection and API: a failure older than it was a passing problem.
+    /// The newest ask that was answered, per connection and API (the answer's arrival when no ask
+    /// time is known): a failure before it was a passing problem. An answer to a request sent
+    /// before the failure (a neighbour of its own batch) tells nothing.
     answered: HashMap<(&'a ConnectionStamp, Api), WallTime>,
     /// The last failure of each request that failed with a network or server error.
     failed: HashMap<Request<'a>, WallTime>,
@@ -40,7 +51,7 @@ impl<'a> Failures<'a> {
         let mut answered: HashMap<(&ConnectionStamp, Api), WallTime> = HashMap::new();
         let mut failed: HashMap<Request<'a>, WallTime> = HashMap::new();
         for facts in units {
-            if let Some(at) = facts.answered_at {
+            if let Some(at) = facts.answered_at.map(|at| facts.asked_at.unwrap_or(at)) {
                 let held = answered.entry((&facts.key.connection, facts.unit.api)).or_insert(at);
                 *held = (*held).max(at);
             }
@@ -53,8 +64,8 @@ impl<'a> Failures<'a> {
         Self { answered, failed }
     }
 
-    /// Another unit of the same connection and API answered after `error`, and `error` is the
-    /// first of the unit's streak.
+    /// Another unit of the same connection and API answered a request sent after `error`, and
+    /// `error` is the first of the unit's streak.
     fn wakes(&self, facts: &UnitFacts, error: &UnitError) -> bool {
         let answered = self.answered.get(&(&facts.key.connection, facts.unit.api));
         facts.failures <= 1 && answered.is_some_and(|answered| *answered > error.at)
@@ -93,7 +104,14 @@ pub(super) fn retry(
             }
             return Err(Decision::Wait { until: at, reason: Reason::RetryAt });
         }
-        ErrorKind::Access => Refusal::SignIn,
+        // A want made after the refused fetch was sent (the sign-in was saved again while it
+        // flew): one load; the next fetch serves the want, so a refusal again waits.
+        ErrorKind::Access => match facts.pending {
+            Some(pending) if pending.not_before > error.asked => {
+                return Ok(pending.not_before.min(now));
+            }
+            _ => Refusal::SignIn,
+        },
         ErrorKind::NotFound => Refusal::NotFound,
         ErrorKind::Unsupported | ErrorKind::Decode => Refusal::Unsupported,
     };

@@ -1,6 +1,6 @@
 //! One load: a batch of units asked in one request, its answers merged into the store from the
-//! task itself, and the failed units of a batch that did not fail as a whole asked again unit by
-//! unit (module doc of [`super`]).
+//! task itself, and the failed units of a batch that did not fail as a whole, or that failed as a
+//! whole once the retry steps were used up, asked again unit by unit (module doc of [`super`]).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -11,6 +11,7 @@ use review_core::{ProviderError, WallTime};
 
 use super::{JournalLine, Logged, Shared};
 use crate::lists::entry::{ConnectionStamp, UnitKey};
+use crate::lists::policy;
 use crate::lists::store::UnitFacts;
 
 /// Due units of one connection, kind and API, asked together.
@@ -21,6 +22,8 @@ pub(super) struct Batch {
     /// The most urgent class of its units.
     class: Class,
     units: Vec<(UnitKey, UnitRequest)>,
+    /// Every unit used up its retry steps (`policy::is_past_the_steps`): a retry at the interval.
+    is_past_the_steps: bool,
 }
 
 impl Batch {
@@ -43,6 +46,7 @@ pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
         };
         let (connection, kind, api) = (&facts.key.connection, facts.unit.kind, facts.unit.api);
         let room = facts.unit.batch.max(1);
+        let is_past_the_steps = policy::is_past_the_steps(facts.failures);
         let open = batches.iter_mut().find(|batch| {
             batch.connection == *connection
                 && batch.kind == kind
@@ -52,6 +56,7 @@ pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
         match open {
             Some(batch) => {
                 batch.class = batch.class.max(class);
+                batch.is_past_the_steps &= is_past_the_steps;
                 batch.units.push((facts.key.clone(), request));
             }
             None => batches.push(Batch {
@@ -60,6 +65,7 @@ pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
                 api,
                 class,
                 units: vec![(facts.key.clone(), request)],
+                is_past_the_steps,
             }),
         }
     }
@@ -68,13 +74,16 @@ pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
 
 /// Runs one batch to its end; its units leave the flight however the task ends.
 pub(super) async fn run(batch: Batch, shared: Shared) {
-    let Batch { connection, class, units, .. } = batch;
+    let Batch { connection, class, units, is_past_the_steps, .. } = batch;
     let keys = units.iter().map(|(key, _)| key.clone()).collect();
     let mut landing = Landing { shared: shared.clone(), keys, lines: Vec::new() };
     let requests: Vec<UnitRequest> = units.iter().map(|(_, request)| request.clone()).collect();
     let (asked, answers, took) = ask(&shared, &connection, class, &requests).await;
     let mut outcomes = by_unit(answers);
-    let asks_alone = units.len() > 1 && !failed_whole(&units, &outcomes);
+    // A whole failure is asked again unit by unit only at the interval: a host that is down costs
+    // single requests once per interval, and one unit that fails the shared request (a search
+    // the host answers with 502) lets the others load at that rate.
+    let asks_alone = units.len() > 1 && (is_past_the_steps || !failed_whole(&units, &outcomes));
     for (key, request) in &units {
         let outcome = take(&mut outcomes, request);
         let is_asked_again = asks_alone

@@ -258,9 +258,11 @@ impl ListStore {
 
     /// The sign-in of `connection` was saved again (a new token, a renewal that landed): its units
     /// refused with a sign-in failure lose that failure and are asked for a load with `want`, so a
-    /// lease that reaches them loads them once more without the owner's retry. Nothing of the
-    /// token is read: the caller says it changed.
-    pub fn forget_refusals(&self, connection: &ConnectionStamp, want: Want) {
+    /// lease that reaches them loads them once more without the owner's retry. The units of
+    /// `flying` (their fetch, sent with the old sign-in, still runs) get the want too: a refusal
+    /// they land afterwards is retried once. Nothing of the token is read: the caller says it
+    /// changed.
+    pub fn forget_refusals(&self, connection: &ConnectionStamp, flying: &[UnitKey], want: Want) {
         let now = self.clock.wall();
         let mut state = self.lock();
         let rev = state.tick + 1;
@@ -268,8 +270,10 @@ impl ListStore {
             return;
         };
         let mut is_changed = false;
-        for record in units.values_mut() {
-            is_changed |= record.forget_refusal(want, now, rev);
+        for (id, record) in units.iter_mut() {
+            let is_flying =
+                flying.iter().any(|key| key.connection == *connection && key.unit == *id);
+            is_changed |= record.forget_refusal(want, now, rev, is_flying);
         }
         if is_changed {
             state.touch();

@@ -41,7 +41,7 @@ use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
     Apply, ConnectionStamp, Engine, Lease, ListKey, ListStore, ListView, Parts, Presence, Restored,
-    Schedule, Want,
+    Schedule, UnitKey, Want,
 };
 use cv_runtime::route::PullRequestKey;
 use review_core::listing::{Listed, Window};
@@ -161,12 +161,22 @@ impl Lists {
     /// The sign-in of connection `connection_id` was saved again (a new token, a renewal that
     /// landed): its units refused with 401 or 403 lose that failure and load once more, at the next
     /// tick when a lease reaches them, when their lease appears otherwise. The want is not the
-    /// owner's: the list does not say it is checking. A new token keeps the stamp (`fetch.rs`), so
-    /// nothing else of the lists notices.
+    /// owner's: the list does not say it is checking. A unit whose fetch with the old token still
+    /// runs loads once more after it as well, so a refusal it lands late does not stay. A new token
+    /// keeps the stamp (`fetch.rs`), so nothing else of the lists notices.
     pub fn connection_saved(&self, connection_id: &str) {
-        if let Some(stamp) = self.hosts.stamp(connection_id) {
-            self.store.forget_refusals(&stamp, Want { by_user: false, class: KEPT });
-        }
+        let Some(stamp) = self.hosts.stamp(connection_id) else {
+            return;
+        };
+        // Collected before the store is asked: no load starts outside a tick on this thread.
+        let flying: Vec<UnitKey> = self
+            .store
+            .facts()
+            .into_iter()
+            .map(|facts| facts.key)
+            .filter(|key| key.connection == stamp && self.engine.is_in_flight(key))
+            .collect();
+        self.store.forget_refusals(&stamp, &flying, Want { by_user: false, class: KEPT });
     }
 
     /// What the list of `key` shows now; `None` before its recipe is set.

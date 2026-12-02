@@ -587,6 +587,9 @@ fn a_fixed_token_reloads_a_refused_list() {
     let fixed = Connection { token: Some("tok-fixed-456".to_owned()), ..connection("gh") };
     rig.services.connections.upsert(fixed).expect("the test profile keeps tokens");
     rig.services.connection_saved("gh");
+    let saved = rig.services.lists.view(&key).expect("planned").state;
+    assert_ne!(saved, ListState::Checking, "the want is not the owner's");
+    assert_ne!(saved, ListState::SignIn, "the refusal is gone");
     rig.frame();
     rig.settle();
 

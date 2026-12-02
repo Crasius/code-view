@@ -120,7 +120,7 @@ fn held_by(lines: &[JournalLine], reason: Reason) -> Vec<String> {
 /// A search for three repositories in which one repository fails asks that repository again
 /// alone, and it lands on its own: one bad repository fails alone (D4).
 #[test]
-fn a_batch_that_fails_is_asked_again_unit_by_unit() {
+fn a_batch_that_fails_in_part_asks_the_failed_unit_alone() {
     let fetcher = Scripted::new(|requests| {
         if requests.len() == 1 {
             return rows(requests);
@@ -169,6 +169,44 @@ fn a_batch_that_fails_as_a_whole_retries_as_one_request() {
     let calls = fetcher.calls();
     assert_eq!(calls.len(), 4, "the first search and its retries after 5, 15 and 60 s: {calls:?}");
     assert!(calls.iter().all(|call| call.len() == 10), "{calls:?}");
+}
+
+/// Regression (review of prl-policy-fix): a search that one repository makes fail as a whole (a
+/// heavy search the host answers with 502) failed for all ten at every retry, and the nine good
+/// repositories never loaded. Once the retry steps are used up, a whole failure is asked again unit
+/// by unit: the bad repository fails alone and the others load.
+#[test]
+fn a_batch_that_fails_as_a_whole_past_the_steps_asks_each_unit_alone() {
+    let fetcher = Scripted::new(|requests| {
+        if requests.iter().any(|request| request.unit.id.as_str() == "repo:0") {
+            return failing(requests, &server_error());
+        }
+        rows(requests)
+    });
+    let mut rig = Rig::new(fetcher.clone());
+    let ids: Vec<String> = (0..10).map(|index| format!("repo:{index}")).collect();
+    rig.shown(ids.iter().map(|id| kind(id, UnitKind::Repository, 10)).collect());
+
+    rig.tick();
+    rig.settle();
+    for _ in 0..4 {
+        let next = rig.engine.tick(SEEN, &rig.ctx).next.expect("a retry is due");
+        rig.clock.advance(next);
+        rig.tick();
+        rig.settle();
+    }
+
+    let calls = fetcher.calls();
+    let sizes: Vec<usize> = calls.iter().map(Vec::len).collect();
+    assert_eq!(sizes, [[10; 5].as_slice(), &[1; 10]].concat(), "{calls:?}");
+    let failed: Vec<String> = rig
+        .store
+        .facts()
+        .into_iter()
+        .filter(|facts| facts.error.is_some())
+        .map(|facts| facts.key.unit.to_string())
+        .collect();
+    assert_eq!(failed, ["repo:0"]);
 }
 
 /// Regression (review of prl-switch, finding 9): with the wall clock set back, a unit whose held
