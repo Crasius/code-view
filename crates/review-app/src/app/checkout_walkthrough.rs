@@ -182,11 +182,17 @@ fn follows_a_new_head_silently_and_says_why_when_it_cannot() {
     let lock = lock.join("head.lock");
     std::fs::write(&lock, "").expect("ref lock");
     let locked = host.push_lines_on_top("/// Waits for the lock.\n");
-    wait_on_checkout(&mut harness, "the failed update", |harness| {
-        record_of(harness)
-            .is_some_and(|record| record.log.iter().any(|line| line.contains("git refused")))
+    // The failed update lands after the page drew its frame, so the wait is on the chip itself:
+    // the frame after the record took the failure.
+    wait_on_checkout(&mut harness, "the chip of the failed update", |harness| {
+        has(harness, "Checked out · 1 commit behind")
     });
-    assert!(has(&harness, "Checked out · 1 commit behind"), "the chip says it was not updated");
+    assert!(
+        record_of(&harness)
+            .is_some_and(|record| record.log.iter().any(|line| line.contains("git refused"))),
+        "the log names git's refusal: {}",
+        describe(&harness)
+    );
     press(&mut harness, "Checkout options");
     assert!(has(&harness, "Update checkout"), "the menu offers the update by hand");
     assert!(
