@@ -1,6 +1,8 @@
 //! Request building for the GitLab REST API v4: API root, `PRIVATE-TOKEN` auth, project id
 //! encoding and `Link`-header pagination.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use reqwest::{Method, RequestBuilder, Response, Url};
 use review_core::{Connection, ProviderError, Result, http};
 use serde::de::DeserializeOwned;
@@ -21,6 +23,8 @@ pub(crate) struct ApiClient {
     token: Option<String>,
     /// The token's user, read once per connection for listings filtered by user id.
     me: OnceCell<UserDto>,
+    /// The host rejected `scope=reviews_for_me` (before GitLab 18.4); learned from its answer.
+    lacks_reviews_scope: AtomicBool,
     /// What the host's GraphQL schema lacks, learned from its answers.
     schema_gaps: SchemaGaps,
     /// Pipeline names read once, as a pipeline keeps its name.
@@ -38,6 +42,7 @@ impl ApiClient {
             api_root,
             token,
             me: OnceCell::new(),
+            lacks_reviews_scope: AtomicBool::new(false),
             schema_gaps: SchemaGaps::default(),
             pipeline_labels: KnownLabels::default(),
         }
@@ -55,6 +60,16 @@ impl ApiClient {
     pub(crate) async fn me(&self) -> Result<&UserDto> {
         self.require_token("Reading the current user")?;
         self.me.get_or_try_init(|| self.get::<UserDto>("/user", &[])).await
+    }
+
+    /// Whether the host rejected `scope=reviews_for_me` before.
+    pub(crate) fn lacks_reviews_scope(&self) -> bool {
+        self.lacks_reviews_scope.load(Ordering::Relaxed)
+    }
+
+    /// Keeps that the host rejects `scope=reviews_for_me`.
+    pub(crate) fn learn_lacks_reviews_scope(&self) {
+        self.lacks_reviews_scope.store(true, Ordering::Relaxed);
     }
 
     /// Fails with [`ProviderError::requires_token`] on anonymous connections.
@@ -181,16 +196,29 @@ impl ApiClient {
         query: &Query<'_>,
         limit: usize,
     ) -> Result<Vec<T>> {
+        Ok(self.get_pages_to(path, query, limit).await?.items)
+    }
+
+    /// [`ApiClient::get_pages`] that also tells whether the host has items beyond `limit`: the
+    /// last page held more, or it links a further one.
+    pub(crate) async fn get_pages_to<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &Query<'_>,
+        limit: usize,
+    ) -> Result<Pages<T>> {
         let per_page = limit.clamp(1, MAX_PER_PAGE).to_string();
         let first = self.request(Method::GET, path).query(query).query(&[("per_page", per_page)]);
         let mut items = Vec::new();
         let mut request = Some(first);
+        let mut has_more = false;
         while let Some(current) = request.take() {
             let fetched = self.fetch(current).await?;
             let page: Vec<T> = fetched.json()?;
             let is_empty = page.is_empty();
             items.extend(page);
             if items.len() >= limit || is_empty {
+                has_more = items.len() > limit || (!is_empty && fetched.next_link.is_some());
                 break;
             }
             request = match fetched.next_link {
@@ -201,7 +229,7 @@ impl ApiClient {
             };
         }
         items.truncate(limit);
-        Ok(items)
+        Ok(Pages { items, has_more })
     }
 
     /// `link`'s path and query on the origin of the API root: a page link is followed on the
@@ -224,6 +252,13 @@ impl ApiClient {
         url.set_query(target.query());
         Ok(url)
     }
+}
+
+/// The items of a paged listing up to a limit.
+pub(crate) struct Pages<T> {
+    pub(crate) items: Vec<T>,
+    /// The host has items beyond the limit.
+    pub(crate) has_more: bool,
 }
 
 /// `/projects/:id` with the `path_with_namespace` repository key URL-encoded as `:id`.
