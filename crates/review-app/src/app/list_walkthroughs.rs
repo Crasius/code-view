@@ -5,6 +5,7 @@
 
 mod truth;
 
+mod azure_units;
 mod found_units;
 mod hosts;
 mod hosts_check;

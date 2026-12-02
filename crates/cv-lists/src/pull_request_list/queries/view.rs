@@ -63,7 +63,8 @@ pub(crate) struct Shown {
     pub(super) is_leased: bool,
     /// The engine's earliest planned retry of a unit of the list.
     pub(super) next_try: Option<WallTime>,
-    /// The rows shown of the units that stopped at their row limit, added up.
+    /// Set when a unit stopped at its row limit: the rows the view shows, and the host's total
+    /// only when exactly one unit is cut.
     pub(super) truncated: Option<Truncated>,
     /// Each unit's answer time, in recipe order: a new answer moves one.
     answers: Vec<(UnitId, Option<WallTime>)>,
