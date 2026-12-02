@@ -5,13 +5,18 @@
 //! The one timer that keeps running while the window is inactive: it only starts the local Azure
 //! CLI (no request to a review host), and a token that lapsed while the app sat in the background
 //! would make the catch-up refreshes on focus fail with 401 and a misleading "Fix token" banner.
-//! While a renewal runs, its own connection waits for it: the scheduled refreshes of that
-//! connection (`RefreshScheduler::hold`) and its list loads (`Lists::hold`). Every other
-//! connection goes on at its interval. The hold ends when the renewal left `running`, saved or
-//! lost, and the connection resumes on the next frame. The renewal on the first frame holds as
-//! well, so the first list load of such a connection waits for the Azure CLI: the stored sign-in
-//! is usually older than an hour by the next start, and loading with it would fail with 401.
-//! The renewal's own timer is never held: it names no connection and keeps running.
+//! A renewal makes its own connection wait only when the stored sign-in cannot be trusted to
+//! outlast it: its expiry (the JWT's `exp`, `provider_azure::setup::token_expiry`) is unreadable
+//! or no more than `TRUST_MARGIN` away. Then the scheduled refreshes of that connection
+//! (`RefreshScheduler::hold`) and its list loads (`Lists::hold`) wait for the new token, since
+//! loading with an expired one fails with 401 and a misleading "Fix token" banner. A still valid
+//! token needs no wait: the connection goes on loading with it while the Azure CLI is asked, and
+//! the new token is saved when it lands. One rule for every renewal: the one on the first frame
+//! holds when the stored sign-in expired while the app was closed (usual after an hour), a timed
+//! one only when the token the Azure CLI gave last is near its end. Every other connection
+//! goes on at its interval. A hold ends when its renewal left `running`, saved or lost, and the
+//! connection resumes on the next frame; a renewal that took no hold releases nothing. The
+//! renewal's own timer is never held: it names no connection and keeps running.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -22,13 +27,18 @@ use cv_runtime::background::{Task, TaskPoll};
 use cv_runtime::refresh::{NO_CONNECTION, WhenInactive};
 use cv_runtime::toasts::ToastAction;
 use cv_services::Services;
-use review_core::{AccessProblem, Connection, ProviderKind};
+use provider_azure::setup::token_expiry;
+use review_core::{AccessProblem, Connection, ProviderKind, WallTime};
 
 use super::cli::{CliLogin, CliTools};
 
 /// Entra tokens are valid for at least five and at most sixty minutes after they are issued.
 const RENEW_EVERY: Duration = Duration::from_mins(40);
 const REFRESH_KEY: &str = "azure-cli-renewal";
+/// A stored sign-in that expires within this margin is not trusted to outlast its renewal (ours):
+/// the Azure CLI answers in seconds, at most its 45 s timeout, and a load sent just before the
+/// expiry must still reach the host in time.
+const TRUST_MARGIN: Duration = Duration::from_mins(2);
 
 /// One ask of the Azure CLI for a sign-in: the tool itself, or a test's script.
 type AskCli =
@@ -36,9 +46,16 @@ type AskCli =
 
 pub(crate) struct CliRenewal {
     has_started: bool,
-    /// The renewals in flight, each holding its connection.
-    running: Vec<(String, Task<Result<String, String>>)>,
+    /// The renewals in flight.
+    running: Vec<Running>,
     ask: AskCli,
+}
+
+/// One renewal in flight and whether it holds its connection.
+struct Running {
+    connection_id: String,
+    is_holding: bool,
+    task: Task<Result<String, String>>,
 }
 
 impl Default for CliRenewal {
@@ -57,12 +74,13 @@ impl CliRenewal {
         if !tools.azure || !self.running.is_empty() {
             return;
         }
-        let renewable: Vec<String> = services
+        let now = services.wall_now();
+        let renewable: Vec<(String, bool)> = services
             .connections
             .all()
             .iter()
             .filter(|connection| uses_azure_cli(connection))
-            .map(|connection| connection.id.clone())
+            .map(|connection| (connection.id.clone(), !outlasts_renewal(connection, now)))
             .collect();
         if renewable.is_empty() {
             return;
@@ -79,37 +97,45 @@ impl CliRenewal {
         }
         self.has_started = true;
         services.refresh.restart(ctx, REFRESH_KEY);
-        for connection_id in renewable {
-            services.refresh.hold(&connection_id);
-            services.lists.hold(&connection_id);
+        for (connection_id, is_holding) in renewable {
+            if is_holding {
+                services.refresh.hold(&connection_id);
+                services.lists.hold(&connection_id);
+            }
             let task = services.background.spawn((self.ask)());
-            self.running.push((connection_id, task));
+            self.running.push(Running { connection_id, is_holding, task });
         }
     }
 
-    /// Lands the renewals that ended and releases their connections: a done one after its token
-    /// was saved, a lost one (the task panicked) as it is.
+    /// Lands the renewals that ended and releases the connections they hold: a done one after its
+    /// token was saved, a lost one (the task panicked) as it is.
     fn collect(&mut self, services: &mut Services) {
         let mut ended = Vec::new();
-        self.running.retain_mut(|(connection_id, task)| match task.poll() {
-            TaskPoll::Pending => true,
-            TaskPoll::Done(result) => {
-                ended.push((connection_id.clone(), Some(result)));
-                false
-            }
-            TaskPoll::Lost => {
-                ended.push((connection_id.clone(), None));
-                false
-            }
+        self.running.retain_mut(|running| {
+            let result = match running.task.poll() {
+                TaskPoll::Pending => return true,
+                TaskPoll::Done(result) => Some(result),
+                TaskPoll::Lost => None,
+            };
+            ended.push((running.connection_id.clone(), running.is_holding, result));
+            false
         });
-        for (connection_id, result) in ended {
+        for (connection_id, is_holding, result) in ended {
             if let Some(result) = result {
                 apply(services, &connection_id, result);
             }
-            services.refresh.release(&connection_id);
-            services.lists.release(&connection_id);
+            if is_holding {
+                services.refresh.release(&connection_id);
+                services.lists.release(&connection_id);
+            }
         }
     }
+}
+
+/// The stored sign-in of `connection` stays valid past `now` plus `TRUST_MARGIN`, so its loads
+/// need not wait for the renewal (module doc). An unreadable expiry is not trusted.
+fn outlasts_renewal(connection: &Connection, now: WallTime) -> bool {
+    connection.token().and_then(token_expiry).is_some_and(|expiry| expiry > now.plus(TRUST_MARGIN))
 }
 
 /// Only the Azure CLI option stores JWTs; personal access tokens never look like one.
@@ -176,6 +202,8 @@ mod tests {
     use super::{CliRenewal, CliTools, RENEW_EVERY, apply};
 
     const SIGN_IN: &str = "eyJhead.payload.signature";
+    /// Starts like a JWT and has its three parts, but `%` is no base64url character.
+    const UNREADABLE: &str = "eyJhead.%payload%.signature";
     const RENEWED: &str = "eyJrenewed.payload.signature";
     const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
     /// The lists' interval with a token today (`Schedule::today`), given to the beats as well.
@@ -226,6 +254,30 @@ mod tests {
         assert!(problem.title.contains("az: not signed in"), "{}", problem.title);
     }
 
+    /// A made-up Azure CLI sign-in whose only claim, `exp`, lies `seconds` after `START` (before
+    /// it when negative); header and signature are dummies.
+    fn sign_in_expiring(seconds: i64) -> String {
+        let claims = format!(r#"{{"exp":{}}}"#, START.unix_millis() / 1000 + seconds);
+        format!("eyJhbGciOiJub25lIn0.{}.signature", base64_url(claims.as_bytes()))
+    }
+
+    /// Unpadded base64url, the encoding of a JWT's parts.
+    fn base64_url(bytes: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut text = String::new();
+        for chunk in bytes.chunks(3) {
+            let bits = chunk
+                .iter()
+                .zip([16, 8, 0])
+                .fold(0, |bits, (byte, shift)| bits | (usize::from(*byte) << shift));
+            for shift in [18, 12, 6, 0].into_iter().take(chunk.len() + 1) {
+                text.push(char::from(ALPHABET[(bits >> shift) & 63]));
+            }
+        }
+        text
+    }
+
     /// Lists nothing, at once: every unit loads and answers no rows.
     struct NoRows;
 
@@ -235,9 +287,9 @@ mod tests {
     /// panics, as a lost task does).
     type CliAnswer = watch::Sender<Option<Result<String, String>>>;
 
-    /// An Azure CLI connection `ado` and a GitHub connection `gh` on scripted providers and a
-    /// manual clock, each with one shown list and one scheduled beat, and the renewal asking a
-    /// scripted Azure CLI that answers only when the test says so.
+    /// An Azure CLI connection `ado` that stores `sign_in` and a GitHub connection `gh` on scripted
+    /// providers and a manual clock, each with one shown list and one scheduled beat, and the
+    /// renewal asking a scripted Azure CLI that answers only when the test says so.
     struct Rig {
         services: Services,
         renewal: CliRenewal,
@@ -252,7 +304,7 @@ mod tests {
     }
 
     impl Rig {
-        fn new(dir: &ScratchDir) -> Self {
+        fn new(dir: &ScratchDir, sign_in: &str) -> Self {
             let ctx = egui::Context::default();
             let factory = |_: Connection, _| -> Arc<dyn Provider> { Arc::new(Scripted(NoRows)) };
             let mut services = Services::new(ctx.clone(), dir.app_paths(), factory);
@@ -262,7 +314,7 @@ mod tests {
                 kind: ProviderKind::AzureDevOps,
                 base_url: ProviderKind::AzureDevOps.default_base_url().into(),
                 organizations: vec!["contoso".into()],
-                token: Some(SIGN_IN.into()),
+                token: Some(sign_in.into()),
             };
             let github = Connection {
                 id: "gh".into(),
@@ -377,7 +429,7 @@ mod tests {
     #[test]
     fn a_cli_renewal_holds_only_its_connection() {
         let dir = ScratchDir::new("renewal-holds-its-connection");
-        let mut rig = Rig::new(&dir);
+        let mut rig = Rig::new(&dir, &sign_in_expiring(-60));
 
         rig.frame();
         rig.settle();
@@ -406,7 +458,8 @@ mod tests {
     #[test]
     fn a_renewal_that_is_lost_releases_its_connection() {
         let dir = ScratchDir::new("renewal-lost");
-        let mut rig = Rig::new(&dir);
+        let expired = sign_in_expiring(-60);
+        let mut rig = Rig::new(&dir, &expired);
         rig.frame();
         rig.settle();
         rig.clock.advance(PAST_INTERVAL);
@@ -419,7 +472,7 @@ mod tests {
         assert_eq!(rig.frame(), ["ado"], "released on the frame the loss is seen");
         rig.settle();
         assert_eq!(rig.answered("ado"), Some(rig.clock.wall()));
-        assert_eq!(rig.token(), Some(SIGN_IN));
+        assert_eq!(rig.token(), Some(expired.as_str()));
     }
 
     /// The renewal's own timer is never held or paused: with the window unfocused, where every
@@ -427,7 +480,7 @@ mod tests {
     #[test]
     fn the_renewal_keeps_its_timer_while_the_window_is_inactive() {
         let dir = ScratchDir::new("renewal-keeps-its-timer");
-        let mut rig = Rig::new(&dir);
+        let mut rig = Rig::new(&dir, &sign_in_expiring(-60));
         rig.frame();
         assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "the first frame renews");
         rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(RENEWED.into())));
@@ -442,5 +495,87 @@ mod tests {
         rig.clock.advance(RENEW_EVERY / 2 + Duration::from_secs(1));
         assert_eq!(rig.frame(), Vec::<&str>::new(), "the paused beats still wait");
         assert_eq!(rig.asks.load(Ordering::SeqCst), 2, "the renewal starts while unfocused");
+    }
+
+    /// A stored sign-in that outlasts the renewal is used while the Azure CLI is asked: the
+    /// connection's list loads on the first frame and again at its interval, and its beat fires;
+    /// the new sign-in is saved when it lands.
+    #[test]
+    fn a_renewal_with_a_valid_token_holds_nothing() {
+        let dir = ScratchDir::new("renewal-valid-token");
+        let valid = sign_in_expiring(30 * 60);
+        let expiry = START.plus(Duration::from_mins(30));
+        assert_eq!(provider_azure::setup::token_expiry(&valid), Some(expiry), "a readable expiry");
+        let mut rig = Rig::new(&dir, &valid);
+
+        rig.frame();
+        rig.settle();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "the first frame renews");
+        assert_eq!((rig.answered("ado"), rig.answered("gh")), (Some(START), Some(START)));
+
+        rig.clock.advance(PAST_INTERVAL);
+        let later = rig.clock.wall();
+        assert_eq!(rig.frame(), ["ado", "gh"], "both beats fire while the Azure CLI is asked");
+        rig.settle();
+        // Only `ado`: loads due by age start staggered (`Reason::Staggered`), `gh` after it.
+        assert_eq!(rig.answered("ado"), Some(later), "reloaded at its interval");
+        assert_eq!(rig.token(), Some(valid.as_str()), "the stored sign-in until the answer");
+
+        rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(RENEWED.into())));
+        rig.idle();
+        rig.frame();
+        assert_eq!(rig.token(), Some(RENEWED), "the renewed sign-in is saved");
+    }
+
+    /// Inside the margin (`TRUST_MARGIN`, two minutes) the stored sign-in may lapse before the
+    /// renewal lands: the connection waits as with an expired one and goes on once it landed.
+    #[test]
+    fn a_renewal_with_a_token_about_to_expire_holds_its_connection() {
+        let dir = ScratchDir::new("renewal-token-about-to-expire");
+        let mut rig = Rig::new(&dir, &sign_in_expiring(60));
+        assert_held_until_the_renewal_lands(&mut rig);
+    }
+
+    /// A sign-in whose expiry cannot be read is not trusted to outlast the renewal.
+    #[test]
+    fn a_token_without_a_readable_expiry_is_held() {
+        let dir = ScratchDir::new("renewal-unreadable-token");
+        let mut rig = Rig::new(&dir, UNREADABLE);
+        assert_held_until_the_renewal_lands(&mut rig);
+    }
+
+    /// `ado` loads nothing while the renewal runs, and loads on the frame after it landed.
+    fn assert_held_until_the_renewal_lands(rig: &mut Rig) {
+        rig.frame();
+        rig.settle();
+        assert_eq!((rig.answered("ado"), rig.answered("gh")), (None, Some(START)), "held");
+        rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(RENEWED.into())));
+        rig.idle();
+        rig.frame();
+        rig.settle();
+        assert_eq!(rig.token(), Some(RENEWED), "the renewed sign-in is saved");
+        assert_eq!(rig.answered("ado"), Some(START), "released when the renewal landed");
+    }
+
+    /// A renewal that took no hold releases none when it is lost: a hold on its connection that
+    /// it did not take (here the test's own) stays, and the stored sign-in stays.
+    #[test]
+    fn a_lost_renewal_that_held_nothing_releases_nothing() {
+        let dir = ScratchDir::new("renewal-lost-without-hold");
+        let valid = sign_in_expiring(30 * 60);
+        let mut rig = Rig::new(&dir, &valid);
+        rig.frame();
+        rig.settle();
+        assert_eq!(rig.answered("ado"), Some(START), "not held");
+
+        rig.services.refresh.hold("ado");
+        rig.services.lists.hold("ado");
+        rig.cli = None;
+        rig.idle();
+        rig.clock.advance(PAST_INTERVAL);
+        assert_eq!(rig.frame(), ["gh"], "the other hold still stops the beat");
+        rig.settle();
+        assert_eq!(rig.answered("ado"), Some(START), "the other hold still stops the loads");
+        assert_eq!(rig.token(), Some(valid.as_str()));
     }
 }
