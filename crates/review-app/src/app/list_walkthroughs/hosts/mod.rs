@@ -11,6 +11,7 @@
 //!
 //! The self-tests of every feature are in `super::hosts_check`.
 
+pub(crate) mod azure;
 mod github;
 mod gitlab;
 mod log;
@@ -23,6 +24,7 @@ use super::super::ReviewApp;
 use super::super::walkthrough::{app_with, saved_paths};
 use cv_testkit::ScratchDir;
 
+pub(crate) use azure::AzureListHost;
 pub(crate) use github::GitHubListHost;
 pub(crate) use gitlab::GitLabListHost;
 pub(crate) use log::START;

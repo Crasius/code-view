@@ -1,4 +1,4 @@
-//! Pull request listing, detail, diff stats and the lifecycle writes (complete, auto-complete,
+//! Pull request detail, diff stats and the lifecycle writes (complete, auto-complete,
 //! abandon, reactivate, draft, title and description). The submodules act on one pull request: reviews,
 //! tags, the branch's merge-strategy policy and change detection.
 
@@ -10,102 +10,19 @@ pub(crate) mod revision;
 pub(crate) mod units;
 
 use reqwest::Method;
-use review_core::{
-    DiffStat, MergeOptions, ProviderError, PullRequestDetail, PullRequestScope, PullRequestSummary,
-    Result, StateFilter,
-};
+use review_core::{DiffStat, MergeOptions, ProviderError, PullRequestDetail, Result};
 use serde_json::{Value, json};
 
 use crate::client::{Client, RepoKey};
 use crate::dto::ValueList;
 use crate::dto::iteration::count_files;
-use crate::dto::pull_request::{PullRequest, merge_strategy_to_ado, state_filter_to_ado};
+use crate::dto::pull_request::{PullRequest, merge_strategy_to_ado};
 use crate::dto::repository::GitRef;
 use crate::identity::CurrentUsers;
 use crate::iterations;
 
-const PAGE_SIZE: usize = 100;
 /// The identity id that clears `autoCompleteSetBy`, which turns auto-complete off.
 pub(crate) const NO_IDENTITY: &str = "00000000-0000-0000-0000-000000000000";
-
-/// The pull requests in `state` that `role` keeps of the listing at `url` in `organization`, newest
-/// created first, at most `top`.
-pub(crate) async fn listing(
-    client: &Client,
-    users: &CurrentUsers,
-    organization: &str,
-    url: &str,
-    role: PullRequestScope,
-    state: StateFilter,
-    top: usize,
-) -> Result<Vec<PullRequestSummary>> {
-    let status = ("searchCriteria.status", state_filter_to_ado(state).to_owned());
-    let criterion = match role {
-        PullRequestScope::Repository | PullRequestScope::Visible => None,
-        PullRequestScope::CreatedByMe => Some("searchCriteria.creatorId"),
-        PullRequestScope::ReviewRequested => Some("searchCriteria.reviewerId"),
-    };
-    if criterion.is_some() {
-        client.require_token("Listing your pull requests")?;
-    }
-    let params = listing_params(client, users, organization, &status, criterion).await?;
-    let pull_requests = fetch_pages(client, url, &params, top).await?;
-    let mut summaries = to_summaries(client, organization, &pull_requests);
-    summaries.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.number.cmp(&a.number)));
-    Ok(summaries)
-}
-
-/// The query of a listing in `organization`: the state, and with a criterion the signed-in user.
-async fn listing_params(
-    client: &Client,
-    users: &CurrentUsers,
-    organization: &str,
-    status: &(&'static str, String),
-    criterion: Option<&'static str>,
-) -> Result<Vec<(&'static str, String)>> {
-    let mut params = vec![status.clone()];
-    if let Some(criterion) = criterion {
-        params.push((criterion, users.get(client, organization).await?.id));
-    }
-    Ok(params)
-}
-
-fn to_summaries(
-    client: &Client,
-    organization: &str,
-    pull_requests: &[PullRequest],
-) -> Vec<PullRequestSummary> {
-    pull_requests
-        .iter()
-        .map(|pull_request| {
-            pull_request
-                .to_summary(organization, |key, number| client.pull_request_web_url(key, number))
-        })
-        .collect()
-}
-
-/// Pages with `$top`/`$skip` until `top` rows arrived or a short page ends the list.
-async fn fetch_pages(
-    client: &Client,
-    url: &str,
-    params: &[(&str, String)],
-    top: usize,
-) -> Result<Vec<PullRequest>> {
-    let mut rows = Vec::new();
-    while rows.len() < top {
-        let page_size = (top - rows.len()).min(PAGE_SIZE);
-        let mut page_params = params.to_vec();
-        page_params.push(("$top", page_size.to_string()));
-        page_params.push(("$skip", rows.len().to_string()));
-        let page: ValueList<PullRequest> = client.get(url, &page_params).await?;
-        let received = page.value.len();
-        rows.extend(page.value);
-        if received < page_size {
-            break;
-        }
-    }
-    Ok(rows)
-}
 
 /// The changed files of each pull request: the latest iteration's changes against the common
 /// commit (`$compareTo` left at its default, 0), two requests per pull request below

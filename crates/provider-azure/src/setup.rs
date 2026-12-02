@@ -226,21 +226,26 @@ async fn probe_token(client: &Client, organization: &str, login: &str) -> Result
         Err(ProviderError::Status { status: 401 | 403, .. }) => None,
         Err(error) => return Err(error),
     };
-    let pull_requests_url = client.organization_api(organization, "git/pullrequests");
+    let sample_project = repositories.as_ref().and_then(|list| list.first()).map(|repository| {
+        RepoKey { organization, project: &repository.project.name, repository: "" }
+    });
+    // The documented pull request list is a project's; without a repository there is no project
+    // to probe it in, and the repository list alone answers for Code: Read.
+    let pull_requests = async {
+        match sample_project {
+            Some(key) => {
+                probe(client, &client.project_api(key, "git/pullrequests"), &[("$top", "1")]).await
+            }
+            None => Ok(Probe::Allowed),
+        }
+    };
     let identities_url = client.identities_api(organization);
     let identity_query =
         [("searchFilter", "General"), ("filterValue", login), ("queryMembership", "None")];
-    let (pull_requests, identities) = tokio::try_join!(
-        probe(client, &pull_requests_url, &[("$top", "1")]),
-        probe(client, &identities_url, &identity_query),
-    )?;
-    let sample_project = repositories
-        .as_ref()
-        .and_then(|list| list.first())
-        .map(|repository| &repository.project.name);
+    let (pull_requests, identities) =
+        tokio::try_join!(pull_requests, probe(client, &identities_url, &identity_query))?;
     let builds = match sample_project {
-        Some(project) => {
-            let key = RepoKey { organization, project, repository: "" };
+        Some(key) => {
             Some(probe(client, &client.project_api(key, "build/builds"), &[("$top", "1")]).await?)
         }
         None => None,
@@ -452,7 +457,7 @@ mod tests {
             )
             .mount(&server)
             .await;
-        get("/fabrikam/_apis/git/pullrequests")
+        get("/fabrikam/Shop/_apis/git/pullrequests")
             .and(query_param("$top", "1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": []})))
             .mount(&server)
@@ -486,7 +491,6 @@ mod tests {
         mount_connection_data(&server).await;
         let denied = || ResponseTemplate::new(401).set_body_string("");
         get("/fabrikam/_apis/git/repositories").respond_with(denied()).mount(&server).await;
-        get("/fabrikam/_apis/git/pullrequests").respond_with(denied()).mount(&server).await;
         get("/fabrikam/_apis/identities")
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": []})))
             .mount(&server)

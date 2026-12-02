@@ -237,6 +237,23 @@ impl Client {
         self.fetch(request).await?.json()
     }
 
+    /// A page of a pull request list (`pull_requests::units`). Azure DevOps answers an anonymous
+    /// read of an organization-level route with a 302 to its sign-in page (\[observed\], see
+    /// [`Client::send`]); an answer whose body is an HTML page (\[untested\] on this route: Azure
+    /// DevOps answers a rejected token with 203 and its sign-in page) is the same sign-in state,
+    /// never a decode error.
+    pub(crate) async fn list_page<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        query: &[(&str, String)],
+    ) -> Result<T> {
+        let fetched = self.fetch(self.request(Method::GET, url).query(query)).await?;
+        if fetched.bytes.trim_ascii_start().starts_with(b"<") {
+            return Err(sign_in_error(fetched.url.path().to_owned()));
+        }
+        fetched.json()
+    }
+
     /// Azure DevOps Services answers anonymous calls to non-public resources with a 302 to its
     /// sign-in page, which the shared client follows; that lands on a 200 HTML page. Report it as 401.
     pub(crate) async fn send(&self, request: RequestBuilder) -> Result<Response> {
@@ -262,13 +279,17 @@ impl Client {
 
 fn check_sign_in(url: &reqwest::Url, path: String) -> Result<()> {
     if is_sign_in_page(url) {
-        return Err(ProviderError::Status {
-            status: 401,
-            path,
-            body: "Azure DevOps requires sign-in for this resource.".to_owned(),
-        });
+        return Err(sign_in_error(path));
     }
     Ok(())
+}
+
+fn sign_in_error(path: String) -> ProviderError {
+    ProviderError::Status {
+        status: 401,
+        path,
+        body: "Azure DevOps requires sign-in for this resource.".to_owned(),
+    }
 }
 
 fn is_sign_in_page(url: &reqwest::Url) -> bool {
