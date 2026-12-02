@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use review_core::PullRequestScope;
-use review_core::listing::Truncated;
+use review_core::listing::{AnswerKind, Truncated};
 use tokio::sync::watch;
 use wiremock::matchers::{path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -185,13 +185,31 @@ async fn an_organization_without_the_organization_list_is_listed_per_project() {
     );
     let all = answers[2].outcome.as_ref().expect("the organization unit answers");
     assert!(all.rows.is_empty(), "no rows of its own");
-    let found: Vec<String> = all
-        .found
-        .iter()
-        .map(|unit| format!("{} {:?} {:?}", unit.id, unit.rank, unit.kind))
-        .collect();
+    assert_eq!(all.kind, AnswerKind::Full, "the project units replace what it found");
+    // Finding 3: the user's own project units come first, as the role units do on the route.
+    let found = |at: usize| -> Vec<String> {
+        let rows = answers[at].outcome.as_ref().expect("the organization unit answers");
+        rows.found
+            .iter()
+            .map(|unit| format!("{} {:?} {:?}", unit.id, unit.rank, unit.kind))
+            .collect()
+    };
     assert_eq!(
-        found,
+        found(0),
+        [
+            "project:north/Web:created:open Mine Project",
+            "project:north/Api:created:open Mine Project"
+        ]
+    );
+    assert_eq!(
+        found(1),
+        [
+            "project:north/Web:review:open Mine Project",
+            "project:north/Api:review:open Mine Project"
+        ]
+    );
+    assert_eq!(
+        found(2),
         ["project:north/Web:all:open Rest Project", "project:north/Api:all:open Rest Project"]
     );
     let created = answers[3].outcome.as_ref().expect("a project role unit answers");
@@ -222,6 +240,65 @@ async fn an_unknown_organization_is_not_found() {
         assert_eq!(failed, Some(404));
     }
     assert_eq!(received(&server, "/north/_apis/git/pullrequests").await, 2);
+}
+
+/// Regression (finding 5): the deep unit answered an empty full list to any 404 of the
+/// organization route, without asking anything, so a removed organization or a 404 the page unit
+/// had not confirmed dropped up to 900 rows. Before the organization is remembered without the
+/// route, the deep unit's 404 is its failure; it asks no repository list and remembers nothing.
+#[tokio::test]
+async fn the_deep_unit_fails_on_a_404_the_page_did_not_confirm() {
+    let server = MockServer::start().await;
+    for route in ["/north/_apis/git/pullrequests", "/north/_apis/git/repositories"] {
+        Mock::given(path(route)).respond_with(ResponseTemplate::new(404)).mount(&server).await;
+    }
+    mount_projects(&server, "south", &["Web"]).await;
+    Mock::given(path("/south/_apis/git/pullrequests"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["north", "south"], None);
+
+    for organization in ["north", "south"] {
+        let deep = load_one(&provider, &format!("org:{organization}:deep:open")).await;
+        let failed = deep.outcome.err().and_then(|error| error.status());
+        assert_eq!(failed, Some(404), "{organization}: the deep unit fails");
+        let repositories = format!("/{organization}/_apis/git/repositories");
+        assert_eq!(received(&server, &repositories).await, 0, "{organization}: nothing asked");
+    }
+    load_one(&provider, "org:south:deep:open").await;
+    assert_eq!(received(&server, "/south/_apis/git/pullrequests").await, 2, "nothing remembered");
+}
+
+/// Regression (finding 5): a 404 from a later page of a walk counted as "no organization route",
+/// so an organization whose first page had just answered was listed per project for the rest of
+/// the process. Only the first request decides: the walk's unit fails, and nothing is remembered.
+#[tokio::test]
+async fn a_404_after_the_first_page_fails_the_walk_alone() {
+    let server = MockServer::start().await;
+    mount_me(&server, "north").await;
+    mount_projects(&server, "north", &["Web"]).await;
+    organization_listing("north")
+        .and(query_param("$skip", "100"))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    organization_listing("north")
+        .respond_with(Paged { project: "Web", rows: 150 })
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["north"], Some(TOKEN));
+
+    for id in ["org:north:created:open", "org:north:deep:open"] {
+        let answer = load_one(&provider, id).await;
+        let failed = answer.outcome.err().and_then(|error| error.status());
+        assert_eq!(failed, Some(404), "{id} fails");
+    }
+    assert_eq!(received(&server, "/north/_apis/git/repositories").await, 0, "no switch");
+    let page = load_one(&provider, "org:north:all:open").await;
+    let page = page.outcome.expect("the organization route still lists");
+    assert_eq!((page.rows.len(), page.kind), (100, AnswerKind::Full));
 }
 
 /// Behind the 404 a project unit that answers 404 (a project deleted, renamed or taken from the

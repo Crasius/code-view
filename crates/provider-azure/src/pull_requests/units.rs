@@ -10,12 +10,24 @@
 //!   <https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests-by-project?view=azure-devops-rest-7.1>).
 //!   \[observed\] without a token on a public organization (2026-12-02): a 302 to the sign-in page,
 //!   which is the sign-in state here, never a 404 (`Client::list_page`).
-//! - Q2 the same with `searchCriteria.creatorId` or `searchCriteria.reviewerId`: \[observed\] at
-//!   this level; the parameters are \[docs\] on the project page ("If set, search for pull requests
-//!   that were created by this identity", "... that have this identity as a reviewer").
+//! - Q2 the same with `searchCriteria.creatorId` or `searchCriteria.reviewerId`: the parameters
+//!   are \[docs\] on the project page ("If set, search for pull requests that were created by this
+//!   identity", "... that have this identity as a reviewer"). \[observed\] on this route by the
+//!   lead on 2026-12-02, read-only, on an organization on dev.azure.com:
+//!   `searchCriteria.status=all&searchCriteria.creatorId=<identity id>` with `$top=3` and `$skip`
+//!   0, 3 and 100 gave three rows each, ids descending without overlap, every row created by that
+//!   identity; `searchCriteria.reviewerId=<identity id>` with `$top=3` and `$skip` 0 and 3 gave
+//!   three rows each, without overlap, every row naming that identity among its reviewers.
 //! - Q3 the same with `$skip` > 0: \[observed\] by the lead on 2026-12-02, read-only, on an
-//!   organization on dev.azure.com: `$skip=5` gave the five pull requests after those of `$skip=0`,
-//!   and `$top=100&$skip=100` the hundred after the first hundred, newest created first.
+//!   organization on dev.azure.com: with `searchCriteria.status=all`, `$top=5&$skip=5` gave the
+//!   five pull requests after those of `$skip=0`, and `$top=100&$skip=100` the hundred after the
+//!   first hundred, newest created first; with `searchCriteria.status=active`, `$top=2` and `$skip`
+//!   0, 2, 4 and 6 gave two, two, one and no rows, every row active, no id twice (a status filter
+//!   pages by `$skip`; the list ends with a short page, then an empty one); with a role, as in Q2.
+//!   Not observed (the organization had too few such rows): a role criterion together with
+//!   `searchCriteria.status=active` past the first page, the walk of a role unit in Open:
+//!   \[untested\] on this route, \[docs\] on the project route (Q4), whose reference lists both
+//!   parameters and `$skip` on one operation.
 //! - Q4 `GET {org}/{project}/_apis/git/pullrequests`, the same parameters: \[docs\] "Pull Requests -
 //!   Get Pull Requests By Project" (above); \[observed\] anonymous on a public project: 200 with
 //!   JSON.
@@ -40,7 +52,7 @@
 //! | `org:{o}:{role}:{s}` | Q7, then Q2: Open walks, other states one page | [`WALK_ROWS`] in Open, [`PAGE_ROWS`] otherwise | Mine | Role |
 //! | `repo:{key}:repository:{s}` | Q6, one | [`PAGE_ROWS`] | Named, Favorite | Repository |
 //! | `repo:{key}:{role}:{s}` | Q7, then Q6 with `creatorId` or `reviewerId`, one | [`PAGE_ROWS`] | Named, Favorite | Repository |
-//! | `project:{o}/{p}:{what}:{s}`, behind a 404 only | Q7 for a role, then Q4, one | [`PAGE_ROWS`] | Rest | Project |
+//! | `project:{o}/{p}:{what}:{s}`, behind a 404 only | Q7 for a role, then Q4, one | [`PAGE_ROWS`] | Mine for a role, so the user's own rows come first; Rest for `all` | Project |
 //!
 //! `{role}` is `created` or `review`, `{what}` is `all` or a role, `{s}` the state.
 //!
@@ -59,22 +71,31 @@
 //!   unit) alone; a role unit fails with the token requirement and sends nothing.
 //! - A recipe never names a unit one of its units finds (the store keeps no found pair for an id
 //!   the recipe names): the deep unit and the project units are only found.
-//! - Walks. A page has [`PAGE_ROWS`] rows; a walk asks pages by `$skip` until a short page, a page
-//!   that brings no new pull request (then it says `Truncated`: a host that ignored `$skip`), or
-//!   its limit (then it says `Truncated`). After a walk of more than one page that ended so, the
-//!   first page is read once more: a row that moved forward during the walk is not lost. Each pull
-//!   request is kept once; the rows are sorted newest created first here (the host's order is
-//!   \[observed\] on Q3 only).
+//! - Walks. A page has [`PAGE_ROWS`] rows; a walk asks pages by `$skip` until a short or empty
+//!   page, a full page that brings no new pull request (then it says `Truncated`: a host that
+//!   ignored `$skip`), or its limit (then it says `Truncated`). After a walk of more than one page
+//!   that ended so, the first page is read once more: a row that moved forward during the walk is
+//!   not lost. Each pull request is kept once; the rows are sorted newest created first here (the
+//!   host's order is \[observed\] on Q3 only).
+//! - A pause. A request after the walk's first that the gate refuses because the host asked for a
+//!   pause ends the walk: the unit answers the rows it read as `Delta` with `Truncated` (they are
+//!   added and updated, none leaves, and the list says it is cut), so no answered request is
+//!   thrown away. The host asked for less: there is no sleep and no retry here, and the next load
+//!   walks again after the pause, by the engine's rule. A refusal of the first request is the
+//!   unit's failure.
 //! - Cuts. The host names no total and no next page, so a full page is the sign of more; a unit
 //!   with exactly [`PAGE_ROWS`] pull requests says `Truncated` too.
-//! - Behind a 404. When Q1 answers 404 (\[untested\] that a host without the route answers so),
-//!   the same `org:` unit answers no rows and finds one project unit per project of Q5 (kept
-//!   [`fallback::PROJECTS_TTL`]); the deep unit answers nothing and finds nothing. The 404 is
+//! - Behind a 404. Only the first request of a page or role unit decides: when it answers 404
+//!   (\[untested\] that a host without the route answers so), the same `org:` unit answers no rows
+//!   and finds one project unit per project of Q5 (kept [`fallback::PROJECTS_TTL`]). The 404 is
 //!   remembered per organization for the process, never saved, so the next load sends nothing to
 //!   Q1. Q5 answering 404 too fails the unit (no such organization) and remembers nothing; a
 //!   project unit answering 404 drops the kept project names. The `org:` unit answers `Full` with
-//!   its project units only when Q5 answered; otherwise it fails whole.
-//! - No `ETag` and no changed-since parameter are documented: every answer is `Full`, and the
+//!   its project units only when Q5 answered; otherwise it fails whole. A 404 from a later request
+//!   of a walk is the unit's failure. The deep unit answers nothing and finds nothing only once
+//!   the organization is remembered without the route; before that a 404 is its failure.
+//! - No `ETag` and no changed-since parameter are documented: every answer but a walk's that a
+//!   pause ended is `Full`, and the
 //!   activity window is not applied. Checks and votes of rows on screen come through the row
 //!   statuses. The gate honours `Retry-After` and `X-RateLimit-*` (\[docs\]
 //!   <https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits?view=azure-devops>).
@@ -304,7 +325,7 @@ async fn answer(
             let url = client.project_api(key, "git/pullrequests");
             let query = query(client, users, organization, spec).await?;
             let read = walk::walk(client, organization, &url, &query, PAGE_ROWS).await;
-            if read.as_ref().err().and_then(ProviderError::status) == Some(404) {
+            if read.as_ref().err().and_then(|failed| failed.error.status()) == Some(404) {
                 memory.forget_projects(organization);
             }
             Ok(read?.answer())
@@ -349,11 +370,14 @@ async fn organization_unit(
     let walks = spec.part == Part::Deep || (spec.part.is_role() && spec.state == StateFilter::Open);
     let limit = if walks { WALK_ROWS } else { PAGE_ROWS };
     let read = match walk::walk(client, organization, &url, &query, limit).await {
-        Err(error) if error.status() == Some(404) => {
+        // Only a page or role unit's first request says the route is missing (Behind a 404).
+        Err(failed)
+            if failed.is_first && failed.error.status() == Some(404) && spec.part != Part::Deep =>
+        {
             return fallback::per_project(client, memory, organization, spec).await;
         }
-        Err(error) if error.status() == Some(401) && !client.has_token() => {
-            return Err(needs_token(error));
+        Err(failed) if failed.error.status() == Some(401) && !client.has_token() => {
+            return Err(needs_token(failed.error));
         }
         read => read?,
     };

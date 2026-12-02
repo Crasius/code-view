@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use provider_azure::AzureDevOpsProvider;
 use review_core::listing::{
-    ListAsk, ListUnit, Rank, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest,
+    AnswerKind, ListAsk, ListUnit, Rank, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest,
 };
 use review_core::{Provider, ProviderError, PullRequestScope, PullRequestSummary, StateFilter};
 use serde_json::{Value, json};
@@ -205,7 +205,7 @@ async fn a_quiet_organization_is_one_list_request() {
     assert_eq!(ids(&answers), ["org:north:all:open"]);
     let rows = answers[0].outcome.as_ref().expect("the page answers");
     assert_eq!(numbers(&rows.rows), [7, 6, 5, 4, 3, 2, 1]);
-    assert_eq!((rows.truncated, rows.found.len()), (None, 0));
+    assert_eq!((rows.kind, rows.truncated, rows.found.len()), (AnswerKind::Full, None, 0));
     assert_eq!(received(&server, "/north/_apis/git/repositories").await, 0);
 }
 
@@ -230,7 +230,8 @@ async fn a_busy_organization_shows_its_first_page_and_walks_the_rest() {
         ["org:north:all:open", "org:south:all:open", "org:north:deep:open", "org:south:deep:open"]
     );
     let page = answers[0].outcome.as_ref().expect("the page answers");
-    assert_eq!((page.rows.len(), page.truncated), (100, None));
+    // Full: once the page is no longer full, its answer drops the deep unit with its rows.
+    assert_eq!((page.rows.len(), page.kind, page.truncated), (100, AnswerKind::Full, None));
     let found: Vec<String> = page
         .found
         .iter()
@@ -264,7 +265,7 @@ async fn a_settled_organization_list_is_one_page_and_says_so() {
     let answers = load(&provider, &merged).await;
     assert_eq!(ids(&answers), ["org:north:all:merged"]);
     let rows = answers[0].outcome.as_ref().expect("the page answers");
-    assert_eq!(rows.rows.len(), 100);
+    assert_eq!((rows.rows.len(), rows.kind), (100, AnswerKind::Full));
     assert_eq!(
         (rows.truncated, rows.found.len()),
         (Some(Truncated { shown: 100, total: None }), 0)

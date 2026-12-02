@@ -83,7 +83,8 @@ async fn list_projects(client: &Client, organization: &str) -> Result<Arc<[Strin
 }
 
 /// Behind a 404 of the organization route: no rows, and the project units of `spec`'s part, one
-/// per project of Q5; the deep unit answers nothing.
+/// per project of Q5, a role's with rank `Mine` so the user's own rows come first. The deep unit
+/// answers nothing: it comes here only once the organization is remembered without the route.
 pub(super) async fn per_project(
     client: &Client,
     memory: &Memory,
@@ -94,12 +95,13 @@ pub(super) async fn per_project(
         return Ok(UnitRows::full(Vec::new()));
     }
     let names = memory.projects(client, organization).await?;
+    let rank = if spec.part.is_role() { Rank::Mine } else { Rank::Rest };
     let found = names
         .iter()
         .map(|project| {
             let place =
                 Place::Project { organization: organization.to_owned(), project: project.clone() };
-            Spec { place, ..spec.clone() }.unit(Rank::Rest)
+            Spec { place, ..spec.clone() }.unit(rank)
         })
         .collect();
     Ok(UnitRows { found, ..UnitRows::full(Vec::new()) })

@@ -60,6 +60,19 @@ fn the_recipes_follow_the_ask() {
             "org:north:all:merged Mine Owner",
         ]
     );
+    // A role in Open names exactly the role units "All" names beside the page: the switch sends
+    // nothing while they are fresh.
+    let created = list(&signed_in, &ask(PullRequestScope::CreatedByMe, StateFilter::Open));
+    assert_eq!(
+        shown(&created),
+        (
+            vec![
+                "org:north:created:open Mine Role".to_owned(),
+                "org:south:created:open Mine Role".to_owned()
+            ],
+            &Keep::All
+        )
+    );
     let review = list(&signed_in, &ask(PullRequestScope::ReviewRequested, StateFilter::All));
     assert_eq!(
         shown(&review),

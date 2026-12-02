@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use review_core::listing::Truncated;
-use review_core::{PullRequestScope, StateFilter};
+use review_core::listing::{AnswerKind, Truncated};
+use review_core::{PullRequestScope, StateFilter, http};
 use serde_json::Value;
 use wiremock::matchers::{path, query_param};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -117,20 +117,24 @@ async fn rows_past_the_limit_from_the_first_page_again_are_a_cut() {
     assert_eq!(deep.truncated, Some(Truncated { shown: 1_000, total: None }));
 }
 
-/// A list's pull requests newest first, and one more created once the walk asked past its first
-/// page: the second page starts one row further back, so its first row repeats the first page's
-/// last.
+/// A list of `rows` pull requests newest first, and one more created once the walk asked from
+/// `$skip={from}` on: that page starts one row further back, so its first row repeats the last row
+/// of the page before.
 struct Shifting {
+    rows: u64,
+    from: usize,
     walked: AtomicBool,
 }
 
 impl Respond for Shifting {
     fn respond(&self, request: &Request) -> ResponseTemplate {
-        let is_later = request.url.query_pairs().any(|(key, value)| key == "$skip" && value != "0");
+        let is_later = request.url.query_pairs().any(|(key, value)| {
+            key == "$skip" && value.parse::<usize>().is_ok_and(|skip| skip >= self.from)
+        });
         if is_later {
             self.walked.store(true, Ordering::SeqCst);
         }
-        let rows = if self.walked.load(Ordering::SeqCst) { 1_051 } else { 1_050 };
+        let rows = if self.walked.load(Ordering::SeqCst) { self.rows + 1 } else { self.rows };
         Paged { project: "Web", rows }.respond(request)
     }
 }
@@ -141,7 +145,7 @@ impl Respond for Shifting {
 async fn a_walk_keeps_each_pull_request_once() {
     let server = MockServer::start().await;
     organization_listing("north")
-        .respond_with(Shifting { walked: AtomicBool::new(false) })
+        .respond_with(Shifting { rows: 1_050, from: 100, walked: AtomicBool::new(false) })
         .expect(12)
         .mount(&server)
         .await;
@@ -158,6 +162,70 @@ async fn a_walk_keeps_each_pull_request_once() {
     assert_eq!(deep.rows.first().map(|row| row.number), Some(1_051));
     assert_eq!(deep.rows.last().map(|row| row.number), Some(52));
     assert_eq!(deep.truncated, Some(Truncated { shown: 1_000, total: None }));
+}
+
+/// Regression (finding 6): a list of exactly 200 pull requests that gains one after its second
+/// page was read ends on a short page that brings no new pull request: the last row of page two,
+/// moved down. The
+/// guard against a host that ignored `$skip` took it for a repeat, said the list was cut and did
+/// not read the first page again. A short page ends the list: every row, the new one too, no cut.
+#[tokio::test]
+async fn a_short_last_page_without_a_new_row_ends_the_list() {
+    let server = MockServer::start().await;
+    organization_listing("north")
+        .respond_with(Shifting { rows: 200, from: 200, walked: AtomicBool::new(false) })
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["north"], None);
+
+    let answer = load_one(&provider, "org:north:deep:open").await;
+    let deep = answer.outcome.expect("the deep unit answers");
+    let unique: HashSet<u64> = deep.rows.iter().map(|row| row.number).collect();
+    assert_eq!((deep.rows.len(), unique.len()), (201, 201), "each pull request once");
+    assert_eq!(deep.rows.first().map(|row| row.number), Some(201), "the new one");
+    assert_eq!((deep.kind, deep.truncated), (AnswerKind::Full, None));
+    // Three pages, the third short, and the first again.
+    assert_eq!(received(&server, LIST).await, 4);
+}
+
+/// Pages of `rows` pull requests ([`Paged`]); the answer to `$skip={slow_at}` asks the client to
+/// slow down: 200 with `Retry-After`, as Azure DevOps delays (\[docs\] rate limits).
+struct SlowsAt {
+    rows: u64,
+    slow_at: &'static str,
+}
+
+impl Respond for SlowsAt {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let answer = Paged { project: "Web", rows: self.rows }.respond(request);
+        let is_slowed =
+            request.url.query_pairs().any(|(key, value)| key == "$skip" && value == self.slow_at);
+        if is_slowed { answer.insert_header("Retry-After", "1") } else { answer }
+    }
+}
+
+/// Regression (finding 2): a walk whose third page asked for a pause lost the pages it read: the
+/// fourth request was refused at the gate, the unit failed and the next load read them all again.
+/// The walk ends there and answers the three pages it read as a delta that says it is cut; no
+/// request goes out after the pause began. The load runs as the engine runs it, without waiting
+/// at the gate.
+#[tokio::test]
+async fn a_pause_during_a_walk_keeps_the_pages_it_read() {
+    let server = MockServer::start().await;
+    organization_listing("north")
+        .respond_with(SlowsAt { rows: 450, slow_at: "200" })
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["north"], None);
+
+    let answer = http::without_waiting(load_one(&provider, "org:north:deep:open")).await;
+    http::resume(&server.uri());
+    let deep = answer.outcome.expect("the deep unit answers what it read");
+    let numbers: Vec<u64> = deep.rows.iter().map(|row| row.number).collect();
+    assert_eq!(numbers, (151..=450).rev().collect::<Vec<u64>>(), "pages one to three");
+    assert_eq!(deep.kind, AnswerKind::Delta, "nothing leaves");
+    assert_eq!(deep.truncated, Some(Truncated { shown: 300, total: None }));
+    assert_eq!(received(&server, LIST).await, 3, "nothing after the pause began");
 }
 
 /// A host that answers oldest first: the rows are still shown newest created first.

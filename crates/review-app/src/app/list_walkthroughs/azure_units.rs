@@ -10,7 +10,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use reqwest::RequestBuilder;
-use review_core::{PullRequestScope, PullRequestState, StateFilter};
+use review_core::{PullRequestScope, PullRequestState, StateFilter, WallTime};
 use review_store::{AppPaths, AppSettings};
 use serde_json::Value;
 use tokio::runtime::Runtime;
@@ -282,8 +282,24 @@ fn the_newest_rows_show_while_the_rest_loads() {
     assert_eq!(list.and_then(|list| list.truncated), None, "nothing is cut");
 }
 
+/// Puts the window in the background before a request count is taken after a settle: there the
+/// list's periodic refresh waits for the focus, so a slow settle cannot step into it (rule
+/// `testing`, Writing a walkthrough). Once an unfocused window keeps its lists current, this is
+/// the one place that picks the window that is not visible instead.
+fn to_background(harness: &mut Harness<'_, ReviewApp>) {
+    set_focus(harness, false);
+}
+
+/// Each unit of the overview's "All" with the time it answered; `None` until every one answered.
+fn answered_units(harness: &Harness<'_, ReviewApp>) -> Option<Vec<(String, WallTime)>> {
+    let all = view(harness, PullRequestScope::Visible)?;
+    all.units.iter().map(|note| Some((note.id.to_string(), note.answered_at?))).collect()
+}
+
 /// Regression (C9): "All" names the role units, so switching to a role sends nothing while they
-/// are fresh, and the user's rows show at once.
+/// are fresh, and the user's rows show at once. The window stays focused, where a lease's load
+/// could go out, and nothing settles or pumps: simulated time stays far below the lease's and the
+/// interval's loads, so only a recipe that names another unit sends something.
 #[test]
 fn a_role_switch_after_all_sends_nothing() {
     let host = AzureListHost::start(World::generated(2, 1, 8));
@@ -291,24 +307,26 @@ fn a_role_switch_after_all_sends_nothing() {
     let scratch = ScratchDir::new("azure-units-switch");
     let mut harness = host.harness(&scratch);
     let log = host.script().log();
-    // The role lists beside "All" can wait for the focus too: wait for them first. Then,
-    // in the background, the list's periodic refresh waits for the focus, so the settles below
-    // count only what the switch sends (rule `testing`, Writing a walkthrough).
-    wait_until(&mut harness, "the overview's rows and the role lists", |harness| {
-        has(harness, &mine) && log.count(START, ORGANIZATION_LISTING) >= 3
+    wait_until_unsettled(&mut harness, "the overview's rows and every unit answered", |harness| {
+        has(harness, &mine) && answered_units(harness).is_some_and(|units| units.len() == 3)
     });
-    set_focus(&mut harness, false);
-    wait_idle(&mut harness);
+    let before = answered_units(&harness).expect("every unit of All answered");
     log.enter("switch");
     press(&mut harness, "Created by me");
-    wait_until(&mut harness, "the user's own rows", |harness| {
+    wait_until_unsettled(&mut harness, "the user's own rows", |harness| {
         row_count(harness, PullRequestScope::CreatedByMe) > 0 && has(harness, &mine)
     });
-    pump(&mut harness, 2.0);
     let lists = log.in_phase("switch").into_iter().filter(|entry| {
         entry.path.ends_with("/pullrequests") || entry.path.ends_with("/connectionData")
     });
     assert_eq!(lists.count(), 0, "no list request: {log}");
+    // From the store: every unit of the role's list is a unit of "All", answered before the
+    // switch and not since.
+    let role = view(&harness, PullRequestScope::CreatedByMe).expect("the role's list");
+    for note in &role.units {
+        let unit = (note.id.to_string(), note.answered_at.expect("answered before the switch"));
+        assert!(before.contains(&unit), "{unit:?} is no unit of All as answered: {before:?}");
+    }
     assert!(!has(&harness, &label_of(&host, "org-01/repo-01", 2)), "another author's row left");
 }
 
@@ -425,6 +443,8 @@ fn favorites_under_a_role_ask_once_per_repository() {
     log.enter("role");
     press(&mut harness, "Created by me");
     wait_until(&mut harness, "every starred repository asked by role", |_| asked_in("role"));
+    // Every role request went out before the wait returned; the background hides none of them.
+    to_background(&mut harness);
     wait_idle(&mut harness);
     for repository in &starred {
         let asked: Vec<_> = log
@@ -451,7 +471,7 @@ fn a_quiet_all_sends_three_list_requests() {
     wait_until(&mut harness, "the overview's rows and the role lists", |harness| {
         has(harness, &mine) && log.count(START, ORGANIZATION_LISTING) >= 3
     });
-    set_focus(&mut harness, false);
+    to_background(&mut harness);
     wait_idle(&mut harness);
     assert_eq!(log.count(START, ORGANIZATION_LISTING), 3, "{log}");
     assert_eq!(log.count(START, &format!("/{ORGANIZATION}/_apis/connectionData")), 1, "{log}");
@@ -476,11 +496,13 @@ fn azure_projects_load_two_at_a_time_and_one_failure_stays_alone() {
     assert_eq!(held.waiting(), 2, "never more than two project lists in flight");
 
     held.release();
-    wait_until(&mut harness, "the failed project on the card", |harness| {
-        has(harness, &format!("{NAME}: Not updated"))
+    // The user's own project lists go first (rank Mine), so the failure can reach the card before
+    // another project's "all" list answered: wait for both. A failure that hid the other
+    // projects' rows never shows them beside it.
+    wait_until(&mut harness, "the failed project on the card beside the others' rows", |harness| {
+        has(harness, &format!("{NAME}: Not updated")) && has(harness, &shown)
     });
     assert!(has(&harness, &format!("Retry {NAME}")), "the card's way out");
-    assert!(has(&harness, &shown), "the other projects' rows stay: {shown}");
     assert!(has(&harness, "Newest created"), "the section names the newest creation");
 
     // The role lists beside "All" can wait for the focus too (a run that went to the background
@@ -492,7 +514,7 @@ fn azure_projects_load_two_at_a_time_and_one_failure_stays_alone() {
     wait_until(&mut harness, "every project's three lists", |_| {
         projects.iter().all(|project| log.count(START, &project_listing(project)) >= 3)
     });
-    set_focus(&mut harness, false);
+    to_background(&mut harness);
     wait_idle(&mut harness);
     // Each project once per part (all, created, review); the organization route never again
     // after its 404s.
@@ -548,7 +570,7 @@ fn a_project_that_is_gone_leaves_with_its_rows() {
     assert!(units.iter().all(|unit| !unit.contains("org-02")), "{units:?}");
     // In the background the list's periodic refresh waits for the focus, so a slow settle cannot
     // step into it (rule `testing`, Writing a walkthrough).
-    set_focus(&mut harness, false);
+    to_background(&mut harness);
     wait_idle(&mut harness);
     log.enter("after");
     pump(&mut harness, 3.0);
