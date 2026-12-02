@@ -56,10 +56,11 @@ pub(super) fn known<'a>(
     }
 }
 
-/// Repositories in the rows loaded so far, the filtered connection's own card's included:
-/// (connection id, connection name, repository key).
-pub(super) fn known_repositories(page: &PullRequestListPage) -> Vec<KnownRepository> {
-    let repositories: Vec<KnownRepository> = page
+/// The repositories of the rows loaded so far, the filtered connection's own card's included, and
+/// the cached ones of each card's connection: (connection id, connection name, repository key),
+/// each once, sorted once.
+fn with_cached(page: &PullRequestListPage, cached: &mut Cached<'_>) -> Vec<KnownRepository> {
+    let mut repositories: Vec<KnownRepository> = page
         .queries
         .cards_and_own()
         .chain(page.favorites.cards())
@@ -73,12 +74,6 @@ pub(super) fn known_repositories(page: &PullRequestListPage) -> Vec<KnownReposit
             })
         })
         .collect();
-    each_once(repositories)
-}
-
-/// [`known_repositories`] and the cached repositories of each card's connection, each once.
-fn with_cached(page: &PullRequestListPage, cached: &mut Cached<'_>) -> Vec<KnownRepository> {
-    let mut repositories = known_repositories(page);
     let mut read: Vec<&str> = Vec::new();
     for card in page.queries.cards() {
         let Some(connection) = cached.connections.iter().find(|it| it.id == card.connection_id)

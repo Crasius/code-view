@@ -9,7 +9,7 @@
 //! so one failing repository fails alone and keeps its rows, each shows as it answers, and a new
 //! star builds one card: the others keep theirs. Its key names the repository; its ask names it
 //! among `repositories` (`queries::Listing::repository`, the one place a repository's key and
-//! recipe are made: the overview's repository filter under a role shows the same list), so every
+//! recipe are made: the overview's repository filter shows the same list in every role), so every
 //! provider plans one starred-repository unit for it, and the lists
 //! service answers units that share a request together (GitHub's search with a token, whose rows
 //! bring their line counts along). The lane leases nothing as shown while it is collapsed or

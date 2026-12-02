@@ -150,7 +150,7 @@ pub(crate) fn show<R, P>(
                 .as_ref()
                 .map_or_else(|| "All repositories".to_owned(), |(_, key)| key.clone());
             let repository_name = format!("Repository: {selected}");
-            changed |= picker(
+            let picks = picker(
                 ui,
                 "pull_request_repository",
                 &selected,
@@ -179,7 +179,10 @@ pub(crate) fn show<R, P>(
                     changed
                 },
             );
-            asks.filters_changed = changed;
+            if picks {
+                asks.picked.clone_from(&filters.repository);
+            }
+            asks.filters_changed = changed || picks;
         }
     }
 }

@@ -8,9 +8,10 @@
 //! different kinds, also when every source failed, make the header say how many failed, each
 //! with its own way out (plan section 3 keeps "Partly failed" for sources of different kinds).
 //!
-//! A source that is gone ("Repository not found") is a starred repository's or the repository
-//! page's own; a gone unit of a connection's listing says "Not updated" or "Not loaded" with Retry,
-//! since neither removing a star nor the repositories would bring it back.
+//! A source that is gone ("Repository not found") is a card's that lists one repository: a starred
+//! repository's, the repository page's or the overview filter's own; a gone unit of a connection's
+//! listing says "Not updated" or "Not loaded" with Retry, since neither removing a star nor the
+//! repositories would bring it back.
 
 use std::time::Duration;
 

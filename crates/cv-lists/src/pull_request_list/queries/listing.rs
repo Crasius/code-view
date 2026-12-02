@@ -5,27 +5,37 @@
 //! **One key, one recipe.** A repository's list under a role or the repository page's scope is
 //! made by [`Listing::repository`] alone, and its ask follows from its key:
 //!
-//! - scope `Repository` (the repository page; the filter under "All"): the repository's own unit,
-//!   asked as `ListAsk::repository`; every provider ranks it `Named`.
-//! - a role (the Favorites lane in every role; the filter under a role): the repository among
-//!   `ListAsk::repositories`, the starred repository's unit; every provider ranks it `Favorite`.
+//! - scope `Repository` (the repository page): the repository's own unit, asked as
+//!   `ListAsk::repository`; every provider ranks it `Named`.
+//! - a role, "All" among them (the Favorites lane and the overview's repository filter, both in
+//!   every role): the repository among `ListAsk::repositories`, the starred repository's unit;
+//!   every provider ranks it `Favorite`.
 //!
-//! So two holders of one key never set two recipes: the filter under a role shares the Favorites
-//! lane's key of a starred repository, the filter under "All" the repository page's key in the
-//! same state. The filter never goes into the `repositories` of the overview's own ask: every
-//! provider reads a non-empty `repositories` as the Favorites recipe and leaves the overview's
-//! units out.
+//! So two holders of one key never set two recipes: the filter on a starred repository shares the
+//! Favorites lane's key, entry and recipe in every role, and a pick rewrites no unit. The filter
+//! never goes into the `repositories` of the overview's own ask: every provider reads a non-empty
+//! `repositories` as the Favorites recipe and leaves the overview's units out.
+//!
+//! **Two keys that name one unit must give it one rank**: the store keeps the rank of the recipe
+//! set last. A unit counts as `Named` only through the lease that names its repository
+//! (`Leasing::set`, `ListStore::facts`), and only while that lease holds. Known and left to a
+//! later lane: the repository page's key still plans the unit it shares with the Favorites lane's
+//! key (every provider gives both one id) as `Named`; the providers will give each unit id one rank.
 //!
 //! **The filter's list.** While the overview's repository filter names a repository of a
 //! connection with a card, that card shows the filter's list instead of the connection's whole
 //! list: a repository outside the rows the overview loaded shows its pull requests, cut, empty or
-//! failed as any card says it. The connection's own card waits aside, synced, leased and kept as
-//! before, and comes back with its marks when the filter goes; the filter's list then loses its
-//! lease in every state (also the other state's background one a state switch gave it), and its
-//! rows stay in the store's table. A filter set by hand (the picker, between two
-//! frames after the cards were built) asks its list by the owner: the next load, before what the
-//! schedule has due. A filter the page starts with loads as any card that appears. The card's
-//! lease names the repository, so its units count as `Named` while it holds (`Leasing::set`).
+//! failed as any card says it. The connection's own card waits aside, synced, leased as shown and
+//! kept as before, and comes back with its marks when the filter goes; the filter's list then
+//! loses its lease in every state (also the other state's background one a state switch gave it),
+//! and its rows stay in the store's table. The own list stays leased and F5 refreshes it too (the
+//! lead's decision): clearing the filter shows current rows at once without a request, and its
+//! requests stay inside the connection's hourly ceiling. A filter the owner sets (the picker, in
+//! the frame of the pick; the page follows it before it draws the list) asks its list by the
+//! owner: the next load, before what the schedule has due; a pick on a collapsed connection opens
+//! its card (`actions`). A filter the page starts with, or keeps over a switch, loads as any card
+//! that appears. The card's lease names the repository, so its units count as `Named` while it
+//! holds.
 
 use cv_runtime::lists::{ConnectionStamp, ListKey};
 use cv_services::Services;
@@ -51,7 +61,8 @@ impl Listing {
     }
 
     /// The list of `repository` under `scope` (a role, or the repository page's `Repository`) in
-    /// `state`: the one constructor of a repository's key and recipe (module doc).
+    /// `state`: the one constructor of a repository's key and recipe (module doc). Under a role it
+    /// is the Favorites lane's list and the overview's repository filter's alike.
     pub(crate) fn repository(
         scope: PullRequestScope,
         state: StateFilter,
@@ -62,16 +73,6 @@ impl Listing {
             role => ListAsk { repositories: vec![repository.to_owned()], ..ask(role, state, None) },
         };
         Self { scope, state, repository: Some(repository.to_owned()), ask }
-    }
-
-    /// The list of the overview's repository filter on `repository` under the overview's `role`
-    /// and `state`: the repository page's list under "All", the Favorites lane's under a role.
-    pub(crate) fn filtered(role: PullRequestScope, state: StateFilter, repository: &str) -> Self {
-        let scope = match role {
-            PullRequestScope::Visible => PullRequestScope::Repository,
-            role => role,
-        };
-        Self::repository(scope, state, repository)
     }
 
     /// The listing `key` names.
@@ -173,7 +174,7 @@ impl Filtered {
         let filtered = ConnectionResult::new(
             services,
             &connection,
-            Listing::filtered(role, state, repository),
+            Listing::repository(role, state, repository),
         );
         if asked == Asked::ByOwner {
             leasing.refresh(services, filtered.key().cloned());

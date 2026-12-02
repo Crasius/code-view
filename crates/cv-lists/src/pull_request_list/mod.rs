@@ -77,6 +77,7 @@ use review_store::{AppSettings, ListFilters};
 
 pub use cv_runtime::lists::policy::LIST_INTERVAL;
 
+pub(crate) use self::actions::toggle_favorite;
 use self::favorites::FavoriteQueries;
 use self::filters::{STAR_GAP, narrows, overview_scope};
 use self::list_rows::{EmptyOffer, FavoritesLane, ListInput, RowFilter, SIDE_MARGIN};
@@ -120,28 +121,9 @@ const KEPT_OVERVIEW: &str = "overview:kept";
 const KEPT_LANE: &str = "favorites:kept";
 const KEPT_REPOSITORIES: &str = "repository:kept";
 
-/// Stars or unstars a repository and saves the choice; the Favorites card follows on its next frame.
-pub(crate) fn toggle_favorite(services: &mut Services, connection_id: &str, repository_key: &str) {
-    let is_favorite = services.settings.favorites.toggle(connection_id, repository_key);
-    services.save_settings();
-    let text = if is_favorite {
-        format!("{repository_key} added to favorites.")
-    } else {
-        format!("{repository_key} removed from favorites.")
-    };
-    services.toasts.success(text);
-}
-
 /// `a` and `b` are lists of the same repository of the same connection, whatever their state.
 fn is_same_repository(a: &ListKey, b: &ListKey) -> bool {
     a.connection.id == b.connection.id && a.repository == b.repository
-}
-
-/// Shows or hides the overview's Favorites lane and saves the choice; the page follows on its next
-/// frame.
-fn show_lane(services: &mut Services, is_shown: bool) {
-    services.settings.favorites.is_lane_shown = is_shown;
-    services.save_settings();
 }
 
 /// The role, state and repository filters live in the settings (`ListFilters`): the same on every
@@ -323,22 +305,29 @@ impl PullRequestListPage {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, services: &mut Services, navigator: &mut Navigator) {
+    /// The cards follow the filters in force and sync with their views, the lane's while it shows;
+    /// returns the role they follow. A hidden lane keeps no rows: they would still turn up in the
+    /// search and the pickers.
+    fn follow(&mut self, services: &mut Services) -> PullRequestScope {
         let (scope, state) = self.query(&services.settings.list_filters);
         self.queries.ensure(services, &self.source, scope, state);
         // A write that landed meanwhile, also one of a page the user left: before the cards sync.
         writes::land(services);
         self.queries.sync(services, Reader::Shown);
-        diff_stats::poll(services);
-        self.warming.poll(services);
-        self.statuses.poll(&services.writes, services.now());
         if self.has_lane(services) {
             self.favorites.ensure(services, scope, state);
             self.favorites.sync(services, Reader::Shown);
         } else {
-            // A hidden lane keeps no rows: they would still turn up in the search and the pickers.
             self.favorites = FavoriteQueries::default();
         }
+        scope
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, services: &mut Services, navigator: &mut Navigator) {
+        let mut scope = self.follow(services);
+        diff_stats::poll(services);
+        self.warming.poll(services);
+        self.statuses.poll(&services.writes, services.now());
         self.poll_requests(services);
         // One read of the pauses for the bar and the chips alike.
         let moment = Moment::of(services);
@@ -346,7 +335,7 @@ impl PullRequestListPage {
         let cards = self.queries.cards().iter().chain(self.favorites.cards());
         let slot = card_freshness::page_slot(cards, &moment);
         let me = self.me(services);
-        let asks = self.header(ui, services, slot.as_ref(), me.as_ref());
+        let mut asks = self.header(ui, services, slot.as_ref(), me.as_ref());
         if asks.wants_refresh {
             actions::reload_by_hand(self, services);
         }
@@ -354,7 +343,7 @@ impl PullRequestListPage {
             actions::retry_now(self, services, origin);
         }
         if let Some(action) =
-            asks.way_out.and_then(|way| actions::way_out(way, ui.ctx(), navigator))
+            asks.way_out.take().and_then(|way| actions::way_out(way, ui.ctx(), navigator))
         {
             actions::apply(self, services, action);
         }
@@ -368,13 +357,16 @@ impl PullRequestListPage {
         match (asks.star, &self.source) {
             (Some(HeaderStar::Lane), _) => {
                 let is_shown = !services.settings.favorites.is_lane_shown;
-                show_lane(services, is_shown);
+                actions::show_lane(services, is_shown);
             }
             (
                 Some(HeaderStar::Repository),
                 ListSource::Repository { connection_id, repository_key },
             ) => toggle_favorite(services, connection_id, repository_key),
             _ => {}
+        }
+        if asks.filters_changed {
+            scope = actions::follow_filters(self, services, &asks);
         }
 
         if services.connections.all().is_empty() {

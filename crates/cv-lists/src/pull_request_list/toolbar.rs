@@ -172,6 +172,9 @@ impl HeaderLayout {
 pub(crate) struct HeaderAsks {
     pub wants_refresh: bool,
     pub filters_changed: bool,
+    /// The repository the owner picked in the overview's repository picker, (connection id,
+    /// repository key); `filters_changed` is set too.
+    pub picked: Option<(String, String)>,
     /// A star of the header was clicked.
     pub star: Option<HeaderStar>,
     /// The overview's sections tool was clicked: group by repository, or stop.

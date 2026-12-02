@@ -127,7 +127,7 @@ impl ConnectionResult {
     }
 
     /// The starred repository the card lists: a Favorites card's, whose "Remove star" unstars it.
-    /// The overview's repository filter under a role shows the same list, and offers no star.
+    /// The overview's repository filter shows the same list under every role, and offers no star.
     pub(crate) fn star(&self) -> Option<Star> {
         let [repository] = self.ask.repositories.as_slice() else {
             return None;
@@ -138,10 +138,10 @@ impl ConnectionResult {
         })
     }
 
-    /// The card lists one repository, a starred one or the repository page's: a source of it
-    /// that is gone says "Repository not found".
+    /// The card lists one repository, the repository page's, a starred one or the overview
+    /// filter's, starred or not: a source of it that is gone says "Repository not found".
     pub(super) fn can_be_gone(&self) -> bool {
-        self.ask.repository.is_some() || self.star().is_some()
+        self.ask.repository.is_some() || self.ask.repositories.len() == 1
     }
 
     /// The state filter the rows are listed by.

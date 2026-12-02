@@ -1054,10 +1054,11 @@ fn only_a_shown_lease_counts_as_showing_its_list() {
     assert_eq!(shown_at(&kept_list), None, "a kept or background lease shows nothing");
 }
 
-/// The filtered repository's unit loads first: a `Favorite` (or `Rest`) unit counts as `Named` in
-/// `facts()` while a lease names its repository, and as its own rank again once that lease goes. A
-/// unit of another repository, one without a repository and a `Mine` unit keep theirs. The policy
-/// sees it: the named unit loads before a `Favorite` unit of the same class.
+/// The filtered repository's unit loads first: a `Favorite` or `Rest` unit counts as `Named` in
+/// `facts()` while a lease that reaches it names its repository, and as its own rank again once
+/// that lease goes. A unit of another repository, one without a repository, a `Mine` unit and a
+/// unit only another list holds keep theirs, also where the naming lease names their repository.
+/// The policy sees it: the named unit loads before a `Favorite` unit of the same class.
 #[test]
 fn a_lease_that_names_a_repository_ranks_its_unit_named() {
     use crate::lists::policy::{self, Hosts, Inputs, Now, Presence};
@@ -1068,10 +1069,16 @@ fn a_lease_that_names_a_repository_ranks_its_unit_named() {
     let units = vec![
         ranked("repo:acme/app", Rank::Favorite),
         ranked("repo:acme/web", Rank::Favorite),
+        ranked("repo:acme/rest", Rank::Rest),
         ranked("group:acme", Rank::Rest),
         ranked("repo:acme/own", Rank::Mine),
     ];
     store.set_recipe(&lane, Listed { units, keep: Keep::All }, None);
+    // A list of the same connection that only an unnaming lease holds.
+    let side = ListKey { repository: Some("acme/side".into()), ..key(StateFilter::Merged) };
+    let side_units = vec![ranked("repo:acme/side", Rank::Favorite)];
+    store.set_recipe(&side, Listed { units: side_units, keep: Keep::All }, None);
+    store.set_leases("side", vec![lease(&side)]);
     let rank_of = |id: &str| {
         let facts = store.facts();
         facts.into_iter().find(|facts| facts.key == unit_key(id)).map(|facts| facts.unit.rank)
@@ -1083,10 +1090,11 @@ fn a_lease_that_names_a_repository_ranks_its_unit_named() {
 
     store.set_leases("lane", vec![lease(&lane)]);
     assert_eq!(rank_of("repo:acme/web"), Some(Rank::Favorite), "no lease names it yet");
-    store.set_leases("overview", vec![named(&["acme/web", "acme/own"])]);
-    let ranks = ["repo:acme/app", "repo:acme/web", "group:acme", "repo:acme/own"].map(rank_of);
-    let expected = [Rank::Favorite, Rank::Named, Rank::Rest, Rank::Mine].map(Some);
-    assert_eq!(ranks, expected, "only the named repository's Favorite unit is promoted");
+    store.set_leases("overview", vec![named(&["acme/web", "acme/rest", "acme/own", "acme/side"])]);
+    let ids = ["repo:acme/app", "repo:acme/web", "repo:acme/rest", "group:acme", "repo:acme/own"];
+    let expected = [Rank::Favorite, Rank::Named, Rank::Named, Rank::Rest, Rank::Mine].map(Some);
+    assert_eq!(ids.map(rank_of), expected, "only the named repositories' units are promoted");
+    assert_eq!(rank_of("repo:acme/side"), Some(Rank::Favorite), "no naming lease reaches it");
 
     let facts = store.facts();
     let (leased_at, in_flight, requests) = Default::default();
