@@ -5,6 +5,7 @@
 //! context lock). Rows are decoded and weighed by the caller's task before the lock is taken.
 //! The state behind the lock and its memory budget are in `state.rs`.
 
+use std::cmp;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -215,34 +216,33 @@ impl ListStore {
         self.expired().rows.observation(key)
     }
 
-    /// Up to `limit` rows whose title contains `text` (any case) or whose number is `text`, one per
-    /// pull request, the newest created first.
+    /// Up to `limit` rows, one per pull request, where `text` (any case) is in the title, author,
+    /// repository or a label, or is the number (with or without `#`/`!`). The rows of that number
+    /// lead and are never cut, then titles that start with the text, then the newest created
+    /// (`SearchRank`); the ranking runs before the cut, and only the rows kept are cloned. Every row is
+    /// still looked at: a caller that asks every frame keeps its results while [`Self::changes`]
+    /// stands still.
     pub fn search(
         &self,
         text: &str,
         limit: usize,
     ) -> Vec<(PullRequestKey, Arc<PullRequestSummary>)> {
         let needle = text.trim().to_lowercase();
-        let number = needle.trim_start_matches('#').parse::<u64>().ok();
+        let number = needle.trim_start_matches(['#', '!']).parse::<u64>().ok();
         let state = self.expired();
-        let mut found: Vec<(PullRequestKey, Arc<PullRequestSummary>)> = state
+        let mut found: Vec<Found<'_>> = state
             .rows
             .iter()
-            .filter(|(_, row)| {
-                Some(row.number) == number || row.title.to_lowercase().contains(&needle)
-            })
-            .map(|(key, row)| (key.clone(), row.clone()))
+            .filter_map(|(key, row)| Some((rank(row, &needle, number)?, key, row)))
             .collect();
-        drop(state);
-        found.sort_by(|(a_key, a), (b_key, b)| {
-            (b.created_at, &a_key.repository_key, a.number).cmp(&(
-                a.created_at,
-                &b_key.repository_key,
-                b.number,
-            ))
-        });
-        found.truncate(limit);
-        found
+        let numbers = found.iter().filter(|(rank, ..)| *rank == SearchRank::Number).count();
+        let kept = limit.max(numbers);
+        if found.len() > kept {
+            found.select_nth_unstable_by(kept, in_search_order);
+            found.truncate(kept);
+        }
+        found.sort_by(in_search_order);
+        found.into_iter().map(|(_, key, row)| (key.clone(), Arc::clone(row))).collect()
     }
 
     /// Takes in the answer of `unit` to a fetch sent at `asked`.
@@ -329,13 +329,26 @@ impl ListStore {
         }
     }
 
-    /// Takes in a row the pull request page read, asked for at `asked`.
+    /// Takes in a row the pull request page read, asked for at `asked`: it changes only what a
+    /// detail owns of a row the table holds (a row a unit names, or one a write of the user's
+    /// still waits on), and stores nothing for any other pull request (module doc of `rows.rs`).
+    /// When it changed the held copy, every unit that lists the row is saved again with it, so a
+    /// restart does not bring back the copy before it; the units' ask and answer times stay.
     pub fn learn_row(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
         let weight = debug_weight(&row);
         let now = self.clock.wall();
         let mut state = self.lock();
+        let Some(before) = state.rows.observed(key).cloned() else {
+            return;
+        };
         let observation = Observation { asked, source: Source::Detail };
         state.rows.observe(key, row, observation, weight, now);
+        if state.rows.observed(key) != Some(&before) {
+            let listing = state.units.values_mut().flat_map(HashMap::values_mut);
+            for record in listing.filter(|record| record.ids.contains(key)) {
+                record.content += 1;
+            }
+        }
         state.touch();
     }
 
@@ -485,6 +498,51 @@ impl ListStore {
         state.expire(now);
         state
     }
+}
+
+/// How a row matches the search's text, the best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SearchRank {
+    /// Its number is the text.
+    Number,
+    /// Its title starts with the text.
+    TitleStart,
+    /// The text is in its title, author, repository or a label.
+    Other,
+}
+
+/// A row the search found, by reference into the store.
+type Found<'a> = (SearchRank, &'a PullRequestKey, &'a Arc<PullRequestSummary>);
+
+/// How `row` matches `needle` (trimmed and lowercased; `number`: the number it names, without
+/// `#`/`!`); `None` when it does not. Every row matches an empty needle.
+fn rank(row: &PullRequestSummary, needle: &str, number: Option<u64>) -> Option<SearchRank> {
+    if number == Some(row.number) {
+        return Some(SearchRank::Number);
+    }
+    let title = row.title.to_lowercase();
+    if title.starts_with(needle) {
+        return Some(SearchRank::TitleStart);
+    }
+    let contains = |text: &str| text.to_lowercase().contains(needle);
+    let is_match = title.contains(needle)
+        || contains(&row.author.display_name)
+        || contains(&row.repository_key)
+        || row.labels.iter().any(|label| contains(&label.name));
+    is_match.then_some(SearchRank::Other)
+}
+
+/// The search's order: by [`SearchRank`], then the newest created, then by repository and number.
+fn in_search_order(a: &Found<'_>, b: &Found<'_>) -> cmp::Ordering {
+    let (a_rank, a_key, a_row) = a;
+    let (b_rank, b_key, b_row) = b;
+    a_rank.cmp(b_rank).then_with(|| {
+        (b_row.created_at, &a_key.repository_key, a_row.number).cmp(&(
+            a_row.created_at,
+            &b_key.repository_key,
+            b_row.number,
+        ))
+    })
 }
 
 #[cfg(test)]

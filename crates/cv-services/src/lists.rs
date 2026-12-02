@@ -42,7 +42,7 @@ use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
     Apply, ConnectionStamp, Engine, Lease, ListKey, ListStore, ListView, Parts, Presence, Reason,
-    Restored, Schedule, UnitKey, Want,
+    Restored, Schedule, Source, UnitKey, Want,
 };
 use cv_runtime::route::PullRequestKey;
 use review_core::listing::{Listed, Window};
@@ -208,7 +208,14 @@ impl Lists {
         self.store.row(key)
     }
 
-    /// Up to `limit` rows whose title contains `text` or whose number is `text`.
+    /// A count that moves with every change of the lists' store: what was read from it needs
+    /// reading again only when it moved.
+    pub fn changes(&self) -> u64 {
+        self.store.changes()
+    }
+
+    /// Up to `limit` rows, one per pull request, that match `text` by title, author, repository,
+    /// label or number, the typed number first (`ListStore::search`).
     pub fn search(
         &self,
         text: &str,
@@ -256,9 +263,20 @@ impl Lists {
         self.store.overlay(overlay, overlay::AFTER_A_WRITE);
     }
 
-    /// A row the pull request page read, asked for at `asked`.
+    /// A row the pull request page read, asked for at `asked`: over a held row it changes only what
+    /// a detail owns, and the units that list the row are saved again (`ListStore::learn_row`).
+    /// Only the page the user has open calls this: a row learned here counts as seen
+    /// ([`Self::is_from_page`]), so a read the user did not see (a warm-up ahead of a click) must
+    /// not come through here.
     pub fn learn_detail(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
         self.store.learn_row(key, row, asked);
+    }
+
+    /// The row of `key` the lists show is the one the pull request page read last: the user saw
+    /// it there, so a list does not mark it changed. It holds because only the open page calls
+    /// [`Self::learn_detail`]; the next listing's copy ends it.
+    pub fn is_from_page(&self, key: &PullRequestKey) -> bool {
+        self.store.observation(key).is_some_and(|seen| seen.source == Source::Detail)
     }
 
     /// The owner reloaded by hand: every row takes the host's word.

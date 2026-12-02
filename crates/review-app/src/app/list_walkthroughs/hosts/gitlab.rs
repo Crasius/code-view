@@ -2,8 +2,9 @@
 //! sends today from the script's world (owners are groups, repositories their projects):
 //! `GET /user`, `GET /groups/:id/merge_requests` (subgroups included), `GET /merge_requests` by
 //! scope, `GET /projects/:id/merge_requests`, each by `state`, `order_by` and `sort` and paged by
-//! its `Link` header, and the GraphQL row statuses and line counts. Other requests get 404 and
-//! land in the log like every request.
+//! its `Link` header, and the GraphQL row statuses and line counts; and the one merge request a
+//! pull request page reads (`GET /projects/:id/merge_requests/:iid` with its reviewers and
+//! approvals). Other requests get 404 and land in the log like every request.
 //!
 //! The routes sit in one table at the end of the file, the extension section: a later lane adds
 //! a route there and leaves the script and the log alone.
@@ -226,6 +227,30 @@ fn statuses(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     Some(ok(&json!({ "data": { "project": { "mergeRequests": { "nodes": nodes } } } })))
 }
 
+/// `GET /projects/:id/merge_requests/:iid` and its `reviewers` and `approvals`: the merge request a
+/// pull request page reads, as the world has it now (none approved it); 404 for one the world
+/// does not hold.
+fn merge_request_detail(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
+    let rest = ask.path.strip_prefix(&format!("{API}/projects/"))?;
+    let (encoded, rest) = rest.split_once("/merge_requests/")?;
+    let (iid, part) = rest.split_once('/').unwrap_or((rest, ""));
+    let project = urlencoding::decode(encoded).ok()?;
+    let iid: u64 = iid.parse().ok()?;
+    let row = world
+        .rows
+        .iter()
+        .find(|row| row.summary.repository_key == *project && row.summary.number == iid);
+    let Some(row) = row.filter(|_| !world.gone.contains(&*project)) else {
+        return Some(not_found());
+    };
+    match part {
+        "" => Some(ok(&merge_request_of(ask.origin, world, row))),
+        "reviewers" => Some(ok(&json!([]))),
+        "approvals" => Some(ok(&json!({ "approved_by": [] }))),
+        _ => None,
+    }
+}
+
 /// GraphQL line counts of the named merge requests ([`diff_stats_summaries`]).
 fn line_counts(ask: &Ask<'_>, _world: &World) -> Option<ResponseTemplate> {
     let is_line_counts = ask.path == GRAPHQL && ask.document().contains(UNITS[1].0);
@@ -273,5 +298,12 @@ type Route = fn(&Ask<'_>, &World) -> Option<ResponseTemplate>;
 const UNITS: &[(&str, &str)] = &[("headPipeline", "statuses"), ("diffStatsSummary", "line_counts")];
 
 /// Every route, tried in order; a request none takes gets 404.
-const ROUTES: &[Route] =
-    &[me, group_merge_requests, merge_requests, project_merge_requests, statuses, line_counts];
+const ROUTES: &[Route] = &[
+    me,
+    group_merge_requests,
+    merge_requests,
+    project_merge_requests,
+    merge_request_detail,
+    statuses,
+    line_counts,
+];

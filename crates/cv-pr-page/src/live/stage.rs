@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use review_core::{PullRequestDetail, PullRequestRevision, ReviewThread};
+use review_core::{PullRequestDetail, PullRequestRevision, ReviewThread, WallTime};
 use review_git::{CommitInfo, GitMirror};
 
 use cv_pr_session::session::{Mirror, PullRequestSession};
@@ -15,6 +15,8 @@ use cv_services::Services;
 pub(crate) struct Staged {
     /// The probe answer that asked for this update.
     pub revision: PullRequestRevision,
+    /// When the detail was asked for on the wall clock (`PullRequestSession::apply_update`).
+    pub asked: WallTime,
     pub detail: PullRequestDetail,
     pub threads: Vec<ReviewThread>,
     /// The mirror prepared for the new commits; `None` when they did not move or the page's own
@@ -39,6 +41,7 @@ pub(crate) fn start(
     let number = session.key.number;
     let shown = session.mirror.ready().cloned();
     let mirrored = session.mirrored().cloned();
+    let asked = services.wall_now();
     staging.start(&services.background, async move {
         let (detail, threads) = tokio::try_join!(
             provider.pull_request(&repository, number),
@@ -47,6 +50,7 @@ pub(crate) fn start(
         let wanted = (detail.target_sha.clone(), detail.head_sha.clone());
         let mut staged = Staged {
             revision,
+            asked,
             detail,
             threads,
             mirror: None,
