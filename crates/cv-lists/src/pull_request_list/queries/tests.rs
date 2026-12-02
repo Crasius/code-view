@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use cv_runtime::lists::policy::{BACKGROUND, KEPT};
 use cv_services::Services;
 use cv_testkit::{ScratchDir, samples};
 use review_core::http::Api;
@@ -117,7 +118,8 @@ fn a_card_without_a_connection_leases_nothing() {
 /// Regression (review of prl-schedule's fix rounds, findings 2 and 8): the kept lists, set for
 /// every page every frame, looked up the connection's stamp once per key (each lookup takes the
 /// hosts' lock) and searched the kept keys for each background one. 80 kept and background keys of
-/// one connection look its stamp up once.
+/// one connection look its stamp up once, and each is leased once, in its class: a key in both
+/// sets is kept.
 #[test]
 fn the_kept_lists_look_up_each_connection_once() {
     let scratch = ScratchDir::new("lists-keep-stamp-lookups");
@@ -132,11 +134,16 @@ fn the_kept_lists_look_up_each_connection_once() {
         repository: Some(format!("acme/repo-{index}")),
     };
     let kept: Vec<_> = (0..40).map(|index| key(StateFilter::Open, index)).collect();
-    let background: Vec<_> = (0..40).map(|index| key(StateFilter::Closed, index)).collect();
+    let mut background: Vec<_> = (0..40).map(|index| key(StateFilter::Closed, index)).collect();
+    background.push(kept[0].clone());
 
     let before = services.lists.stamp_lookups();
-    super::leases::Leasing::keep(&mut services.lists, "kept", &kept, &background);
+    let leases = super::leases::Leasing::kept_leases(&services.lists, &kept, &background);
     assert_eq!(services.lists.stamp_lookups() - before, 1, "one lookup for one connection");
+    let in_class = |class| leases.iter().filter(|lease| lease.class == class).count();
+    assert_eq!((in_class(KEPT), in_class(BACKGROUND), leases.len()), (40, 40, 80));
+    let shared: Vec<_> = leases.iter().filter(|lease| lease.key == kept[0]).collect();
+    assert!(matches!(shared.as_slice(), [lease] if lease.class == KEPT), "kept once");
 }
 
 /// Regression: a card on its first load before its view named a source counted as answered, so

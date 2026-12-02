@@ -110,6 +110,17 @@ impl Leasing {
         kept: impl IntoIterator<Item = &'a ListKey>,
         background: impl IntoIterator<Item = &'a ListKey>,
     ) {
+        let leases = Self::kept_leases(lists, kept, background);
+        lists.set_leases(holder, leases);
+    }
+
+    /// The leases [`Self::keep`] sets: `kept` in [`KEPT`], then the `background` keys not kept in
+    /// [`BACKGROUND`], each of a connection whose stamp is current.
+    pub(super) fn kept_leases<'a>(
+        lists: &Lists,
+        kept: impl IntoIterator<Item = &'a ListKey>,
+        background: impl IntoIterator<Item = &'a ListKey>,
+    ) -> Vec<Lease> {
         let mut stamps: HashMap<&str, Option<ConnectionStamp>> = HashMap::new();
         // `is_current`, with one lookup per connection.
         let mut is_current = |key: &'a ListKey| {
@@ -129,7 +140,7 @@ impl Leasing {
         for key in background.into_iter().filter(|&key| !is_kept.contains(key) && is_current(key)) {
             leases.push(lease(key, BACKGROUND));
         }
-        lists.set_leases(holder, leases);
+        leases
     }
 
     /// The cards of the last-used other state filter.

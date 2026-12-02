@@ -496,7 +496,9 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
 /// units of an Azure DevOps organization behind its 404: asked every 17 h in a visible window),
 /// while the own units kept 120 s and sent more than the ceiling. The own units slow down too: the
 /// others wait at most the longest away interval (900 s, ours) and the connection stays at or under
-/// its room (1,000 an hour, 900 beside a background list).
+/// its room (1,000 an hour, 900 beside a background list). The one exception: where the others
+/// alone use up the room at that bound (300 others ask 1,200 an hour at 900 s), every seen unit
+/// shares the room evenly, and the others wait longer than the bound.
 #[test]
 fn own_units_past_the_ceiling_slow_too_and_the_others_stay_bounded() {
     let connection = |own: u32, others: u32, background: bool| {
@@ -516,10 +518,23 @@ fn own_units_past_the_ceiling_slow_too_and_the_others_stay_bounded() {
         Decision::Wait { until, reason: Reason::Fresh } => until.since(at(0)).as_secs_f64(),
         other => panic!("{id}: {other:?}"),
     };
-    for (own, others, background, room) in [(37, 17, false, 1_000.0), (33, 15, true, 900.0)] {
+    let cases = [
+        (37, 17, false, 1_000.0, false),
+        (33, 15, true, 900.0, false),
+        (2, 300, false, 1_000.0, true),
+    ];
+    for (own, others, background, room, is_even) in cases {
         let case = connection(own, others, background);
         let (kept, stretched) = (interval(&case, "mine:0"), interval(&case, "project:0"));
-        assert!(stretched <= 900.0, "{own} own: the others wait {stretched} s");
+        if is_even {
+            // Whole milliseconds on both sides of one share.
+            assert!(
+                (kept - stretched).abs() < 0.002,
+                "{others} others: {kept} s and {stretched} s"
+            );
+        } else {
+            assert!(stretched <= 900.0, "{own} own: the others wait {stretched} s");
+        }
         let hourly = f64::from(own) * 3_600.0 / kept + f64::from(others) * 3_600.0 / stretched;
         // Due times count whole milliseconds: an interval may lie up to 1 ms short of its share.
         assert!(hourly <= room + 0.1, "{own} own every {kept} s: {hourly} requests an hour");

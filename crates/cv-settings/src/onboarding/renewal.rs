@@ -10,9 +10,13 @@
 //! pass as well (`SettingsPage::renew_sign_ins`, `App::logic`).
 //! A renewal is due when its timer ran out, or when a renewable connection's stored sign-in no
 //! longer outlasts `TRUST_MARGIN` by the wall clock: the monotonic timer stands while Linux or
-//! macOS sleep, and the Azure CLI may hand out a sign-in with less than the timer left. Such
-//! renewals start at most once per `LAPSE_FLOOR`, so a failing Azure CLI is not started in every
-//! pass; an expiry that cannot be read is due only with the timer.
+//! macOS sleep, and the Azure CLI may hand out a sign-in with less than the timer left. Such a
+//! renewal starts no sooner than a floor after the last start, whatever started that one (the
+//! timer or a lapse), so a failing Azure CLI is not started in every pass. The floor is
+//! `LAPSE_FLOOR` and doubles whenever the renewals end without a sign-in (failed or lost), up to
+//! `RENEW_EVERY`; one that brings a sign-in sets it back (our own numbers): a signed-out or
+//! offline Azure CLI is not started, nor a minimized window woken for it, every minute without
+//! end. An expiry that cannot be read is due only with the timer.
 //! A renewal makes its own connection wait only when the stored sign-in cannot be trusted to
 //! outlast it: its expiry (the JWT's `exp`, `provider_azure::setup::token_expiry`) is unreadable
 //! or no more than `TRUST_MARGIN` away. Then the scheduled refreshes of that connection
@@ -45,8 +49,9 @@ const RENEW_EVERY: Duration = Duration::from_mins(40);
 /// the Azure CLI answers in seconds, at most its 45 s timeout, and a load sent just before the
 /// expiry must still reach the host in time.
 const TRUST_MARGIN: Duration = Duration::from_mins(2);
-/// The least time between two renewals started for a sign-in that no longer outlasts
-/// `TRUST_MARGIN` (ours): an Azure CLI that keeps failing is not started in every pass.
+/// The least time from one renewal's start to that of one for a sign-in that no longer outlasts
+/// `TRUST_MARGIN` (ours), while the renewals succeed: an Azure CLI that keeps failing is not
+/// started in every pass. Renewals that end without a sign-in double it, up to `RENEW_EVERY`.
 const LAPSE_FLOOR: Duration = Duration::from_mins(1);
 
 /// One ask of the Azure CLI for a sign-in: the tool itself, or a test's script.
@@ -56,9 +61,9 @@ pub(crate) type AskCli =
 pub(crate) struct CliRenewal {
     /// When the last renewal started, on the services' monotonic clock; `None` before the first.
     last_started: Option<Duration>,
-    /// When the last renewal started for a sign-in that lapsed before the timer ran out, on the
-    /// same clock: the next such start waits `LAPSE_FLOOR`.
-    lapse_started: Option<Duration>,
+    /// How long after `last_started` a renewal for a lapsing sign-in may start: `LAPSE_FLOOR`,
+    /// doubled by each renewal that failed or was lost since the last that succeeded.
+    floor: Duration,
     /// The renewals in flight.
     running: Vec<Running>,
     ask: AskCli,
@@ -81,7 +86,7 @@ impl CliRenewal {
     /// Renewals that ask `ask` for a sign-in: the Azure CLI itself ([`Default`]), or a test's
     /// script (`SettingsPage::script_azure_cli`).
     pub(crate) fn asking(ask: AskCli) -> Self {
-        Self { last_started: None, lapse_started: None, running: Vec::new(), ask }
+        Self { last_started: None, floor: LAPSE_FLOOR, running: Vec::new(), ask }
     }
 
     pub(crate) fn update(&mut self, ctx: &egui::Context, services: &mut Services, tools: CliTools) {
@@ -113,16 +118,19 @@ impl CliRenewal {
             .min();
         let lapse = expiry.map(|expiry| expiry.since(now.plus(TRUST_MARGIN)));
         let is_lapsing = lapse.is_some_and(|until| until.is_zero());
-        let floor = left(self.lapse_started, LAPSE_FLOOR);
+        let floor = left(self.last_started, self.floor);
         let is_due = timer.is_none() || (is_lapsing && floor.is_none());
         if !is_due {
-            // The pass of the due time, drawn or not (`App::logic` runs for it too).
-            let next = if is_lapsing { floor } else { lapse };
+            // The pass of the due time, drawn or not (`App::logic` runs for it too): the timer's,
+            // or a lapsing sign-in's at the floor or at its expiry less the margin, whichever
+            // comes first.
+            let next = if is_lapsing {
+                floor
+            } else {
+                lapse.map(|until| floor.map_or(until, |floor| until.max(floor)))
+            };
             ctx.request_repaint_after(timer.into_iter().chain(next).min().unwrap_or(RENEW_EVERY));
             return;
-        }
-        if timer.is_some() {
-            self.lapse_started = Some(started);
         }
         self.last_started = Some(started);
         ctx.request_repaint_after(RENEW_EVERY);
@@ -140,7 +148,9 @@ impl CliRenewal {
     }
 
     /// Lands the renewals that ended and releases the connections they hold: a done one after its
-    /// token was saved, a lost one (the task panicked) as it is.
+    /// token was saved, a lost one (the task panicked) as it is. Renewals that end with a sign-in
+    /// set the floor back to `LAPSE_FLOOR`; ending with none, failed or lost, doubles it, up to
+    /// `RENEW_EVERY` (module doc).
     fn collect(&mut self, services: &mut Services) {
         let mut ended = Vec::new();
         self.running.retain_mut(|running| {
@@ -152,6 +162,11 @@ impl CliRenewal {
             ended.push((running.connection_id.clone(), running.is_holding, result));
             false
         });
+        if !ended.is_empty() {
+            let brought = ended.iter().any(|(_, _, result)| matches!(result, Some(Ok(_))));
+            self.floor =
+                if brought { LAPSE_FLOOR } else { self.floor.saturating_mul(2).min(RENEW_EVERY) };
+        }
         for (connection_id, is_holding, result) in ended {
             if let Some(result) = result {
                 apply(services, &connection_id, result);
@@ -499,26 +514,34 @@ mod tests {
     }
 
     /// A renewal whose task was lost (it panicked) releases its connection as one that landed
-    /// does; the saved sign-in stays. Its expiry cannot be read, so only the timer renews it
-    /// again: a lapsed one would be renewed (and held) again at once.
+    /// does; the saved sign-in stays. Regression (review of prl-schedule-followups, blocking 1):
+    /// the floor counted only from renewals started by a lapse, so the timer's renewal of a lapsed
+    /// sign-in that was lost started again in the next pass. It waits the floor from the timer's
+    /// start too, doubled by the loss.
     #[test]
     fn a_renewal_that_is_lost_releases_its_connection() {
         let dir = ScratchDir::new("renewal-lost");
-        let expired = UNREADABLE.to_owned();
+        let expired = sign_in_expiring(-60);
         let mut rig = Rig::new(&dir, &expired);
         rig.frame();
-        rig.settle();
-        rig.clock.advance(PAST_INTERVAL);
-        assert_eq!(rig.frame(), ["gh"]);
         rig.settle();
         assert_eq!(rig.answered("ado"), None, "held while the renewal runs");
 
         rig.cli = None;
         rig.idle();
-        assert_eq!(rig.frame(), ["ado"], "released on the frame the loss is seen");
+        rig.frame();
+        assert!(!rig.services.lists.is_held("ado"), "released on the frame the loss is seen");
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "not started again in the next pass");
         rig.settle();
-        assert_eq!(rig.answered("ado"), Some(rig.clock.wall()));
+        assert_eq!(rig.answered("ado"), Some(START), "its list loads once released");
         assert_eq!(rig.token(), Some(expired.as_str()));
+
+        rig.clock.advance(Duration::from_mins(1));
+        rig.frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "the loss doubled the floor");
+        rig.clock.advance(Duration::from_mins(1));
+        rig.frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 2, "the lapsed sign-in renews after it");
     }
 
     /// The renewal's own timer is never held or paused: with the window unfocused, where every
@@ -659,7 +682,9 @@ mod tests {
     /// lapsed in the sleep (or one the Azure CLI gave with less than the timer left) was used until
     /// the timer ran out, and the lists' loads were refused. A renewable sign-in that no longer
     /// outlasts the margin by the wall clock is renewed at once and its connection held; a renewal
-    /// that fails is not started again within a minute.
+    /// that fails is not started again before the floor, which each failure doubles. A hidden
+    /// window asks for the pass at the sign-in's expiry less the margin, and for the pass at the
+    /// floor after a failure (review of prl-schedule-followups: no test held that wake).
     #[test]
     fn a_sign_in_that_lapses_before_the_timer_renews_and_holds() {
         let dir = ScratchDir::new("renewal-lapsed-sign-in");
@@ -675,9 +700,15 @@ mod tests {
         assert_eq!(rig.token(), Some(short.as_str()), "a sign-in with ten minutes left is saved");
         assert_eq!(rig.answered("ado"), Some(START), "not held: it outlasted the margin");
         cli.send_replace(None);
+        let delays = observe_repaints(&rig.ctx);
+        rig.hidden_frame();
+        let asked = take(&delays);
+        let lapse = Duration::from_mins(8);
+        assert!(asked.contains(&lapse), "the pass at its expiry less the margin: {asked:?}");
 
-        // The machine sleeps 20 min: the wall clock passes the sign-in's expiry, the monotonic one
-        // stands.
+        // A minute on, the machine sleeps 20 min: the wall clock passes the sign-in's expiry, the
+        // monotonic one stands.
+        rig.clock.advance(Duration::from_mins(1));
         rig.clock.jump_wall(20 * 60 * 1000);
         rig.hidden_frame();
         assert_eq!(rig.asks.load(Ordering::SeqCst), 2, "the lapsed sign-in renews at once");
@@ -689,14 +720,43 @@ mod tests {
 
         cli.send_replace(Some(Err("az: the refresh token expired".into())));
         rig.idle();
+        take(&delays);
         rig.hidden_frame();
         assert!(!rig.services.lists.is_held("ado"), "released once the renewal ended");
-        rig.clock.advance(Duration::from_secs(1));
+        let floor = Duration::from_mins(2);
+        let asked = take(&delays);
+        assert!(asked.contains(&floor), "the pass at the doubled floor: {asked:?}");
+        rig.clock.advance(Duration::from_mins(1));
         rig.hidden_frame();
-        assert_eq!(rig.asks.load(Ordering::SeqCst), 2, "a failed renewal waits a minute");
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 2, "a failed renewal waits the floor");
         rig.clock.advance(Duration::from_mins(1));
         rig.hidden_frame();
         assert_eq!(rig.asks.load(Ordering::SeqCst), 3, "then the lapsed sign-in renews again");
+
+        // The Azure CLI still fails: the floor doubles again, to four minutes.
+        rig.idle();
+        rig.hidden_frame();
+        rig.clock.advance(Duration::from_mins(2));
+        rig.hidden_frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 3, "two failures wait four minutes");
+        rig.clock.advance(Duration::from_mins(2));
+        rig.hidden_frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 4, "then it renews again");
+    }
+
+    /// Records the delay of every repaint `ctx` is asked for.
+    fn observe_repaints(ctx: &egui::Context) -> Arc<std::sync::Mutex<Vec<Duration>>> {
+        let delays = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&delays);
+        ctx.set_repaint_observer(move |info| {
+            seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(info.delay);
+        });
+        delays
+    }
+
+    /// The delays recorded since the last take.
+    fn take(delays: &std::sync::Mutex<Vec<Duration>>) -> Vec<Duration> {
+        std::mem::take(&mut *delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// Regression (review of prl-schedule's fix rounds, finding 9): no test failed when the renewal
@@ -710,14 +770,10 @@ mod tests {
         rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(RENEWED.into())));
         rig.idle();
         rig.hidden_frame();
-        let delays = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = Arc::clone(&delays);
-        rig.ctx.set_repaint_observer(move |info| {
-            seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(info.delay);
-        });
+        let delays = observe_repaints(&rig.ctx);
         rig.clock.advance(RENEW_EVERY / 4);
         rig.hidden_frame();
-        let asked = delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let asked = take(&delays);
         assert!(asked.contains(&(RENEW_EVERY * 3 / 4)), "the pass of the due time: {asked:?}");
     }
 }

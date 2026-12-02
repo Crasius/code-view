@@ -23,6 +23,7 @@ use super::walkthrough::{
 };
 use cv_lists::pull_request_list::{GROUP_BY_REPOSITORY, LIST_INTERVAL, SEARCH_TOOLTIP};
 use cv_runtime::cache::page_cache::REVISIT_FRESH;
+use cv_runtime::lists::policy::Schedule;
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_shell::attention::Attention;
 use cv_testkit::{Clicks, ScratchDir, samples};
@@ -41,6 +42,8 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
     let mut harness = host.harness(&scratch, "revisit-list");
     wait_until_unsettled(&mut harness, "the first rows", |harness| has(harness, "Change 1"));
     assert_eq!(host.count(LISTING), 1, "one listing on the first visit");
+    // The first listing went out at this egui time or before: the host's count trails the ask.
+    let first_seen = harness.ctx.input(|input| input.time);
     assert!(
         has(&harness, "All") && has(&harness, "Created by me") && has(&harness, "Assigned to me")
     );
@@ -90,11 +93,17 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
         frame_and_land(&mut harness);
     }
     let asked_at = harness.ctx.input(|input| input.time);
-    // The first listing went out in the start's frames, at egui time 0 or later: the scheduled
-    // refresh comes one interval after it at the earliest.
+    // The first listing went out in the start's frames, at egui time 0 or later and no later than
+    // `first_seen`: the scheduled refresh comes one interval after it at the earliest, and at the
+    // latest one interval with its jitter, the units' stagger (two of 200 ms, ours) and one frame
+    // after it.
+    let interval = LIST_INTERVAL.as_secs_f64();
+    assert!(asked_at >= interval, "the scheduled refresh at {asked_at} s, before the interval");
+    let longest = interval * (1.0 + Schedule::unseen().interval_jitter);
+    let frame = f64::from(harness.ctx.input(|input| input.predicted_dt));
     assert!(
-        asked_at >= LIST_INTERVAL.as_secs_f64(),
-        "the scheduled refresh at {asked_at} s, before the interval"
+        asked_at - first_seen <= longest + 0.4 + frame,
+        "the scheduled refresh at {asked_at} s, an interval late after {first_seen} s"
     );
     wait_until(&mut harness, "the refreshed rows, checked just now", |harness| {
         host.count(MINE) >= 4

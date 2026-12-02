@@ -286,11 +286,11 @@ impl cv_testkit::provider::Script for SignedInHost {
     }
 }
 
-/// Regression (review of prl-schedule's fix rounds, finding 5): the hidden window's renewal of
-/// Azure CLI sign-ins (`App::logic` calls `SettingsPage::renew_sign_ins`) had no test through the
-/// app. A minimized window whose sign-in lapses while it stays minimized renews it from the Azure
-/// CLI (scripted here, never the real `az`), and its list keeps loading: no listing is refused,
-/// and one goes out after the first sign-in lapsed.
+/// Regression (the renewal proof the round before, schedule-fix3, left open): the hidden window's
+/// renewal of Azure CLI sign-ins (`App::logic` calls `SettingsPage::renew_sign_ins`) had no test
+/// through the app. A minimized window whose sign-in lapses while it stays minimized renews it
+/// from the Azure CLI (scripted here, never the real `az`), and its list keeps loading: no listing
+/// is refused, and one goes out after the first sign-in lapsed.
 #[test]
 fn an_azure_cli_sign_in_that_lapses_while_minimized_keeps_its_list_current() {
     let scratch = ScratchDir::new("cli-renewal-minimized");
@@ -1552,9 +1552,10 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
 
 /// The phase "Kept beat" of the scenario: a beat of the overview kept behind the page, and the
 /// egui time it is anchored on, its first list request. A beat whose last request came a few
-/// frames later is not taken for the start (review of prl-schedule's fix rounds, finding 13). Its
+/// frames later is not taken for the start (review of prl-schedule's fix rounds, finding 12). Its
 /// three listings (the group's and the user's two own lists) go out a stagger apart (200 ms, ours),
-/// all within the next 2 s: 5 min from the anchor hold exactly two more beats.
+/// all within the next 2 s: 5 min from the anchor hold exactly two more beats. The phase itself is
+/// not counted: when it starts inside a beat, it holds only that beat's tail.
 fn kept_beat(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture) -> f64 {
     enter_phase(&fixture.recorder, harness, "Kept beat");
     let is_listing = |endpoint: &String| endpoint == GROUP_LISTING || endpoint == MINE_LISTING;
@@ -1564,9 +1565,6 @@ fn kept_beat(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture) -> f64 {
     let beat = harness_time(harness);
     pump(harness, 2.0);
     wait_background_idle_without_frames(harness);
-    let kept = fixture.recorder.endpoints("Kept beat");
-    assert_eq!(kept.get(GROUP_LISTING).copied(), Some(1), "the beat's group listing: {kept:?}");
-    assert_eq!(kept.get(MINE_LISTING).copied(), Some(2), "the beat's own lists: {kept:?}");
     beat
 }
 
