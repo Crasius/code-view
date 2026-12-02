@@ -521,7 +521,7 @@ fn paint_pull_request(
         result.kind,
         has_token,
         stat_row.storage_key.clone(),
-        result.listed_at(),
+        result.answered_wall(),
         pull_request,
     );
     let checks = hosts.statuses.checks(&status_row, pull_request.checks);
