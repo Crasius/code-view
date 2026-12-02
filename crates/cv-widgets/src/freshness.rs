@@ -3,9 +3,10 @@
 //! frame, with times as ready values, and returns the [`ChipAction`] the user picked; it never
 //! loads anything itself.
 //!
-//! The chip lives in a slot of fixed width ([`WIDTH`]), reserved whatever it says, so a change of
-//! state moves nothing beside it; text that does not fit elides and stays whole in the accessible
-//! name. A state with an action word ("Retry", "Fix") draws that word as a button of its own; a
+//! The chip lives in a slot of one width ([`width`]), reserved whatever it says, so a change of
+//! state moves nothing beside it. The width is measured from the chip's longest fixed texts in the
+//! fonts in use, so they fit with any platform's UI font; text that does not fit elides and stays
+//! whole in the accessible name. A state with an action word ("Retry", "Fix") draws that word as a button of its own; a
 //! state whose click refreshes ("Checked 2 min ago") is itself the button. An age or a countdown
 //! asks for the next frame only when its text changes, and only while the window is visible.
 
@@ -21,17 +22,15 @@ use egui::{
 use crate::{buttons, elide, focus, states, time_text};
 
 mod icon;
+mod slot;
 mod sources;
 mod words;
 
 pub use icon::{ICON_WIDTH, show_icon};
+pub use slot::width;
 
 use words::{Mark, Press, Word, compact_text, implicit_words, parts, tooltip};
 
-/// The slot's width, sized for the longer fixed texts of the chip such as "Waiting for Azure
-/// DevOps · 9 min 59 s" with its mark (a test measures them in the theme's fonts); a longer label (a long organisation's name, "Repository not found"
-/// beside both of its buttons) elides.
-pub const WIDTH: f32 = 240.0;
 const HEIGHT: f32 = 28.0;
 const MARK_GAP: f32 = style::SPACE_XS;
 const SEPARATOR: &str = " · ";
@@ -160,7 +159,7 @@ pub fn state_suffix(freshness: &Freshness<'_>) -> String {
 /// The chip in its fixed slot, for the page and a card header. `name` names the list for screen
 /// readers ("{name}: Not updated"; the action "Retry {name}"). Returns the action clicked.
 pub fn show(ui: &mut Ui, name: &str, freshness: &Freshness<'_>) -> Option<ChipAction> {
-    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, HEIGHT), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width(ui.ctx()), HEIGHT), Sense::hover());
     // The ids of the action words, the label button and the "Show" list come from the scope and
     // the list's name, not from the slot's place: a widget that appears before the chip must not
     // close the list or move keyboard focus.
@@ -243,7 +242,7 @@ fn label_and_mark(
     id: egui::Id,
 ) -> Option<ChipAction> {
     let palette = theme::palette(row.ctx());
-    let mark_width = if matches!(label.mark, Mark::None) { 0.0 } else { icons::SIZE + MARK_GAP };
+    let mark_width = mark_width(label.mark);
     let room = row.available_width() - mark_width;
     let font = FontId::proportional(style::SMALL_SIZE);
     let galley = elide::line(row.painter(), label.text, font, label.tone, room);
@@ -276,6 +275,11 @@ fn label_and_mark(
     row.painter().galley_with_override_text_color(pos2(text_rect.left(), top), galley, color);
     paint_mark(row, label.mark, mark_rect, color);
     clicked
+}
+
+/// The room of `mark` left of the label, its gap included.
+fn mark_width(mark: Mark) -> f32 {
+    if matches!(mark, Mark::None) { 0.0 } else { icons::SIZE + MARK_GAP }
 }
 
 fn paint_mark(ui: &Ui, mark: Mark, slot: Rect, color: Color32) {
