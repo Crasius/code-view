@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use review_store::ThemePreference;
 
-use super::slot::{fixed_texts, text_width};
+use super::slot::{Measured, fixed_texts, memory_id, text_width};
 use super::words::parts;
 use super::{
     ChipAction, FailedSource, Freshness, Next, SourceAction, precedence, roll_up, show,
@@ -415,11 +415,65 @@ fn the_sources_list_stays_open_when_the_header_gains_a_widget() {
 fn the_longest_fixed_texts_fit_the_slot() {
     for freshness in fixed_texts() {
         let harness = chip(freshness);
-        let (taken, slot) = (text_width(&harness.ctx, &freshness), width(&harness.ctx));
+        let (start, end) = harness.state().slot;
+        let (taken, slot) = (text_width(&harness.ctx, &freshness), end - start);
         let label = parts(&freshness).label;
-        assert!(taken <= slot, "{label}: {taken} px of {slot}");
+        assert!(taken <= slot + 0.01, "{label}: {taken} px of the {slot} the chip allocates");
         assert!(shows_whole(&harness, &freshness), "{label} is cut in a slot of {slot}");
     }
+}
+
+/// The waiting text the slot must hold whole: its countdown is its live end.
+const WAITING: Freshness<'static> = Freshness::Waiting {
+    host: "Azure DevOps",
+    until: Duration::from_secs(599),
+    at: "22:14",
+    age: None,
+};
+
+/// The width the context keeps and what it was measured for.
+fn kept(ctx: &Context) -> Measured {
+    ctx.data(|data| data.get_temp::<Measured>(memory_id())).expect("the slot was measured")
+}
+
+/// A zoom measures the slot again at the new scale; until the scale or the fonts change, every
+/// frame reads the kept width and lays out no text for it.
+#[test]
+fn a_zoom_measures_the_slot_again_and_frames_between_read_the_kept_width() {
+    let mut harness = chip(WAITING);
+    let before = kept(&harness.ctx);
+    harness.ctx.set_zoom_factor(1.5);
+    harness.run();
+    let after = kept(&harness.ctx);
+    assert_ne!(after.key, before.key, "the zoom changed what the width was measured for");
+    assert!(shows_whole(&harness, &WAITING), "the countdown is cut at 150 %");
+    let (start, end) = harness.state().slot;
+    assert!((end - start - width(&harness.ctx)).abs() < 0.01, "the chip takes the measured slot");
+
+    let marked = Measured { width: after.width + 7.0, ..after };
+    harness.ctx.data_mut(|data| data.insert_temp(memory_id(), marked));
+    harness.run();
+    assert_eq!(width(&harness.ctx), marked.width, "a frame reads the kept width");
+    let (start, end) = harness.state().slot;
+    assert!((end - start - marked.width).abs() < 0.01, "the chip drew from the kept width");
+}
+
+/// Other faces installed under the same names (as the theme names each platform's UI face "ui")
+/// measure the slot again: the key holds the faces' data, not only their names.
+#[test]
+fn other_faces_under_the_same_names_measure_the_slot_again() {
+    let mut harness = chip(WAITING);
+    let narrow = width(&harness.ctx);
+    let mut fonts = harness.ctx.fonts(|fonts| fonts.definitions().clone());
+    let monospace = fonts.families[&FontFamily::Monospace][0].clone();
+    let ui_face = fonts.families[&FontFamily::Proportional][0].clone();
+    let wide = fonts.font_data[&monospace].clone();
+    fonts.font_data.insert(ui_face, wide);
+    harness.ctx.set_fonts(fonts);
+    harness.run();
+    let widened = width(&harness.ctx);
+    assert!(widened > narrow, "{widened} against the first faces' {narrow}");
+    assert!(shows_whole(&harness, &WAITING), "the countdown is cut in a slot of {widened}");
 }
 
 /// A wider UI font (here egui's bundled monospace face) widens the slot, so the waiting text

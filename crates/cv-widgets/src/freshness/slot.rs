@@ -7,15 +7,17 @@
 //! as the chip draws them, in the fonts and at the scale in use, rounded up to a whole point.
 //!
 //! The measurement is kept in the context's temporary memory with the key it was taken for: the
-//! scale (pixels per point) and the names in the proportional family's font chain. It is taken
-//! again when either changes (a zoom, fonts installed anew); every other frame reads the kept value,
-//! so no text is laid out for it per frame.
+//! scale (pixels per point) and the proportional family's font chain, each entry by its name and
+//! by the font data installed under it. It is taken again when any of them changes (a zoom, other
+//! faces installed under the same names); every other frame reads the kept value, so no text is
+//! laid out for it per frame.
 //!
-//! Free-form texts are not part of the set: an organisation's name ("Needs SSO for {org}") and
-//! counts beyond two digits. Such a label is cut at its end, after the action words took their
-//! room, so the way out stays whole; the full label is the chip's accessible name and its tooltip
-//! names the organisation.
+//! Texts outside the measured set: an organisation's name ("Needs SSO for {org}"), counts beyond
+//! two digits, ages from 1000 days and countdowns from 1000 minutes. Such a label is cut at its
+//! end, after the action words took their room, so the way out stays whole; the full label is the
+//! chip's accessible name and its tooltip names the organisation.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
 use cv_base::theme::style;
@@ -29,11 +31,16 @@ const LONGEST_HOST: &str = "Azure DevOps";
 /// Counts of sources and pull requests: two digits each.
 const COUNT: usize = 99;
 
-/// The measured width and what it was measured for.
+/// The measured width and what it was measured for, kept under [`memory_id`].
 #[derive(Clone, Copy)]
-struct Measured {
-    key: u64,
-    width: f32,
+pub(super) struct Measured {
+    pub key: u64,
+    pub width: f32,
+}
+
+/// Where the context's temporary memory keeps the [`Measured`] width.
+pub(super) fn memory_id() -> Id {
+    Id::new("freshness_slot_width")
 }
 
 /// The slot's width in points for the fonts and scale of `ctx`: the chip, the page header's budget
@@ -42,10 +49,27 @@ struct Measured {
 pub fn width(ctx: &Context) -> f32 {
     let pixels_per_point = ctx.pixels_per_point();
     let chain = ctx.fonts(|fonts| {
-        egui::util::hash(fonts.definitions().families.get(&FontFamily::Proportional))
+        let definitions = fonts.definitions();
+        let names = definitions.families.get(&FontFamily::Proportional);
+        // A face is known by its name and by the bytes installed under it (where they are, how
+        // many, which face of the file): the theme installs each platform's UI face under the
+        // same name. Hashing the bytes themselves would read megabytes per frame.
+        let mut hasher = DefaultHasher::new();
+        for name in names.into_iter().flatten() {
+            name.hash(&mut hasher);
+            definitions
+                .font_data
+                .get(name)
+                .map(|data| {
+                    let bytes: &[u8] = (*data.font).as_ref();
+                    (bytes.as_ptr().addr(), bytes.len(), data.index)
+                })
+                .hash(&mut hasher);
+        }
+        hasher.finish()
     });
     let key = egui::util::hash((pixels_per_point.to_bits(), chain));
-    let id = Id::unique("freshness_slot_width");
+    let id = memory_id();
     if let Some(measured) = ctx.data(|data| data.get_temp::<Measured>(id))
         && measured.key == key
     {
