@@ -5,10 +5,11 @@
 use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
+use review_core::listing::ListAsk;
 use review_core::{
     Capabilities, Connection, Label, MergeOptions, MergeStrategy, ProviderKind, PullRequestDetail,
-    PullRequestQuery, PullRequestState, PullRequestSummary, Result, ReviewThread, ReviewVote,
-    Reviewer, ThreadStatus, UserIdentity,
+    PullRequestState, PullRequestSummary, Result, ReviewThread, ReviewVote, Reviewer, ThreadStatus,
+    UserIdentity,
 };
 
 use cv_lists::pull_request_list::PullRequestListPage;
@@ -308,10 +309,7 @@ impl Script for LaggingHost {
         &CAPABILITIES
     }
 
-    async fn list_pull_requests(
-        &self,
-        _query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    async fn rows(&self, _ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
         Ok(vec![summary()])
     }
 

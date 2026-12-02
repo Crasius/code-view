@@ -9,13 +9,13 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use async_trait::async_trait;
+use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
     AccessProblem, AccessReport, Capabilities, DiffStat, GitRemote, ItemRef, Label, LinkedItem,
     MergeOptions, MergePolicy, NewThread, PipelineJob, PipelineRun, Provider, ProviderError,
-    PullRequestDetail, PullRequestQuery, PullRequestRevision, PullRequestScope, PullRequestSummary,
-    RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus, ScopeCandidate,
-    StateFilter, ThreadComment, ThreadStatus, UserIdentity, http,
+    PullRequestDetail, PullRequestRevision, RepositoryInfo, RerunAction, Result, ReviewThread,
+    ReviewVote, RowStatus, ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity, http,
 };
 use tokio::io::AsyncWrite;
 
@@ -123,36 +123,27 @@ impl Provider for WatchedProvider {
         self.watch(self.current().git_remote(repo)).await
     }
 
-    /// A complete answer can still leave pull requests out (GitHub drops organizations behind SAML
-    /// single sign-on from searches); that is recorded like a denial, with the actions that fix it.
-    async fn list_pull_requests(
-        &self,
-        query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        self.current().list_units(ask)
+    }
+
+    /// Each unit's denial is recorded as a call's is. A unit that answered can still leave pull
+    /// requests out (GitHub drops organizations behind SAML single sign-on from searches); its
+    /// access problem is recorded like a denial, with the actions that fix it.
+    async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
         let provider = self.current();
-        let result = self.watch(provider.list_pull_requests(query)).await;
-        if result.is_ok()
-            && self.is_current(&provider)
-            && let Some(problem) = provider.partial_access()
-        {
-            self.issues.record(&self.connection_id, problem);
+        let answers =
+            http::for_connection(&self.connection_id, provider.load_units(requests)).await;
+        if self.is_current(&provider) {
+            let problems = answers.iter().filter_map(|answer| match &answer.outcome {
+                Ok(rows) => rows.access.clone(),
+                Err(error) => provider.explain_denial(error),
+            });
+            for problem in problems {
+                self.issues.record(&self.connection_id, problem);
+            }
         }
-        result
-    }
-
-    fn lists_repositories_together(&self) -> bool {
-        self.current().lists_repositories_together()
-    }
-
-    async fn list_repositories_pull_requests(
-        &self,
-        repositories: &[String],
-        role: PullRequestScope,
-        state: StateFilter,
-        top: usize,
-    ) -> Result<Vec<PullRequestSummary>> {
-        self.watch(self.current().list_repositories_pull_requests(repositories, role, state, top))
-            .await
+        answers
     }
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
@@ -379,16 +370,14 @@ impl Provider for WatchedProvider {
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         self.current().explain_denial(error)
     }
-
-    fn partial_access(&self) -> Option<AccessProblem> {
-        self.current().partial_access()
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, unit};
     use cv_testkit::samples;
     use provider_github::GitHubProvider;
+    use review_core::listing::{Keep, UnitRows};
     use review_core::{Connection, ProviderKind, RerunKind};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -462,17 +451,82 @@ mod tests {
         let issues = AccessIssues::default();
         let inner = github(&server, "ghp_test-token", &["acme"]);
         let watched = WatchedProvider::new(inner, "watched".to_owned(), issues.clone());
-        let query = PullRequestQuery {
+        let ask = ListAsk {
             scope: review_core::PullRequestScope::Visible,
             state: review_core::StateFilter::Open,
-            repository_key: None,
-            top: 50,
+            repository: None,
+            repositories: Vec::new(),
+            window: None,
         };
-        watched.list_pull_requests(&query).await.expect("the listing itself succeeds");
+        let requests: Vec<UnitRequest> =
+            watched.list_units(&ask).units.into_iter().map(UnitRequest::full).collect();
+        let answers = watched.load_units(&requests).await;
+        assert!(answers.iter().all(|answer| answer.outcome.is_ok()), "the listing succeeds");
         let problem = issues.get("watched").expect("recorded for the banner");
         assert_eq!(problem.actions.len(), 1);
         assert_eq!(problem.actions[0].label, "Authorize for secure-corp");
         assert_eq!(problem.actions[0].url, format!("{}/settings/tokens", server.uri()));
+    }
+
+    /// Lists two units of its own, answered from [`UnitAnswers`].
+    struct TwoUnits(UnitAnswers);
+
+    #[async_trait]
+    impl Script for TwoUnits {
+        fn list_units(&self, _ask: &ListAsk) -> Listed {
+            Listed { units: vec![unit("group:a"), unit("group:b")], keep: Keep::All }
+        }
+
+        async fn load_unit(&self, request: &UnitRequest) -> Result<UnitRows> {
+            self.0.answer(request).await
+        }
+    }
+
+    /// A provider whose unit group:a is refused (401, held until `hold` is released) and whose
+    /// group:b answers.
+    fn refusing_one_unit(hold: &Hold) -> (Arc<dyn Provider>, Vec<UnitRequest>) {
+        let refused = ProviderError::Status { status: 401, path: "/a".into(), body: String::new() };
+        let answers = UnitAnswers::default()
+            .failing("group:a", refused)
+            .held("group:a", hold)
+            .rows("group:b", vec![samples::summary("acme/app", 1)]);
+        let provider: Arc<dyn Provider> = Arc::new(Scripted(TwoUnits(answers)));
+        let ask = ListAsk {
+            scope: review_core::PullRequestScope::Visible,
+            state: review_core::StateFilter::Open,
+            repository: None,
+            repositories: Vec::new(),
+            window: None,
+        };
+        let requests = provider.list_units(&ask).units.into_iter().map(UnitRequest::full).collect();
+        (provider, requests)
+    }
+
+    /// A unit refused for its token raises the banner while the other units answer; a refusal of
+    /// a provider replaced while its units loaded says nothing about the new token.
+    #[tokio::test]
+    async fn records_a_refused_unit_of_the_current_provider_only() {
+        let hold = Hold::default();
+        hold.release();
+        let (provider, requests) = refusing_one_unit(&hold);
+        let issues = AccessIssues::default();
+        let watched = WatchedProvider::new(provider, "watched".to_owned(), issues.clone());
+        let answers = watched.load_units(&requests).await;
+        let answered: Vec<bool> = answers.iter().map(|answer| answer.outcome.is_ok()).collect();
+        assert_eq!(answered, [false, true], "group:b answers beside the refusal");
+        assert_eq!(issues.get("watched").map(|problem| problem.status), Some(401));
+
+        let hold = Hold::default();
+        let (provider, requests) = refusing_one_unit(&hold);
+        let issues = AccessIssues::default();
+        let watched = WatchedProvider::new(provider, "watched".to_owned(), issues.clone());
+        // The first branch starts the load and parks at the hold before the second replaces it.
+        let (answers, ()) = tokio::join!(biased; watched.load_units(&requests), async {
+            watched.replace(refusing_one_unit(&Hold::default()).0);
+            hold.release();
+        });
+        assert!(answers[0].outcome.is_err(), "the old provider's unit was refused");
+        assert!(issues.get("watched").is_none(), "{:?}", issues.get("watched"));
     }
 
     /// A request sent with the old token that is refused after the connection was saved with a new

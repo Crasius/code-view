@@ -7,18 +7,17 @@ use cv_services::Services;
 use cv_testkit::clock::ManualClock;
 use cv_testkit::{ScratchDir, poll_until, samples};
 use review_core::http::Api;
+use review_core::listing::ListUnit;
 use review_core::{
-    Clock, Connection, ProviderError, ProviderKind, PullRequestQuery, PullRequestScope,
-    PullRequestState, PullRequestSummary, StateFilter, WallTime,
+    Clock, Connection, ProviderError, ProviderKind, PullRequestScope, PullRequestState,
+    PullRequestSummary, StateFilter, WallTime,
 };
 
 use PullRequestScope::Visible;
 use PullRequestState::Open;
 
 use super::landing::catch_up;
-use super::{
-    ConnectionResult, ListRequest, PAGE_SIZE, RowChanges, demand, poll_results, query_cache_key,
-};
+use super::{ConnectionResult, RowChanges, ask, demand, poll_results, query_cache_key};
 use crate::pull_request_list::pauses::Pauses;
 use crate::pull_request_list::spread::spread;
 
@@ -133,15 +132,14 @@ fn two_pages_on_one_key_show_the_same_rows() {
     let scratch = ScratchDir::new("lists-two-pages-one-key");
     let mut services = services(&scratch);
     let connection = samples::connection("gl", ProviderKind::GitLab, "https://gitlab.example.com");
-    let query =
-        PullRequestQuery::in_repository("cli/cli".into(), Visible, StateFilter::Open, PAGE_SIZE);
-    let key = query_cache_key(&connection, Some("cli/cli"), query.scope, StateFilter::Open);
+    let scope = Visible.in_repository();
+    let key = query_cache_key(&connection, Some("cli/cli"), scope, StateFilter::Open);
     let clock = ManualClock::new(WallTime::from_unix_millis(1_700_000_000_000));
     services.set_clock(Arc::new(clock.clone()));
     services.cache.put(&key, vec![row(1, Open)], 0.0);
-    let request = ListRequest::Query(query);
+    let ask = ask(scope, StateFilter::Open, Some("cli/cli".into()));
     let page = |services: &mut Services| {
-        ConnectionResult::new(services, &connection, key.clone(), request.clone())
+        ConnectionResult::new(services, &connection, key.clone(), ask.clone())
     };
     let mut pages = [page(&mut services), page(&mut services)];
     let seeded = pages[1].answered_wall();
@@ -166,31 +164,24 @@ fn two_pages_on_one_key_show_the_same_rows() {
     assert!(!pages[1].load.is_loading() && !pages[1].demand.is_wanted());
 }
 
-/// A GitHub listing across repositories goes through the GraphQL search: that pause holds it,
-/// and it does not spin as under way. A REST pause holds a repository's own list instead.
+/// A card's listing waits for the pause of an API its units go through (`ListUnit::api`): a
+/// search's for GraphQL, a REST list's for REST; a load under way is held, not spinning.
 #[test]
-fn a_github_listing_is_held_by_the_graphql_pause() {
+fn a_card_is_held_by_the_pause_of_its_units_api() {
     let background = Background::new(egui::Context::default());
-    let mut overview = shown("gh", vec![row(1, Open)]);
+    let mut search = shown("gh", vec![row(1, Open)]);
     let mut repository = shown("gh-repo", vec![row(1, Open)]);
-    repository.request = ListRequest::Query(PullRequestQuery::in_repository(
-        "cli/cli".into(),
-        Visible,
-        StateFilter::Open,
-        PAGE_SIZE,
-    ));
-    for result in [&mut overview, &mut repository] {
+    search.units =
+        vec![ListUnit { api: Api::GraphQl, ..cv_testkit::provider::unit("all:all:open") }];
+    repository.units = vec![cv_testkit::provider::unit("repo:cli/cli:repository:open")];
+    for result in [&mut search, &mut repository] {
         result.load.start(&background, std::future::pending());
     }
     let graphql = Pauses::of_test("gh-1", Api::GraphQl);
     let rest = Pauses::of_test("gh-1", Api::Rest);
 
-    assert!(overview.is_refreshing(), "under way");
-    assert!(overview.is_held(&graphql), "held");
-    assert!(!overview.is_held(&rest), "not the search's");
+    assert!(search.is_refreshing(), "under way");
+    assert!(search.is_held(&graphql), "held");
+    assert!(!search.is_held(&rest), "not the search's");
     assert!(repository.is_held(&rest) && !repository.is_held(&graphql), "a REST list");
-
-    let mut gitlab = shown("gl", vec![row(1, Open)]);
-    gitlab.kind = ProviderKind::GitLab;
-    assert!(gitlab.is_held(&rest) && !gitlab.is_held(&graphql), "GitLab lists through REST");
 }

@@ -1,5 +1,5 @@
 //! How current a card is, in the states of the freshness chip ([`cv_widgets::freshness`]), from
-//! what the card already records: its failure, the pause on the API its listing uses, its first
+//! what the card already records: its failure, the pause on an API its units use, its first
 //! load, a load the user asked for, a saved copy, its wall-clock answer time. A set of cards (the
 //! Favorites card, the page) shows the state that must be seen first, the oldest answer among
 //! equals ([`roll_up`]).
@@ -149,7 +149,7 @@ pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshne
         return Some(CardFreshness::Failed { has_rows: false, message: message.into(), age });
     }
     let host = card.kind.label();
-    if let Some(hold) = moment.hold(&card.connection_id, card.listing_api()) {
+    if let Some(hold) = card.apis().find_map(|api| moment.hold(&card.connection_id, api)) {
         let at = moment.now.plus(hold.resumes_in).to_date_time().map(time_text::exact);
         return Some(CardFreshness::Waiting {
             host,

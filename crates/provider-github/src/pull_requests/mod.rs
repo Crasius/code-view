@@ -9,12 +9,13 @@ pub(crate) mod merge_policy;
 pub(crate) mod reviews;
 pub(crate) mod revision;
 pub(crate) mod statuses;
+pub(crate) mod units;
 
 use std::collections::{HashMap, HashSet};
 
 use review_core::{
-    DiffStat, MergeOptions, ProviderError, PullRequestDetail, PullRequestQuery, PullRequestScope,
-    PullRequestSummary, Result, StateFilter,
+    DiffStat, MergeOptions, ProviderError, PullRequestDetail, PullRequestScope, PullRequestSummary,
+    Result, StateFilter,
 };
 use serde_json::json;
 
@@ -63,58 +64,29 @@ const SEARCH_QUERY: &str = "query($q: String!, $first: Int!, $cursor: String) {
   }
 }";
 
-pub(crate) async fn list(
+/// One repository's pull requests in `state` through REST, newest created first, at most `top`.
+pub(crate) async fn list_repository(
     client: &GitHubClient,
-    query: &PullRequestQuery,
+    key: &str,
+    state: StateFilter,
+    top: usize,
 ) -> Result<Vec<PullRequestSummary>> {
-    if query.top == 0 {
-        return Ok(Vec::new());
-    }
-    match (query.scope, &query.repository_key) {
-        (PullRequestScope::Repository, _) => list_repository(client, query).await,
-        // The user's part of one repository: the search for several, narrowed to it.
-        (PullRequestScope::CreatedByMe | PullRequestScope::ReviewRequested, Some(key)) => {
-            list_repositories(
-                client,
-                std::slice::from_ref(key),
-                query.scope,
-                query.state,
-                query.top,
-            )
-            .await
-        }
-        (
-            PullRequestScope::Visible
-            | PullRequestScope::CreatedByMe
-            | PullRequestScope::ReviewRequested,
-            _,
-        ) => list_search(client, query).await,
-    }
-}
-
-async fn list_repository(
-    client: &GitHubClient,
-    query: &PullRequestQuery,
-) -> Result<Vec<PullRequestSummary>> {
-    let key = query.repository_key.as_deref().ok_or_else(|| {
-        ProviderError::Local("Listing a repository's pull requests needs a repository.".to_owned())
-    })?;
     let repo = RepoKey::parse(key)?;
-    let (api_state, keep): (&str, fn(&PullRequestDto) -> bool) = match query.state {
+    let (api_state, keep): (&str, fn(&PullRequestDto) -> bool) = match state {
         StateFilter::Open => ("open", |_| true),
         StateFilter::All => ("all", |_| true),
         StateFilter::Merged => ("closed", |dto| dto.merged_at.is_some()),
         StateFilter::Closed => ("closed", |dto| dto.merged_at.is_none()),
     };
-    let is_filtered = matches!(query.state, StateFilter::Merged | StateFilter::Closed);
-    let max_pages = pages_for(query.top) + if is_filtered { MAX_FILTER_PAGES } else { 0 };
+    let is_filtered = matches!(state, StateFilter::Merged | StateFilter::Closed);
+    let max_pages = pages_for(top) + if is_filtered { MAX_FILTER_PAGES } else { 0 };
     let parameters = [
         ("state", api_state.to_owned()),
         ("sort", "created".to_owned()),
         ("direction", "desc".to_owned()),
-        ("per_page", per_page(query.top)),
+        ("per_page", per_page(top)),
     ];
-    let paging = Paging { limit: query.top, max_pages };
+    let paging = Paging { limit: top, max_pages };
     let mut rows = client
         .collect_pages(
             &format!("{}/pulls", repo.api_path()),
@@ -133,18 +105,27 @@ async fn list_repository(
     Ok(rows)
 }
 
-async fn list_search(
+/// The pull requests in `state` that `role` keeps across the owners' repositories, through the
+/// search (needs a token), newest created first, at most `top`; `has_more` when a search had more
+/// or the searches together brought more. What SAML single sign-on hid goes to the client
+/// ([`GitHubClient::partial`]).
+pub(crate) async fn list_search(
     client: &GitHubClient,
-    query: &PullRequestQuery,
-) -> Result<Vec<PullRequestSummary>> {
+    role: PullRequestScope,
+    state: StateFilter,
+    top: usize,
+) -> Result<Found> {
     client.require_token("Listing pull requests across repositories")?;
     let (owners, mut blocked) = owners::search_owners(client).await?;
-    let limit = query.top.min(MAX_SEARCH_RESULTS);
+    let limit = top.min(MAX_SEARCH_RESULTS);
     let mut summaries: Vec<PullRequestSummary> = Vec::new();
     let mut seen: HashSet<(String, u64)> = HashSet::new();
     let mut left_out = LeftOut::default();
-    for search_query in search::queries(query.scope, query.state, &owners) {
-        for summary in search_pages(client, &search_query, limit, &mut left_out).await?.rows {
+    let mut has_more = false;
+    for search_query in search::queries(role, state, &owners) {
+        let found = search_pages(client, &search_query, limit, &mut left_out).await?;
+        has_more |= found.has_more;
+        for summary in found.rows {
             if seen.insert((summary.repository_key.clone(), summary.number)) {
                 summaries.push(summary);
             }
@@ -160,8 +141,9 @@ async fn list_search(
     }
     client.set_partial(blocked);
     summaries.sort_by_key(|summary| std::cmp::Reverse(summary.created_at));
+    has_more |= summaries.len() > limit;
     summaries.truncate(limit);
-    Ok(summaries)
+    Ok(Found { rows: summaries, has_more })
 }
 
 /// The pull requests of several repositories through one search per
@@ -186,10 +168,7 @@ pub(crate) async fn list_repositories(
     }
     let mut shares = Shares::new(top);
     let mut left_out = LeftOut::default();
-    // At most MAX_SEARCH_RESULTS rows per search, so a search covers no more repositories than
-    // that many rows can fill.
-    let per_search = search::REPOSITORIES_PER_SEARCH.min(MAX_SEARCH_RESULTS / top).max(1);
-    for chunk in repositories.chunks(per_search) {
+    for chunk in repositories.chunks(repositories_per_search(top)) {
         let mut pending = chunk.to_vec();
         while let Some(search_query) =
             search::repository_queries(&pending, role, state).into_iter().next()
@@ -214,6 +193,12 @@ pub(crate) async fn list_repositories(
     let mut summaries = shares.rows;
     summaries.sort_by_key(|summary| std::cmp::Reverse(summary.last_activity()));
     Ok(summaries)
+}
+
+/// How many repositories one search of [`list_repositories`] covers: at most
+/// [`MAX_SEARCH_RESULTS`] rows per search, so no more than that many rows of `top` can fill.
+pub(crate) fn repositories_per_search(top: usize) -> usize {
+    search::REPOSITORIES_PER_SEARCH.min(MAX_SEARCH_RESULTS / top.max(1)).max(1)
 }
 
 /// The rows of [`list_repositories`]: each pull request once, at most `top` per repository.
@@ -252,9 +237,9 @@ struct LeftOut {
 }
 
 /// The rows of one search and whether it had more than its limit let in.
-struct Found {
-    rows: Vec<PullRequestSummary>,
-    has_more: bool,
+pub(crate) struct Found {
+    pub(crate) rows: Vec<PullRequestSummary>,
+    pub(crate) has_more: bool,
 }
 
 /// One search, paged with the cursor until `limit` rows arrived or the results end.
@@ -368,9 +353,69 @@ pub(crate) async fn detail(
 
 #[cfg(test)]
 mod tests {
-    use review_core::{MergeOptions, MergeStrategy};
+    use review_core::{MergeOptions, MergeStrategy, PullRequestScope, StateFilter};
+    use serde_json::{Value, json};
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::commit_message;
+    use super::{commit_message, list_repositories};
+    use crate::client::{GitHubClient, test_connection};
+
+    fn node(repository: &str, number: u64, created: &str) -> Value {
+        json!({
+            "number": number, "title": format!("Change {number}"), "url": format!("https://ghe.example/{repository}/pull/{number}"),
+            "state": "OPEN", "isDraft": false, "createdAt": created, "updatedAt": created,
+            "headRefName": format!("feature/{number}"), "baseRefName": "main",
+            "author": { "login": "mona", "databaseId": 1 },
+            "repository": { "nameWithOwner": repository, "name": repository.rsplit('/').next() },
+            "labels": { "nodes": [] }, "reviewRequests": { "nodes": [] }, "latestOpinionatedReviews": { "nodes": [] },
+            "commits": { "nodes": [] },
+        })
+    }
+
+    fn search(q: &str, first: usize, has_next: bool, nodes: &[Value]) -> Mock {
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .and(body_string_contains(q))
+            .and(body_string_contains(format!(r#""first":{first}"#)))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "search": {
+                "pageInfo": { "hasNextPage": has_next, "endCursor": "c" }, "nodes": nodes
+            } } })))
+            .expect(1)
+    }
+
+    /// Several repositories share one search, so one busy repository can fill the page: each keeps
+    /// at most `top` rows, and the repositories that came back short while the search had more are
+    /// searched again on their own.
+    #[tokio::test]
+    async fn a_busy_repository_leaves_the_others_their_share() {
+        let server = MockServer::start().await;
+        let busy: Vec<Value> = (1..=4)
+            .map(|number| node("acme/busy", number, &format!("2026-10-0{}T10:00:00Z", 5 - number)))
+            .collect();
+        let both = r#""q":"is:pr is:open repo:acme/busy repo:acme/quiet sort:updated-desc""#;
+        search(both, 4, true, &busy).mount(&server).await;
+        let quiet = vec![node("acme/quiet", 9, "2026-09-01T10:00:00Z")];
+        search(r#""q":"is:pr is:open repo:acme/quiet sort:updated-desc""#, 2, false, &quiet)
+            .mount(&server)
+            .await;
+        let connection = test_connection(&server.uri(), Some("test-token"));
+        let client = GitHubClient::new(connection, reqwest::Client::new());
+        let repositories = ["acme/busy".to_owned(), "acme/quiet".to_owned()];
+
+        let rows = list_repositories(
+            &client,
+            &repositories,
+            PullRequestScope::Visible,
+            StateFilter::Open,
+            2,
+        )
+        .await
+        .expect("both repositories");
+        let listed: Vec<(&str, u64)> =
+            rows.iter().map(|row| (row.repository_key.as_str(), row.number)).collect();
+        assert_eq!(listed, [("acme/busy", 1), ("acme/busy", 2), ("acme/quiet", 9)]);
+    }
 
     fn options(strategy: MergeStrategy, message: &str) -> MergeOptions {
         MergeOptions {

@@ -5,10 +5,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use review_core::{Provider, PullRequestQuery, PullRequestScope, StateFilter};
+use review_core::PullRequestScope;
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+use crate::overview::{load, query};
 use crate::support::{TOKEN, provider};
 
 /// Each listing answers this long after it arrived; listings one after another could not arrive
@@ -69,10 +70,6 @@ fn pull_request(id: u64) -> Value {
     })
 }
 
-fn query(scope: PullRequestScope) -> PullRequestQuery {
-    PullRequestQuery { scope, state: StateFilter::Open, repository_key: None, top: 50 }
-}
-
 fn arrivals(arrived: &Arrivals) -> Vec<(String, Instant)> {
     arrived.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
@@ -87,13 +84,16 @@ async fn organizations_are_listed_at_the_same_time() {
         .await;
     let provider = provider(&server, &["north", "south"], Some(TOKEN));
 
-    let listed = provider
-        .list_pull_requests(&query(PullRequestScope::Visible))
-        .await
-        .expect("both organizations answer");
+    let answers = load(&provider, &query(PullRequestScope::Visible)).await;
 
-    let numbers: Vec<u64> = listed.iter().map(|pull_request| pull_request.number).collect();
-    assert_eq!(numbers, [2, 1], "both organizations' rows, newest first");
+    let numbers: Vec<Vec<u64>> = answers
+        .iter()
+        .map(|answer| {
+            let rows = &answer.outcome.as_ref().expect("both organizations answer").rows;
+            rows.iter().map(|pull_request| pull_request.number).collect()
+        })
+        .collect();
+    assert_eq!(numbers, [vec![1], vec![2]], "each organization's rows in its own unit");
     let arrived = arrivals(&arrived);
     let [(_, first), (_, second)] = arrived.as_slice() else {
         panic!("one listing per organization: {arrived:?}");
@@ -118,10 +118,8 @@ async fn current_users_of_organizations_are_read_at_the_same_time() {
         .await;
     let provider = provider(&server, &["north", "south"], Some(TOKEN));
 
-    provider
-        .list_pull_requests(&query(PullRequestScope::CreatedByMe))
-        .await
-        .expect("both organizations answer");
+    let answers = load(&provider, &query(PullRequestScope::CreatedByMe)).await;
+    assert!(answers.iter().all(|answer| answer.outcome.is_ok()), "both organizations answer");
 
     let users = arrivals(&users);
     let [(_, first), (_, second)] = users.as_slice() else {
@@ -131,4 +129,33 @@ async fn current_users_of_organizations_are_read_at_the_same_time() {
         second.duration_since(*first) < ANSWER_DELAY,
         "the second organization's user lookup went out before the first was answered"
     );
+}
+
+/// Each organization is a unit of its own: one that fails (500) fails alone, and the other's rows
+/// stay its answer.
+#[tokio::test]
+async fn one_failing_azure_organisation_keeps_the_others() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::path("/north/_apis/git/pullrequests"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::path("/south/_apis/git/pullrequests"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "count": 1, "value": [pull_request(2)] })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["north", "south"], Some(TOKEN));
+
+    let answers = load(&provider, &query(PullRequestScope::Visible)).await;
+    let units: Vec<String> = answers.iter().map(|answer| answer.unit.to_string()).collect();
+    assert_eq!(units, ["org:north:all:open", "org:south:all:open"]);
+    let failed = answers[0].outcome.as_ref().err().and_then(review_core::ProviderError::status);
+    assert_eq!(failed, Some(500), "north fails");
+    let south = answers[1].outcome.as_ref().expect("south still answers");
+    assert_eq!(south.rows.iter().map(|row| row.number).collect::<Vec<_>>(), [2]);
 }

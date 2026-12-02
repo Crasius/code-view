@@ -44,20 +44,21 @@ pub mod setup;
 mod threads;
 
 use async_trait::async_trait;
+use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
     AccessProblem, AccessReport, Capabilities, Connection, DiffStat, GitRemote, ItemRef, Label,
     LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewThread, PipelineJob, PipelineRun,
-    Provider, ProviderError, PullRequestDetail, PullRequestQuery, PullRequestRevision,
-    PullRequestSummary, RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus,
-    RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity,
+    Provider, ProviderError, PullRequestDetail, PullRequestRevision, RepositoryInfo, RerunAction,
+    Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ThreadComment,
+    ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
 use crate::client::Client;
 use crate::identity::CurrentUsers;
 use crate::pull_requests::policies::{self, ProjectIds};
-use crate::pull_requests::{labels, merge_policy, reviews, revision};
+use crate::pull_requests::{labels, merge_policy, reviews, revision, units};
 use crate::setup::TokenFacts;
 
 pub struct AzureDevOpsProvider {
@@ -115,11 +116,13 @@ impl Provider for AzureDevOpsProvider {
         repositories::git_remote(&self.client, repo)
     }
 
-    async fn list_pull_requests(
-        &self,
-        query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
-        pull_requests::list(&self.client, &self.users, query).await
+    /// A connection without an organization lists through no unit: it has nothing to list.
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        units::list(self.client.organizations().unwrap_or_default(), ask)
+    }
+
+    async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
+        units::load(&self.client, &self.users, requests).await
     }
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
