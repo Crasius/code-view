@@ -3,8 +3,8 @@
 //! of a card went out one after another and the first failure failed the card.
 //!
 //! - `group:{name}:{what}:{state}`: one configured group's merge requests, its subgroups'
-//!   included (`GET /groups/:id/merge_requests`, [docs] "List all merge requests for a group and
-//!   its subgroups."); it needs no token for a public group. At most [`GROUP_ROWS`].
+//!   included (`GET /groups/:id/merge_requests`, \[docs\] "List all merge requests for a group
+//!   and its subgroups."); it needs no token for a public group. At most [`GROUP_ROWS`].
 //! - `mine:{what}:{state}`: what the token's user takes part in across GitLab
 //!   (`GET /merge_requests`); the role lists, and "All" on a connection without groups. At most
 //!   [`MINE_ROWS`].
@@ -13,21 +13,22 @@
 //!
 //! `what` is the listing's filter: `all`, `created` (`scope=created_by_me`), `assigned`
 //! (`scope=assigned_to_me`) or `review`. On `/merge_requests` "review" is
-//! `scope=reviews_for_me`, [docs] "`reviews_for_me` returns merge requests where the current user
-//! is assigned as a reviewer", which needs no `/user` lookup. Its row is in the docs of GitLab
-//! 18.4 and later, not 18.3 (the `doc/api/merge_requests.md` of each release tag), and the app
-//! takes older self-managed hosts: one that answers the scope with 400 [untested: the status an
-//! older host gives] is asked by `reviewer_id` of `/user` from then on, as every host was before.
-//! A project's or group's "review" stays `scope=all&reviewer_id`, documented on every version.
+//! `scope=reviews_for_me`, \[docs\] "`reviews_for_me` returns merge requests where the current
+//! user is assigned as a reviewer", which needs no `/user` lookup. Its row is in the docs of
+//! GitLab 18.4 and later, not 18.3 (the `doc/api/merge_requests.md` of each release tag), and the
+//! app takes older self-managed hosts: one that answers the scope with 400 (\[untested\]: the
+//! status an older host gives) is asked by `reviewer_id` of `/user` from then on, as every host
+//! was before. A project's or group's "review" stays `scope=all&reviewer_id`, documented on every
+//! version.
 //!
-//! Every listing asks `order_by=updated_at&sort=desc&per_page=100`: [docs] "Returns merge
+//! Every listing asks `order_by=updated_at&sort=desc&per_page=100`: \[docs\] "Returns merge
 //! requests ordered by `created_at`, `updated_at`, `merged_at` … Default is `created_at`.",
 //! documented on the three endpoints since GitLab 14.0 at least, and `per_page` "(default: `20`,
-//! max: `100`)" (<https://docs.gitlab.com/api/rest/>). Newest activity first, so a unit cut at its
-//! row limit keeps an old merge request with new activity. Pages follow the `Link` header, [docs]
-//! "Be sure to use these links instead of generating your own URLs." A unit that reached its limit
-//! while the host links a further page answers [`Truncated`]; its `total` is unknown, as
-//! `x-total` is left out above 10,000 rows and may be left out on GitLab.com [docs], and the
+//! max: `100`)" (<https://docs.gitlab.com/api/rest/>). Newest activity first, so a unit cut at
+//! its row limit keeps an old merge request with new activity. Pages follow the `Link` header,
+//! \[docs\] "Be sure to use these links instead of generating your own URLs." A unit that reached
+//! its limit while the host links a further page answers [`Truncated`]; its `total` is unknown,
+//! as `x-total` is left out above 10,000 rows and may be left out on GitLab.com \[docs\], and the
 //! answer's headers stop at the client. Every answer is the whole unit ([`UnitRows::full`]).
 //!
 //! A role list does not share the group units ([`Keep::All`]): keeping the user's rows needs the
