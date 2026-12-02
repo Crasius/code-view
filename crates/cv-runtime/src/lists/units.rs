@@ -7,7 +7,8 @@
 //!   its true age, and names the failure.
 //! - An answer asked for before the one the unit holds is refused whole: it cannot be newer.
 //! - A request for a load ([`Pending`]) is cleared only by a fetch that started at or after the
-//!   request, so a refresh asked for while a load runs is never swallowed by that load.
+//!   request, so a refresh asked for while a load runs is never swallowed by that load. Once no
+//!   lease reaches the unit, a request of the owner's is no longer the owner's.
 //! - A held ask, failure or request dated after now comes from a wall clock set back since (D22):
 //!   one fetch of a unit runs at a time, so the fetch that lands is the newer one. Its answer or
 //!   failure is taken, clears that failure and serves that request; otherwise every load would be
@@ -18,6 +19,7 @@ use std::time::Duration;
 use review_core::listing::{AnswerKind, ErrorKind, ListUnit, Truncated, Window};
 use review_core::{AccessProblem, ProviderError, WallTime};
 
+use super::policy::SHOWN;
 use super::rows::Rows;
 use crate::route::PullRequestKey;
 
@@ -275,6 +277,16 @@ impl UnitRecord {
             }
             None => Pending { want, not_before: now },
         });
+        self.rev = rev;
+    }
+
+    /// No lease reaches the unit any more: a pending want of the owner's stays a want (a write's
+    /// want may be joined in it), but no longer the owner's, and no more urgent than a shown card's.
+    pub(crate) fn release_want(&mut self, rev: u64) {
+        let Some(pending) = self.pending.as_mut().filter(|pending| pending.want.by_user) else {
+            return;
+        };
+        pending.want = Want { by_user: false, class: pending.want.class.max(SHOWN) };
         self.rev = rev;
     }
 

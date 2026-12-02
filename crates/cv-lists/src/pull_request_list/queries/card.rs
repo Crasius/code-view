@@ -163,6 +163,11 @@ impl ConnectionResult {
         self.shown.rows.is_some() && self.shown.is_leased && self.shown.notes.is_checking
     }
 
+    /// The page's last lease set holds the card: it is open and on screen, or a Retry reaches it.
+    pub(super) fn is_leased(&self) -> bool {
+        self.shown.is_leased
+    }
+
     /// The rows the host changed since the user last saw them.
     pub(crate) fn changes(&self) -> &RowChanges {
         &self.changes
@@ -227,6 +232,13 @@ impl ConnectionResult {
     pub(crate) fn answered_at_for_test(mut self, at: WallTime, is_saved: bool) -> Self {
         self.shown.notes.age = Some(at);
         self.shown.notes.is_saved = is_saved;
+        self
+    }
+
+    /// The card is in the page's last lease set.
+    #[cfg(test)]
+    pub(crate) fn leased_for_test(mut self) -> Self {
+        self.shown.is_leased = true;
         self
     }
 

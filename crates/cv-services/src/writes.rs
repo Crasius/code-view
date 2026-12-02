@@ -10,10 +10,12 @@
 //!   still asks the host for what the effect does not model (the merge commit, the timeline,
 //!   policies). The lists take it as an overlay on the row (`Lists::apply_write`): every list
 //!   shows it at once, the units that list the row are asked for a later answer, and the overlay
-//!   lasts until `SETTLE_WINDOW` ends or the owner reloads the lists by hand.
+//!   lasts until an answer asked after `SETTLE_WINDOW` lands or the owner reloads the lists by
+//!   hand.
 //! - Views catch up by sequence number ([`Writes::last`]): an open page's session applies the
 //!   writes it has not seen yet when it next polls, also after it was hidden; a list tells a row a
-//!   write moved out of it from one the host changed by it.
+//!   write moved out of it from one the host changed by it, and the rows written since it last
+//!   looked ([`Writes::keys_since`]) from those a host answer changed.
 //! - Hosts lag: a detail or thread list answered after the write may still show the old state
 //!   (GitHub's search index trails its REST API). Until an answer confirms an effect, every newly
 //!   arrived detail and thread list for that pull request gets it applied again
@@ -96,6 +98,8 @@ pub enum Answer {
 #[derive(Debug, Clone)]
 struct Written {
     key: PullRequestKey,
+    /// Its sequence number ([`Writes::last`] when it was logged).
+    seq: u64,
     change: Change,
     /// Input time the write succeeded.
     at: f64,
@@ -120,6 +124,13 @@ impl Writes {
         self.last
     }
 
+    /// The pull requests written after sequence number `seen`, among the writes still in the log
+    /// (a write leaves it after the settle window): what a view that saw `seen` follows rather
+    /// than marks.
+    pub fn keys_since(&self, seen: u64) -> impl Iterator<Item = &PullRequestKey> + '_ {
+        self.log.iter().filter(move |written| written.seq > seen).map(|written| &written.key)
+    }
+
     /// Logs `effect` on `key`, succeeded at input time `now`; `me` is the signed-in user where
     /// known. `None` when the effect needs "me" and it is unknown.
     fn record(
@@ -135,6 +146,7 @@ impl Writes {
         self.last += 1;
         self.log.push(Written {
             key: key.clone(),
+            seq: self.last,
             change,
             at: now,
             is_detail_settled: false,

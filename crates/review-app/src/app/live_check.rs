@@ -18,6 +18,7 @@
 use std::time::{Duration, Instant};
 
 use cv_base::platform::heap;
+use cv_widgets::freshness::action;
 use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -341,9 +342,12 @@ fn memory() -> Memory {
 /// The start page lists the organizations' open pull requests without a token.
 fn overview(harness: &mut Harness<'_, ReviewApp>) {
     let started = Instant::now();
+    // A failed card's note offers Fix for a refused token, else Retry (`list_rows::notes`).
     let has_answer = |harness: &Harness<'_, ReviewApp>| {
         first_row_number(harness).is_some()
-            || harness.query_by_label_contains("Check connection").is_some()
+            || [action::FIX, action::RETRY]
+                .iter()
+                .any(|word| harness.query_by_role_and_label(Role::Button, word).is_some())
     };
     wait_until(harness, "the overview", has_answer);
     let outcome = if first_row_number(harness).is_some() { "rows" } else { "an error card" };

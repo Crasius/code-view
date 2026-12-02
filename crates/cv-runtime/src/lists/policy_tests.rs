@@ -243,6 +243,24 @@ fn a_refusal_that_lands_after_the_sign_in_was_saved_loads_once() {
     assert_eq!(decide_store(&store, now(600), &[]), waits, "refused with the new sign-in");
 }
 
+/// A want older than the refused fetch was there when the fetch was sent (a write's overlay asks
+/// its units for an answer after its expiry, which may lie before a later refusal): the refusal
+/// answered it, so the unit waits for the owner.
+#[test]
+fn a_want_older_than_the_refused_fetch_loads_nothing() {
+    let refused = ProviderError::Status { status: 401, path: "/x".into(), body: String::new() };
+    let error = UnitError { kind: ErrorKind::Access, error: refused, asked: at(20), at: at(21) };
+    let older = Pending { want: Want { by_user: false, class: SHOWN }, not_before: at(15) };
+    let case = Case::new(vec![UnitFacts {
+        error: Some(error),
+        failures: 1,
+        pending: Some(older),
+        ..facts("repo:a")
+    }]);
+    let waits = Decision::Skip { reason: Reason::NotRetried(Refusal::SignIn) };
+    assert_eq!(case.of(now(30), "repo:a"), waits);
+}
+
 /// A refused unit no lease reaches when the sign-in is saved again loads once its lease appears.
 #[test]
 fn a_forgotten_refusal_without_a_lease_loads_when_its_lease_appears() {

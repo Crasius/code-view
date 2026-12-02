@@ -181,8 +181,8 @@ pub fn restore(cold: &ColdTier, now: WallTime) -> Restored {
     Restored { units, entries }
 }
 
-/// Takes `restored` into `state` (`ListStore::adopt`).
-pub(crate) fn adopt(state: &mut State, restored: Restored) {
+/// Takes `restored` into `state` at `now` (`ListStore::adopt`).
+pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
     let Restored { units, entries } = restored;
     for (form, weights) in units {
         if !state.is_current(&form.connection) {
@@ -200,7 +200,7 @@ pub(crate) fn adopt(state: &mut State, restored: Restored) {
         record.ids.clear();
         for (row, weight) in form.rows.into_iter().zip(weights) {
             let key = key_of(&form.connection, &row);
-            rows.observe(&key, Arc::unwrap_or_clone(row), observation, weight);
+            rows.observe(&key, Arc::unwrap_or_clone(row), observation, weight, now);
             record.ids.push(key);
         }
         record.weigh(rows);

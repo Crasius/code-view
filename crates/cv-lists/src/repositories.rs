@@ -6,6 +6,7 @@ use cv_runtime::intents;
 use cv_runtime::load::Live;
 use cv_runtime::route::{Navigator, Route};
 use cv_services::Services;
+use cv_widgets::freshness::action;
 use cv_widgets::refresh_status::{self, RefreshStatus};
 use cv_widgets::states::{self, Action};
 use cv_widgets::{buttons, elide, glyph, provider_icon, row, skeleton, star};
@@ -227,7 +228,7 @@ impl RepositoriesPage {
             (Some(repositories), _) => repositories,
             (None, Some(message)) => {
                 let actions = [
-                    Action::primary(icons::ARROW_CLOCKWISE, "Retry"),
+                    Action::primary(icons::ARROW_CLOCKWISE, action::RETRY),
                     Action::secondary(icons::GEAR, "Check connection"),
                 ];
                 match states::error_with_actions(ui, message, &actions) {

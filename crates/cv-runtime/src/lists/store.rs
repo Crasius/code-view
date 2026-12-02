@@ -70,16 +70,19 @@ impl ListStore {
         Self { state: Arc::default(), clock, unwritten: Arc::default() }
     }
 
-    /// The connections as configured now: everything of another stamp leaves.
-    pub fn set_connections(&self, stamps: &[ConnectionStamp]) {
+    /// The connections as configured now: everything of another stamp leaves. True when a list
+    /// left with it: a page that keeps the key sets its recipe again.
+    pub fn set_connections(&self, stamps: &[ConnectionStamp]) -> bool {
         let mut state = self.lock();
         let kept: HashSet<ConnectionStamp> = stamps.iter().cloned().collect();
+        let entries = state.entries.len();
         state.units.retain(|stamp, _| kept.contains(stamp));
         state.entries.retain(|key, _| kept.contains(&key.connection));
         state.leases.retain(|key| kept.contains(&key.connection));
         state.connections = Some(kept);
         state.prune();
         state.touch();
+        state.entries.len() != entries
     }
 
     /// The units `listed` plans for `key`, asked within `window` (the page's activity window;
@@ -108,12 +111,14 @@ impl ListStore {
         state.prune();
     }
 
-    /// Replaces `holder`'s whole lease set.
+    /// Replaces `holder`'s whole lease set. The owner's wants of the units only the old set reached
+    /// are no longer the owner's (module doc of `leases.rs`).
     pub fn set_leases(&self, holder: &str, leases: Vec<Lease>) {
         let now = self.clock.wall();
         let mut state = self.lock();
-        if state.leases.set(holder, leases) {
-            state.touch();
+        if let Some(before) = state.leases.set(holder, leases) {
+            let tick = state.touch();
+            state.release_wants(&before, tick);
             state.evict();
         }
         let State { leases, entries, .. } = &mut *state;
@@ -145,6 +150,34 @@ impl ListStore {
         };
         let unit = |id: &UnitId| UnitKey { connection: key.connection.clone(), unit: id.clone() };
         entry.units().map(unit).collect()
+    }
+
+    /// Every unit of the list of `key` had a fetch sent at or after `since` land, answered or
+    /// failed: a want made at `since` is served. False before its recipe is set. Reading it does
+    /// not count as showing the list.
+    pub fn is_served(&self, key: &ListKey, since: WallTime) -> bool {
+        let state = self.lock();
+        let (Some(entry), Some(units)) = (state.entries.get(key), state.units.get(&key.connection))
+        else {
+            return false;
+        };
+        entry.units().all(|id| {
+            units.get(id).is_some_and(|record| {
+                let failed = record.error.as_ref().map(|error| error.asked);
+                record.asked_at.max(failed).is_some_and(|asked| asked >= since)
+            })
+        })
+    }
+
+    /// A unit of the list of `key` waits for a load the owner asked for. Reading it does not
+    /// count as showing the list.
+    pub fn is_checking(&self, key: &ListKey) -> bool {
+        let state = self.lock();
+        let (Some(entry), Some(units)) = (state.entries.get(key), state.units.get(&key.connection))
+        else {
+            return false;
+        };
+        entry.units().filter_map(|id| units.get(id)?.pending).any(|pending| pending.want.by_user)
     }
 
     /// The version of the view of `key`, 0 before its recipe is set; a page reads the view again
@@ -223,9 +256,12 @@ impl ListStore {
         let mut ids = Vec::with_capacity(weighed.len());
         let mut is_changed = false;
         for (key, weight, row) in weighed {
-            is_changed |= rows.observe(&key, row, observation, weight);
+            is_changed |= rows.observe(&key, row, observation, weight, now);
             ids.push(key);
         }
+        // An answer asked at or after an overlay's expiry ends it, whether the unit still lists
+        // the row or listed it before (a merge leaves the open list).
+        rows.settle(asked, |key| ids.contains(key) || record.ids.contains(key));
         if is_changed {
             record.content += 1;
         }
@@ -283,19 +319,23 @@ impl ListStore {
     /// Takes in a row the pull request page read, asked for at `asked`.
     pub fn learn_row(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
         let weight = debug_weight(&row);
+        let now = self.clock.wall();
         let mut state = self.lock();
-        state.rows.observe(key, row, Observation { asked, source: Source::Detail }, weight);
+        let observation = Observation { asked, source: Source::Detail };
+        state.rows.observe(key, row, observation, weight, now);
         state.touch();
     }
 
     /// Lays a write of the user's on its row (the module doc of `rows.rs`), and asks every unit
-    /// that lists the row for a load sent after the write: its answer shows the write before the
-    /// overlay expires, so the row does not fall back to what the host said before.
+    /// that lists the row with `want` for a load sent after the write: its answer shows the write
+    /// before the overlay expires. At the expiry those units are asked once more, and the overlay
+    /// stays until one of them takes an answer asked after it, so the row does not fall back to an
+    /// answer that still lagged.
     pub fn overlay(&self, overlay: Overlay, want: Want) {
         let mut state = self.lock();
         let tick = state.touch();
         let (row, written) = (overlay.row.clone(), overlay.written);
-        state.rows.add_overlay(overlay);
+        state.rows.add_overlay(overlay, want);
         for record in state.units.values_mut().flat_map(HashMap::values_mut) {
             if record.ids.contains(&row) {
                 record.want(want, written, tick);
@@ -340,9 +380,10 @@ impl ListStore {
         }
     }
 
-    /// What the policy reads about every unit the store holds.
+    /// What the policy reads about every unit the store holds, the loads an overlay at its expiry
+    /// asks for included.
     pub fn facts(&self) -> Vec<UnitFacts> {
-        let state = self.lock();
+        let state = self.expired();
         let mut leased: HashMap<(&ConnectionStamp, &UnitId), (u8, Vec<String>)> = HashMap::new();
         for lease in state.leases.iter() {
             let Some(entry) = state.entries.get(&lease.key) else {
@@ -412,8 +453,9 @@ impl ListStore {
     /// Takes in what [`persist::restore`] read: units the store holds no newer answer of, and
     /// entries it holds no recipe of.
     pub fn adopt(&self, restored: Restored) {
+        let now = self.clock.wall();
         let mut state = self.lock();
-        persist::adopt(&mut state, restored);
+        persist::adopt(&mut state, restored, now);
         state.touch();
         state.evict();
     }

@@ -18,8 +18,12 @@
 //! The page loads nothing itself: each card is a view of a list of the lists service
 //! (`Services::lists`), which loads, saves and schedules. Each frame the page is shown it leases
 //! the open cards on screen (`list_rows::Painted::cards`) for that frame; only leased lists load,
-//! and a page that is not shown leases nothing. The owner's Refresh and Retry ask the leased cards
-//! at once and are owed to the others until they scroll in or are expanded (`actions`). A warm
+//! and a page that is not shown leases nothing, but syncs its cards with their views every frame
+//! (`catch_up`). The owner's Refresh and Retry ask the leased cards at once and are owed to the
+//! others until they scroll in or are expanded, the failed ones aside: the page's Retry leases them
+//! until their load landed (`actions`, `queries::leases`). The page header's slot takes "Saved" and
+//! "Checked" with their age from the cards the page keeps current, failures and loads from every
+//! card (`queries::card_freshness`). A warm
 //! leases the cards that were on screen for one frame; a page never shown yet knows no screen, so
 //! a warm before its first frame loads nothing. The size column, the checks and the read-ahead ask
 //! for rows on screen only (`statuses`, `warm`, [`cv_services::diff_stats`]).
@@ -175,6 +179,14 @@ impl PullRequestListPage {
         if let Some(on_screen) = self.on_screen.clone() {
             self.lease(services, on_screen);
         }
+    }
+
+    /// Once per frame while another page shows (`App::prepare_page`, after the writes landed):
+    /// brings every card up to date with its view, so a write is followed in its own frame, an
+    /// answer that lands meanwhile is marked in its own, and the title bar's search reads current
+    /// rows. It leases nothing and starts no load; a page that was never shown has no cards.
+    pub fn catch_up(&mut self, services: &Services) {
+        self.sync(services);
     }
 
     /// The window became active again after the user was away: the shown page's leased cards

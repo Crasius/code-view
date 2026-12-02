@@ -4,6 +4,7 @@
 use cv_base::theme::{self, icons, style};
 use egui::{Response, RichText, Ui, WidgetInfo};
 
+use super::words::action;
 use super::{ChipAction, FailedSource, Freshness, SEPARATOR, SourceAction};
 use crate::{buttons, time_text};
 
@@ -59,13 +60,13 @@ fn action_of(
 ) -> Option<(&'static str, &'static str, ChipAction)> {
     match action {
         SourceAction::Retry => {
-            Some((icons::ARROW_CLOCKWISE, "Retry", ChipAction::RetrySource(index)))
+            Some((icons::ARROW_CLOCKWISE, action::RETRY, ChipAction::RetrySource(index)))
         }
         SourceAction::Authorize => {
-            Some((icons::KEY, "Authorize", ChipAction::AuthorizeSource(index)))
+            Some((icons::KEY, action::AUTHORIZE, ChipAction::AuthorizeSource(index)))
         }
         SourceAction::RemoveStar => {
-            Some((icons::STAR, "Remove star", ChipAction::RemoveStarOf(index)))
+            Some((icons::STAR, action::REMOVE_STAR, ChipAction::RemoveStarOf(index)))
         }
         SourceAction::None => None,
     }

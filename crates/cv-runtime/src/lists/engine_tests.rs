@@ -236,6 +236,31 @@ fn a_unit_asked_before_the_clock_was_set_back_loads_once() {
     assert_eq!(facts.asked_at, Some(asked), "the new answer is held");
 }
 
+/// Regression (review of prl-policy-fix): the time a lease reached a unit kept its date from before
+/// the wall clock was set back. When the clock passed it again, the unit's answer since counted
+/// as older than the lease and loaded once more, before its interval. A lease dated after now is
+/// dated now.
+#[test]
+fn a_lease_from_before_the_clock_was_set_back_loads_nothing_more() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    rig.shown(vec![unit("repo:a")]);
+    rig.tick();
+    rig.settle();
+    rig.clock.jump_wall(-60_000);
+    rig.engine.decide_again();
+    rig.tick();
+    sent(&fetcher, 2);
+    rig.settle();
+
+    // Past the old lease time, well inside the interval of the answer taken after the set-back.
+    rig.clock.advance(Duration::from_secs(61));
+    rig.engine.decide_again();
+    rig.tick();
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 2, "no load before the interval");
+}
+
 /// The page that wanted a load went away while it ran: the answer lands all the same.
 #[test]
 fn an_answer_lands_although_its_lease_is_gone() {

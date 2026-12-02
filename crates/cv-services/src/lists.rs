@@ -13,7 +13,8 @@
 //! - **Connections** (`fetch.rs`): units load through `Provider::load_units` of their connection,
 //!   inside the provider's request accounting. A connection that is gone fails its units.
 //! - **Writes** (`overlay.rs`): an own write shows on its row at once and asks the units that list
-//!   it for a later answer; it expires after the writes' settle window.
+//!   it for a later answer; after the writes' settle window they are asked once more, and the write
+//!   shows until one of them takes that answer.
 //! - **Holds**: [`Lists::hold`] stops the loads of one connection (a token renewal runs) until
 //!   [`Lists::release`]: the policy reads the hold (`ConnectionFacts::is_held`) and journals each
 //!   held unit once. The leases stay, so its lists still show and keep what they hold, and the
@@ -73,6 +74,8 @@ pub struct Lists {
     renewed: HashSet<String>,
     /// How long the exit waits for the disk: [`EXIT_FLUSH`]; tests shorten it.
     exit_flush: Duration,
+    /// Moves whenever the connections dropped lists ([`Self::epoch`]).
+    epoch: u64,
 }
 
 impl Lists {
@@ -112,6 +115,7 @@ impl Lists {
             holders: HashSet::new(),
             renewed: HashSet::new(),
             exit_flush: EXIT_FLUSH,
+            epoch: 0,
         }
     }
 
@@ -123,7 +127,16 @@ impl Lists {
             .map(|(connection, provider)| Host::new(&connection, provider))
             .collect();
         self.hosts.set(hosts);
-        self.store.set_connections(&self.hosts.stamps());
+        if self.store.set_connections(&self.hosts.stamps()) {
+            self.epoch += 1;
+        }
+    }
+
+    /// A count that moves whenever [`Self::set_connections`] dropped lists. A page keeps it in the
+    /// keys of its cards: a connection saved twice while the page was hidden can come back to the
+    /// stamp it had, and the dropped lists need their recipes again.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// The stamp lists of the stored connection `connection_id` carry now.
@@ -209,6 +222,18 @@ impl Lists {
         self.store.want_units(units, want, self.clock.wall());
     }
 
+    /// Every unit of the list of `key` had a load sent at or after `since` land, answered or
+    /// failed: an owner's refresh asked at `since` is served.
+    pub fn is_served(&self, key: &ListKey, since: WallTime) -> bool {
+        self.store.is_served(key, since)
+    }
+
+    /// A unit of the list of `key` waits for a load the owner asked for. False once it was served,
+    /// or once no lease reached it any more (`ListStore::set_leases`).
+    pub fn is_checking(&self, key: &ListKey) -> bool {
+        self.store.is_checking(key)
+    }
+
     /// The earliest retry the engine planned among the units of the list of `key`: a failed list
     /// says when it tries again. A planned wait moves no view, so a page reads this every frame.
     pub fn next_try(&self, key: &ListKey) -> Option<WallTime> {
@@ -218,8 +243,8 @@ impl Lists {
     }
 
     /// An own write that succeeded at `written`: `change` shows on the row of `key` in every list
-    /// at once and asks the units that list it for a later answer; it expires after the writes'
-    /// settle window.
+    /// at once and asks the units that list it for a later answer; it shows until one of them takes
+    /// an answer asked after the writes' settle window (`overlay.rs`).
     pub fn apply_write(&self, key: PullRequestKey, written: WallTime, change: Apply) {
         let overlay = overlay::of_write(key, change, written, SETTLE_WINDOW);
         self.store.overlay(overlay, overlay::AFTER_A_WRITE);

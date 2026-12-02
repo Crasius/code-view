@@ -507,11 +507,20 @@ impl ReviewApp {
     }
 
     /// Before the page runs: the page asked for, the writes that landed whatever page shows (their
-    /// log, the lists' rows and the attention cue take them in this frame), then what to refresh
-    /// ahead of the user.
+    /// log, the lists' rows and the attention cue take them in this frame), the list pages kept
+    /// while another page shows catching up with their views, then what to refresh ahead of the
+    /// user.
     fn prepare_page(&mut self, ctx: &egui::Context) {
         self.enter_requested(ctx);
         cv_services::writes::land(&mut self.services);
+        if self.route != Route::MyPullRequests {
+            self.my_pull_requests.catch_up(&self.services);
+        }
+        if !matches!(self.route, Route::RepositoryPullRequests { .. })
+            && let Some(page) = &mut self.repository_pull_requests
+        {
+            page.catch_up(&self.services);
+        }
         self.anticipate(ctx);
     }
 

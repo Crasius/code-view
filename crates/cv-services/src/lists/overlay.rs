@@ -1,7 +1,7 @@
-//! An own write as the store's overlay: the write shows on its row at once, in every list, until
-//! the host's answers show it or the settle window after it ends (the rule in
-//! `cv_runtime::lists`'s `rows.rs`). The window's length stays with the writes (`SETTLE_WINDOW` in
-//! `writes.rs`); the caller hands it in.
+//! An own write as the store's overlay: the write shows on its row at once, in every list, for the
+//! settle window after it and then until a unit that lists the row takes an answer asked after the
+//! window (the rule in `cv_runtime::lists`'s `rows.rs`). The window's length stays with the writes
+//! (`SETTLE_WINDOW` in `writes.rs`); the caller hands it in.
 
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use review_core::WallTime;
 /// of a shown card, so the host's own word replaces the overlay soon.
 pub(crate) const AFTER_A_WRITE: Want = Want { by_user: false, class: SHOWN };
 
-/// The overlay of `change` on `row`, written at `written`, applied until `settle` after it.
+/// The overlay of `change` on `row`, written at `written`, whose window ends `settle` after it.
 pub(crate) fn of_write(
     row: PullRequestKey,
     change: Apply,

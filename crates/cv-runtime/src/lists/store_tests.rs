@@ -106,6 +106,25 @@ fn an_answer_after_the_clock_was_set_back_is_taken() {
     assert_eq!(of("group:b").error.as_ref().map(|error| error.asked), Some(at(0)));
 }
 
+/// Regression (review of prl-policy-fix): with the wall clock set back, a unit took its answer but
+/// a row without an update time (every Azure DevOps listing) kept its old copy until the clock
+/// passed the held ask. A held observation dated after now gives way.
+#[test]
+fn a_row_without_an_update_time_takes_the_answer_after_the_clock_was_set_back() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search"]);
+    let titled = |title: &str| PullRequestSummary { title: title.into(), ..row(1) };
+    clock.advance(Duration::from_secs(3_600));
+    store.merge_answer(&unit_key("search"), at(3_600), full(vec![titled("before")]));
+    clock.jump_wall(-3_600_000);
+
+    let taken = store.merge_answer(&unit_key("search"), at(0), full(vec![titled("after")]));
+    assert_eq!(taken, Merged::Taken);
+    let view = store.view(&open).expect("planned");
+    assert_eq!(view.rows[0].title, "after", "the row follows its unit's answer");
+}
+
 /// Finding 12 of the review of prl-switch: saving a connection's sign-in again drops the sign-in
 /// failures of that connection alone, asks those units and the flying ones for a load that is not
 /// the owner's, and leaves every other failure as it was.
@@ -496,7 +515,68 @@ fn a_confirmed_write_outlasts_a_lagging_answer() {
     assert_eq!(shown(&store, &all), [1, 2]);
 
     clock.advance(Duration::from_secs(105));
-    assert_eq!(shown(&store, &open), [1, 2], "expired: the host's word shows");
+    assert_eq!(shown(&store, &open), [2], "expired, it waits for an answer asked after");
+    store.merge_answer(&unit_key("overview"), at(135), full(vec![row(1), row(2)]));
+    assert_eq!(shown(&store, &open), [1, 2], "an answer asked at the expiry: the host's word");
+}
+
+/// The merge overlay of row 1 written at 15 s.
+fn merge_of_row_1() -> Overlay {
+    Overlay {
+        row: pr(1),
+        apply: Arc::new(|row: &mut PullRequestSummary| {
+            let is_changed = row.state != PullRequestState::Merged;
+            row.state = PullRequestState::Merged;
+            is_changed
+        }),
+        written: at(15),
+        expires: at(135),
+    }
+}
+
+/// Regression (review of prl-switch, finding 8): an overlay was dropped on the clock alone, so the
+/// row fell back to the answer asked right after the write, which may still lag. At its expiry it
+/// keeps applying and asks the units that list its row once more; the first answer asked at or
+/// after the expiry ends it.
+#[test]
+fn an_overlay_outlasts_its_expiry_until_an_answer_asked_after_it() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["overview"]);
+    store.merge_answer(&unit_key("overview"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(15));
+    store.overlay(merge_of_row_1(), Want { by_user: false, class: 1 });
+    clock.advance(Duration::from_secs(1));
+    // The lagging host: asked after the write, it still lists row 1 open.
+    store.merge_answer(&unit_key("overview"), at(16), full(vec![row(1), row(2)]));
+
+    clock.advance(Duration::from_secs(120));
+    assert_eq!(shown(&store, &open), [2], "past the expiry the write still shows");
+    let facts = store.facts();
+    let pending =
+        facts.iter().find(|facts| facts.key == unit_key("overview")).and_then(|f| f.pending);
+    assert_eq!(pending.map(|pending| pending.not_before), Some(at(135)), "asked once more");
+
+    store.merge_answer(&unit_key("overview"), at(136), full(vec![row(2)]));
+    assert_eq!(shown(&store, &open), [2]);
+    clock.advance(Duration::from_secs(164));
+    store.merge_answer(&unit_key("overview"), at(300), full(vec![row(1), row(2)]));
+    assert_eq!(shown(&store, &open), [1, 2], "the overlay is gone: the host's word shows");
+}
+
+/// An overlay whose units keep failing ends at our bound past its expiry.
+#[test]
+fn an_overlay_ends_at_its_bound_without_an_answer() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["overview"]);
+    store.merge_answer(&unit_key("overview"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(15));
+    store.overlay(merge_of_row_1(), Want { by_user: false, class: 1 });
+    clock.advance(Duration::from_secs(120));
+    assert_eq!(shown(&store, &open), [2]);
+    clock.advance(crate::lists::rows::OVERLAY_BOUND);
+    assert_eq!(shown(&store, &open), [1, 2], "past the bound the host's word shows");
 }
 
 /// Regression (switch plan S12): a unit note did not name its unit's API, so a card could not tell

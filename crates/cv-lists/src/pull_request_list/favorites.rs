@@ -34,6 +34,8 @@ struct FavoritesKey {
     /// Signature and stamp of every connection that has favorites (a new token changes how it
     /// lists).
     connections: Vec<(String, Option<ConnectionStamp>)>,
+    /// The lists' count of dropped connections (`Lists::epoch`, as the page's other cards keep it).
+    epoch: u64,
 }
 
 /// The lane's lease holder.
@@ -106,7 +108,8 @@ impl FavoriteQueries {
                 (queries::signature(connection), services.lists.stamp(&connection.id))
             })
             .collect();
-        let key = FavoritesKey { role, state, favorites, connections };
+        let epoch = services.lists.epoch();
+        let key = FavoritesKey { role, state, favorites, connections, epoch };
         if self.key.as_ref() == Some(&key) {
             return;
         }
@@ -121,8 +124,10 @@ impl FavoriteQueries {
                 state,
                 repository: Some(repository.clone()),
             });
+            // A card is kept while its list is: a list the connections dropped needs its recipe.
             let kept = list
                 .as_ref()
+                .filter(|list| services.lists.view(list).is_some())
                 .and_then(|list| before.iter().position(|card| card.key() == Some(list)));
             if let Some(index) = kept {
                 self.results.push(before.swap_remove(index));
@@ -155,8 +160,10 @@ impl FavoriteQueries {
             .refresh(services, due.filter_map(|card| card.key().cloned()).collect::<Vec<_>>());
     }
 
-    /// The owner's Refresh or Retry of the lane: every card, the leased ones now.
+    /// The owner's Refresh or Retry of the lane: every card, the leased ones now, the failed ones
+    /// also while the lane is collapsed or off screen (`queries::leases`).
     pub(crate) fn revalidate(&mut self, services: &Services) {
+        self.leasing.retry(queries::failed_keys(&self.results));
         let keys = self.results.iter().filter_map(|card| card.key().cloned());
         self.leasing.refresh(services, keys.collect::<Vec<_>>());
     }

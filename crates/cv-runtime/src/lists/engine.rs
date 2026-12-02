@@ -282,7 +282,9 @@ impl Engine {
         lines
     }
 
-    /// Notes when a counted lease reached each unit, and forgets the units none reaches now.
+    /// Notes when a counted lease reached each unit, and forgets the units none reaches now. A
+    /// time after `now` was noted before the wall clock was set back: it is dated now, or every
+    /// unit answered since would count as older than its lease once the clock passed it again.
     fn track_leases(&mut self, facts: &[UnitFacts], now: WallTime) {
         let counted: HashSet<&UnitKey> = facts
             .iter()
@@ -291,7 +293,8 @@ impl Engine {
             .collect();
         self.leased_at.retain(|key, _| counted.contains(key));
         for key in counted {
-            self.leased_at.entry(key.clone()).or_insert(now);
+            let at = self.leased_at.entry(key.clone()).or_insert(now);
+            *at = (*at).min(now);
         }
     }
 
