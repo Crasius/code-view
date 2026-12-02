@@ -82,8 +82,8 @@ fn star_in_the_repository_browser_persists() {
 
 /// One card lists the starred repositories of GitLab and GitHub together, grouped by repository,
 /// the most recently updated repository first; without the grouping the rows mix, most recently
-/// updated first, each with its platform. GitLab asks once per starred project; GitHub (with a
-/// token) covers both starred repositories with one search.
+/// updated first, each with its platform. GitLab asks once per starred project, GitHub once per
+/// starred repository through REST.
 #[test]
 fn card_mixes_two_platforms_newest_updated_first() {
     let gitlab = GitLabHost::start();
@@ -98,10 +98,11 @@ fn card_mixes_two_platforms_newest_updated_first() {
     // however many frames a slow machine steps before the count. Coming back is no return that
     // refreshes the card (`Attention::without_pauses`).
     harness.state_mut().attention = Attention::without_pauses();
-    let searches_repositories =
-        |github: &GitHubHost| github_searches(github).iter().any(|query| query.contains("repo:"));
+    let lists_repositories = |github: &GitHubHost| {
+        STARRED.iter().all(|repository| github.count("GET", &pulls_path(repository)) > 0)
+    };
     wait_until_unsettled(&mut harness, "the card's first load at both hosts", |_| {
-        gitlab.count(APP_LISTING) > 0 && searches_repositories(&github)
+        gitlab.count(APP_LISTING) > 0 && lists_repositories(&github)
     });
     set_focus(&mut harness, false);
     wait_until_unsettled(&mut harness, "the Favorites card's rows", |harness| {
@@ -137,13 +138,10 @@ fn card_mixes_two_platforms_newest_updated_first() {
     assert!(by_update.is_ok(), "ungrouped, newest updated first across platforms: {by_update:?}");
     assert!(has(&harness, "3 repositories"));
     assert_eq!(gitlab.count(APP_LISTING), 1, "one request for the starred GitLab project");
-    let searches: Vec<String> =
-        github_searches(&github).into_iter().filter(|query| query.contains("repo:")).collect();
-    assert_eq!(
-        searches,
-        ["is:pr is:open repo:acme/tools repo:acme/widgets sort:updated-desc"],
-        "one search covers both"
-    );
+    for repository in STARRED {
+        let listed = github.count("GET", &pulls_path(repository));
+        assert_eq!(listed, 1, "one REST list for the starred {repository}");
+    }
 
     // The overview's state filter applies: merged pull requests are asked for, not filtered here.
     set_focus(&mut harness, true);
@@ -155,12 +153,15 @@ fn card_mixes_two_platforms_newest_updated_first() {
 }
 
 /// The overview's role filter narrows the Favorites card like every other card: "Created by me"
-/// asks each starred repository for the user's own pull requests (GitLab: the project's listing
-/// with `scope=created_by_me`; GitHub: the search with `author:@me`), so rows of others leave it.
+/// keeps the user's own pull requests (GitLab: the project's listing with `scope=created_by_me`;
+/// GitHub: the rows of the repositories' lists the signed-in user wrote, or while the login is
+/// not known yet the search with `author:@me`), so rows of others leave it.
 #[test]
 fn card_follows_the_role_filter() {
     let gitlab = GitLabHost::start();
     let github = GitHubHost::start("acme", &github_rows());
+    // Mona wrote the GitHub rows: they are the user's own.
+    github.sign_in_as_author();
     let (_scratch, mut harness) = with_favorites(
         "favorites-role",
         &[gitlab.connection("gitlab", "Team GitLab"), github.connection("github", "Acme GitHub")],
@@ -177,11 +178,14 @@ fn card_follows_the_role_filter() {
     assert!(!has(&harness, "App: retry uploads"), "rows of others leave the card");
     let listed = gitlab.queries(APP_LISTING);
     assert!(listed.last().is_some_and(|query| query.contains("scope=created_by_me")), "{listed:?}");
-    let searches: Vec<String> =
-        github_searches(&github).into_iter().filter(|query| query.contains("repo:")).collect();
-    assert_eq!(
-        searches.last().map(String::as_str),
-        Some("is:pr author:@me is:open repo:acme/tools repo:acme/widgets sort:updated-desc")
+    assert!(has(&harness, "Widgets: faster startup"), "the user's own GitHub rows stay");
+    let searches = github_searches(&github);
+    assert!(
+        searches
+            .iter()
+            .filter(|query| query.contains("repo:"))
+            .all(|query| query.contains("author:@me")),
+        "a search inside the repositories asks only the user's part: {searches:?}"
     );
 }
 
@@ -384,6 +388,14 @@ fn github_rows() -> Vec<Value> {
         row(12, "Widgets: faster startup", "acme/widgets", "2026-10-18T10:00:00Z"),
         row(11, "Tools: lint the docs", "acme/tools", "2026-10-16T10:00:00Z"),
     ]
+}
+
+/// The starred GitHub repositories of the mixed cards.
+const STARRED: [&str; 2] = ["acme/widgets", "acme/tools"];
+
+/// The REST list of `repository`'s pull requests, below the server root.
+fn pulls_path(repository: &str) -> String {
+    format!("/api/v3/repos/{repository}/pulls")
 }
 
 /// The `q` of every GraphQL search the host received.
