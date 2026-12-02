@@ -345,9 +345,9 @@ fn overview(harness: &mut Harness<'_, ReviewApp>) {
     // A failed card's note offers Fix for a refused token, else Retry (`list_rows::notes`).
     let has_answer = |harness: &Harness<'_, ReviewApp>| {
         first_row_number(harness).is_some()
-            || [action::FIX, action::RETRY]
-                .iter()
-                .any(|word| harness.query_by_role_and_label(Role::Button, word).is_some())
+            || [action::FIX, action::RETRY].iter().any(|word| {
+                harness.query_all_by_role_and_label(Role::Button, word).next().is_some()
+            })
     };
     wait_until(harness, "the overview", has_answer);
     let outcome = if first_row_number(harness).is_some() { "rows" } else { "an error card" };

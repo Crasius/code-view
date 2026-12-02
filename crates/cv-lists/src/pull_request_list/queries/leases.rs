@@ -9,9 +9,11 @@
 //!
 //! - **An ask that did not land**: the store takes the owner's want back from a unit no lease
 //!   reaches any more (its refresh could not start while the page showed: a pause, a hold, the
-//!   bound of loads in flight). The holder remembers what it asked and has not seen served, and
-//!   owes it again once the card left its lease set, so the owner's refresh is asked again when
-//!   the card's lease returns.
+//!   bound of loads in flight). The holder remembers what it asked and has not seen served; when
+//!   the card is in its lease set without a want of the owner's on it (it left the set and came
+//!   back, or the store took the want back), the ask is owed again and asked at once. A load that
+//!   still flies while its card is off the set serves the ask when it lands: the card that comes
+//!   back is not asked a second time.
 //! - **The page's Retry of failed cards**: a failed card collapsed or below the fold is what the
 //!   header's "Not updated" speaks of. The page's Retry leases it with the shown ones until its
 //!   load landed, answered or failed, and asks it by the owner; a healthy card off screen is still
@@ -115,8 +117,8 @@ impl Leasing {
     }
 
     /// Before the lease set `keys` is set: an ask that was served is done (a retried card leaves
-    /// the set with it); one whose card leaves the set, or whose want the store took back since
-    /// the last set, is owed again.
+    /// the set with it); one whose card is in the set without the owner's want on it is owed again.
+    /// A card off the set keeps its ask: a load in flight may still serve it (module doc).
     fn follow_asks(&mut self, services: &Services, keys: &[ListKey]) {
         let lists = &services.lists;
         let mut served = Vec::new();
@@ -124,7 +126,7 @@ impl Leasing {
         for (key, at) in &self.asked {
             if lists.is_served(key, *at) {
                 served.push(key.clone());
-            } else if !keys.contains(key) || !lists.is_checking(key) {
+            } else if keys.contains(key) && !lists.is_checking(key) {
                 owed.push(key.clone());
             }
         }

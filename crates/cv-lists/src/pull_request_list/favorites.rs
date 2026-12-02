@@ -173,11 +173,11 @@ impl FavoriteQueries {
         self.leasing.refresh_on_return(services);
     }
 
-    /// Brings every card up to date with its view.
-    pub(crate) fn sync(&mut self, services: &Services) {
+    /// Brings every card up to date with its view, as `reader` reads it.
+    pub(crate) fn sync(&mut self, services: &Services, reader: view::Reader) {
         for card in &mut self.results {
             let is_leased = card.key().is_some_and(|key| self.leasing.is_leased(key));
-            view::sync(card, services, is_leased);
+            view::sync(card, services, is_leased, reader);
         }
     }
 

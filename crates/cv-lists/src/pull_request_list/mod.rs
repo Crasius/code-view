@@ -71,6 +71,7 @@ use self::list_rows::{EmptyOffer, FavoritesLane, ListInput, RowFilter, SIDE_MARG
 use self::pauses::Pauses;
 use self::person::PersonMatch;
 pub(crate) use self::queries::cache_stamp;
+use self::queries::view::Reader;
 use self::queries::{CardFreshness, ConnectionQueries, Moment, card_freshness};
 use self::statuses::RowStatuses;
 pub use self::toolbar::{FAVORITES_LANE, GROUP_BY_REPOSITORY};
@@ -181,12 +182,13 @@ impl PullRequestListPage {
         }
     }
 
-    /// Once per frame while another page shows (`App::prepare_page`, after the writes landed):
-    /// brings every card up to date with its view, so a write is followed in its own frame, an
-    /// answer that lands meanwhile is marked in its own, and the title bar's search reads current
-    /// rows. It leases nothing and starts no load; a page that was never shown has no cards.
+    /// Once per frame while another page shows (`App::catch_up_lists`, after the writes landed and
+    /// before the title bar): brings every card up to date with its view, so a write is followed in
+    /// its own frame, an answer that lands meanwhile is marked in its own, and the title bar's
+    /// search reads current rows. It leases nothing, starts no load and does not count as showing
+    /// the lists (`Lists::view_kept`); a page that was never shown has no cards.
     pub fn catch_up(&mut self, services: &Services) {
-        self.sync(services);
+        self.sync(services, Reader::Kept);
     }
 
     /// The window became active again after the user was away: the shown page's leased cards
@@ -224,9 +226,9 @@ impl PullRequestListPage {
     }
 
     /// Brings every card up to date with its view.
-    fn sync(&mut self, services: &Services) {
-        self.queries.sync(services);
-        self.favorites.sync(services);
+    fn sync(&mut self, services: &Services, reader: Reader) {
+        self.queries.sync(services, reader);
+        self.favorites.sync(services, reader);
     }
 
     fn query(&self, filters: &ListFilters) -> (PullRequestScope, StateFilter) {
@@ -243,13 +245,13 @@ impl PullRequestListPage {
         self.queries.ensure(services, &self.source, scope, state);
         // A write that landed meanwhile, also one of a page the user left: before the cards sync.
         writes::land(services);
-        self.queries.sync(services);
+        self.queries.sync(services, Reader::Shown);
         diff_stats::poll(services);
         self.warming.poll(services);
         self.statuses.poll(&services.writes, services.now());
         if self.has_lane(services) {
             self.favorites.ensure(services, scope, state);
-            self.favorites.sync(services);
+            self.favorites.sync(services, Reader::Shown);
         } else {
             // A hidden lane keeps no rows: they would still turn up in the search and the pickers.
             self.favorites = FavoriteQueries::default();
@@ -506,7 +508,7 @@ impl PullRequestListPage {
         for (key, me) in added {
             writes::record(services, &key, Effect::ReviewerAdded(Added::Me), Some(me));
         }
-        self.sync(services);
+        self.sync(services, Reader::Shown);
         self.statuses.poll(&services.writes, services.now());
     }
 
@@ -561,7 +563,7 @@ impl PullRequestListPage {
         self.lease(services, on_screen);
         let ctx = services.background.ctx();
         services.end_frame(&ctx);
-        self.sync(services);
+        self.sync(services, Reader::Shown);
         let leased = self.queries.leasing().leased().chain(self.favorites.leasing().leased());
         let keys: Vec<cv_runtime::lists::ListKey> = leased.cloned().collect();
         !services.lists.is_settled(&keys)
@@ -572,6 +574,20 @@ impl PullRequestListPage {
     pub fn leaving_for_test(&self) -> usize {
         let results = self.queries.cards().iter().chain(self.favorites.cards());
         results.map(|result| result.leaving().len()).sum()
+    }
+
+    /// The card of `connection_id` marks pull request `number` of `repository_key` as changed
+    /// since the user last looked.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_changed_for_test(
+        &self,
+        connection_id: &str,
+        repository_key: &str,
+        number: u64,
+    ) -> bool {
+        self.queries.cards().iter().any(|card| {
+            card.connection_id == connection_id && card.changes().is_changed(repository_key, number)
+        })
     }
 }
 

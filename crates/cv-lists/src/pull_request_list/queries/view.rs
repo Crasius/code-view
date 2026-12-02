@@ -19,7 +19,8 @@
 //! ([`Leaving`]). A unit whose rows the store evicted, one that comes back after that and a unit's
 //! first rows (another unit of the list answered before it) are followed: a reload of unchanged
 //! rows marks nothing, and first rows are the baseline. A page syncs its cards every frame, also
-//! while it is hidden (`PullRequestListPage::catch_up`), so a write is followed in its own frame;
+//! while it is hidden (`PullRequestListPage::catch_up`, a read that does not count as showing the
+//! lists: [`Reader::Kept`]), so a write is followed in its own frame;
 //! a card not synced for longer than a row takes to leave lets no row leave.
 
 use std::collections::HashSet;
@@ -34,6 +35,16 @@ use super::super::changes::RowChanges;
 use super::sources::Source;
 use super::{ConnectionResult, LEAVE_SECONDS, Leaving, key_of};
 use cv_runtime::lists::{ListKey, ListView};
+
+/// Who syncs the cards: the shown page, whose read counts as showing its lists, or a page kept while
+/// another one shows (`PullRequestListPage::catch_up`), whose read does not
+/// (`Lists::view_kept`): the store's eviction order and its saved entries stay those of the page
+/// the user last saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader {
+    Shown,
+    Kept,
+}
 
 /// The card's copy of its view (module doc).
 #[derive(Debug, Default)]
@@ -109,12 +120,14 @@ impl Shown {
     }
 }
 
-/// Brings `card` up to date with its view (module doc); `is_leased`: the page's last lease set
-/// holds it. A card without a key (no stamp, or a test card) keeps what it has.
+/// Brings `card` up to date with its view (module doc) as `reader` reads it; `is_leased`: the
+/// page's last lease set holds it. A card without a key (no stamp, or a test card) keeps what it
+/// has.
 pub(in crate::pull_request_list) fn sync(
     card: &mut ConnectionResult,
     services: &Services,
     is_leased: bool,
+    reader: Reader,
 ) {
     let now = services.now();
     card.leaving.retain(|leaving| now - leaving.since < f64::from(LEAVE_SECONDS));
@@ -137,7 +150,11 @@ pub(in crate::pull_request_list) fn sync(
         .map(|key| (key.repository_key.clone(), key.number))
         .collect();
     card.writes_seen = last_write;
-    let Some(view) = services.lists.view(&key) else {
+    let view = match reader {
+        Reader::Shown => services.lists.view(&key),
+        Reader::Kept => services.lists.view_kept(&key),
+    };
+    let Some(view) = view else {
         return;
     };
     if view.version == card.shown.version {

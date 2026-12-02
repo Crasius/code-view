@@ -142,11 +142,11 @@ impl ConnectionQueries {
         self.leasing.refresh(services, due);
     }
 
-    /// Brings every card up to date with its view.
-    pub(crate) fn sync(&mut self, services: &Services) {
+    /// Brings every card up to date with its view, as `reader` reads it.
+    pub(crate) fn sync(&mut self, services: &Services, reader: view::Reader) {
         for result in &mut self.results {
             let is_leased = result.key().is_some_and(|key| self.leasing.is_leased(key));
-            view::sync(result, services, is_leased);
+            view::sync(result, services, is_leased, reader);
         }
     }
 

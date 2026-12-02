@@ -197,6 +197,12 @@ impl Lists {
         self.store.view(key)
     }
 
+    /// What the list of `key` shows now, for a page kept while another one shows: reading it does
+    /// not count as showing the list (`ListStore::view_kept`).
+    pub fn view_kept(&self, key: &ListKey) -> Option<Arc<ListView>> {
+        self.store.view_kept(key)
+    }
+
     /// The row of `key` as lists show it.
     pub fn row(&self, key: &PullRequestKey) -> Option<Arc<PullRequestSummary>> {
         self.store.row(key)

@@ -597,3 +597,30 @@ fn a_found_units_note_names_its_api() {
         [("reach".to_owned(), Some(Api::Rest)), ("owner:acme".to_owned(), Some(Api::GraphQl))];
     assert_eq!(apis, expected);
 }
+
+/// Regression (review of prl-switch-fix): a kept page's catch-up read its views as showing them,
+/// so a list the user had not seen for a week stayed "shown" and came back after a restart. A kept
+/// read leaves the time the list was last shown.
+#[test]
+fn a_kept_read_does_not_count_as_showing() {
+    let dir = cv_testkit::ScratchDir::new("lists-kept-read");
+    let cold = crate::cache::cold::ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let (open, merged) = (key(StateFilter::Open), key(StateFilter::Merged));
+    planned(&store, &open, &["open"]);
+    planned(&store, &merged, &["merged"]);
+    store.merge_answer(&unit_key("open"), at(0), full(vec![row(1)]));
+    store.merge_answer(&unit_key("merged"), at(0), full(vec![row(2)]));
+    assert!(store.view(&merged).is_some(), "shown at the start");
+    clock.advance(Duration::from_hours(24));
+    assert!(store.view(&open).is_some(), "shown a day later");
+    assert!(store.view_kept(&merged).is_some(), "read by a kept page");
+    store.save(&cold);
+    cold.flush();
+
+    clock.advance(Duration::from_mins(6 * 24 * 60 + 1));
+    let restarted = crate::lists::ListStore::new(Arc::new(clock.clone()));
+    restarted.adopt(crate::lists::restore(&cold, review_core::Clock::wall(&clock)));
+    assert!(restarted.view(&merged).is_none(), "last shown more than a week ago");
+    assert_eq!(shown(&restarted, &open), [1]);
+}

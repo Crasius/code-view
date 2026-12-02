@@ -24,6 +24,7 @@ use cv_testkit::provider::{Script, Scripted};
 use cv_testkit::{ScratchDir, poll_until, samples};
 
 mod elsewhere;
+mod kept_lists;
 mod overview;
 
 const CONNECTION: &str = "scripted";

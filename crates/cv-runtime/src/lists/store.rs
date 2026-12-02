@@ -132,12 +132,25 @@ impl ListStore {
     /// What the list of `key` shows now; `None` before its recipe is set. Reading it counts as
     /// showing it.
     pub fn view(&self, key: &ListKey) -> Option<Arc<ListView>> {
+        self.read_view(key, true)
+    }
+
+    /// What the list of `key` shows now, read for a page kept while another one shows; `None`
+    /// before its recipe is set. Reading it does not count as showing it: the order of eviction
+    /// and the saved entry stay those of the page the user last saw.
+    pub fn view_kept(&self, key: &ListKey) -> Option<Arc<ListView>> {
+        self.read_view(key, false)
+    }
+
+    fn read_view(&self, key: &ListKey, is_shown: bool) -> Option<Arc<ListView>> {
         let now = self.clock.wall();
         let mut state = self.lock();
         state.expire(now);
         let State { tick, rows, units, entries, .. } = &mut *state;
         let entry = entries.get_mut(key)?;
-        entry.shown_at = Some(now);
+        if is_shown {
+            entry.shown_at = Some(now);
+        }
         Some(entry.view(key, *tick, units.get(&key.connection), rows).clone())
     }
 
