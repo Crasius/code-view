@@ -11,8 +11,9 @@ use crate::mapping::{checks, identity, reviewers, run_status};
 /// The row and its checks: the search brings the head commit's check rollup and the review
 /// decision, so the row's checks need no request of their own. `has_reviews`: the node asked the
 /// reviews. A node without them (the slim node) names no reviewer at all, not only the ones still
-/// asked: the list store reads an empty list as "not reported" and keeps the votes a fuller row
-/// brought, where the requests alone would replace them.
+/// asked, and its unit says it reports no reviewers (`ReviewerReport::Unreported`, set in
+/// `pull_requests::units`): the list store keeps the votes a fuller row brought, where the requests
+/// alone would replace them.
 pub(crate) fn summary(
     mut dto: SearchPullRequestDto,
     has_reviews: bool,

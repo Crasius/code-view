@@ -2,8 +2,8 @@
 //! reviewer and forgets the statuses a full search kept, the reach says when it cannot list the
 //! organizations, and the cases of the old overview tests, restored as loads.
 
-use review_core::listing::{AnswerKind, ListAsk, UnitRequest};
-use review_core::{CheckState, Provider, PullRequestScope, ReviewVote};
+use review_core::listing::{AnswerKind, ListAsk, ListUnit, ReviewerReport, UnitRequest};
+use review_core::{CheckState, Provider, PullRequestScope, PullRequestSummary, ReviewVote};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -59,8 +59,8 @@ async fn a_favorite_repository_unit_asks_no_status_also_on_a_304() {
 }
 
 /// Regression (entry 16 of the second review): a slim owner row named the requested reviewers
-/// only, and replaced the votes a full row of the same pull request brought. It names none, which
-/// the list store reads as "not reported".
+/// only, and replaced the votes a full row of the same pull request brought. It names none, and
+/// its unit says it reports no reviewers (`ReviewerReport::Unreported`).
 #[tokio::test]
 async fn a_slim_owner_row_names_no_reviewer() {
     let server = MockServer::start().await;
@@ -79,6 +79,66 @@ async fn a_slim_owner_row_names_no_reviewer() {
     let rows = answer(&provider, UnitRequest::full(acme)).await.expect("acme").rows;
     assert_eq!(numbers(&rows), [7]);
     assert!(rows[0].reviewers.is_empty(), "{:?}", rows[0].reviewers);
+}
+
+/// Whether `row` carries what `unit` says its rows report: checks, line counts, reviewers, votes.
+fn assert_reports(unit: &ListUnit, row: &PullRequestSummary) {
+    let reports = unit.reports;
+    let named = !row.reviewers.is_empty();
+    let voted = row.reviewers.iter().any(|reviewer| reviewer.vote != ReviewVote::None);
+    let said = match reports.reviewers {
+        ReviewerReport::Unreported => (false, false),
+        ReviewerReport::Asked => (true, false),
+        ReviewerReport::WithVotes => (true, true),
+    };
+    let id = unit.id.as_str();
+    assert_eq!(row.checks.is_some(), reports.checks, "{id}: checks");
+    assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{id}: line counts");
+    assert_eq!((named, voted), said, "{id}: reviewers {:?}", row.reviewers);
+}
+
+/// What each kind of unit says its rows report is what its mapping fills: the host answers every
+/// row with a rollup, an approval by ann, a request of cy and line counts (the REST listing
+/// carries no line counts and no reviews, as the host's listing has none).
+#[tokio::test]
+async fn each_unit_says_what_its_rows_report() {
+    let server = MockServer::start().await;
+    mount_organization(&server, "acme").await;
+    let mut rich = node("acme/app", 7, "2026-10-01T10:00:00Z", Some("SUCCESS"));
+    rich["reviewRequests"] = json!({ "nodes": [{ "requestedReviewer": {
+        "__typename": "User", "login": "cy", "databaseId": 3 } }] });
+    rich["latestOpinionatedReviews"] = json!({ "nodes": [{ "state": "APPROVED", "author": { "login": "ann", "databaseId": 1 } }] });
+    rich["additions"] = json!(5);
+    rich["deletions"] = json!(2);
+    rich["changedFiles"] = json!(1);
+    graphql("is:pr").respond_with(results(&[rich])).mount(&server).await;
+    let mut listed = fixture("pull_request");
+    if let Some(row) = listed.as_object_mut() {
+        for field in ["additions", "deletions", "changed_files"] {
+            row.remove(field);
+        }
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/acme/app/pulls"))
+        .respond_with(ok_json(json!([listed])))
+        .mount(&server)
+        .await;
+    let mine = provider_with_token(&server);
+    let owners = provider(&server, &["acme"], Some(TOKEN));
+    let cases = [
+        (&mine, query(PullRequestScope::Visible), "mine:involved:open"),
+        (&owners, query(PullRequestScope::Visible), "owner:acme:open"),
+        (&mine, in_repository("acme/app", PullRequestScope::ReviewRequested), ""),
+        (&mine, in_repository("acme/app", PullRequestScope::Repository), "repo:acme/app:open"),
+    ];
+
+    for (provider, ask, id) in cases {
+        let units = provider.list_units(&ask).units;
+        let unit = if id.is_empty() { units[0].clone() } else { unit(provider, &ask, id) };
+        let rows = answer(provider, UnitRequest::full(unit.clone())).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "{}", unit.id);
+        assert_reports(&unit, &rows[0]);
+    }
 }
 
 /// Regression (entry 17 of the second review): a row that left a full-node search but stayed in a

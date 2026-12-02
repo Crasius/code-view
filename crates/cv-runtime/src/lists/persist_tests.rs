@@ -4,12 +4,14 @@ use std::time::Duration;
 
 use cv_testkit::ScratchDir;
 use cv_testkit::clock::ManualClock;
-use review_core::listing::{AnswerKind, Keep, UnitRows};
-use review_core::{Clock, PullRequestScope, PullRequestSummary, StateFilter, UserIdentity};
+use review_core::listing::{AnswerKind, Keep, Reports, ReviewerReport, UnitRows};
+use review_core::{
+    Clock, PullRequestScope, PullRequestSummary, ReviewVote, Reviewer, StateFilter, UserIdentity,
+};
 
 use crate::cache::cold::ColdTier;
 use crate::lists::fixture::{
-    at, full, key, planned, planned_keeping, row, shown, store, unit, unit_key,
+    at, full, key, planned, planned_keeping, planned_reporting, row, shown, store, unit, unit_key,
 };
 use crate::lists::{ListKey, ListState, ListStore, Origin, restore};
 
@@ -300,6 +302,114 @@ fn an_entry_file_of_the_old_layout_is_skipped() {
     cold.flush();
     let third = next_run(&cold, &clock);
     assert_eq!(shown(&third, &open), [1], "the start after it has its saved list");
+}
+
+/// What the units of `key` report in `store`, by unit id.
+fn reports_of(store: &ListStore, key: &ListKey) -> Vec<(String, Reports)> {
+    let ids = units_of(store, key);
+    let facts = store.facts();
+    let reports = |id: &String| {
+        let facts = facts.iter().find(|facts| facts.key.unit.as_str() == id.as_str());
+        facts.map_or(Reports::NOTHING, |facts| facts.unit.reports)
+    };
+    ids.iter().map(|id| (id.clone(), reports(id))).collect()
+}
+
+/// Each value of what a unit reports is saved with the unit and comes back.
+#[test]
+fn what_a_unit_reports_survives_a_restart() {
+    let dir = ScratchDir::new("lists-reports-round-trip");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    let units = [
+        ("nothing", Reports::NOTHING),
+        ("asked", Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING }),
+        ("votes", Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING }),
+        ("checks", Reports { checks: true, ..Reports::NOTHING }),
+        ("lines", Reports { line_counts: true, ..Reports::NOTHING }),
+        ("full", Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes }),
+    ];
+    planned_reporting(&store, &open, &units);
+    for (number, (id, _)) in (1..).zip(units) {
+        store.merge_answer(&unit_key(id), at(0), full(vec![row(number)]));
+    }
+    let expected: Vec<(String, Reports)> =
+        units.iter().map(|(id, reports)| ((*id).to_owned(), *reports)).collect();
+    assert_eq!(reports_of(&store, &open), expected);
+    assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+    store.save(&cold);
+    cold.flush();
+
+    assert_eq!(reports_of(&next_run(&cold, &clock), &open), expected);
+}
+
+/// A unit file of the layout before units said what they report decodes as a unit that reports
+/// nothing, so the update drops no saved list and its rows merge as before.
+#[test]
+fn a_saved_unit_without_the_flag_reports_nothing() {
+    let dir = ScratchDir::new("lists-reports-old-unit");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    let votes = Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING };
+    planned_reporting(&store, &open, &[("org", votes)]);
+    store.merge_answer(&unit_key("org"), at(0), full(vec![row(1)]));
+    assert_eq!(shown(&store, &open), [1]);
+    store.save(&cold);
+    let old = serde_json::json!({
+        "connection": { "id": open.connection.id, "digest": open.connection.digest },
+        "unit": { "id": "org", "label": "org", "rank": "Rest", "api": "rest",
+            "kind": "Repository", "repository": null, "batch": 1 },
+        "asked_at": at(0).unix_millis(), "answered_at": at(0).unix_millis(), "full_at": null,
+        "truncated": null, "window": null, "page_size": null, "rows": [row(1)],
+    });
+    let payload = serde_json::to_vec(&old).ok();
+    let file = super::unit_file(&open.connection, &unit_key("org").unit);
+    cold.write(super::UNIT_KIND, super::UNIT_VERSION, file, move || payload);
+    cold.flush();
+
+    let restarted = next_run(&cold, &clock);
+    assert_eq!(shown(&restarted, &open), [1], "the saved list comes back");
+    assert_eq!(reports_of(&restarted, &open), [("org".to_owned(), Reports::NOTHING)]);
+}
+
+/// A saved unit that reports nothing takes what this run's recipe says it reports, whether the
+/// page plans the list before or after the restore lands, before its first answer merges: that
+/// answer's empty reviewer list then names no reviewer.
+#[test]
+fn this_runs_recipe_replaces_what_a_saved_unit_reports() {
+    let dir = ScratchDir::new("lists-reports-new-recipe");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["org"]);
+    let ann = UserIdentity { id: "ann".into(), ..UserIdentity::default() };
+    let reviewer =
+        Reviewer { identity: ann, vote: ReviewVote::None, is_required: false, is_group: false };
+    let asked = PullRequestSummary { reviewers: vec![reviewer], ..row(1) };
+    store.merge_answer(&unit_key("org"), at(0), full(vec![asked]));
+    assert_eq!(shown(&store, &open), [1]);
+    store.save(&cold);
+    cold.flush();
+
+    let votes = Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING };
+    let restored_first = next_run(&cold, &clock);
+    planned_reporting(&restored_first, &open, &[("org", votes)]);
+    let planned_first = ListStore::new(std::sync::Arc::new(clock.clone()));
+    planned_reporting(&planned_first, &open, &[("org", votes)]);
+    planned_first.adopt(restore(&cold, clock.wall()));
+
+    for (order, store) in
+        [("restore, then plan", restored_first), ("plan, then restore", planned_first)]
+    {
+        assert_eq!(reports_of(&store, &open), [("org".to_owned(), votes)], "{order}");
+        let restored = store.row(&crate::lists::fixture::pr(1)).unwrap().reviewers.len();
+        assert_eq!(restored, 1, "{order}: the saved row names its reviewer");
+        store.merge_answer(&unit_key("org"), at(60), full(vec![row(1)]));
+        let reviewers = store.row(&crate::lists::fixture::pr(1)).unwrap().reviewers.len();
+        assert_eq!(reviewers, 0, "{order}: the reviewer was removed");
+    }
 }
 
 /// A unit is written again at once when its rows changed, and only every five minutes when only

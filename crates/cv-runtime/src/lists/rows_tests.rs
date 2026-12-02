@@ -3,15 +3,29 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use review_core::listing::{Reports, ReviewerReport};
 use review_core::{
-    DiffStat, Label, PullRequestState, PullRequestSummary, RunStatus, StateFilter, UserIdentity,
+    DiffStat, Label, PullRequestState, PullRequestSummary, ReviewVote, Reviewer, RunStatus,
+    StateFilter, UserIdentity,
 };
 
-use crate::lists::fixture::{at, full, key, planned, pr, row, shown, store, unit_key, updated};
+use crate::lists::fixture::{
+    at, full, key, planned, planned_reporting, pr, row, shown, store, unit_key, updated,
+};
 use crate::lists::{Observation, Overlay, Source, Want};
 
 /// What a write asks of the units that list its row.
 const AFTER_WRITE: Want = Want { by_user: false, class: 1 };
+
+/// A source that reports everything (GitHub's full search node).
+const FULL: Reports =
+    Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+
+/// A source that names who is asked and nothing else (GitHub's REST listing, GitLab's listings).
+const ASKED: Reports = Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING };
+
+/// A source that names every reviewer with their vote and no checks (Azure DevOps).
+const VOTES: Reports = Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING };
 
 fn merged(row: PullRequestSummary) -> PullRequestSummary {
     PullRequestSummary { state: PullRequestState::Merged, ..row }
@@ -112,12 +126,13 @@ fn an_answer_asked_before_a_write_keeps_the_write() {
     assert_eq!(shown(&store, &all), [1, 2]);
 }
 
-/// A slim listing node carries no checks, reviewers or line counts: they stay while the head is the
-/// same and go with a new head.
+/// A source that does not report checks and line counts (a REST listing) leaves them out: they
+/// stay while the head is the same and go with a new head.
 #[test]
-fn fields_a_slim_row_lacks_stay_while_the_head_is_the_same() {
+fn a_source_that_does_not_report_checks_keeps_them_while_the_head_is_the_same() {
     let (store, _clock) = store();
-    planned(&store, &key(StateFilter::Open), &["repository", "owner"]);
+    let units = [("repository", FULL), ("owner", Reports::NOTHING)];
+    planned_reporting(&store, &key(StateFilter::Open), &units);
     let head = |sha: &str, row: PullRequestSummary| PullRequestSummary {
         head_sha: Some(sha.into()),
         ..row
@@ -138,6 +153,98 @@ fn fields_a_slim_row_lacks_stay_while_the_head_is_the_same() {
     store.merge_answer(&unit_key("owner"), at(30), full(vec![head("b", updated(row(1), 3))]));
     let held = store.row(&pr(1)).unwrap();
     assert_eq!((held.checks, held.diff_stat), (None, DiffStat::default()), "a new head");
+}
+
+/// Regression (prl-feeds fix round 3, review finding 2): a GitHub search row names no head, so
+/// after a push to a commit that starts no workflow the search's row without a rollup kept the old
+/// commit's result for good. A source that reports checks and line counts is the answer, a
+/// missing value included.
+#[test]
+fn a_source_that_reports_checks_clears_them_when_it_brings_none() {
+    let (store, _clock) = store();
+    planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL)]);
+    let checked = PullRequestSummary {
+        checks: Some(RunStatus::Succeeded),
+        diff_stat: DiffStat::new(3, 1, 2),
+        ..updated(row(1), 1)
+    };
+    store.merge_answer(&unit_key("search"), at(10), full(vec![checked]));
+
+    store.merge_answer(&unit_key("search"), at(20), full(vec![updated(row(1), 2)]));
+    let held = store.row(&pr(1)).unwrap();
+    assert_eq!((held.checks, held.diff_stat), (None, DiffStat::default()), "the source's answer");
+}
+
+/// `login` as a reviewer with `vote`.
+fn reviewer(login: &str, vote: ReviewVote) -> Reviewer {
+    let identity =
+        UserIdentity { id: login.into(), login: Some(login.into()), ..UserIdentity::default() };
+    Reviewer { identity, vote, is_required: false, is_group: false }
+}
+
+/// `row` naming `reviewers`.
+fn reviewed(row: PullRequestSummary, reviewers: &[Reviewer]) -> PullRequestSummary {
+    PullRequestSummary { reviewers: reviewers.to_vec(), ..row }
+}
+
+/// The reviewers the row of `number` shows, with their votes.
+fn reviewers_of(store: &crate::lists::ListStore, number: u64) -> Vec<(String, ReviewVote)> {
+    let row = store.row(&pr(number)).unwrap();
+    row.reviewers.iter().map(|it| (it.identity.id.clone(), it.vote)).collect()
+}
+
+/// Regression (second review of the Azure DevOps units, "A pull request stays in Review requested
+/// after the user was removed as its only reviewer"): an empty reviewer list read as "not
+/// reported", so the removed reviewer stayed. A source that names every reviewer with their vote
+/// answers an empty list as no reviewer.
+#[test]
+fn a_source_with_votes_and_no_reviewer_names_none() {
+    let (store, _clock) = store();
+    planned_reporting(&store, &key(StateFilter::Open), &[("org", VOTES)]);
+    let asked = reviewed(updated(row(1), 1), &[reviewer("ann", ReviewVote::None)]);
+    store.merge_answer(&unit_key("org"), at(10), full(vec![asked]));
+    assert_eq!(reviewers_of(&store, 1), [("ann".to_owned(), ReviewVote::None)]);
+
+    store.merge_answer(&unit_key("org"), at(20), full(vec![updated(row(1), 2)]));
+    assert_eq!(reviewers_of(&store, 1), [], "the last reviewer was removed");
+}
+
+/// Regression (gap of prl-row-status, missed point 2): a source that names only who is asked
+/// replaced the whole held list when it named anyone, so the approvals a full row brought left and
+/// came back with its next answer. The held votes stay, the held reviewers without one take the
+/// answer's; a reviewer asked again keeps the vote, as GitHub's full row shows it
+/// (`reviewers::merge` keeps the voted entry and skips the request).
+#[test]
+fn a_source_that_names_who_is_asked_keeps_the_votes() {
+    let (store, _clock) = store();
+    planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", ASKED)]);
+    let ann_approved = reviewer("ann", ReviewVote::Approved);
+    let searched = reviewed(updated(row(1), 1), &[ann_approved, reviewer("bob", ReviewVote::None)]);
+    store.merge_answer(&unit_key("search"), at(10), full(vec![searched]));
+
+    let asked = reviewed(updated(row(1), 2), &[reviewer("cy", ReviewVote::None)]);
+    store.merge_answer(&unit_key("rest"), at(20), full(vec![asked]));
+    let cy = ("cy".to_owned(), ReviewVote::None);
+    let ann = ("ann".to_owned(), ReviewVote::Approved);
+    assert_eq!(reviewers_of(&store, 1), [ann.clone(), cy.clone()], "bob left, cy is asked");
+
+    let again = [reviewer("ann", ReviewVote::None), reviewer("cy", ReviewVote::None)];
+    store.merge_answer(&unit_key("rest"), at(30), full(vec![reviewed(updated(row(1), 3), &again)]));
+    assert_eq!(reviewers_of(&store, 1), [ann, cy], "ann asked again keeps her approval");
+}
+
+/// A source that does not report reviewers (GitHub's slim owner node) names none: the held list
+/// stays.
+#[test]
+fn a_source_that_reports_no_reviewers_keeps_them() {
+    let (store, _clock) = store();
+    let slim = Reports { reviewers: ReviewerReport::Unreported, ..FULL };
+    planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("owner", slim)]);
+    let searched = reviewed(updated(row(1), 1), &[reviewer("ann", ReviewVote::Approved)]);
+    store.merge_answer(&unit_key("search"), at(10), full(vec![searched]));
+
+    store.merge_answer(&unit_key("owner"), at(20), full(vec![updated(row(1), 2)]));
+    assert_eq!(reviewers_of(&store, 1), [("ann".to_owned(), ReviewVote::Approved)]);
 }
 
 /// The row a GitHub search lists: checks and line counts, the author's name, a label, no commits.
@@ -197,7 +304,7 @@ fn a_detail_changes_only_what_a_detail_owns() {
 
     // The record's weight: a detail over a held row keeps the held copy's.
     let mut rows = super::Rows::default();
-    let listing = Observation { asked: at(10), source: Source::Listing };
+    let listing = Observation { asked: at(10), source: Source::Listing(FULL) };
     let read = Observation { asked: at(20), source: Source::Detail };
     rows.observe(&pr(1), searched(), listing, 500, at(10));
     rows.observe(&pr(1), detail_of(updated(searched(), 6)), read, 100, at(20));

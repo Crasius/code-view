@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use review_core::http::Api;
-use review_core::listing::{ListAsk, ListUnit, Rank, UnitId, UnitKind, UnitRequest, UnitRows};
+use review_core::listing::{
+    ListAsk, ListUnit, Rank, Reports, UnitId, UnitKind, UnitRequest, UnitRows,
+};
 use review_core::{ProviderError, PullRequestScope, PullRequestSummary, Result, StateFilter};
 use tokio::sync::watch;
 
@@ -42,6 +44,7 @@ pub fn unit(id: &str) -> ListUnit {
         kind: UnitKind::Role,
         repository: None,
         batch: 1,
+        reports: Reports::NOTHING,
     }
 }
 

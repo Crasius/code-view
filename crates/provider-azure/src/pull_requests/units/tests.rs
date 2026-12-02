@@ -1,10 +1,11 @@
 //! The recipes of the module doc, without a request.
 
-use review_core::listing::{Keep, ListAsk, Listed, Rank, UnitId, UnitKind};
-use review_core::{Connection, ProviderKind, PullRequestScope, StateFilter};
+use review_core::listing::{Keep, ListAsk, Listed, Rank, ReviewerReport, UnitId, UnitKind};
+use review_core::{Connection, ProviderKind, PullRequestScope, ReviewVote, StateFilter};
 
 use super::{Spec, list};
 use crate::client::Client;
+use crate::dto::pull_request::PullRequest;
 
 fn client(token: Option<&str>) -> Client {
     let connection = Connection {
@@ -151,5 +152,38 @@ fn unit_ids_name_their_listing() {
         "org::all:open",
     ] {
         assert_eq!(Spec::parse(&UnitId::new(foreign)), None, "{foreign}");
+    }
+}
+
+/// What every kind of unit says its rows report is what the listing's mapping fills: a row the
+/// host lists with an approving and an asked reviewer names both with their votes and carries no
+/// checks and no line counts.
+#[test]
+fn each_unit_says_what_its_rows_report() {
+    let listed = serde_json::json!({
+        "pullRequestId": 7, "status": "active", "creationDate": "2026-10-16T01:53:46Z",
+        "title": "Change", "repository": { "name": "site", "project": { "name": "Web" } },
+        "reviewers": [
+            { "id": "ann", "displayName": "Ann", "vote": 10 },
+            { "id": "cy", "displayName": "Cy", "vote": 0 }
+        ]
+    });
+    let dto: PullRequest = serde_json::from_value(listed).expect("a row");
+    let row = dto.to_summary("north", |_, _| String::new());
+    let votes: Vec<ReviewVote> = row.reviewers.iter().map(|reviewer| reviewer.vote).collect();
+    assert_eq!(votes, [ReviewVote::Approved, ReviewVote::None]);
+    for id in [
+        "org:north:all:open",
+        "org:north:deep:open",
+        "org:north:review:open",
+        "project:north/Web:all:open",
+        "repo:north/Web/site:repository:open",
+        "repo:north/Web/site:created:open",
+    ] {
+        let spec = Spec::parse(&UnitId::new(id)).unwrap_or_else(|| panic!("{id} parses"));
+        let reports = spec.unit(Rank::Mine).reports;
+        assert_eq!(row.checks.is_some(), reports.checks, "{id}");
+        assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{id}");
+        assert_eq!(reports.reviewers, ReviewerReport::WithVotes, "{id}");
     }
 }

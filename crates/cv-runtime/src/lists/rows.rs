@@ -15,9 +15,22 @@
 //!
 //! What a copy that wins takes from the held one depends on where it came from:
 //!
-//! - **A listing** keeps what its source does not report: the reviewers when it names none, the
-//!   commits it does not name, and the checks and line counts while the head is the same (a slim
-//!   listing node leaves them out).
+//! - **A listing** takes what its unit says its rows report ([`Reports`]) and keeps from the held
+//!   copy what they do not:
+//!   - Checks and line counts a unit reports stand as answered, a missing value included (a
+//!     GitHub search row without a rollup after a push to a commit that starts no workflow).
+//!     Those it does not report (a REST listing) stay while the head is the same.
+//!   - Reviewers with their votes (Azure DevOps, GitHub's full search node) stand, an empty list
+//!     included: a removed reviewer leaves.
+//!   - Who is asked, without votes (GitHub's REST listing, GitLab's listings): the held reviewers
+//!     whose vote is in stay, the held ones without a vote give way to the answer's. A reviewer
+//!     asked again keeps the vote, as GitHub's full row shows them.
+//!   - No reviewers (GitHub's slim owner node): the held list stays when the row names none.
+//!   - The head and target commits a row does not name stay.
+//!
+//!   A unit that reports nothing ([`Reports::NOTHING`], also a unit saved before units said what
+//!   they report) keeps the held reviewers when it names none and the held checks and line counts
+//!   while the head is the same, and takes what it does name.
 //! - **A detail** (the pull request page's read) changes only what a detail owns
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
@@ -54,7 +67,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::{DiffStat, PullRequestSummary, WallTime};
+use review_core::listing::{Reports, ReviewerReport};
+use review_core::{DiffStat, PullRequestSummary, ReviewVote, Reviewer, UserIdentity, WallTime};
 
 use super::units::Want;
 use crate::route::PullRequestKey;
@@ -67,8 +81,8 @@ pub(crate) const OVERLAY_BOUND: Duration = Duration::from_secs(600);
 /// Where an observation of a row came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// A unit's answer.
-    Listing,
+    /// A unit's answer, with what the unit's rows report.
+    Listing(Reports),
     /// The pull request page's own detail.
     Detail,
 }
@@ -158,7 +172,7 @@ impl Rows {
         };
         let held_asked = held.observation.asked;
         let row = match observation.source {
-            Source::Listing => with_unreported(row, &held.observed),
+            Source::Listing(reports) => listing_over(row, &held.observed, reports),
             Source::Detail => detail_over(&row, &held.observed),
         };
         if !takes_over(&row, observation.asked, &held.observed, held_asked, now) {
@@ -171,7 +185,7 @@ impl Rows {
         held.observed = Arc::new(row);
         // A detail's copy is the held one with a few fields changed: it weighs what the held copy
         // weighed, not what the caller weighed of the detail's stripped row.
-        if observation.source == Source::Listing {
+        if observation.source != Source::Detail {
             held.weight = weight;
         }
         held.observation = observation;
@@ -296,17 +310,31 @@ fn takes_over(
     }
 }
 
-/// A listing's `row` with what its source does not report kept from `held` (module doc): the
-/// reviewers when it names none, the checks and line counts while the head is the same, the
-/// commits it does not name.
-fn with_unreported(mut row: PullRequestSummary, held: &PullRequestSummary) -> PullRequestSummary {
-    if row.reviewers.is_empty() {
-        row.reviewers.clone_from(&held.reviewers);
+/// A listing's `row` over `held` by what its unit `reports` (module doc): what it reports stands,
+/// what it does not keeps the held value (the reviewers when it names none, the checks and line
+/// counts while the head is the same), and the commits it does not name stay.
+fn listing_over(
+    mut row: PullRequestSummary,
+    held: &PullRequestSummary,
+    reports: Reports,
+) -> PullRequestSummary {
+    match reports.reviewers {
+        ReviewerReport::Asked => row.reviewers = asked_over(row.reviewers, &held.reviewers),
+        ReviewerReport::Unreported if row.reviewers.is_empty() => {
+            row.reviewers.clone_from(&held.reviewers);
+        }
+        // The answer stands: every reviewer with their vote, or the names an unreporting row
+        // still brought.
+        ReviewerReport::WithVotes | ReviewerReport::Unreported => {}
     }
     let head = row.head_sha.as_ref().or(held.head_sha.as_ref());
     if head == held.head_sha.as_ref() {
-        row.checks = row.checks.or(held.checks);
-        row.diff_stat = row.diff_stat.or(held.diff_stat);
+        if !reports.checks {
+            row.checks = row.checks.or(held.checks);
+        }
+        if !reports.line_counts {
+            row.diff_stat = row.diff_stat.or(held.diff_stat);
+        }
     }
     if row.head_sha.is_none() {
         row.head_sha.clone_from(&held.head_sha);
@@ -315,6 +343,30 @@ fn with_unreported(mut row: PullRequestSummary, held: &PullRequestSummary) -> Pu
         row.target_sha.clone_from(&held.target_sha);
     }
     row
+}
+
+/// The reviewers after a listing that names only who is `asked`: the `held` reviewers whose vote
+/// is in stay, as they were, then everyone asked who is not among them. A held reviewer without a
+/// vote is asked or gone by the answer. A reviewer asked again keeps the vote, as GitHub's full
+/// row shows one (its reviews come first and a request of the same person adds nothing).
+fn asked_over(asked: Vec<Reviewer>, held: &[Reviewer]) -> Vec<Reviewer> {
+    let mut reviewers: Vec<Reviewer> =
+        held.iter().filter(|reviewer| reviewer.vote != ReviewVote::None).cloned().collect();
+    for reviewer in asked {
+        if !reviewers.iter().any(|kept| is_same_person(&kept.identity, &reviewer.identity)) {
+            reviewers.push(reviewer);
+        }
+    }
+    reviewers
+}
+
+/// The same person or team: the same id, or the same login (any case) where both name one.
+fn is_same_person(one: &UserIdentity, other: &UserIdentity) -> bool {
+    one.id == other.id
+        || matches!(
+            (&one.login, &other.login),
+            (Some(one), Some(other)) if one.eq_ignore_ascii_case(other)
+        )
 }
 
 /// The held observed copy with what a `detail` owns (module doc): the shared fields

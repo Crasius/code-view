@@ -272,7 +272,7 @@ impl ListStore {
         if record.is_older(asked, now) {
             return Merged::Refused;
         }
-        let observation = Observation { asked, source: Source::Listing };
+        let observation = Observation { asked, source: Source::Listing(record.unit.reports) };
         let mut ids = Vec::with_capacity(weighed.len());
         let mut is_changed = false;
         for (key, weight, row) in weighed {
