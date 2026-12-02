@@ -1,5 +1,5 @@
-//! The listings of a pull request list: one request per connection, whose results arrive
-//! independently so fast hosts show first. Each keeps its last answer on screen while a newer one
+//! The listings of a pull request list: one per connection, loaded through its provider's units
+//! ([`answers`]), whose results arrive independently so fast hosts show first. Each keeps its last answer on screen while a newer one
 //! loads (stale-while-revalidate). The user's own writes ([`cv_services::writes`]) apply to its
 //! rows as they succeed and to every answer that arrives while the host has not caught up; a row a
 //! write moved out of the list leaves it eased ([`Leaving`]). An answer also updates the rows other
@@ -19,9 +19,8 @@ use cv_runtime::load::Live;
 use cv_runtime::refresh::ANONYMOUS_PIPELINE_INTERVAL;
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
-use review_core::{
-    Connection, ProviderKind, PullRequestQuery, PullRequestScope, PullRequestSummary, StateFilter,
-};
+use review_core::listing::{ListAsk, ListUnit};
+use review_core::{Connection, ProviderKind, PullRequestScope, PullRequestSummary, StateFilter};
 
 pub(crate) use self::card_freshness::{CardFreshness, Moment};
 use self::demand::Demand;
@@ -31,13 +30,11 @@ pub(super) use self::landing::poll_results;
 use super::ListSource;
 use super::changes::RowChanges;
 
+mod answers;
 mod card;
 pub(crate) mod card_freshness;
 mod demand;
 mod landing;
-
-/// The page size of every listing, per repository where a request names several.
-pub(super) const PAGE_SIZE: usize = 100;
 
 /// A card on screen asks its listing again this often with a token. Our number: the page shown
 /// stays current without the user's F5 (a return to the window refreshes it at once anyway), at one
@@ -58,12 +55,13 @@ pub(crate) struct ConnectionResult {
     /// The connection's web root, for the platform mark's host.
     pub base_url: String,
     load: Live<Vec<PullRequestSummary>>,
-    /// When the provider last answered ([`Self::listed_at`]).
-    answered_at: f64,
     /// The wall-clock time of the rows' answer ([`Self::answered_wall`], [`Self::is_saved`]).
     answered: Option<Answered>,
     pub(super) cache_key: String,
-    request: ListRequest,
+    /// What the card lists.
+    ask: ListAsk,
+    /// The units its provider lists `ask` with, as of the last load or the card's start.
+    units: Vec<ListUnit>,
     /// When the running (or last) request was asked for ([`Services::now`]).
     asked_at: f64,
     /// The last write of the user's the rows show ([`cv_services::writes::Writes::last`]).
@@ -89,19 +87,6 @@ pub(crate) struct Leaving {
 /// How long a row takes to leave; it is gone for the lists after this, and the rows paint it shorter
 /// on the way ([`super::list_rows`]).
 pub(crate) const LEAVE_SECONDS: f32 = cv_base::theme::motion::MEDIUM;
-
-/// What a result asks its provider for.
-#[derive(Clone)]
-pub(super) enum ListRequest {
-    Query(PullRequestQuery),
-    /// The pull requests of several repositories at once that `role` keeps
-    /// ([`review_core::Provider::list_repositories_pull_requests`]).
-    Repositories {
-        keys: Vec<String>,
-        role: PullRequestScope,
-        state: StateFilter,
-    },
-}
 
 /// What the results were built for; a change rebuilds them.
 #[derive(Clone, PartialEq, Eq)]
@@ -159,16 +144,10 @@ impl ConnectionQueries {
             ),
         };
         for connection in connections {
-            let query = PullRequestQuery {
-                scope,
-                state,
-                repository_key: repository_key.clone(),
-                top: PAGE_SIZE,
-            };
+            let ask = ask(scope, state, repository_key.clone());
             let cache_key = query_cache_key(&connection, repository_key.as_deref(), scope, state);
             // A missing or stale answer is wanted: it goes out once the card is on screen and open.
-            let mut result =
-                ConnectionResult::new(services, &connection, cache_key, ListRequest::Query(query));
+            let mut result = ConnectionResult::new(services, &connection, cache_key, ask);
             demand::want_if_due(&mut result, services, By::Schedule);
             self.results.push(result);
         }
@@ -219,22 +198,20 @@ impl ConnectionQueries {
     }
 
     /// Each frame: an open card in `on_screen` that was not in `before` wants a load when its
-    /// answer is stale, and every open card on screen follows the scheduler's beat. True on a beat.
+    /// answer is stale, and every open card on screen follows the scheduler's beat.
     pub(crate) fn follow(
         &mut self,
         services: &Services,
         on_screen: &BTreeSet<String>,
         before: Option<&BTreeSet<String>>,
-    ) -> bool {
+    ) {
         let shown = self.shown(services, on_screen);
-        let mut has_beat = false;
         for (result, is_shown) in self.results.iter_mut().zip(shown) {
             if is_shown {
                 let came = before.is_none_or(|before| !before.contains(&result.connection_id));
-                has_beat |= demand::follow(result, services, came);
+                demand::follow(result, services, came);
             }
         }
-        has_beat
     }
 
     /// Per result: its card is open and in `on_screen`.
@@ -305,6 +282,15 @@ pub(super) fn seen(results: &mut [ConnectionResult], pull_request: &PullRequestK
     for result in lists {
         result.changes.seen(&pull_request.repository_key, pull_request.number);
     }
+}
+
+/// The ask of a list of `scope` and `state`, in `repository` where it names one.
+pub(super) fn ask(
+    scope: PullRequestScope,
+    state: StateFilter,
+    repository: Option<String>,
+) -> ListAsk {
+    ListAsk { scope, state, repository, repositories: Vec::new(), window: None }
 }
 
 /// The page cache key of a listing; a repository's list and the Favorites lane share theirs.

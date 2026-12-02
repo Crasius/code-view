@@ -6,9 +6,9 @@
 //! filter picks among the rows.
 //!
 //! Requests: one per starred repository, through the same listing (and page cache entry) as that
-//! repository's own list, except where a provider lists several repositories in one request
-//! (GitHub's search with a token): there one request covers ten of the connection's favorites, and
-//! its rows bring their line counts along.
+//! repository's own list, except where a provider's repository units answer several together
+//! (`ListUnit::batch`, GitHub's search with a token): there one card lists the connection's
+//! favorites, one request covers ten of them, and its rows bring their line counts along.
 //! The lane asks nothing while it is collapsed, scrolled off screen or the overview is not shown:
 //! its loads are owed until then (see the page's loading in [`super`]). Its automatic loads (the
 //! first one, a revisit's revalidation, the scheduler's beat) also wait while the window is
@@ -17,9 +17,10 @@
 
 use cv_runtime::cache::page_cache;
 use cv_services::Services;
-use review_core::{PullRequestQuery, PullRequestScope, PullRequestSummary, StateFilter};
+use review_core::listing::ListAsk;
+use review_core::{PullRequestScope, PullRequestSummary, StateFilter};
 
-use super::queries::{self, By, ConnectionResult, ListRequest, PAGE_SIZE};
+use super::queries::{self, By, ConnectionResult};
 
 /// What the results were built for; a change rebuilds them.
 #[derive(Clone, PartialEq, Eq)]
@@ -113,12 +114,13 @@ impl FavoriteQueries {
                 .filter(|(id, _)| id == connection_id)
                 .map(|(_, repository_key)| repository_key.clone())
                 .collect();
-            let connection_id = connection_id.as_str();
-            // Also for one favorite: the search's rows carry their line counts, a repository's own
+            // Also for one favorite: a search's rows carry their line counts, a repository's own
             // listing does not.
-            let lists_together = services
-                .provider(connection_id)
-                .is_some_and(|provider| provider.lists_repositories_together());
+            let together =
+                ListAsk { repositories: keys.clone(), ..queries::ask(role, state, None) };
+            let lists_together = services.provider(connection_id).is_some_and(|provider| {
+                provider.list_units(&together).units.iter().any(|unit| unit.batch > 1)
+            });
             if lists_together {
                 let cache_key = page_cache::list_part(
                     &queries::cache_stamp(&connection),
@@ -130,25 +132,17 @@ impl FavoriteQueries {
                     services,
                     &connection,
                     cache_key,
-                    ListRequest::Repositories { keys, role, state },
+                    together,
                 ));
                 continue;
             }
             for repository_key in keys {
                 // Without a role the repository's own list asks exactly this, so both share the page cache.
-                let query = PullRequestQuery::in_repository(repository_key, role, state, PAGE_SIZE);
-                let cache_key = queries::query_cache_key(
-                    &connection,
-                    query.repository_key.as_deref(),
-                    query.scope,
-                    state,
-                );
-                self.results.push(ConnectionResult::new(
-                    services,
-                    &connection,
-                    cache_key,
-                    ListRequest::Query(query),
-                ));
+                let scope = role.in_repository();
+                let cache_key =
+                    queries::query_cache_key(&connection, Some(&repository_key), scope, state);
+                let ask = queries::ask(scope, state, Some(repository_key));
+                self.results.push(ConnectionResult::new(services, &connection, cache_key, ask));
             }
         }
         for result in &mut self.results {
@@ -169,16 +163,14 @@ impl FavoriteQueries {
     }
 
     /// Each frame the lane is open and on screen: `came` on screen, it wants stale answers loaded,
-    /// and each of its listings follows the scheduler's beat. True on a beat.
-    pub(crate) fn follow(&mut self, services: &Services, came: bool) -> bool {
+    /// and each of its listings follows the scheduler's beat.
+    pub(crate) fn follow(&mut self, services: &Services, came: bool) {
         if services.settings.favorites.is_collapsed {
-            return false;
+            return;
         }
-        let mut has_beat = false;
         for result in &mut self.results {
-            has_beat |= queries::follow(result, services, came);
+            queries::follow(result, services, came);
         }
-        has_beat
     }
 
     /// The lane was expanded (a user action): loads what is wanted, missing or stale at once.

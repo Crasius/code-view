@@ -6,14 +6,11 @@ use cv_services::Services;
 use cv_testkit::clock::ManualClock;
 use cv_testkit::{ScratchDir, poll_until, samples};
 use review_core::{
-    ProviderKind, PullRequestQuery, PullRequestScope, PullRequestState, PullRequestSummary,
-    StateFilter, WallTime,
+    ProviderKind, PullRequestScope, PullRequestState, PullRequestSummary, StateFilter, WallTime,
 };
 
 use super::{finished_keys, poll_results};
-use crate::pull_request_list::queries::{
-    ConnectionResult, ListRequest, PAGE_SIZE, query_cache_key, tests,
-};
+use crate::pull_request_list::queries::{ConnectionResult, ask, query_cache_key, tests};
 
 fn row(number: u64, title: &str) -> PullRequestSummary {
     let row = crate::pull_request_list::list_rows::tests::row;
@@ -56,17 +53,12 @@ fn a_dropped_answer_is_never_shown() {
     let clock = ManualClock::new(start);
     services.set_clock(Arc::new(clock.clone()));
     let connection = samples::connection("gl", ProviderKind::GitLab, "https://gitlab.example.com");
-    let query = PullRequestQuery::in_repository(
-        "cli/cli".into(),
-        PullRequestScope::Visible,
-        StateFilter::Open,
-        PAGE_SIZE,
-    );
-    let key = query_cache_key(&connection, Some("cli/cli"), query.scope, query.state);
+    let scope = PullRequestScope::Visible.in_repository();
+    let key = query_cache_key(&connection, Some("cli/cli"), scope, StateFilter::Open);
     let held = vec![row(1, "held, asked at 12")];
     services.cache.put_answer(&key, held.clone(), 12.0, 13.0);
-    let mut result =
-        ConnectionResult::new(&mut services, &connection, key, ListRequest::Query(query));
+    let ask = ask(scope, StateFilter::Open, Some("cli/cli".into()));
+    let mut result = ConnectionResult::new(&mut services, &connection, key, ask);
     let seeded = result.answered_wall();
     assert_eq!(seeded, Some(start));
 
@@ -78,7 +70,6 @@ fn a_dropped_answer_is_never_shown() {
     });
     assert_eq!(result.load.ready(), Some(&held), "the held rows, not the refused answer");
     assert_eq!(result.answered_wall(), seeded, "a refused answer moves no answer time");
-    assert!(result.answered_at.abs() < f64::EPSILON);
     assert!(!result.demand.is_wanted(), "the held answer was asked later: nothing to ask again");
 
     answer(&services, &mut result, vec![row(1, "own, asked at 20")], 20.0);

@@ -4,8 +4,10 @@
 //! verified when the server drops.
 
 use provider_gitlab::GitLabProvider;
+use review_core::listing::{ListAsk, UnitAnswer, UnitRequest};
 use review_core::{
-    Connection, DiffStat, Provider, PullRequestQuery, PullRequestScope, StateFilter,
+    Connection, DiffStat, Provider, ProviderError, PullRequestScope, PullRequestSummary,
+    StateFilter,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{
@@ -24,8 +26,45 @@ fn provider(server: &MockServer, groups: &[&str], token: Option<&str>) -> GitLab
     })
 }
 
-fn query(scope: PullRequestScope) -> PullRequestQuery {
-    PullRequestQuery { scope, state: StateFilter::Open, repository_key: None, top: 100 }
+/// The overview's list of `scope`, open merge requests.
+fn query(scope: PullRequestScope) -> ListAsk {
+    ListAsk {
+        scope,
+        state: StateFilter::Open,
+        repository: None,
+        repositories: Vec::new(),
+        window: None,
+    }
+}
+
+/// Every unit of `ask` loaded, as a card loads them: one answer per unit, in their order.
+async fn load(provider: &GitLabProvider, ask: &ListAsk) -> Vec<UnitAnswer> {
+    let units = provider.list_units(ask).units;
+    provider.load_units(&units.into_iter().map(UnitRequest::full).collect::<Vec<_>>()).await
+}
+
+/// The rows of every unit of `ask` in unit order, or the first failure.
+async fn list(
+    provider: &GitLabProvider,
+    ask: &ListAsk,
+) -> Result<Vec<PullRequestSummary>, ProviderError> {
+    let mut rows = Vec::new();
+    for answer in load(provider, ask).await {
+        rows.extend(answer.outcome?.rows);
+    }
+    Ok(rows)
+}
+
+/// (unit id, (repository, number) of each row) of every answer.
+fn by_unit(answers: &[UnitAnswer]) -> Vec<(String, Vec<(String, u64)>)> {
+    answers
+        .iter()
+        .map(|answer| {
+            let rows = answer.outcome.as_ref().map(|rows| rows.rows.as_slice()).unwrap_or_default();
+            let keys = rows.iter().map(|row| (row.repository_key.clone(), row.number)).collect();
+            (answer.unit.to_string(), keys)
+        })
+        .collect()
 }
 
 fn merge_request(project: &str, project_id: u64, iid: u64, created_day: u32) -> Value {
@@ -72,11 +111,10 @@ async fn everything_in_a_group_is_one_listing_even_anonymously() {
         .await;
     let provider = provider(&server, &["acme"], None);
 
-    let rows =
-        provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("overview");
+    let rows = list(&provider, &query(PullRequestScope::Visible)).await.expect("overview");
     let keys: Vec<(&str, u64)> =
         rows.iter().map(|row| (row.repository_key.as_str(), row.number)).collect();
-    assert_eq!(keys, [("acme/app", 8), ("acme/cli", 3)], "newest first");
+    assert_eq!(keys, [("acme/cli", 3), ("acme/app", 8)], "in GitLab's order (`order_by`)");
     let requests = server.received_requests().await.expect("recorded");
     assert!(
         requests.iter().all(|request| request.url.path() != "/api/v4/user"),
@@ -112,17 +150,19 @@ async fn without_groups_everything_is_what_involves_the_user() {
         .await;
     let provider = provider(&server, &[], Some(TOKEN));
 
-    let rows =
-        provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("overview");
-    let keys: Vec<(&str, u64)> =
-        rows.iter().map(|row| (row.repository_key.as_str(), row.number)).collect();
+    let answers = load(&provider, &query(PullRequestScope::Visible)).await;
+    let key = |key: &str, number| (key.to_owned(), number);
     assert_eq!(
-        keys,
-        [("b/two", 2), ("c/three", 9), ("a/one", 1)],
-        "merged, each once, newest first"
+        by_unit(&answers),
+        [
+            ("mine:created:open".to_owned(), vec![key("a/one", 1), key("b/two", 2)]),
+            ("mine:assigned:open".to_owned(), vec![key("b/two", 2)]),
+            ("mine:review:open".to_owned(), vec![key("c/three", 9)]),
+        ],
+        "one unit per listing, each as GitLab answered it"
     );
     // A second load reuses the user read on the first (`/user` expects one request).
-    provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("second load");
+    list(&provider, &query(PullRequestScope::Visible)).await.expect("second load");
 }
 
 #[tokio::test]
@@ -140,8 +180,7 @@ async fn assigned_to_me_filters_by_reviewer_id_and_reads_the_user_once() {
         .await;
     let provider = provider(&server, &["team"], Some(TOKEN));
     for _ in 0..3 {
-        let rows = provider
-            .list_pull_requests(&query(PullRequestScope::ReviewRequested))
+        let rows = list(&provider, &query(PullRequestScope::ReviewRequested))
             .await
             .expect("assigned to me");
         assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [5]);
@@ -159,10 +198,7 @@ async fn created_by_me_lists_per_group_with_its_scope() {
         .mount(&server)
         .await;
     let provider = provider(&server, &["team"], Some(TOKEN));
-    let rows = provider
-        .list_pull_requests(&query(PullRequestScope::CreatedByMe))
-        .await
-        .expect("created by me");
+    let rows = list(&provider, &query(PullRequestScope::CreatedByMe)).await.expect("created by me");
     assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [6]);
 }
 
@@ -192,9 +228,8 @@ async fn the_users_part_of_one_project_is_that_projects_listing() {
     for (role, number) in
         [(PullRequestScope::CreatedByMe, 6), (PullRequestScope::ReviewRequested, 5)]
     {
-        let query =
-            PullRequestQuery::in_repository("team/app".to_owned(), role, StateFilter::Open, 100);
-        let rows = provider.list_pull_requests(&query).await.expect("the user's part of team/app");
+        let ask = ListAsk { repository: Some("team/app".to_owned()), ..query(role) };
+        let rows = list(&provider, &ask).await.expect("the user's part of team/app");
         assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [number], "{role:?}");
     }
 }
@@ -246,8 +281,37 @@ async fn listed_rows_name_their_head_commit() {
         .mount(&server)
         .await;
     let provider = provider(&server, &["team"], None);
-    let rows =
-        provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("overview");
+    let rows = list(&provider, &query(PullRequestScope::Visible)).await.expect("overview");
     assert_eq!(rows[0].head_sha.as_deref(), Some("abc123"));
     assert_eq!(rows[0].diff_stat, DiffStat::default(), "REST lists no line counts");
+}
+
+/// Each group is a unit of its own: one that fails (500) fails alone, and the other group's rows
+/// stay its answer. Both are asked, in the connection's order.
+#[tokio::test]
+async fn one_failing_group_keeps_the_others() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/groups/broken/merge_requests"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/groups/team/merge_requests"))
+        .and(query_param("scope", "all"))
+        .respond_with(listing(vec![merge_request("team/app", 4, 5, 4)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["broken", "team"], Some(TOKEN));
+
+    let answers = load(&provider, &query(PullRequestScope::Visible)).await;
+    let failed = answers[0].outcome.as_ref().err().and_then(ProviderError::status);
+    assert_eq!(failed, Some(500), "{}", answers[0].unit);
+    assert_eq!(
+        by_unit(&answers[1..]),
+        [("group:team:all:open".to_owned(), vec![("team/app".to_owned(), 5)])],
+        "the other group answered"
+    );
 }

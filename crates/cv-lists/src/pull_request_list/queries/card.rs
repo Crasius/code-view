@@ -5,27 +5,31 @@
 use cv_runtime::load::Live;
 use cv_services::Services;
 use review_core::http::Api;
-use review_core::{
-    Connection, ProviderKind, PullRequestScope, PullRequestSummary, StateFilter, WallTime,
-};
+use review_core::listing::ListAsk;
+use review_core::{Connection, PullRequestSummary, StateFilter, WallTime};
 
 use super::super::changes::RowChanges;
 use super::super::pauses::Pauses;
-use super::{Answered, ConnectionResult, Demand, Leaving, ListRequest};
+use super::{Answered, ConnectionResult, Demand, Leaving};
 
 impl ConnectionResult {
     /// One connection's rows as if they had loaded.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn loaded_for_test(
         connection_id: &str,
-        kind: ProviderKind,
+        kind: review_core::ProviderKind,
         rows: Vec<PullRequestSummary>,
     ) -> Self {
-        let query = review_core::PullRequestQuery {
-            scope: PullRequestScope::Visible,
-            state: StateFilter::Open,
-            repository_key: None,
-            top: super::PAGE_SIZE,
+        // The overview's search on GitHub, a REST listing elsewhere.
+        let api = if kind == review_core::ProviderKind::GitHub { Api::GraphQl } else { Api::Rest };
+        let unit = review_core::listing::ListUnit {
+            id: review_core::listing::UnitId::new("all:all:open"),
+            label: "All pull requests".into(),
+            rank: review_core::listing::Rank::Mine,
+            api,
+            kind: review_core::listing::UnitKind::Role,
+            repository: None,
+            batch: 1,
         };
         Self {
             connection_id: connection_id.to_owned(),
@@ -34,9 +38,9 @@ impl ConnectionResult {
             has_token: true,
             base_url: String::new(),
             load: Live::seeded(Some(rows)),
-            answered_at: 0.0,
             cache_key: String::new(),
-            request: ListRequest::Query(query),
+            ask: super::ask(review_core::PullRequestScope::Visible, StateFilter::Open, None),
+            units: vec![unit],
             asked_at: 0.0,
             writes_seen: 0,
             revision_seen: 0,
@@ -47,14 +51,17 @@ impl ConnectionResult {
         }
     }
 
-    /// A result for `connection` showing the page cache's answer for `cache_key` until its own arrives.
+    /// A result for `connection` listing `ask`, showing the page cache's answer for `cache_key`
+    /// until its own arrives.
     pub(in crate::pull_request_list) fn new(
         services: &mut Services,
         connection: &Connection,
         cache_key: String,
-        request: ListRequest,
+        ask: ListAsk,
     ) -> Self {
         let cached: Option<Vec<PullRequestSummary>> = services.cache.get(&cache_key);
+        let provider = services.provider(&connection.id);
+        let units = provider.map(|provider| provider.list_units(&ask).units).unwrap_or_default();
         Self {
             connection_id: connection.id.clone(),
             connection_name: connection.name.clone(),
@@ -63,8 +70,8 @@ impl ConnectionResult {
             base_url: connection.base_url().to_owned(),
             changes: RowChanges::new(cached.as_deref()),
             load: Live::seeded(cached),
-            answered_at: 0.0,
-            request,
+            ask,
+            units,
             asked_at: 0.0,
             // Seeded rows catch up with the writes on the first poll.
             writes_seen: 0,
@@ -76,20 +83,18 @@ impl ConnectionResult {
         }
     }
 
-    /// The repositories the request names, for messages about it; `None` for a connection's listing.
+    /// The repositories the card lists, for messages about it; `None` for a connection's listing.
     pub(crate) fn repositories_label(&self) -> Option<String> {
-        match &self.request {
-            ListRequest::Query(query) => query.repository_key.clone(),
-            ListRequest::Repositories { keys, .. } => Some(keys.join(", ")),
-        }
+        let repositories = &self.ask.repositories;
+        self.ask
+            .repository
+            .clone()
+            .or_else(|| (!repositories.is_empty()).then(|| repositories.join(", ")))
     }
 
     /// The state filter the rows are listed by.
     pub(super) fn state(&self) -> StateFilter {
-        match &self.request {
-            ListRequest::Query(query) => query.state,
-            ListRequest::Repositories { state, .. } => *state,
-        }
+        self.ask.state
     }
 
     /// The rows on screen: the last answer, a patch, or the page cache's copy; `None` before any.
@@ -118,12 +123,6 @@ impl ConnectionResult {
     /// its answer lands.
     pub(crate) fn is_checking(&self) -> bool {
         self.load.is_refreshing() && self.demand.is_users()
-    }
-
-    /// When the provider last answered in this run ([`cv_services::Services::now`]); 0 while the
-    /// rows come from the page cache. Rows ask for their checks again once it moves.
-    pub(crate) fn listed_at(&self) -> f64 {
-        self.answered_at
     }
 
     /// The rows the host changed since the user last saw them.
@@ -158,22 +157,14 @@ impl ConnectionResult {
         self.answered.is_some_and(|answered| answered.is_saved)
     }
 
-    /// The pause of the API the listing goes through ([`Self::listing_api`]) holds it back.
+    /// The pause of an API one of the card's units goes through holds its listing back.
     pub(crate) fn is_held(&self, pauses: &Pauses) -> bool {
-        pauses.holds(&self.connection_id, self.listing_api())
+        self.apis().any(|api| pauses.holds(&self.connection_id, api))
     }
 
-    /// The API the listing goes through: GitHub lists across repositories, and a repository's
-    /// part for a role, through the GraphQL search (with a token; without one it lists only
-    /// repositories, through REST); a GitHub repository's own list, GitLab and Azure DevOps through
-    /// REST. The provider decides this, so the mapping repeats it here until `prl-contract` gives
-    /// every listing unit its API (`ListUnit.api`) and this function goes.
-    pub(super) fn listing_api(&self) -> Api {
-        let is_search = match &self.request {
-            ListRequest::Query(query) => query.scope != PullRequestScope::Repository,
-            ListRequest::Repositories { .. } => true,
-        };
-        if self.kind == ProviderKind::GitHub && is_search { Api::GraphQl } else { Api::Rest }
+    /// The APIs the card's units go through ([`review_core::listing::ListUnit::api`]).
+    pub(super) fn apis(&self) -> impl Iterator<Item = Api> + '_ {
+        self.units.iter().map(|unit| unit.api)
     }
 
     // Cards in the states the list draws, for tests of the drawing.

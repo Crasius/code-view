@@ -12,8 +12,9 @@ use std::time::Duration;
 use cv_base::platform::is_window_active;
 use cv_runtime::refresh::WhenInactive;
 use cv_services::Services;
+use review_core::listing::UnitRequest;
 
-use super::{ANONYMOUS_LIST_INTERVAL, ConnectionResult, LIST_INTERVAL, ListRequest, PAGE_SIZE};
+use super::{ANONYMOUS_LIST_INTERVAL, ConnectionResult, LIST_INTERVAL, answers};
 
 /// Who wants a load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,23 +74,20 @@ impl Demand {
     }
 }
 
-/// Asks `result`'s provider now; the card's next beat comes a full interval later. False when the
-/// connection has no provider: the want stays.
+/// Asks `result`'s provider now for every unit of its list ([`answers`]); the card's next beat
+/// comes a full interval later. False when the connection has no provider: the want stays.
 fn start(result: &mut ConnectionResult, services: &mut Services) -> bool {
     let Some(provider) = services.provider(&result.connection_id) else {
         return false;
     };
     services.refresh.restart(&services.background.ctx(), &refresh_key(result));
-    let request = result.request.clone();
+    let ask = result.ask.clone();
+    result.units = provider.list_units(&ask).units;
+    let requests: Vec<UnitRequest> = result.units.iter().cloned().map(UnitRequest::full).collect();
     result.asked_at = services.now();
     result.demand.started(services.clock.mono());
     result.load.start(&services.background, async move {
-        match request {
-            ListRequest::Query(query) => provider.list_pull_requests(&query).await,
-            ListRequest::Repositories { keys, role, state } => {
-                provider.list_repositories_pull_requests(&keys, role, state, PAGE_SIZE).await
-            }
-        }
+        answers::rows(&ask, provider.load_units(&requests).await)
     });
     true
 }
@@ -141,22 +139,20 @@ pub(in crate::pull_request_list) fn expand(result: &mut ConnectionResult, servic
 
 /// Each frame `result`'s card is on screen and open: wants a load when the card just `came` on
 /// screen with a stale answer, or on the scheduler's beat ([`LIST_INTERVAL`], caught up once
-/// after the window was inactive, at once after a return). True on a beat.
+/// after the window was inactive, at once after a return).
 pub(in crate::pull_request_list) fn follow(
     result: &mut ConnectionResult,
     services: &Services,
     came: bool,
-) -> bool {
+) {
     if came {
         want_if_due(result, services, By::Schedule);
     }
     let interval = if result.has_token { LIST_INTERVAL } else { ANONYMOUS_LIST_INTERVAL };
     let ctx = services.background.ctx();
-    let has_beat = services.refresh.due(&ctx, &refresh_key(result), interval, WhenInactive::Pause);
-    if has_beat {
+    if services.refresh.due(&ctx, &refresh_key(result), interval, WhenInactive::Pause) {
         want(result, services, By::Schedule);
     }
-    has_beat
 }
 
 /// The scheduler's key, per listing: a repository's list and the Favorites card that share one

@@ -13,7 +13,7 @@
 //! page header's books tool switches it, as does Settings.
 //!
 //! Each row shows its checks and approvals (`statuses`): what the listing brought at once, the
-//! rest asked for the rows on screen only and asked again when a refresh lists them changed.
+//! rest asked for the rows on screen only and asked again when a relist leaves them unsettled.
 //!
 //! Only what is on screen loads. A card's listing goes out only while the card is on screen
 //! (`list_rows::Painted::cards`, remembered from the last frame the page was shown) and open:
@@ -25,8 +25,8 @@
 //!
 //! While shown, every open card on screen refreshes through the refresh scheduler
 //! ([`queries::LIST_INTERVAL`]): paused while the window is inactive, caught up once when it is
-//! active again, and at once after a return to the window (the scheduler's wake). Each beat also
-//! renews the checks and votes of the rows on screen (`statuses::RowStatuses::renew`).
+//! active again, and at once after a return to the window (the scheduler's wake). Like every relist,
+//! each beat also renews the checks and votes of the rows on screen (`statuses`).
 
 mod changes;
 mod favorites;
@@ -255,7 +255,6 @@ impl PullRequestListPage {
         if self.has_lane(services) {
             self.favorites.ensure(services, scope, state);
         }
-        self.statuses.renew(services.now());
         self.revisit(services);
     }
 
@@ -289,13 +288,10 @@ impl PullRequestListPage {
     fn follow(&mut self, services: &mut Services, cards: BTreeSet<String>) {
         let before = self.on_screen.take();
         let on_screen = &*self.on_screen.insert(cards);
-        let mut has_beat = self.queries.follow(services, on_screen, before.as_ref());
+        self.queries.follow(services, on_screen, before.as_ref());
         if on_screen.contains(list_rows::FAVORITES_KEY) {
             let came = before.is_none_or(|before| !before.contains(list_rows::FAVORITES_KEY));
-            has_beat |= self.favorites.follow(services, came);
-        }
-        if has_beat {
-            self.statuses.renew(services.now());
+            self.favorites.follow(services, came);
         }
         self.load_owed(services, false);
     }
