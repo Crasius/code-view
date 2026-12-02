@@ -64,6 +64,8 @@ pub struct JournalLine {
     /// The connection's id.
     pub connection: String,
     pub unit: UnitId,
+    /// The unit's label (`ListUnit::label`).
+    pub label: String,
     /// The load's class, or the class of the lease that reaches a held unit.
     pub class: Option<Class>,
     pub logged: Logged,
@@ -142,6 +144,9 @@ pub struct Engine {
     last_paced: Option<Duration>,
     /// The reason each held unit was last journalled with.
     logged: HashMap<UnitKey, Reason>,
+    /// The gates the last decision saw paused, with whether their probe was armed: a tick decides
+    /// again when one of them ended or changed (rule 4 of the policy).
+    paused: Vec<(ConnectionStamp, Api, bool)>,
 }
 
 impl Engine {
@@ -158,6 +163,7 @@ impl Engine {
             leased_at: HashMap::new(),
             last_paced: None,
             logged: HashMap::new(),
+            paused: Vec::new(),
         }
     }
 
@@ -186,7 +192,7 @@ impl Engine {
             focused: presence.focused,
             away_step: self.schedule.away_step(presence, now.mono),
         };
-        let is_due = self.next_at.is_some_and(|at| at <= now.mono);
+        let is_due = self.next_at.is_some_and(|at| at <= now.mono) || self.has_gate_moved();
         if is_due || self.seen != Some(seen) {
             self.seen = Some(seen);
             journal.extend(self.decide(presence, now));
@@ -260,8 +266,17 @@ impl Engine {
         }
     }
 
-    /// The connections and gates of `facts`, read through [`Gates`], as the policy's values.
-    fn hosts(&self, facts: &[UnitFacts], now: WallTime) -> Hosts {
+    /// A gate the last decision saw paused ended or had its probe armed since.
+    fn has_gate_moved(&self) -> bool {
+        self.paused.iter().any(|(connection, api, is_probing)| {
+            self.gates.pause(connection, *api).map(|pause| pause.is_probing) != Some(*is_probing)
+        })
+    }
+
+    /// The connections and gates of `facts`, read through [`Gates`], as the policy's values; notes
+    /// the paused gates for [`Self::has_gate_moved`].
+    fn hosts(&mut self, facts: &[UnitFacts], now: WallTime) -> Hosts {
+        self.paused.clear();
         let mut hosts = Hosts::default();
         let mut gates: HashSet<(&ConnectionStamp, Api)> = HashSet::new();
         let mut connections: HashSet<&ConnectionStamp> = HashSet::new();
@@ -277,6 +292,9 @@ impl Engine {
                 until: now.plus(pause.resumes_in),
                 is_probing: pause.is_probing,
             });
+            if let Some(pause) = pause {
+                self.paused.push((connection.clone(), api, pause.is_probing));
+            }
             let quota = self.gates.quota(connection, api).map(|reading| Quota {
                 remaining: reading.remaining,
                 limit: reading.limit,
@@ -305,6 +323,7 @@ impl Engine {
             at: now,
             connection: facts.key.connection.id.clone(),
             unit: facts.key.unit.clone(),
+            label: facts.unit.label.clone(),
             class: facts.class.map(policy::class_of),
             logged: Logged::Held(reason),
         })

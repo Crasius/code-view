@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
 
 use review_store::{AppPaths, COLD_CACHE_BUDGET_BYTES, ColdCache};
 
@@ -54,18 +55,26 @@ impl ColdTier {
     }
 
     /// Waits until the writer thread has handled every write queued before; returns at once when
-    /// it never started. Writes run in order on one thread, so a marker write behind them is
-    /// handled last.
+    /// it never started.
     #[cfg(any(test, feature = "test-support"))]
     pub fn flush(&self) {
+        let _always_handled = self.flush_within(Duration::MAX);
+    }
+
+    /// Waits up to `limit` until the writer thread has handled every write queued before; false
+    /// when the time ran out first. Returns true at once when the writer never started: nothing
+    /// queued will be written. Writes run in order on one thread, so a marker write behind them is
+    /// handled last.
+    pub fn flush_within(&self, limit: Duration) -> bool {
         let (done, handled) = mpsc::channel::<()>();
         let marker = move |_: &ColdCache| {
             let _waiter_gone = done.send(());
         };
-        if self.writes.send(Box::new(marker)).is_ok() {
-            // An error means the writer thread ended without handling the marker: nothing waits.
-            let _writer_gone = handled.recv();
+        if self.writes.send(Box::new(marker)).is_err() {
+            return true;
         }
+        // Disconnected: the writer thread ended without handling the marker, nothing waits.
+        !matches!(handled.recv_timeout(limit), Err(mpsc::RecvTimeoutError::Timeout))
     }
 
     /// The payload stored for `key`. Reads the disk: background threads only, or once at start.

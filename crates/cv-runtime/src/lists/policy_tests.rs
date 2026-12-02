@@ -46,6 +46,7 @@ fn facts(id: &str) -> UnitFacts {
         pending: None,
         origin: Some(Origin::Answered),
         window: None,
+        ask_window: None,
         page_size: None,
     }
 }
@@ -322,8 +323,9 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
     );
 }
 
-/// Regression (rate-limit-hold-display-wrong): a limit read as a failure and as "loading". It
-/// waits for the host's time, counts no failure, and holds the owner's refresh until then.
+/// Regression (rate-limit-hold-display-wrong): a limit read as a failure and as "loading". While
+/// the gate's pause holds it waits, labelled with the host's time, counts no failure, and holds the
+/// owner's refresh too.
 #[test]
 fn a_limit_waits_for_the_hosts_time_and_counts_no_failure() {
     let (store, clock) = leased_store();
@@ -331,37 +333,61 @@ fn a_limit_waits_for_the_hosts_time_and_counts_no_failure() {
     clock.advance(Duration::from_secs(10));
     store.fail_unit(&unit_key("repo:a"), at(10), limited());
     assert_eq!(store.facts()[0].failures, 0);
+    let decide = |now: Now, pause_until: Option<WallTime>| {
+        let mut case = Case::new(store.facts());
+        let pause = pause_until.map(|until| Paused { until, is_probing: false });
+        case.hosts.set_gate(stamp(), Api::Rest, Gate { pause, quota: None });
+        case.of(now, "repo:a")
+    };
 
     let waiting = Decision::Wait { until: at(100), reason: Reason::WaitingForHost };
-    assert_eq!(decide_store(&store, now(99), &[]), waiting);
+    assert_eq!(decide(now(99), Some(at(100))), waiting);
     store.want(&[key(StateFilter::Open)], Want { by_user: true, class: 0 }, at(50));
-    assert_eq!(decide_store(&store, now(99), &[]), waiting, "the owner's refresh waits too");
-    assert_eq!(decide_store(&store, now(100), &[]), load(Class::User, Cause::Asked));
+    assert_eq!(decide(now(99), Some(at(100))), waiting, "the owner's refresh waits too");
+    assert_eq!(decide(now(100), None), load(Class::User, Cause::Asked));
 
     clock.advance(Duration::from_secs(90));
     store.fail_unit(&unit_key("repo:a"), at(100), limited());
     assert_eq!(store.facts()[0].failures, 0, "a second limit counts none either");
-    assert_eq!(decide_store(&store, now(190), &[]), load(Class::Visible, Cause::Retry));
+    assert_eq!(decide(now(105), None), load(Class::Visible, Cause::Retry));
 }
 
-/// Regression (review of prl-engine): "Retry now" succeeded and the gate's pause ended, yet the
-/// host's other lists kept "Waiting for host" until the old time. An answer of the same connection
-/// and API after the limit, with no pause in force, lifts it.
+/// Regression (review of prl-engine): the gate's pause ended another way than through a list
+/// answer (a probe carried by a request that was no list request, the pause's own end), yet a unit
+/// that failed with a limit kept "Waiting for host" until its stored time. It waits only while the
+/// gate's pause holds.
 #[test]
-fn a_probe_answer_lifts_the_limit_of_the_hosts_other_units() {
-    let limited =
-        || ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 3_000 };
-    let probed = UnitFacts { answered_at: Some(at(10)), ..facts("repo:probe") };
-    let mut case = Case::new(vec![failed("repo:a", limited(), 0), probed]);
-    assert_eq!(case.of(now(10), "repo:a"), load(Class::Visible, Cause::Retry));
-
+fn a_pause_that_ended_without_a_list_answer_frees_the_held_unit() {
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 3_000 };
+    let mut case = Case::new(vec![failed("repo:a", limited, 0), facts("repo:b")]);
     let paused = Paused { until: at(3_000), is_probing: false };
     case.hosts.set_gate(stamp(), Api::Rest, Gate { pause: Some(paused), quota: None });
     let waiting = Decision::Wait { until: at(3_000), reason: Reason::WaitingForHost };
-    assert_eq!(case.of(now(10), "repo:a"), waiting, "a pause in force keeps the limit");
+    assert_eq!(case.of(now(10), "repo:a"), waiting, "the pause holds it");
 
-    let unanswered = Case::new(vec![failed("repo:a", limited(), 0), facts("repo:b")]);
-    assert_eq!(unanswered.of(now(10), "repo:a"), waiting, "no answer since the limit");
+    case.hosts = Hosts::default();
+    assert_eq!(case.of(now(10), "repo:a"), load(Class::Visible, Cause::Retry), "no list answered");
+}
+
+/// A provider that answers "limited" although the gate holds no pause is asked again once the
+/// first retry step passed, and not sooner: at most once per step.
+#[test]
+fn a_limit_without_a_pause_at_the_gate_is_asked_once_per_retry_step() {
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 3_000 };
+    let case = Case::new(vec![failed("repo:a", limited, 0)]);
+    let early = Decision::Wait { until: at(5), reason: Reason::RetryAt };
+    assert_eq!(case.of(after_ms(4_999), "repo:a"), early);
+    assert_eq!(case.of(now(5), "repo:a"), load(Class::Visible, Cause::Retry));
+}
+
+/// While "Retry now" has armed the gate's probe, a unit held by a limit may carry it.
+#[test]
+fn a_limited_unit_carries_an_armed_probe() {
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 3_000 };
+    let mut case = Case::new(vec![failed("repo:a", limited, 0)]);
+    let probing = Paused { until: at(3_000), is_probing: true };
+    case.hosts.set_gate(stamp(), Api::Rest, Gate { pause: Some(probing), quota: None });
+    assert_eq!(case.of(now(10), "repo:a"), load(Class::Visible, Cause::Probe));
 }
 
 /// A wall clock set back leaves an answer dated in the future: due, not fresh for hours.

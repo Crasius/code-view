@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cv_testkit::clock::ManualClock;
-use review_core::ProviderError;
-use review_core::StateFilter;
 use review_core::http::{self, Class, QuotaReading};
-use review_core::listing::{ErrorKind, Keep, ListUnit, Listed, UnitAnswer, UnitKind, UnitRequest};
+use review_core::listing::{
+    ErrorKind, Keep, ListUnit, Listed, UnitAnswer, UnitKind, UnitRequest, Window,
+};
+use review_core::{Clock, ProviderError, StateFilter};
 
 use super::scripted::{Host, Scripted};
 use super::{Engine, JournalLine, Logged, Parts};
@@ -60,7 +61,7 @@ impl Rig {
     /// Plans `units` for the open list and leases it in the store's `class`.
     fn leased(&self, units: Vec<ListUnit>, class: u8) -> ListKey {
         let open = key(StateFilter::Open);
-        self.store.set_recipe(&open, Listed { units, keep: Keep::All });
+        self.store.set_recipe(&open, Listed { units, keep: Keep::All }, None);
         let lease = Lease { key: open.clone(), class, repositories: Vec::new() };
         self.store.set_leases("page", vec![lease]);
         open
@@ -171,6 +172,9 @@ fn a_pause_inside_a_load_becomes_waiting() {
     let open = rig.shown(vec![unit("repo:a")]);
 
     rig.tick();
+    // The service's gates read the same pause (`Gates::pause`); the scripted host is told.
+    let gate_pause = Duration::from_secs(60);
+    rig.host.set_pause(Some(http::Pause { resumes_in: gate_pause, is_probing: false }));
     let lines = rig.settle();
 
     let facts = rig.store.facts().into_iter().next().expect("one unit");
@@ -187,10 +191,62 @@ fn a_pause_inside_a_load_becomes_waiting() {
     rig.tick();
     assert!(rig.engine.quiet(), "not asked again before the host's time");
     rig.clock.advance(Duration::from_secs(1));
+    rig.host.set_pause(None);
     rig.tick();
     sent(&fetcher, 2);
     cv_testkit::poll_until("the second load to end", || rig.engine.quiet());
     http::resume(origin);
+}
+
+/// Regression (review of prl-engine): a unit held by a limit waited until its stored time although
+/// the gate's pause had ended another way (a probe carried by a request that was no list request,
+/// the pause's own end). The next tick after the pause ended frees it.
+#[test]
+fn a_pause_that_ended_without_a_list_answer_frees_the_held_unit_at_the_next_tick() {
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 3_000 };
+    let fetcher = Scripted::new(move |requests| failing(requests, &limited));
+    let mut rig = Rig::new(fetcher.clone());
+    rig.shown(vec![unit("repo:a")]);
+    rig.tick();
+    rig.settle();
+    let pause = http::Pause { resumes_in: Duration::from_mins(50), is_probing: false };
+    rig.host.set_pause(Some(pause));
+    rig.clock.advance(Duration::from_secs(10));
+    rig.tick();
+    assert_eq!(fetcher.calls().len(), 1, "the pause holds it");
+
+    rig.host.set_pause(None);
+    rig.tick();
+    cv_testkit::poll_until("the load to end", || rig.engine.quiet());
+    assert_eq!(fetcher.calls().len(), 2, "asked again at the tick after the pause ended");
+}
+
+/// Regression (review of prl-engine): a load asked with the window the unit's last answer applied,
+/// so the first load asked with none and a widened window was never asked for. The first load
+/// asks with the window its list asks for, and after the page widened it the next load asks with
+/// the wider one.
+#[test]
+fn a_load_asks_with_the_widest_window_of_its_lists() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let (open, merged) = (key(StateFilter::Open), key(StateFilter::Merged));
+    let plan = |store: &ListStore, key: &ListKey, days| {
+        let listed = Listed { units: vec![unit("repo:a")], keep: Keep::All };
+        store.set_recipe(key, listed, Some(Window { days }));
+    };
+    plan(&rig.store, &open, 30);
+    plan(&rig.store, &merged, 7);
+    let lease = Lease { key: open.clone(), class: SHOWN, repositories: Vec::new() };
+    rig.store.set_leases("page", vec![lease]);
+
+    rig.tick();
+    rig.settle();
+    plan(&rig.store, &open, 90);
+    rig.store.want(&[open], Want { by_user: true, class: 0 }, rig.clock.wall());
+    rig.tick();
+    rig.settle();
+
+    assert_eq!(fetcher.windows(), [Some(Window { days: 30 }), Some(Window { days: 90 })]);
 }
 
 /// D15 through the engine: a kept list on a host whose quota runs low waits for the reset the host
@@ -225,7 +281,7 @@ fn a_batch_takes_the_most_urgent_class_of_its_units() {
     let (open, closed) = (key(StateFilter::Open), key(StateFilter::Closed));
     for (list, id) in [(&open, "repo:a"), (&closed, "repo:b")] {
         let units = vec![kind(id, UnitKind::Repository, 2)];
-        rig.store.set_recipe(list, Listed { units, keep: Keep::All });
+        rig.store.set_recipe(list, Listed { units, keep: Keep::All }, None);
     }
     let lease = |key: &ListKey| Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
     rig.store.set_leases("page", vec![lease(&open), lease(&closed)]);

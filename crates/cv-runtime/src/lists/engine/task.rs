@@ -29,15 +29,15 @@ impl Batch {
 }
 
 /// The loads in start order, grouped into batches of at most `ListUnit.batch` units of one
-/// connection, kind and API. Each request carries the decided mode, the window the unit's last
-/// answer applied (the store keeps no window a page asks for) and its learned page size.
+/// connection, kind and API. Each request carries the decided mode, the widest window the lists
+/// that name the unit ask for (`UnitFacts::ask_window`) and its learned page size.
 pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
     let mut batches: Vec<Batch> = Vec::new();
     for (facts, class, mode) in loads {
         let request = UnitRequest {
             unit: facts.unit.clone(),
             mode,
-            window: facts.window,
+            window: facts.ask_window,
             page_size: facts.page_size,
         };
         let (connection, kind, api) = (&facts.key.connection, facts.unit.kind, facts.unit.api);
@@ -79,13 +79,13 @@ pub(super) async fn run(batch: Batch, shared: Shared) {
         let is_asked_again = is_batch
             && outcome.as_ref().is_err_and(|error| ErrorKind::of(error) != ErrorKind::RateLimited);
         if !is_asked_again {
-            landing.land(key, (asked, took), outcome, class);
+            landing.land(key, request, (asked, took), outcome, class);
             continue;
         }
         let (asked, answers, took) =
             ask(&shared, &connection, class, std::slice::from_ref(request)).await;
         let outcome = take(&mut by_unit(answers), request);
-        landing.land(key, (asked, took), outcome, class);
+        landing.land(key, request, (asked, took), outcome, class);
     }
 }
 
@@ -130,6 +130,7 @@ impl Landing {
     fn land(
         &mut self,
         key: &UnitKey,
+        request: &UnitRequest,
         (asked, took): (WallTime, Duration),
         outcome: Outcome,
         class: Class,
@@ -151,6 +152,7 @@ impl Landing {
             at: shared.clock.wall(),
             connection: key.connection.id.clone(),
             unit: key.unit.clone(),
+            label: request.unit.label.clone(),
             class: Some(class),
             logged,
         });

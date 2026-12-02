@@ -15,6 +15,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use review_core::http::Api;
@@ -133,11 +134,17 @@ pub(crate) fn snapshot(state: &mut State, now: WallTime) -> Snapshot {
 }
 
 impl Snapshot {
-    /// Queues the writes; each encodes on the writer thread.
-    pub(crate) fn write(self, cold: &ColdTier) {
+    /// Queues the writes; each encodes on the writer thread. `unwritten` counts the units queued
+    /// until the writer takes them.
+    pub(crate) fn write(self, cold: &ColdTier, unwritten: &Arc<AtomicUsize>) {
         for form in self.units {
             let key = unit_file(&form.connection, &form.unit.id);
-            cold.write(UNIT_KIND, VERSION, key, move || encode_unit(&form));
+            unwritten.fetch_add(1, Ordering::SeqCst);
+            let taken = unwritten.clone();
+            cold.write(UNIT_KIND, VERSION, key, move || {
+                taken.fetch_sub(1, Ordering::SeqCst);
+                encode_unit(&form)
+            });
         }
         for form in self.entries {
             let key = entry_file(&form.key);

@@ -317,7 +317,7 @@ fn a_new_label_reaches_the_views() {
     let version = store.version(&open);
 
     let renamed = ListUnit { label: "acme/app".into(), rank: Rank::Named, ..unit("repo:acme/app") };
-    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All });
+    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All }, None);
     let note = store.view(&open).unwrap().units[0].clone();
     assert_eq!((note.label.as_str(), note.rank), ("acme/app", Rank::Named));
     assert_ne!(store.version(&open), version);
