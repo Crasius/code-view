@@ -142,7 +142,7 @@ mod tests {
         let kept: Arc<[String]> = vec!["Kept".to_owned()].into();
         lock(&memory.projects)
             .insert("north".to_owned(), (read_at(PROJECTS_TTL), Arc::clone(&kept)));
-        let younger = PROJECTS_TTL - Duration::from_secs(1);
+        let younger = PROJECTS_TTL.checked_sub(Duration::from_secs(1)).expect("a TTL of minutes");
         lock(&memory.projects).insert("south".to_owned(), (read_at(younger), kept));
 
         let expired = memory.projects(&client, "north").await.expect("north's projects");
