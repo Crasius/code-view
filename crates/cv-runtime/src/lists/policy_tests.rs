@@ -14,7 +14,9 @@ use super::{
     Paused, Presence, Quota, Reason, Refusal, SHOWN, Schedule, class_of, decide,
 };
 use crate::lists::fixture::{START, at, full, key, planned, row, stamp, store, unit, unit_key};
-use crate::lists::{Lease, ListStore, Origin, Pending, UnitError, UnitFacts, UnitKey, Want};
+use crate::lists::{
+    ConnectionStamp, Lease, ListStore, Origin, Pending, UnitError, UnitFacts, UnitKey, Want,
+};
 
 /// The time `seconds` after the start on both clocks.
 fn now(seconds: u64) -> Now {
@@ -519,6 +521,34 @@ fn loads_due_by_age_start_staggered() {
 
     case.last_paced = Some(Duration::from_secs(200));
     assert_eq!(case.of(now(200), "repo:a"), staggered(200), "one just started");
+}
+
+/// Regression (renewal-valid-token-flaky): units of two connections with the same unit id, class,
+/// rank and times tied in the order, and the store hands them out in a hash map's order, so the
+/// stagger let a different one through per process. The connection's id, then its digest, break
+/// the tie: the same units decide the same in any order.
+#[test]
+fn tied_units_decide_the_same_in_any_order() {
+    let on = |id: &str, digest: &str| {
+        let key = UnitKey { connection: ConnectionStamp::new(id, digest), ..unit_key("repo:a") };
+        UnitFacts { key, ..facts("repo:a") }
+    };
+    let units = vec![on("gh", "two"), on("gh", "one"), on("ado", "one")];
+    let decisions = |units: Vec<UnitFacts>| -> HashMap<UnitKey, Decision> {
+        let decided = Case::new(units).decide(now(200));
+        decided.into_iter().map(|decided| (decided.key, decided.decision)).collect()
+    };
+    let forward = decisions(units.clone());
+    let backward = decisions(units.iter().rev().cloned().collect());
+    assert_eq!(forward, backward);
+
+    let at_ms = |millis| WallTime::from_unix_millis(at(200).unix_millis() + millis);
+    let staggered = |millis| Decision::Wait { until: at_ms(millis), reason: Reason::Staggered };
+    let of = |id, digest| forward[&on(id, digest).key];
+    assert_eq!(
+        [of("ado", "one"), of("gh", "one"), of("gh", "two")],
+        [load(Class::Visible, Cause::Due), staggered(200), staggered(400)]
+    );
 }
 
 /// Our in-flight bounds: three owner, group or project units of a connection, two Azure DevOps

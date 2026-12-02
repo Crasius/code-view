@@ -39,7 +39,8 @@
 //! pause it saw ended or had its probe move, so a unit held by a limit goes on at once.
 //!
 //! Then the due loads are ordered (class first; inside a class rank `Mine` > `Named` > `Favorite` >
-//! `Rest`, then the oldest answer, then first come) and pass the rules that span units: a paused
+//! `Rest`, then the oldest answer, then first come, then the unit's id, its connection's id and
+//! digest, so the order is total) and pass the rules that span units: a paused
 //! host lets one load through while "Retry now" has armed its probe and no request carries it yet
 //! (`http::ProbeState::Armed`), and nothing while the probe is out; the quota guard holds `Soon`
 //! and `Background` loads until the reset; the in-flight bound per connection and kind; loads due
@@ -183,9 +184,13 @@ struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    fn order(&self) -> (u8, Rank, i64, WallTime, &str) {
+    /// Total: the store hands the units out in a hash map's order, so a tie would let a different
+    /// unit through per process.
+    fn order(&self) -> (u8, Rank, i64, WallTime, &str, &str, &str) {
         let answered = self.facts.answered_at.map_or(i64::MIN, WallTime::unix_millis);
-        (self.class, self.facts.unit.rank, answered, self.since, self.facts.key.unit.as_str())
+        let UnitKey { connection, unit } = &self.facts.key;
+        let (rank, since) = (self.facts.unit.rank, self.since);
+        (self.class, rank, answered, since, unit.as_str(), &connection.id, &connection.digest)
     }
 }
 
