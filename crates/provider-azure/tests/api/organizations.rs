@@ -1,54 +1,74 @@
 //! A connection that names several organizations, or an organization with several projects, lists
-//! them at the same time and each on its own: one "Projects - List" per organization, one
+//! them at the same time and each on its own: one "Repositories - List" per organization, one
 //! project-level list per project, against a mock REST API. A unit that fails fails alone.
 
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use review_core::PullRequestScope;
-use serde_json::json;
+use tokio::sync::watch;
 use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-use crate::overview::{load, mount_projects, page, project_listing, pull_request, query};
+use crate::overview::{
+    load, mount_projects, page, project_listing, pull_request, query, repositories,
+};
 use crate::support::{TOKEN, provider};
 
-/// Each request answers this long after it arrived; requests one after another could not arrive
-/// closer together than that.
-const ANSWER_DELAY: Duration = Duration::from_secs(2);
+/// How long a held answer waits before the mock sends it: far past [`ARRIVAL_BOUND`], so no held
+/// answer reaches the provider while the test watches. The test never waits for it; the held
+/// requests keep flying (the client shares identical GETs in flight) until nextest ends the
+/// test's process, so nothing after the hold may ask the same URL.
+const HOLD: Duration = Duration::from_mins(5);
 
-type Arrivals = Arc<Mutex<Vec<(String, Instant)>>>;
+/// How long a test waits for the requests it expects to arrive: a bound for a failing run only.
+const ARRIVAL_BOUND: Duration = Duration::from_secs(30);
 
-/// Answers with `answer` after [`ANSWER_DELAY`] and notes when each request for the organization
-/// in its first path segment arrived.
-struct Noted {
-    arrived: Arrivals,
-    answer: ResponseTemplate,
+/// Counts each request that arrives and holds its answer ([`HOLD`]). The mock server answers on
+/// one thread, so the hold cannot wait on a signal; instead the test ends the load as soon as the
+/// arrivals it expects are counted.
+struct Held {
+    arrived: watch::Sender<usize>,
 }
 
-impl Respond for Noted {
-    fn respond(&self, request: &Request) -> ResponseTemplate {
-        let organization =
-            request.url.path().trim_start_matches('/').split('/').next().unwrap_or_default();
-        self.arrived
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((organization.to_owned(), Instant::now()));
-        self.answer.clone().set_delay(ANSWER_DELAY)
+impl Respond for Held {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        self.arrived.send_modify(|count| *count += 1);
+        ResponseTemplate::new(200).set_delay(HOLD)
     }
 }
 
-fn arrivals(arrived: &Arrivals) -> Vec<(String, Instant)> {
-    arrived.lock().unwrap_or_else(PoisonError::into_inner).clone()
+/// Runs `load` until `count` requests reached [`Held`] while none of them was answered, which
+/// proves they were in flight together; a load that ends first or a missing arrival fails.
+async fn arrive_together(
+    load: impl Future<Output = Vec<review_core::listing::UnitAnswer>>,
+    mut arrived: watch::Receiver<usize>,
+    count: usize,
+) {
+    let together = tokio::time::timeout(ARRIVAL_BOUND, arrived.wait_for(|seen| *seen >= count));
+    tokio::select! {
+        answers = load => panic!("the load ended before its requests were in flight together: {answers:?}"),
+        waited = together => {
+            let seen = waited.map(|seen| seen.map(|seen| *seen));
+            assert!(matches!(seen, Ok(Ok(_))), "{count} requests in flight together: {seen:?}");
+        }
+    }
 }
 
 #[tokio::test]
 async fn organizations_are_listed_at_the_same_time() {
     let server = MockServer::start().await;
-    let arrived = Arrivals::default();
-    let projects = page(&[json!({ "id": "p", "name": "Shop" })]);
-    Mock::given(path_regex(r"^/(north|south)/_apis/projects$"))
-        .respond_with(Noted { arrived: Arc::clone(&arrived), answer: projects })
+    let (arrived, watch) = watch::channel(0);
+    Mock::given(path_regex(r"^/(north|south)/_apis/git/repositories$"))
+        .respond_with(Held { arrived })
+        .mount(&server)
+        .await;
+    let held = provider(&server, &["north", "south"], None);
+    arrive_together(load(&held, &query(PullRequestScope::Visible)), watch, 2).await;
+
+    // A server of its own: the held requests still fly, and identical GETs in flight are shared.
+    let server = MockServer::start().await;
+    Mock::given(path_regex(r"^/(north|south)/_apis/git/repositories$"))
+        .respond_with(repositories(&["Shop"]))
         .mount(&server)
         .await;
     Mock::given(path_regex(r"^/(north|south)/Shop/_apis/git/pullrequests$"))
@@ -56,9 +76,7 @@ async fn organizations_are_listed_at_the_same_time() {
         .mount(&server)
         .await;
     let provider = provider(&server, &["north", "south"], None);
-
     let answers = load(&provider, &query(PullRequestScope::Visible)).await;
-
     let units: Vec<String> = answers.iter().map(|answer| answer.unit.to_string()).collect();
     assert_eq!(
         units,
@@ -70,25 +88,14 @@ async fn organizations_are_listed_at_the_same_time() {
         ]
     );
     assert!(answers.iter().all(|answer| answer.outcome.is_ok()), "every unit answers");
-    let arrived = arrivals(&arrived);
-    let [(_, first), (_, second)] = arrived.as_slice() else {
-        panic!("one project list per organization: {arrived:?}");
-    };
-    assert!(
-        second.duration_since(*first) < ANSWER_DELAY,
-        "the second organization's projects went out before the first answered"
-    );
 }
 
 #[tokio::test]
 async fn current_users_of_organizations_are_read_at_the_same_time() {
     let server = MockServer::start().await;
-    let users = Arrivals::default();
-    let user = ResponseTemplate::new(200).set_body_json(
-        json!({ "authenticatedUser": { "id": "me", "providerDisplayName": "Grace" } }),
-    );
+    let (arrived, watch) = watch::channel(0);
     Mock::given(path_regex(r"^/(north|south)/_apis/connectionData$"))
-        .respond_with(Noted { arrived: Arc::clone(&users), answer: user })
+        .respond_with(Held { arrived })
         .mount(&server)
         .await;
     for organization in ["north", "south"] {
@@ -100,17 +107,7 @@ async fn current_users_of_organizations_are_read_at_the_same_time() {
         .await;
     let provider = provider(&server, &["north", "south"], Some(TOKEN));
 
-    let answers = load(&provider, &query(PullRequestScope::CreatedByMe)).await;
-    assert!(answers.iter().all(|answer| answer.outcome.is_ok()), "both organizations answer");
-
-    let users = arrivals(&users);
-    let [(_, first), (_, second)] = users.as_slice() else {
-        panic!("one user lookup per organization: {users:?}");
-    };
-    assert!(
-        second.duration_since(*first) < ANSWER_DELAY,
-        "the second organization's user lookup went out before the first was answered"
-    );
+    arrive_together(load(&provider, &query(PullRequestScope::CreatedByMe)), watch, 2).await;
 }
 
 /// Each project is a unit of its own: one that fails (500) fails alone, and the other's rows stay

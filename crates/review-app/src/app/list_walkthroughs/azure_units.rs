@@ -76,14 +76,14 @@ fn a_failure_rule_fails_one_project() {
     assert_eq!((first.status, first.numbers()), (200, vec![2, 1]), "newest created first");
     assert_eq!(client.get(&project_listing("org-02")).status, 502);
     assert_eq!(client.get(&project_listing("org-02")).status, 200, "the rule answers its count");
-    let projects = client.get(&format!("/{ORGANIZATION}/_apis/projects"));
-    let names: Vec<&str> = projects.body["value"]
+    let repositories = client.get(&format!("/{ORGANIZATION}/_apis/git/repositories"));
+    let projects: Vec<&str> = repositories.body["value"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|project| project["name"].as_str())
+        .filter_map(|repository| repository["project"]["name"].as_str())
         .collect();
-    assert_eq!(names, ["org-01", "org-02", "org-03"], "the owners are the projects");
+    assert_eq!(projects, ["org-01", "org-02", "org-03"], "the owners are the projects");
     assert_eq!(client.get(&project_listing("org-09")).status, 404, "no such project");
 }
 
@@ -148,7 +148,8 @@ fn azure_projects_load_two_at_a_time_and_one_failure_stays_alone() {
     assert!(has(&harness, "Newest created"), "the section names the newest creation");
 
     let log = host.script().log();
-    assert_eq!(log.count(START, &format!("/{ORGANIZATION}/_apis/projects")), 1, "{log}");
+    let repositories = format!("/{ORGANIZATION}/_apis/git/repositories");
+    assert_eq!(log.count(START, &repositories), 1, "{log}");
     for project in ["org-01", "org-02", "org-04"] {
         assert_eq!(log.count(START, &project_listing(project)), 1, "{project}: {log}");
     }

@@ -2,11 +2,11 @@
 //! one collection, [`ORGANIZATION`], whose projects are the world's owners and whose repositories
 //! are the owners' repositories (`org-01/repo-02` is `{ORGANIZATION}/org-01/repo-02` in the app).
 //! It answers every list request the provider sends from the script's world: `connectionData`
-//! (the user "me" with the account the rows' `uniqueName` carries), "Projects - List", a
-//! project's and a repository's pull requests by `searchCriteria.status`, `creatorId` and
-//! `reviewerId`, newest created first, paged by `$top` and `$skip`, and the repository itself and
-//! empty policy evaluations for the row statuses. Other requests get 404 and land in the log like
-//! every request.
+//! (the user "me" with the account the rows' `uniqueName` carries), "Repositories - List" of the
+//! collection, a project's and a repository's pull requests by `searchCriteria.status`,
+//! `creatorId` and `reviewerId`, newest created first, paged by `$top` and `$skip`, and the
+//! repository itself and empty policy evaluations for the row statuses. Other requests get 404
+//! and land in the log like every request.
 //!
 //! The routes sit in one table at the end of the file, the extension section.
 
@@ -112,16 +112,21 @@ fn connection_data(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     })
 }
 
-/// "Projects - List": the owners as projects, paged by `$top` and `$skip`.
-fn projects(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
-    (below(ask)? == ["_apis", "projects"]).then(|| {
-        let (skip, top) = paging(ask);
+/// "Repositories - List" of the collection: every repository that is not gone, with its owner as
+/// its project.
+fn repositories(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
+    (below(ask)? == ["_apis", "git", "repositories"]).then(|| {
         let value: Vec<Value> = world
-            .owners
+            .repositories
             .iter()
-            .skip(skip)
-            .take(top)
-            .map(|owner| json!({ "id": format!("{owner}-guid"), "name": owner, "state": "wellFormed" }))
+            .filter(|key| world.has_repository(key))
+            .filter_map(|key| key.split_once('/'))
+            .map(|(project, name)| {
+                json!({
+                    "id": format!("{project}/{name}-guid"), "name": name,
+                    "project": { "id": format!("{project}-guid"), "name": project }
+                })
+            })
             .collect();
         ok(&json!({ "count": value.len(), "value": value }))
     })
@@ -273,4 +278,4 @@ fn ok(body: &Value) -> ResponseTemplate {
 type Route = fn(&Ask<'_>, &World) -> Option<ResponseTemplate>;
 
 /// Every route, tried in order; a request none takes gets 404.
-const ROUTES: &[Route] = &[connection_data, projects, pull_requests, repository, evaluations];
+const ROUTES: &[Route] = &[connection_data, repositories, pull_requests, repository, evaluations];

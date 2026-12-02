@@ -1558,9 +1558,9 @@ impl Respond for MockAzure {
             ("/north/_apis/connectionData", _) => {
                 json!({ "authenticatedUser": { "id": "me-id", "providerDisplayName": "Ada" } })
             }
-            ("/north/_apis/projects", _) => {
-                json!({ "count": 1, "value": [{ "id": "web-id", "name": "Web" }] })
-            }
+            ("/north/_apis/git/repositories", _) => json!({ "count": 1, "value": [
+                { "id": "site-id", "name": "site", "project": { "id": "web-id", "name": "Web" } }
+            ] }),
             (
                 "/north/Web/_apis/git/pullrequests"
                 | "/north/Web/_apis/git/repositories/site/pullrequests",

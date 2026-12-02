@@ -1,5 +1,5 @@
 //! The pull request lists against a mocked Azure DevOps REST API (7.1): an organization's projects
-//! through "Projects - List", then one project unit per project through "Pull Requests - Get
+//! through "Repositories - List", then one project unit per project through "Pull Requests - Get
 //! Pull Requests By Project" (learn.microsoft.com/rest/api/azure/devops/git/pull-requests/
 //! get-pull-requests-by-project), never the organization-level list. `.expect(n)` is verified when
 //! the server drops.
@@ -17,7 +17,7 @@ use crate::support::{AUTHORIZATION, TOKEN, provider};
 
 pub(crate) const ME: &str = "me-id";
 /// The signed-in user's account, which the rows' `uniqueName` carries.
-const ME_LOGIN: &str = "ada@north.example";
+pub(crate) const ME_LOGIN: &str = "ada@north.example";
 
 /// The overview's list of `scope`, open pull requests.
 pub(crate) fn query(scope: PullRequestScope) -> ListAsk {
@@ -53,7 +53,7 @@ pub(crate) async fn load(provider: &AzureDevOpsProvider, ask: &ListAsk) -> Vec<U
 
 /// The rows `ask` shows: every unit's, kept by the list's rule, one per pull request; or the
 /// first failure.
-async fn list(
+pub(crate) async fn list(
     provider: &AzureDevOpsProvider,
     ask: &ListAsk,
 ) -> Result<Vec<PullRequestSummary>, ProviderError> {
@@ -69,23 +69,34 @@ async fn list(
     Ok(rows)
 }
 
-fn numbers(rows: &[PullRequestSummary]) -> Vec<u64> {
+pub(crate) fn numbers(rows: &[PullRequestSummary]) -> Vec<u64> {
     rows.iter().map(|row| row.number).collect()
 }
 
-/// `GET {organization}/_apis/projects` answers `names`.
-pub(crate) async fn mount_projects(server: &MockServer, organization: &str, names: &[&str]) {
-    let value: Vec<Value> = names.iter().map(|name| json!({ "id": name, "name": name })).collect();
+/// "Repositories - List" of `organization` (`GET {organization}/_apis/git/repositories`): the
+/// repository `site` in each project of `projects`.
+pub(crate) fn repositories(projects: &[&str]) -> ResponseTemplate {
+    let value: Vec<Value> = projects
+        .iter()
+        .map(|project| {
+            json!({ "id": format!("{project}-site"), "name": "site", "project": { "id": project, "name": project } })
+        })
+        .collect();
+    page(&value)
+}
+
+/// The organization's projects are `projects`: each holds the repository `site`.
+pub(crate) async fn mount_projects(server: &MockServer, organization: &str, projects: &[&str]) {
     Mock::given(method("GET"))
-        .and(path(format!("/{organization}/_apis/projects")))
+        .and(path(format!("/{organization}/_apis/git/repositories")))
         .and(query_param("api-version", "7.1"))
-        .respond_with(page(&value))
+        .respond_with(repositories(projects))
         .mount(server)
         .await;
 }
 
 /// `connectionData` of `organization`: the user [`ME`] with the account [`ME_LOGIN`].
-async fn mount_me(server: &MockServer, organization: &str) {
+pub(crate) async fn mount_me(server: &MockServer, organization: &str) {
     Mock::given(method("GET"))
         .and(path(format!("/{organization}/_apis/connectionData")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "authenticatedUser": {
@@ -124,9 +135,9 @@ pub(crate) fn page(rows: &[Value]) -> ResponseTemplate {
 
 /// `rows` pull requests of `project`, newest (highest number) first, paged by `$top` and `$skip`
 /// as the host pages them.
-struct Paged {
-    project: &'static str,
-    rows: u64,
+pub(crate) struct Paged {
+    pub(crate) project: &'static str,
+    pub(crate) rows: u64,
 }
 
 impl Respond for Paged {

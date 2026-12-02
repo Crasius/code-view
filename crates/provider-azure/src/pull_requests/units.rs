@@ -5,9 +5,16 @@
 //!
 //! Every request is a documented one (\[docs\], REST 7.1):
 //!
-//! - "Projects - List", `GET {org}/_apis/projects`: "Get all projects in the organization that the
-//!   authenticated user has access to", with `$top` and `$skip`
-//!   (<https://learn.microsoft.com/en-us/rest/api/azure/devops/core/projects/list?view=azure-devops-rest-7.1>).
+//! - "Repositories - List", `GET {org}/_apis/git/repositories`: "Retrieve git repositories"; the
+//!   project path segment is optional (the page's sample request leaves it out), each
+//!   `GitRepository` names its `project`, the scope is `vso.code` (Code: Read, which the token
+//!   guide asks for anyway), and no `$top`, `$skip` or continuation is documented
+//!   (<https://learn.microsoft.com/en-us/rest/api/azure/devops/git/repositories/list?view=azure-devops-rest-7.1>).
+//!   The projects of an organization are the projects of its repositories: a project without a
+//!   git repository has no pull request to list. "Projects - List" is not used: it needs
+//!   `vso.project`, a scope the token guide does not ask for. One request answers every
+//!   repository (\[untested\] whether a host cuts a very long list; nothing names a cut). The
+//!   ignored live check `tests/api/lists_live.rs` reads a public organization this way.
 //! - "Pull Requests - Get Pull Requests By Project", `GET {org}/{project}/_apis/git/pullrequests`:
 //!   "Retrieve all pull requests matching a specified criteria", with `searchCriteria.status`
 //!   ("Defaults to Active if unset"), `searchCriteria.creatorId` ("created by this identity"),
@@ -23,8 +30,8 @@
 //!
 //! | Unit id | Request | Kind | Limit |
 //! |---|---|---|---|
-//! | `projects:{org}:{state}` | "Projects - List", every page, kept [`PROJECTS_TTL`] | reach | no rows; a `project:` unit per project |
-//! | `projects:{org}:{role}:{state}` | the same | reach | no rows; a `project:` unit per project, and a `project:…:{role}` unit per project whose last answer was cut |
+//! | `projects:{org}:{state}` | "Repositories - List", one request, kept [`PROJECTS_TTL`] | reach | no rows; a `project:` unit per project |
+//! | `projects:{org}:{role}:{state}` | the same | reach | no rows; a `project:` unit per project, and a `project:…:{role}` unit per project whose listing was cut or has not answered in this state yet |
 //! | `projects:{org}:{role}:each:{state}` | the same | reach | no rows; a `project:…:{role}` unit per project |
 //! | `project:{org}/{project}:{state}` | the project's list, `$top=100` | project | one page of [`PAGE_ROWS`] |
 //! | `project:{org}/{project}:{role}:{state}` | the same with `creatorId` or `reviewerId` | project | pages of [`PAGE_ROWS`] to [`ROLE_ROWS`] |
@@ -37,18 +44,20 @@
 //! | List | Filter | Login | Units | Keep |
 //! |---|---|---|---|---|
 //! | overview | All | any | `projects:{org}` each organization, the projects it found | all |
-//! | overview | Created by me, Review requested | known | `projects:{org}:{role}`, the projects (shared with All) and the role units of cut projects | authored by, or review requested of, the login |
+//! | overview | Created by me, Review requested | known | `projects:{org}:{role}`, the projects (shared with All) and the role units of projects not known whole | authored by, or review requested of, the login |
 //! | overview | Created by me, Review requested | unknown | `projects:{org}:{role}:each`, a role unit per project | all |
 //! | repository, Favorites | All | any | `repo:{key}` each | all |
-//! | repository, Favorites | a role | known | `repo:{key}` each, `repo:{key}:{role}` for one whose last answer was cut | the login's |
+//! | repository, Favorites | a role | known | `repo:{key}` each, and `repo:{key}:{role}` for one not known whole | the login's |
 //! | repository, Favorites | a role | unknown | `repo:{key}:{role}` each | all |
 //!
 //! - Roles are derived: a project unit lists every pull request of its state with its author and
 //!   reviewers, so "Created by me" keeps the rows the login wrote and "Review requested" the rows
 //!   that name it as a reviewer, and a role switch sends nothing. Only where a project or
-//!   repository said `Truncated` does its role list ask the host with `creatorId` or `reviewerId`,
-//!   since the rows past the cut may hold the user's. The reach of a role list names those role
-//!   units when it loads, so a cut seen first adds its role unit at the reach's next load. A login
+//!   repository is not known whole (its listing said `Truncated`, or has not answered in this
+//!   state in this process) does its role list ask the host with `creatorId` or `reviewerId` as
+//!   well, since rows past a cut may hold the user's. So a role list opened before "All" asks
+//!   both units of each project on its first load; once a listing answered whole, its role unit
+//!   leaves at the reach's next load (a repository's when its card names its units again). A login
 //!   is compared without case with the rows' `uniqueName` (\[untested\] that `connectionData`'s
 //!   account is the same string; with no login the role units ask the host instead).
 //! - A connection lists only the organizations it names; there is no unit outside them.
@@ -60,7 +69,8 @@
 //!   (\[untested\] as a rule), and the rows are sorted newest created first here either way. A role
 //!   unit that walks more than one page may skip a row that moved forward during the walk (a row
 //!   before its position left the list), so after such a walk it asks the first page once more;
-//!   a row skipped further on comes back at the next load.
+//!   a row skipped further on comes back at the next load. A row that moved back (one created
+//!   during the walk) comes twice and is kept once.
 //! - No `ETag` and no changed-since parameter are documented: every answer is `Full`, and the
 //!   activity window is not applied (rows carry no update time).
 //! - A unit asks nothing beyond its listing; checks and votes of rows on screen come through the
@@ -80,11 +90,11 @@ use review_core::listing::{
     UnitRows,
 };
 use review_core::{ProviderError, PullRequestScope, PullRequestSummary, Result, StateFilter};
-use serde::Deserialize;
 
 use crate::client::{Client, RepoKey};
 use crate::dto::ValueList;
 use crate::dto::pull_request::{PullRequest, state_filter_to_ado};
+use crate::dto::repository::Repository;
 use crate::identity::CurrentUsers;
 
 /// Rows one page asks for (`$top`), and all a project or repository unit lists: our own number.
@@ -93,37 +103,32 @@ pub(crate) const PAGE_ROWS: usize = 100;
 /// Rows a role unit of a cut project or repository lists at most: our own number.
 pub(crate) const ROLE_ROWS: usize = 1_000;
 
-/// How long an organization's project names are reused before "Projects - List" is asked again:
-/// our own number.
+/// How long an organization's project names are reused before "Repositories - List" is asked
+/// again: our own number.
 pub(crate) const PROJECTS_TTL: Duration = Duration::from_mins(10);
 
-/// Pages of "Projects - List" read at most: our own number (1,000 projects).
-const PROJECT_PAGES: usize = 10;
-
 /// What the provider keeps between loads: each organization's project names with the time they
-/// were read, and the units whose last answer was cut.
+/// were read, and for each listing that answered in this process whether its last answer was cut.
+/// Two loads that need the same names at the same time share one request through the client,
+/// which joins identical GETs in flight (`Client::fetch`).
 #[derive(Default)]
 pub(crate) struct Memory {
     projects: Mutex<HashMap<String, ReadProjects>>,
-    cut: Mutex<HashSet<String>>,
+    cut: Mutex<HashMap<String, bool>>,
 }
 
 /// An organization's project names and when they were read.
 type ReadProjects = (Instant, Arc<[String]>);
 
 impl Memory {
-    fn is_cut(&self, place: &Place, state: StateFilter) -> bool {
-        lock(&self.cut).contains(&cut_key(place, state))
+    /// Whether the role unit of `place` is needed: its listing was cut, or has not answered in
+    /// `state` yet, so its rows may not hold all of the user's.
+    fn asks_role(&self, place: &Place, state: StateFilter) -> bool {
+        lock(&self.cut).get(&cut_key(place, state)).is_none_or(|is_cut| *is_cut)
     }
 
     fn note_cut(&self, place: &Place, state: StateFilter, is_cut: bool) {
-        let key = cut_key(place, state);
-        let mut cut = lock(&self.cut);
-        if is_cut {
-            cut.insert(key);
-        } else {
-            cut.remove(&key);
-        }
+        lock(&self.cut).insert(cut_key(place, state), is_cut);
     }
 
     /// `organization`'s project names, read again once [`PROJECTS_TTL`] passed.
@@ -132,7 +137,7 @@ impl Memory {
         if let Some((_, names)) = kept.filter(|(read, _)| read.elapsed() < PROJECTS_TTL) {
             return Ok(names);
         }
-        let names: Arc<[String]> = list_projects(client, organization).await?.into();
+        let names = list_projects(client, organization).await?;
         lock(&self.projects).insert(organization.to_owned(), (Instant::now(), Arc::clone(&names)));
         Ok(names)
     }
@@ -150,26 +155,19 @@ fn cut_key(place: &Place, state: StateFilter) -> String {
     format!("{place}:{}", state.name())
 }
 
-/// `TeamProjectReference`: only the name is read.
-#[derive(Deserialize)]
-struct ProjectReference {
-    name: String,
-}
-
-/// Every page of "Projects - List", up to [`PROJECT_PAGES`].
-async fn list_projects(client: &Client, organization: &str) -> Result<Vec<String>> {
-    let url = client.organization_api(organization, "projects");
-    let mut names = Vec::new();
-    for page in 0..PROJECT_PAGES {
-        let query = [("$top", PAGE_ROWS.to_string()), ("$skip", (page * PAGE_ROWS).to_string())];
-        let answer: ValueList<ProjectReference> = client.get(&url, &query).await?;
-        let received = answer.value.len();
-        names.extend(answer.value.into_iter().map(|project| project.name));
-        if received < PAGE_ROWS {
-            break;
-        }
-    }
-    Ok(names)
+/// The projects that hold a git repository in `organization`, in the host's order, each once:
+/// one "Repositories - List" (module doc).
+async fn list_projects(client: &Client, organization: &str) -> Result<Arc<[String]>> {
+    let url = client.organization_api(organization, "git/repositories");
+    let answer: ValueList<Repository> = client.get(&url, &[]).await?;
+    let mut seen = HashSet::new();
+    let names: Vec<String> = answer
+        .value
+        .into_iter()
+        .map(|repository| repository.project.name)
+        .filter(|name| !name.is_empty() && seen.insert(name.clone()))
+        .collect();
+    Ok(names.into())
 }
 
 /// Where a listing lists.
@@ -339,8 +337,9 @@ pub(crate) fn list(
     }
 }
 
-/// The units of `repositories`: each one's list, a role kept to the login's rows; a role while the
-/// login is unknown, or in a repository whose last answer was cut, asks the host.
+/// The units of `repositories`: each one's list, a role kept to the login's rows, beside the
+/// role unit of a repository not known whole; a role while the login is unknown asks the host
+/// only.
 fn in_repositories(
     repositories: &[String],
     rank: Rank,
@@ -349,21 +348,23 @@ fn in_repositories(
     login: Option<String>,
     memory: &Memory,
 ) -> Listed {
-    let spec = |key: &String, asks: bool| {
-        let place = Place::Repository(key.clone());
-        if asks { Spec::Role { place, role, state } } else { Spec::Listing { place, state } }
-    };
+    let places = repositories.iter().map(|key| Place::Repository(key.clone()));
     let (keep, units) = match login.filter(|_| is_role(role)) {
         Some(login) => {
-            let units = repositories.iter().map(|key| {
-                spec(key, memory.is_cut(&Place::Repository(key.clone()), state)).unit(rank)
+            let units = places.flat_map(|place| {
+                let role_unit = memory
+                    .asks_role(&place, state)
+                    .then(|| Spec::Role { place: place.clone(), role, state }.unit(rank));
+                std::iter::once(Spec::Listing { place, state }.unit(rank)).chain(role_unit)
             });
             (keep_of(role, &login), units.collect())
         }
-        None => (
-            Keep::All,
-            repositories.iter().map(|key| spec(key, is_role(role)).unit(rank)).collect(),
-        ),
+        None if is_role(role) => {
+            (Keep::All, places.map(|place| Spec::Role { place, role, state }.unit(rank)).collect())
+        }
+        None => {
+            (Keep::All, places.map(|place| Spec::Listing { place, state }.unit(rank)).collect())
+        }
     };
     Listed { units, keep }
 }
@@ -424,8 +425,8 @@ async fn answer(
 }
 
 /// The reach of an organization: its projects as units. With a token "All" also reads the
-/// signed-in user once, so a later role list keeps the shared rows; that read failing changes
-/// nothing here.
+/// signed-in user once, at the same time, so a later role list keeps the shared rows; that read
+/// failing changes nothing here.
 async fn projects(
     client: &Client,
     users: &CurrentUsers,
@@ -434,10 +435,13 @@ async fn projects(
     role: Option<(PullRequestScope, bool)>,
     state: StateFilter,
 ) -> Result<UnitRows> {
-    if role.is_none() && client.has_token() {
-        let _learned = users.get(client, organization).await;
-    }
-    let names = memory.projects(client, organization).await?;
+    let learn = async {
+        if role.is_none() && client.has_token() {
+            let _learned = users.get(client, organization).await;
+        }
+    };
+    let ((), names) = tokio::join!(learn, memory.projects(client, organization));
+    let names = names?;
     let mut found = Vec::new();
     for project in names.iter() {
         let place =
@@ -446,9 +450,9 @@ async fn projects(
             None => found.push(Spec::Listing { place, state }.unit(Rank::Rest)),
             Some((role, true)) => found.push(Spec::Role { place, role, state }.unit(Rank::Rest)),
             Some((role, false)) => {
-                let is_cut = memory.is_cut(&place, state);
+                let asks_role = memory.asks_role(&place, state);
                 found.push(Spec::Listing { place: place.clone(), state }.unit(Rank::Rest));
-                if is_cut {
+                if asks_role {
                     found.push(Spec::Role { place, role, state }.unit(Rank::Rest));
                 }
             }
@@ -502,23 +506,25 @@ async fn listing(
         let url = &url;
         async move { client.get::<ValueList<PullRequest>>(url, &query).await.map(|page| page.value) }
     };
+    // Each pull request once, also when the walk met it on two pages (module doc, Order).
     let mut rows: Vec<PullRequest> = Vec::new();
-    let mut pages = 0;
+    let mut known: HashSet<u64> = HashSet::new();
+    let mut keep_new = |page: Vec<PullRequest>| {
+        rows.extend(page.into_iter().filter(|row| known.insert(row.pull_request_id)));
+    };
+    let (mut asked, mut pages) = (0, 0);
     let is_full = loop {
-        let received = page(rows.len()).await?;
+        let received = page(asked).await?;
         pages += 1;
+        asked += received.len();
         let is_full = received.len() >= PAGE_ROWS;
-        rows.extend(received);
-        if !is_full || rows.len() >= limit {
+        keep_new(received);
+        if !is_full || asked >= limit {
             break is_full;
         }
     };
     if pages > 1 {
-        let first = page(0).await?;
-        let known: HashSet<u64> = rows.iter().map(|row| row.pull_request_id).collect();
-        let fresh: Vec<PullRequest> =
-            first.into_iter().filter(|row| !known.contains(&row.pull_request_id)).collect();
-        rows.extend(fresh);
+        keep_new(page(0).await?);
     }
     let mut summaries: Vec<PullRequestSummary> = rows
         .iter()
