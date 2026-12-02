@@ -263,7 +263,9 @@ impl ListStore {
         found.into_iter().map(|(_, key, row)| (key.clone(), Arc::clone(row))).collect()
     }
 
-    /// Takes in the answer of `unit` to a fetch sent at `asked`.
+    /// Takes in the answer of `unit` to a fetch sent at `asked`. When it changed what a unit file
+    /// saves of a row, every unit that lists the row is saved again with it, as [`Self::learn_row`]
+    /// does for a detail; an answer that changes nothing saved marks nothing.
     pub fn merge_answer(&self, unit: &UnitKey, asked: WallTime, answer: UnitRows) -> Merged {
         let now = self.clock.wall();
         let UnitRows { rows, kind, truncated, window, page_size, found, access } = answer;
@@ -287,18 +289,17 @@ impl ListStore {
         let mut ids = Vec::with_capacity(weighed.len());
         // A change of the time a row's reviewers were named for alone is a change of the unit's
         // disk form, not of what the lists show (module doc of `rows.rs`).
-        let mut is_saved_changed = false;
+        let mut saved = HashSet::new();
         for (key, weight, row) in weighed {
             let incoming = Incoming::Listed(row, reports);
-            is_saved_changed |= rows.observe(&key, incoming, asked, weight, now).is_saved;
+            if rows.observe(&key, incoming, asked, weight, now).is_saved {
+                saved.insert(key.clone());
+            }
             ids.push(key);
         }
         // An answer asked at or after an overlay's expiry ends it, whether the unit still lists
         // the row or listed it before (a merge leaves the open list).
         rows.settle(asked, |key| ids.contains(key) || record.ids.contains(key));
-        if is_saved_changed {
-            record.content += 1;
-        }
         record.answered(
             asked,
             now,
@@ -306,6 +307,14 @@ impl ListStore {
             tick,
         );
         record.weigh(rows);
+        // Every unit that lists a row whose saved form moved, the answering one included, is
+        // saved again with the table's copy, so the files one save writes agree (`persist.rs`).
+        if !saved.is_empty() {
+            let listing = units.get_mut(&unit.connection).into_iter().flat_map(HashMap::values_mut);
+            for record in listing.filter(|record| record.ids.iter().any(|id| saved.contains(id))) {
+                record.content += 1;
+            }
+        }
         state.take_found(unit, found, kind, tick);
         state.evict();
         Merged::Taken

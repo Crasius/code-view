@@ -11,8 +11,8 @@
 //!   it on the cold tier's writer thread. A unit is written when what it holds changed, or every
 //!   [`TIME_ONLY_EVERY`] when only its answer time moved, so a saved age is never older than that
 //!   by much and an idle list does not write every refresh. An answer that moves only the time a
-//!   row's reviewers were named for changes what its unit holds: it is written, while the lists
-//!   are told no change.
+//!   row's reviewers were named for changes what the units that list the row hold: they are
+//!   written, while the lists are told no change.
 //! - [`restore`] is a plain blocking function for a background task: it reads the entries shown
 //!   within [`RESTORE_WITHIN`] and the units they name, and decodes and weighs them there. The
 //!   store then [adopts](super::ListStore::adopt) what it holds no newer answer of; a restored
@@ -30,18 +30,26 @@
 //!   finder names it again (`State::add_units`), so **a build that changes what a unit's rows
 //!   report raises [`UNIT_VERSION`]**. The entry files hold unit ids only (the recipe and the
 //!   found pairs), never a description.
+//! - Every unit file that lists a row holds the table's copy of it: an answer or a detail that
+//!   changes what a file saves of a row (the observed copy or its `named_for`) marks every unit
+//!   that lists the row for saving (`ListStore::merge_answer`, `ListStore::learn_row`), and an
+//!   answer that changes nothing saved marks nothing. So the files one save writes agree on every
+//!   row, and neither wall times nor the order of adoption decide between them: not a clock set
+//!   back between two answers, not two answers in one millisecond, not a unit that stopped listing
+//!   the row after it brought the newest copy.
 //! - At adoption each saved row reaches the row merge as a saved copy with its saved `named_for`;
 //!   the unit's saved report does not decide how it merges. A saved copy is the table's merged
-//!   copy at the file's write, so the guard's copy stands whole (the module doc of `rows.rs`):
-//!   files of different ages merge by update time first, and at one update time the unit's ask
-//!   time stands in for the copy's age. At one update time and one ask time (two loads of one
-//!   tick) the units are adopted in the order their answers arrived, so the file of the later one,
-//!   which holds the later table state, stands. Known and not built: the ask time of a unit whose
-//!   row copy the guard refused (a lagging answer) can outrank a later table state another unit
-//!   saved with a smaller ask time, so the restart shows the older copy until the first live
-//!   answer. An entry whose unit files were skipped comes back
-//!   without their records and counts as having no recipe (`ListStore::has_recipe`), so the page
-//!   plans it again and its units load.
+//!   copy at the file's write, so the guard's copy stands whole (the module doc of `rows.rs`).
+//!   Units are adopted in the order their answers arrived. Left, by our own choice: a save that
+//!   broke off between two files (the exit's flush ran out of time, a write failed) leaves files of
+//!   two ages, and then the guard decides between them by update time and, at one update time, by
+//!   the unit's ask time standing in for the copy's age, with its limits: the ask time of a unit
+//!   whose row copy the guard refused (a lagging answer) or of one asked before the wall clock was
+//!   set back can outrank a later table state another file holds, and at one update time and one
+//!   ask time the order the answers arrived (to the millisecond, then the recipe's) decides; the
+//!   restart then shows the older copy until the first live answer. An entry whose unit files were
+//!   skipped comes back without their records and counts as having no recipe
+//!   (`ListStore::has_recipe`), so the page plans it again and its units load.
 
 use std::collections::HashSet;
 use std::sync::Arc;

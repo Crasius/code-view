@@ -460,12 +460,12 @@ fn reviewed_by_ann_and_cy() -> PullRequestSummary {
     PullRequestSummary { reviewers, ..updated(row(1), 1) }
 }
 
-/// Regression guard (review of the second fix round of prl-row-reports): an answer bumps only the
-/// answering unit's content, so a REST unit's file keeps the copy of a shared row it answered,
-/// while the full unit's file holds the copy the full answer of the same ask time brought after
-/// it. A saved copy stands whole, so at one update time and one ask time the units are adopted in
-/// the order their answers arrived: the full unit's file, the later table state, stands in both
-/// orders of the recipe, before any answer of this run.
+/// Regression (review of the second fix round of prl-row-reports, and of the built lane, entry 4):
+/// an answer marked only the answering unit for saving, so a REST unit's file kept the copy of a
+/// shared row it answered, while the full unit's file held the copy the full answer of the same
+/// ask time brought after it, in the same wall millisecond: the recipe order decided which stood.
+/// The full answer marks every unit that lists the row, so both files hold the full row's
+/// reviewers in both orders of the recipe, before any answer of this run.
 #[test]
 fn a_stale_rest_copy_on_disk_keeps_the_full_rows_reviewers() {
     let votes = Reports {
@@ -493,8 +493,7 @@ fn a_stale_rest_copy_on_disk_keeps_the_full_rows_reviewers() {
         store.merge_answer(&unit_key("rest"), at(10), full(vec![dee]));
         store.save(&cold);
         cold.flush();
-        // The full answer arrives a second after the REST answer of the same ask time.
-        clock.advance(Duration::from_secs(1));
+        // The full answer of the same ask time arrives in the same wall millisecond.
         store.merge_answer(&unit_key("search"), at(10), full(vec![reviewed_by_ann_and_cy()]));
         store.save(&cold);
         cold.flush();
@@ -1028,5 +1027,170 @@ fn a_full_answer_that_only_moves_the_named_time_is_saved() {
         play(&restarted, &clock, &rest_at(2, &[]), 40);
         let reviewers = restarted.row(&pr(1)).unwrap().reviewers.clone();
         assert_eq!(reviewers, ann_and_cy, "{name}: the REST answer at minute 2 keeps them");
+    }
+}
+
+/// Regression (review of the built lane, entry 3): a full answer that only moved the time the
+/// reviewers were named for was saved in the full unit's file alone. Once the full unit stopped
+/// listing the row, the slim unit's older file was the only copy: after a restart the REST answer
+/// at the row's update time dropped the reviewers the live run kept. Every unit that lists the row
+/// is saved with the moved time.
+#[test]
+fn a_row_that_left_its_full_unit_keeps_the_live_reviewers_across_a_restart() {
+    let open = key(StateFilter::Open);
+    let ann_and_cy = [reviewer("ann", ReviewVote::Approved), reviewer("cy", ReviewVote::None)];
+    for (order, units) in both_orders(&github_units()).iter().enumerate() {
+        let steps = [full_at(1, &ann_and_cy), slim_at(2), full_at(2, &ann_and_cy)];
+        let run = saved_after(&format!("lists-left-full-{order}"), units, &steps);
+        // The full search answers without the row (pushed past its row limit).
+        run.clock.advance(at(40).since(run.clock.wall()));
+        run.store.merge_answer(&unit_key("search"), at(40), full(Vec::new()));
+        run.store.save(&run.cold);
+        run.cold.flush();
+        let live = named_row(&run.store);
+        assert_eq!(live.1, minute(2), "order {order}: live");
+
+        let restarted = next_run(&run.cold, &run.clock);
+        planned_reporting(&restarted, &open, units);
+        assert_eq!(named_row(&restarted), live, "order {order}: adopted");
+        play(&run.store, &run.clock, &rest_at(2, &[]), 50);
+        play(&restarted, &run.clock, &rest_at(2, &[]), 50);
+        assert_eq!(named_row(&restarted), named_row(&run.store), "order {order}: REST at minute 2");
+        let reviewers = restarted.row(&pr(1)).unwrap().reviewers.clone();
+        assert_eq!(reviewers, ann_and_cy, "order {order}: the REST answer keeps them");
+    }
+}
+
+/// The copies of pull request 1 the unit files of `cold` hold, each with its unit.
+fn saved_copies(
+    cold: &ColdTier,
+    clock: &ManualClock,
+) -> Vec<(String, PullRequestSummary, Option<Timestamp>)> {
+    let restored = restore(cold, clock.wall());
+    let saved = restored.units.iter().flat_map(|(form, _)| {
+        let rows = form.rows.iter().filter(|saved| saved.row().number == 1);
+        rows.map(|saved| (form.unit.id.to_string(), saved.row().clone(), saved.named_for()))
+    });
+    saved.collect()
+}
+
+/// Regression (review of the built lane, entries 1, 3 and 4): an answer that changed a shared row
+/// marked only the answering unit for saving, so the files of one save could disagree on the row
+/// and the order of adoption decided between them. Over the reviewer sequences, after each step
+/// and a save, every unit file that lists the row holds the table's copy and its time.
+#[test]
+fn every_unit_file_that_lists_a_row_holds_the_tables_copy() {
+    let open = key(StateFilter::Open);
+    for (name, steps) in reviewer_sequences() {
+        let dir = ScratchDir::new(&format!("lists-files-agree-{name}"));
+        let cold = ColdTier::new(&dir.app_paths());
+        let (store, clock) = store();
+        planned_reporting(&store, &open, &github_units());
+        assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+        for (index, (step, asked)) in steps.iter().zip(asks()).enumerate() {
+            play(&store, &clock, step, asked);
+            store.save(&cold);
+            cold.flush();
+            let (row, named_for) = named_row(&store);
+            for (unit, saved, saved_named_for) in saved_copies(&cold, &clock) {
+                let case = format!("{name}, step {}, the file of {unit}", index + 1);
+                assert_eq!((&saved, saved_named_for), (&row, named_for), "{case}");
+            }
+        }
+    }
+}
+
+/// Regression (review of the built lane, entry 1): after the wall clock was set back between two
+/// units' answers, the file of the unit asked before the step kept its older copy with the larger
+/// ask time, and a restart showed the copy the live run had overruled. Both files hold the copy
+/// the live run shows, at a restart before and after the clock caught up.
+#[test]
+fn a_restart_after_a_clock_set_back_shows_the_row_the_live_run_showed() {
+    let dir = ScratchDir::new("lists-clock-set-back");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let votes = Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING };
+    let open = key(StateFilter::Open);
+    planned_reporting(&store, &open, &[("org", votes), ("repo", votes)]);
+    assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+    // Rows without an update time, as Azure DevOps lists them.
+    let named = |login: &str| PullRequestSummary {
+        reviewers: vec![reviewer(login, ReviewVote::None)],
+        ..row(1)
+    };
+    clock.advance(Duration::from_secs(1_001));
+    store.merge_answer(&unit_key("org"), at(1_000), full(vec![named("ann")]));
+    store.save(&cold);
+    cold.flush();
+    clock.jump_wall(-500_000);
+    store.merge_answer(&unit_key("repo"), at(500), full(vec![named("bob")]));
+    let live = store.row(&pr(1)).expect("the live row").reviewers.clone();
+    assert_eq!(live, named("bob").reviewers, "the later answer of the set-back clock");
+    store.save(&cold);
+    cold.flush();
+
+    for (when, ahead) in [("before the clock caught up", 9), ("after it caught up", 599)] {
+        clock.advance(Duration::from_secs(ahead));
+        let restarted = next_run(&cold, &clock);
+        let reviewers = restarted.row(&pr(1)).expect("the saved row").reviewers.clone();
+        assert_eq!(reviewers, live, "{when}");
+    }
+}
+
+/// An idle list writes no file: once the full, REST and slim answers of one pull request at one
+/// update time have come in (GitHub's search names the author by profile name, the REST listing by
+/// login and with the commits), the same answers again change no saved copy, so no unit file is
+/// written (each still holds the mark the test put in its place).
+#[test]
+fn an_idle_list_writes_no_file() {
+    let dir = ScratchDir::new("lists-idle-writes");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned_reporting(&store, &open, &github_units());
+    assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+    let author = UserIdentity {
+        id: "1".into(),
+        display_name: "Ann Lee".into(),
+        login: Some("ann".into()),
+        avatar_url: None,
+    };
+    let searched = PullRequestSummary {
+        author: author.clone(),
+        checks: Some(RunStatus::Succeeded),
+        ..reviewed_by_ann_and_cy()
+    };
+    let listed = PullRequestSummary {
+        author: UserIdentity { display_name: "ann".into(), ..author },
+        reviewers: vec![reviewer("cy", ReviewVote::None)],
+        head_sha: Some("a".into()),
+        target_sha: Some("b".into()),
+        ..updated(row(1), 1)
+    };
+    let slim = PullRequestSummary { reviewers: Vec::new(), ..searched.clone() };
+    let answers = [("search", searched), ("rest", listed), ("owner", slim)]
+        .map(|(unit, row)| Step::Answer(unit, row));
+    let files: Vec<String> = github_units()
+        .iter()
+        .map(|(unit, _)| super::unit_file(&open.connection, &unit_key(unit).unit))
+        .collect();
+    for (step, asked) in answers.iter().zip(asks()) {
+        play(&store, &clock, step, asked);
+        store.save(&cold);
+        cold.flush();
+    }
+    for file in &files {
+        cold.write(super::UNIT_KIND, super::UNIT_VERSION, file.clone(), || Some(b"{}".to_vec()));
+    }
+    cold.flush();
+
+    for (step, asked) in answers.iter().cycle().take(9).zip(asks().skip(3)) {
+        play(&store, &clock, step, asked);
+        store.save(&cold);
+        cold.flush();
+    }
+    for file in &files {
+        let held = cold.read(super::UNIT_KIND, super::UNIT_VERSION, file);
+        assert_eq!(held.as_deref(), Some(b"{}".as_slice()), "{file}: not written again");
     }
 }
