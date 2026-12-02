@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use review_store::ThemePreference;
 
-use super::slot::{Measured, fixed_texts, memory_id, text_width};
+use super::slot::{Measured, all_fixed_texts, fixed_texts, memory_id, text_width};
 use super::words::parts;
 use super::{
     ChipAction, FailedSource, Freshness, Next, SourceAction, precedence, roll_up, show,
@@ -421,6 +421,49 @@ fn the_longest_fixed_texts_fit_the_slot() {
         assert!(taken <= slot + 0.01, "{label}: {taken} px of the {slot} the chip allocates");
         assert!(shows_whole(&harness, &freshness), "{label} is cut in a slot of {slot}");
     }
+}
+
+/// A second action word is a rare state's and sets no width: the slot is narrower than the text
+/// with two action words and still holds every text with one action word or none.
+#[test]
+fn a_second_action_word_does_not_widen_the_slot() {
+    let harness = chip(WAITING);
+    let slot = width(&harness.ctx);
+    let (two_words, others): (Vec<_>, Vec<_>) =
+        all_fixed_texts().into_iter().partition(|state| parts(state).words.len() > 1);
+    assert!(!two_words.is_empty(), "the chip has a state with two action words");
+    for state in two_words {
+        let taken = text_width(&harness.ctx, &state);
+        assert!(taken > slot, "{}: {taken} within the slot of {slot}", parts(&state).label);
+    }
+    for state in others {
+        let taken = text_width(&harness.ctx, &state);
+        assert!(taken <= slot, "{}: {taken} beyond the slot of {slot}", parts(&state).label);
+    }
+}
+
+/// A starred repository that is gone keeps both ways out whole and pressable in the slot; its
+/// label is cut at its end and stays whole in the accessible name.
+#[test]
+fn the_gone_starred_repository_keeps_both_ways_out_whole() {
+    let gone =
+        Freshness::NotFound { repository: "octo/gone", host: "GitHub", on_repository_page: false };
+    let mut harness = chip(gone);
+    let font = FontId::proportional(style::SMALL_SIZE);
+    let (start, _) = harness.state().slot;
+    let slot = width(&harness.ctx);
+    for word in ["Remove star", "Open repositories"] {
+        let shown = harness.get_by_role_and_label(Role::Button, &format!("{word} {NAME}")).rect();
+        let whole = harness.ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(word.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x
+        });
+        assert!(shown.width() >= whole - 0.01, "{word}: {} of {whole}", shown.width());
+        assert!(shown.left() >= start - 0.01 && shown.right() <= start + slot + 0.01, "{word}");
+    }
+    assert!(!shows_whole(&harness, &gone), "the label is cut in a slot of {slot}");
+    status(&harness, "Overview: Repository not found");
+    assert_eq!(press(&mut harness, "Remove star Overview"), [ChipAction::RemoveStar]);
+    assert_eq!(press(&mut harness, "Open repositories Overview"), [ChipAction::OpenRepositories]);
 }
 
 /// The waiting text the slot must hold whole: its countdown is its live end.
