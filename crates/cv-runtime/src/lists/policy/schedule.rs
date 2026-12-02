@@ -135,6 +135,23 @@ impl Schedule {
         interval
     }
 
+    /// How many away steps the owner's time without input has crossed at `mono`: the only part of
+    /// the last input the decisions depend on.
+    pub fn away_step(&self, presence: Presence, mono: Duration) -> usize {
+        let idle = mono.saturating_sub(presence.last_input);
+        self.away.iter().filter(|away| idle >= away.after).count()
+    }
+
+    /// The monotonic time the next away step is crossed without input, when one is left.
+    pub fn next_away(&self, presence: Presence, mono: Duration) -> Option<Duration> {
+        let idle = mono.saturating_sub(presence.last_input);
+        self.away
+            .iter()
+            .filter(|away| idle < away.after)
+            .map(|away| presence.last_input.saturating_add(away.after))
+            .min()
+    }
+
     /// The interval of a connection's `Favorite` and `Rest` units under the idle ceiling, when its
     /// counted `units` share `base`: `Mine` and `Named` units keep `base` and the others share
     /// what is left of the ceiling (D26; 92 units at 120 s give the 90 others 345 s).

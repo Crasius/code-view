@@ -29,8 +29,8 @@ impl Batch {
 }
 
 /// The loads in start order, grouped into batches of at most `ListUnit.batch` units of one
-/// connection, kind and API. Each request carries the decided mode, the unit's window and its
-/// learned page size.
+/// connection, kind and API. Each request carries the decided mode, the window the unit's last
+/// answer applied (the store keeps no window a page asks for) and its learned page size.
 pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
     let mut batches: Vec<Batch> = Vec::new();
     for (facts, class, mode) in loads {

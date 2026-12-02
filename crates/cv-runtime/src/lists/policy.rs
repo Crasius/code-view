@@ -15,7 +15,9 @@
 //! 3. Under [`Schedule::today`] nothing is due while the window is not focused and visible; under
 //!    [`Schedule::unseen`] a window that is not visible loads at the slow interval, no lease counts
 //!    as `Visible`, and a visible, unfocused window counts as seen.
-//! 4. A limit waits for the host's time and counts no failure.
+//! 4. A limit waits for the host's time and counts no failure. An answer of another unit of the
+//!    same connection and API after the limit, with no pause in force (a "Retry now" probe that
+//!    succeeded), lifts it at once.
 //! 5. A pending want wins over "fresh"; the owner's own want also retries a failure that is not
 //!    retried on its own.
 //! 6. A network or server failure is retried after 5 s, 15 s and 60 s, then at the interval, each
@@ -24,13 +26,21 @@
 //!    undecodable one wait for the owner.
 //! 7. A lease that appears loads a unit older than 20 s; otherwise a unit is due when its answer is
 //!    older than its interval (plus up to 10 % jitter, so a unit never loads more often than its
-//!    interval), or when its answer time lies in the future (the wall clock was set back).
+//!    interval), or when its answer time lies in the future (the wall clock was set back). A
+//!    failure dated in the future is retried now; a limit dated so waits only for the gate's
+//!    pause, which counts on the monotonic clock (D22).
 //!
 //! Then the due loads are ordered (class first; inside a class rank `Mine` > `Named` > `Favorite` >
 //! `Rest`, then the oldest answer, then first come) and pass the rules that span units: a paused
 //! host lets one armed probe through and nothing else; the quota guard holds `Soon` and
 //! `Background` loads until the reset; the in-flight bound per connection and kind; loads due by
 //! age start [`Schedule::stagger`] apart, so a return after a while catches up without a burst.
+//!
+//! Known limit: the gate's `http::Pause::is_probing` is true both while "Retry now" has armed its
+//! probe and while that probe flies. The policy cannot tell the two apart, so while another
+//! caller's probe flies it may decide one `Probe` load of its own; that load meets the pause inside
+//! `http::without_waiting`, fails at once and stores a limit on its unit (rule 4). Telling armed
+//! from sent needs a field in `review_core::http::Pause`.
 //!
 //! Every number here is ours unless a comment cites a host's documentation.
 
@@ -239,8 +249,10 @@ fn unit<'a>(
     // While the window is not visible no lease counts as `Visible` (D10).
     let lease = if inputs.presence.visible { lease } else { lease.max(KEPT) };
     let candidate = |class, cause, since| Ok(Candidate { facts, class, cause, since });
-    if let Some(until) = facts.error.as_ref().and_then(UnitError::until)
+    if let Some(error) = &facts.error
+        && let Some(until) = limit_until(error, now.wall)
         && until > now.wall
+        && !is_lifted(inputs, facts, error, woken)
     {
         return Err(Decision::Wait { until, reason: Reason::WaitingForHost });
     }
@@ -281,14 +293,12 @@ fn retry(
 ) -> Result<WallTime, Decision> {
     let now = inputs.now.wall;
     let refusal = match error.kind {
-        // The host's time is up (the caller checked it): the load it refused goes out again.
-        ErrorKind::RateLimited => return Ok(error.until().unwrap_or(now)),
+        // The host's time is up or lifted (the caller checked it): the refused load goes again.
+        ErrorKind::RateLimited => return Ok(limit_until(error, now).unwrap_or(now).min(now)),
         ErrorKind::Network | ErrorKind::Server => {
-            let is_woken = woken
-                .get(&(&facts.key.connection, facts.unit.api))
-                .is_some_and(|answered| *answered > error.at);
             let at = error.at.plus(retry_delay(inputs, facts, interval));
-            if is_woken || at <= now {
+            // A failure dated in the future (the wall clock was set back) is due now (D22).
+            if is_woken(woken, facts, error) || error.at > now || at <= now {
                 return Ok(at.min(now));
             }
             return Err(Decision::Wait { until: at, reason: Reason::RetryAt });
@@ -298,6 +308,39 @@ fn retry(
         ErrorKind::Unsupported | ErrorKind::Decode => Refusal::Unsupported,
     };
     Err(Decision::Skip { reason: Reason::NotRetried(refusal) })
+}
+
+/// When a limit lets the unit go again: the host's time. A limit dated in the future (the wall
+/// clock was set back) names no time on this clock; the gate's pause, which counts on the monotonic
+/// clock, holds the load while the host still waits (D22).
+fn limit_until(error: &UnitError, now: WallTime) -> Option<WallTime> {
+    if error.at > now {
+        return None;
+    }
+    error.until()
+}
+
+/// Another unit of the same connection and API answered after `error`.
+fn is_woken(
+    woken: &HashMap<(&ConnectionStamp, Api), WallTime>,
+    facts: &UnitFacts,
+    error: &UnitError,
+) -> bool {
+    woken.get(&(&facts.key.connection, facts.unit.api)).is_some_and(|answered| *answered > error.at)
+}
+
+/// A limit the host lifted before its time: an answer of the same connection and API came after
+/// it (a "Retry now" probe that succeeded ends the gate's pause) and no pause is in force, so the
+/// other units it held go now instead of at the old time (D11, D29).
+fn is_lifted(
+    inputs: &Inputs<'_>,
+    facts: &UnitFacts,
+    error: &UnitError,
+    woken: &HashMap<(&ConnectionStamp, Api), WallTime>,
+) -> bool {
+    let gate = inputs.hosts.gate(&facts.key.connection, facts.unit.api);
+    let is_paused = gate.pause.is_some_and(|pause| pause.until > inputs.now.wall);
+    !is_paused && is_woken(woken, facts, error)
 }
 
 /// The wait after the unit's failures in a row: 5 s, 15 s, 60 s, then the interval, +-jitter.

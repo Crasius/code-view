@@ -115,12 +115,15 @@ struct Flight {
     lines: Vec<JournalLine>,
 }
 
-/// What the last full tick saw; the next one decides again only when it moved.
+/// What the last full tick saw; the next one decides again only when it moved. Of the owner's last
+/// input only the away step counts: a mouse move or a keystroke alone decides nothing again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
     changes: u64,
     ended: u64,
-    presence: Presence,
+    visible: bool,
+    focused: bool,
+    away_step: usize,
 }
 
 /// The list engine (module doc).
@@ -176,7 +179,13 @@ impl Engine {
             let mut flight = self.shared.flight();
             (flight.ended, std::mem::take(&mut flight.lines))
         };
-        let seen = Seen { changes: self.shared.store.changes(), ended, presence };
+        let seen = Seen {
+            changes: self.shared.store.changes(),
+            ended,
+            visible: presence.visible,
+            focused: presence.focused,
+            away_step: self.schedule.away_step(presence, now.mono),
+        };
         let is_due = self.next_at.is_some_and(|at| at <= now.mono);
         if is_due || self.seen != Some(seen) {
             self.seen = Some(seen);
@@ -207,6 +216,7 @@ impl Engine {
         });
         let by_key: HashMap<&UnitKey, &UnitFacts> =
             facts.iter().map(|facts| (&facts.key, facts)).collect();
+        self.logged.retain(|key, _| by_key.contains_key(key));
         let (mut lines, mut loads, mut next) = (Vec::new(), Vec::new(), None::<WallTime>);
         for Decided { key, decision } in decided {
             let Some(&facts) = by_key.get(&key) else {
@@ -227,7 +237,10 @@ impl Engine {
                 Decision::Skip { reason } => lines.extend(self.held(facts, reason, now.wall)),
             }
         }
-        self.next_at = next.map(|until| now.mono + until.since(now.wall));
+        let due = next.map(|until| now.mono + until.since(now.wall));
+        // Crossing an away step changes the intervals: decide again then.
+        let away = self.schedule.next_away(presence, now.mono);
+        self.next_at = due.into_iter().chain(away).min();
         for batch in task::batches(loads) {
             self.start(batch);
         }
@@ -334,4 +347,5 @@ impl Shared {
 #[cfg(test)]
 mod scripted;
 #[cfg(test)]
+#[path = "engine_tests.rs"]
 mod tests;

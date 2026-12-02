@@ -344,12 +344,60 @@ fn a_limit_waits_for_the_hosts_time_and_counts_no_failure() {
     assert_eq!(decide_store(&store, now(190), &[]), load(Class::Visible, Cause::Retry));
 }
 
+/// Regression (review of prl-engine): "Retry now" succeeded and the gate's pause ended, yet the
+/// host's other lists kept "Waiting for host" until the old time. An answer of the same connection
+/// and API after the limit, with no pause in force, lifts it.
+#[test]
+fn a_probe_answer_lifts_the_limit_of_the_hosts_other_units() {
+    let limited =
+        || ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 3_000 };
+    let probed = UnitFacts { answered_at: Some(at(10)), ..facts("repo:probe") };
+    let mut case = Case::new(vec![failed("repo:a", limited(), 0), probed]);
+    assert_eq!(case.of(now(10), "repo:a"), load(Class::Visible, Cause::Retry));
+
+    let paused = Paused { until: at(3_000), is_probing: false };
+    case.hosts.set_gate(stamp(), Api::Rest, Gate { pause: Some(paused), quota: None });
+    let waiting = Decision::Wait { until: at(3_000), reason: Reason::WaitingForHost };
+    assert_eq!(case.of(now(10), "repo:a"), waiting, "a pause in force keeps the limit");
+
+    let unanswered = Case::new(vec![failed("repo:a", limited(), 0), facts("repo:b")]);
+    assert_eq!(unanswered.of(now(10), "repo:a"), waiting, "no answer since the limit");
+}
+
 /// A wall clock set back leaves an answer dated in the future: due, not fresh for hours.
 #[test]
 fn an_answer_time_in_the_future_is_due() {
     let ahead = UnitFacts { answered_at: Some(at(3_600)), ..facts("repo:a") };
     let case = Case::new(vec![ahead]);
     assert_eq!(case.of(now(0), "repo:a"), load(Class::Visible, Cause::Due));
+}
+
+/// `id` failed with `error` an hour after the start: the wall clock was set back since.
+fn failed_in_the_future(id: &str, error: ProviderError) -> UnitFacts {
+    let mut facts = failed(id, error, 1);
+    let error = facts.error.as_mut().expect("failed");
+    (error.asked, error.at) = (at(3_600), at(3_600));
+    facts
+}
+
+/// The same for a failure: a network failure dated in the future is retried now, not in an hour.
+#[test]
+fn a_failure_time_in_the_future_is_due() {
+    let network = ProviderError::Network("reset".into());
+    let case = Case::new(vec![failed_in_the_future("repo:a", network)]);
+    assert_eq!(case.of(now(0), "repo:a"), load(Class::Visible, Cause::Retry));
+}
+
+/// A limit dated in the future waits for the gate's pause alone, not for hours of a clock set back.
+#[test]
+fn a_limit_time_in_the_future_waits_for_the_gate_alone() {
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 90 };
+    let mut limit = Case::new(vec![failed_in_the_future("repo:a", limited)]);
+    assert_eq!(limit.of(now(0), "repo:a"), load(Class::Visible, Cause::Retry));
+    let paused = Paused { until: at(90), is_probing: false };
+    limit.hosts.set_gate(stamp(), Api::Rest, Gate { pause: Some(paused), quota: None });
+    let waiting = Decision::Wait { until: at(90), reason: Reason::WaitingForHost };
+    assert_eq!(limit.of(now(0), "repo:a"), waiting, "the host still waits");
 }
 
 /// Another unit of the same connection and API answered after a network failure: the failure
