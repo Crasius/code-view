@@ -159,9 +159,6 @@ fn recovered(
 /// holds, the limited search goes out again no sooner than the first retry step after the failure,
 /// and the rows come back checked just now without a click.
 #[test]
-#[ignore = "defect: review_core::http::report_limit raises a GraphQL pause the headers set to at \
-            least DEFAULT_LIMITED_WAIT (60 s), so a reset under 60 s away (2 s here) is waited \
-            out for 60 s"]
 fn a_graphql_limit_says_waiting_and_recovers_at_the_hosts_time() {
     let search = "/api/graphql#search";
     let host = GitHubListHost::start(World::generated(1, 1, 2));

@@ -640,3 +640,123 @@ async fn an_error_answer_frees_its_slot_before_its_body() {
     assert!(!send.is_finished(), "the body is still on its way");
     send.abort();
 }
+
+/// GitHub GraphQL's spent quota: 200 with a `RATE_LIMITED` error \[docs\].
+const RATE_LIMITED: &str =
+    r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#;
+
+/// The `graphql` quota spent until `reset_in` from now, as GitHub's headers name it \[docs\].
+fn spent_for(reset_in: Duration) -> Vec<(&'static str, String)> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch");
+    vec![
+        ("x-ratelimit-limit", "5000".to_owned()),
+        ("x-ratelimit-remaining", "0".to_owned()),
+        ("x-ratelimit-reset", (now + reset_in).as_secs().to_string()),
+        ("x-ratelimit-resource", "graphql".to_owned()),
+    ]
+}
+
+/// A host whose GraphQL answers 200 with a `RATE_LIMITED` body and `headers`. A server of its
+/// own, outside wiremock's pool: a pooled one comes back with its port, and so with the pause an
+/// earlier test left on its origin's gate.
+async fn limited_graphql(headers: Vec<(&'static str, String)>) -> MockServer {
+    let server = MockServer::builder().start().await;
+    let mut answer = ResponseTemplate::new(200).set_body_string(RATE_LIMITED);
+    for (name, value) in headers {
+        answer = answer.insert_header(name, value.as_str());
+    }
+    Mock::given(method("POST")).respond_with(answer).mount(&server).await;
+    server
+}
+
+/// One GraphQL read of `origin` as `provider-github`'s `graphql.rs` reads: the `RATE_LIMITED`
+/// body is reported through `report_limit`. Returns the error and the pause it left.
+async fn report_limited(origin: &str) -> (ProviderError, budget::Pause) {
+    let url = format!("{origin}/api/graphql");
+    let query = Client::new().post(&url).body("{}");
+    let answer = http::read_checked(query, |_, body| {
+        if String::from_utf8_lossy(body).contains("RATE_LIMITED") {
+            return Err(budget::report_limit(&url));
+        }
+        Ok(())
+    })
+    .await;
+    let error = answer.expect_err("the body says limited");
+    let pause = budget::pause_of(origin, Api::GraphQl).expect("a pause");
+    (error, pause)
+}
+
+/// The seconds `error` tells the caller to wait, if it is a limit.
+fn told(error: &ProviderError) -> Option<u64> {
+    match error {
+        ProviderError::RateLimited { retry_after_secs, .. } => Some(*retry_after_secs),
+        _ => None,
+    }
+}
+
+/// The whole seconds `pause` has left, rounded.
+fn seconds_left(pause: budget::Pause) -> u64 {
+    (pause.resumes_in + Duration::from_millis(500)).as_secs()
+}
+
+/// Regression: a `RATE_LIMITED` body raised the pause its answer's headers set to our default
+/// (60 s), so a reset 2 s away was waited out for a minute. The pause the headers set stands as
+/// they named it; an answer that names no time waits the default. Real time: the host answers, and
+/// nothing here waits a pause out.
+#[tokio::test]
+async fn a_graphql_limit_waits_for_the_reset_its_headers_name() {
+    let cases = [
+        ("a reset 2 s away", spent_for(Duration::from_secs(2)), 1..=3),
+        ("a reset ten minutes away", spent_for(Duration::from_mins(10)), 598..=601),
+        ("no rate-limit headers", Vec::new(), 59..=60),
+    ];
+    for (case, headers, expected) in cases {
+        let server = limited_graphql(headers).await;
+        let origin = server.uri();
+        let (error, pause) = report_limited(&origin).await;
+        // The reset is read against the answer's `Date`, to the second: up to one more.
+        let left = seconds_left(pause);
+        assert!(expected.contains(&left), "{case}: paused for {:?}", pause.resumes_in);
+        assert!(
+            told(&error).is_some_and(|secs| expected.contains(&secs)),
+            "{case}: the error names the wait: {error:?}"
+        );
+        assert!(budget::pause_of(&origin, Api::Rest).is_none(), "{case}: REST goes on");
+        budget::resume(&origin);
+    }
+}
+
+/// A probe ("Retry now") whose answer reports the limit in its body, through an older pause: a
+/// reset its headers name keeps the older pause as it is (a probe's limit never shortens a pause,
+/// `gate.rs`), no time named renews the pause to at least the default, and a time an earlier
+/// answer of the same pause named that still lies ahead stands. The probe is spent either way.
+#[tokio::test]
+async fn a_probes_reported_limit_keeps_or_renews_the_older_pause() {
+    let older = Duration::from_secs(30);
+    let named = Duration::from_mins(10);
+    let cases = [
+        ("headers naming 2 s, older default", spent_for(Duration::from_secs(2)), false, 29..=30),
+        ("no headers, older default", Vec::new(), false, 59..=60),
+        ("no headers, older named reset", Vec::new(), true, 598..=600),
+    ];
+    for (case, headers, is_older_named, expected) in cases {
+        let server = limited_graphql(headers).await;
+        let origin = server.uri();
+        let gate = super::of(&origin, Api::GraphQl);
+        if is_older_named {
+            gate.pause_named(named, None);
+        } else {
+            gate.pause(older, None);
+        }
+        budget::probe(&origin);
+        let (error, pause) = report_limited(&origin).await;
+        let left = seconds_left(pause);
+        assert!(expected.contains(&left), "{case}: paused for {:?}", pause.resumes_in);
+        assert!(told(&error).is_some_and(|secs| expected.contains(&secs)), "{case}: {error:?}");
+        assert_eq!(pause.probe, ProbeState::None, "{case}: the limit spent the probe");
+        assert_eq!(server.received_requests().await.unwrap_or_default().len(), 1, "{case}");
+        budget::resume(&origin);
+    }
+}
