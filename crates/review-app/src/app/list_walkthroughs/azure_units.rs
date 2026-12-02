@@ -290,12 +290,15 @@ fn a_role_switch_after_all_sends_nothing() {
     let mine = label_of(&host, "org-01/repo-01", 1);
     let scratch = ScratchDir::new("azure-units-switch");
     let mut harness = host.harness(&scratch);
-    wait_until(&mut harness, "the overview's rows", |harness| has(harness, &mine));
-    // In the background the list's periodic refresh waits for the focus, so the settles below
+    let log = host.script().log();
+    // The role lists beside "All" can wait for the focus too: wait for them first. Then,
+    // in the background, the list's periodic refresh waits for the focus, so the settles below
     // count only what the switch sends (rule `testing`, Writing a walkthrough).
+    wait_until(&mut harness, "the overview's rows and the role lists", |harness| {
+        has(harness, &mine) && log.count(START, ORGANIZATION_LISTING) >= 3
+    });
     set_focus(&mut harness, false);
     wait_idle(&mut harness);
-    let log = host.script().log();
     log.enter("switch");
     press(&mut harness, "Created by me");
     wait_until(&mut harness, "the user's own rows", |harness| {
@@ -442,10 +445,14 @@ fn a_quiet_all_sends_three_list_requests() {
     let mine = label_of(&host, "org-01/repo-01", 1);
     let scratch = ScratchDir::new("azure-units-quiet");
     let mut harness = host.harness(&scratch);
-    wait_until(&mut harness, "the overview's rows", |harness| has(harness, &mine));
+    let log = host.script().log();
+    // The role lists beside "All" can wait for the focus too: wait for them first, then
+    // settle in the background, where the periodic refresh waits for the focus.
+    wait_until(&mut harness, "the overview's rows and the role lists", |harness| {
+        has(harness, &mine) && log.count(START, ORGANIZATION_LISTING) >= 3
+    });
     set_focus(&mut harness, false);
     wait_idle(&mut harness);
-    let log = host.script().log();
     assert_eq!(log.count(START, ORGANIZATION_LISTING), 3, "{log}");
     assert_eq!(log.count(START, &format!("/{ORGANIZATION}/_apis/connectionData")), 1, "{log}");
     assert_eq!(log.count(START, &format!("/{ORGANIZATION}/_apis/git/repositories")), 0, "{log}");
@@ -476,14 +483,20 @@ fn azure_projects_load_two_at_a_time_and_one_failure_stays_alone() {
     assert!(has(&harness, &shown), "the other projects' rows stay: {shown}");
     assert!(has(&harness, "Newest created"), "the section names the newest creation");
 
-    // In the background the list's periodic refresh waits for the focus, so the settle counts
-    // only the first load.
+    // The role lists beside "All" can wait for the focus too (a run that went to the background
+    // as soon as the card failed counted two lists of a project): wait for every
+    // project's three lists first. Then, in the background, the list's periodic refresh waits
+    // for the focus, so the settle adds nothing a slow machine stepped into.
+    let log = host.script().log();
+    let projects = ["org-01", "org-02", "org-04"];
+    wait_until(&mut harness, "every project's three lists", |_| {
+        projects.iter().all(|project| log.count(START, &project_listing(project)) >= 3)
+    });
     set_focus(&mut harness, false);
     wait_idle(&mut harness);
-    let log = host.script().log();
     // Each project once per part (all, created, review); the organization route never again
     // after its 404s.
-    for project in ["org-01", "org-02", "org-04"] {
+    for project in projects {
         assert_eq!(log.count(START, &project_listing(project)), 3, "{project}: {log}");
     }
     assert_eq!(log.count(START, ORGANIZATION_LISTING), 3, "{log}");
