@@ -10,8 +10,10 @@
 //! The measurements (the tests named `memory_*`: a review session of five merge requests until
 //! the heap settles, 3000 idle frames, eight languages' grammars) are their own group: they take
 //! most of the binary's time, so they compile only with the feature `measurements` and the
-//! ordinary `cargo test` leaves them out. They run on `main` and when memory-relevant code
-//! changes (caches, grammars, pages kept or dropped), and print their curves:
+//! ordinary `cargo test` leaves them out. They run on `main`, when memory-relevant code changes
+//! (caches, grammars, pages kept or dropped) and when a change lets something new ask for a frame
+//! while nothing is drawn (a timer, a list kept behind a page: the idle measurement names every
+//! file that may), and print their curves:
 //! `cargo test -p review-app --bin CodeView --features measurements -- app::memory_walkthrough::memory_ --nocapture`.
 //! The probes stay `#[ignore]`, so that command never runs them. One test runs in the ordinary
 //! `cargo test`: `a_closed_app_frees_its_context`, the leak check of a closed app.
@@ -161,9 +163,10 @@ const IDLE_STEP: f64 = 0.5;
 #[cfg(feature = "measurements")]
 const IDLE_GROWTH: usize = MB;
 
-/// A merge request's Overview left open with a running pipeline: the pipeline polls every 15 s
-/// and the live probe runs, for 25 simulated minutes. The live bytes stay where they were once the
-/// page had loaded, and nothing but those timers asks for a frame.
+/// A merge request's Overview left open with a running pipeline: the pipeline polls every 15 s,
+/// the live probe runs and the list kept behind the page comes due at its interval, for 25
+/// simulated minutes. The live bytes stay where they were once the page had loaded, and nothing
+/// but those timers asks for a frame.
 #[test]
 #[cfg(feature = "measurements")]
 fn memory_stays_flat_while_the_overview_idles() {
@@ -210,7 +213,13 @@ fn memory_stays_flat_while_the_overview_idles() {
         curve.are_textures_flat_after("overview loaded"),
         "the idle Overview uploads no texture and grows no font atlas: {curve}"
     );
-    let timers = ["cv-runtime/src/refresh.rs", "cv-runtime/src/background.rs"];
+    // The list engine asks for the frame of its next due decision: the list the page was opened
+    // from stays leased behind it.
+    let timers = [
+        "cv-runtime/src/refresh.rs",
+        "cv-runtime/src/background.rs",
+        "cv-runtime/src/lists/engine.rs",
+    ];
     let others: Vec<_> = causes
         .iter()
         .filter(|file| !timers.iter().any(|timer| file.replace('\\', "/").ends_with(timer)))
