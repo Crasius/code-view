@@ -39,8 +39,9 @@ pub struct ConnectionFacts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Paused {
     pub until: WallTime,
-    /// "Retry now" armed one probe through the pause.
-    pub is_probing: bool,
+    /// "Retry now" armed one probe through the pause and no request carries it yet; false also
+    /// while the probe is out.
+    pub is_armed: bool,
 }
 
 /// What the host's last answer said about its quota. The guard acts only on a reading with a

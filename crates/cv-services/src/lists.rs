@@ -6,16 +6,16 @@
 //! - **The tick**: `Services::end_frame` ticks the engine once per frame with the window's
 //!   [`Presence`]. While nothing is leased and nothing changed, a tick starts no task and sends
 //!   nothing; every load is an ordinary background task (`Background::running`).
-//! - **Connections** ([`fetch`]): units load through `Provider::load_units` of their connection,
+//! - **Connections** (`fetch.rs`): units load through `Provider::load_units` of their connection,
 //!   inside the provider's request accounting. A connection that is gone fails its units.
-//! - **Writes** ([`overlay`]): an own write shows on its row at once and asks the units that list
+//! - **Writes** (`overlay.rs`): an own write shows on its row at once and asks the units that list
 //!   it for a later answer; it expires after the writes' settle window.
 //! - **Holds**: [`Lists::hold`] stops the loads of one connection (a token renewal runs) by keeping
 //!   its leases from the store until [`Lists::release`]; its lists still show what they hold.
 //! - **Disk**: a background task reads the saved units at start (until it lands every view shows
 //!   its units loading); what changed is saved after each tick that changed the store; the exit
 //!   flushes within [`EXIT_FLUSH`] and journals a flush it had to skip.
-//! - **Journal** ([`journal`]): every load and every held load the owner may ask about, the last
+//! - **Journal** (`journal.rs`): every load and every held load the owner may ask about, the last
 //!   lines in memory and in a file.
 
 mod fetch;

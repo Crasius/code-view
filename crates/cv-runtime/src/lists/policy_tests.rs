@@ -227,8 +227,7 @@ fn no_load_is_decided_while_the_pause_holds() {
     let asked = UnitFacts { pending: Some(user_want(at(100))), ..facts("repo:asked") };
     let new = UnitFacts { answered_at: None, ..facts("repo:new") };
     let mut case = Case::new(vec![facts("repo:old"), asked, new]);
-    let pause =
-        |is_probing| Gate { pause: Some(Paused { until: at(800), is_probing }), quota: None };
+    let pause = |is_armed| Gate { pause: Some(Paused { until: at(800), is_armed }), quota: None };
     case.hosts.set_gate(stamp(), Api::Rest, pause(false));
 
     let held = Decision::Wait { until: at(800), reason: Reason::WaitingForHost };
@@ -335,7 +334,7 @@ fn a_limit_waits_for_the_hosts_time_and_counts_no_failure() {
     assert_eq!(store.facts()[0].failures, 0);
     let decide = |now: Now, pause_until: Option<WallTime>| {
         let mut case = Case::new(store.facts());
-        let pause = pause_until.map(|until| Paused { until, is_probing: false });
+        let pause = pause_until.map(|until| Paused { until, is_armed: false });
         case.hosts.set_gate(stamp(), Api::Rest, Gate { pause, quota: None });
         case.of(now, "repo:a")
     };
@@ -360,7 +359,7 @@ fn a_limit_waits_for_the_hosts_time_and_counts_no_failure() {
 fn a_pause_that_ended_without_a_list_answer_frees_the_held_unit() {
     let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 3_000 };
     let mut case = Case::new(vec![failed("repo:a", limited, 0), facts("repo:b")]);
-    let paused = Paused { until: at(3_000), is_probing: false };
+    let paused = Paused { until: at(3_000), is_armed: false };
     case.hosts.set_gate(stamp(), Api::Rest, Gate { pause: Some(paused), quota: None });
     let waiting = Decision::Wait { until: at(3_000), reason: Reason::WaitingForHost };
     assert_eq!(case.of(now(10), "repo:a"), waiting, "the pause holds it");
@@ -385,7 +384,7 @@ fn a_limit_without_a_pause_at_the_gate_is_asked_once_per_retry_step() {
 fn a_limited_unit_carries_an_armed_probe() {
     let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 3_000 };
     let mut case = Case::new(vec![failed("repo:a", limited, 0)]);
-    let probing = Paused { until: at(3_000), is_probing: true };
+    let probing = Paused { until: at(3_000), is_armed: true };
     case.hosts.set_gate(stamp(), Api::Rest, Gate { pause: Some(probing), quota: None });
     assert_eq!(case.of(now(10), "repo:a"), load(Class::Visible, Cause::Probe));
 }
@@ -420,7 +419,7 @@ fn a_limit_time_in_the_future_waits_for_the_gate_alone() {
     let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 90 };
     let mut limit = Case::new(vec![failed_in_the_future("repo:a", limited)]);
     assert_eq!(limit.of(now(0), "repo:a"), load(Class::Visible, Cause::Retry));
-    let paused = Paused { until: at(90), is_probing: false };
+    let paused = Paused { until: at(90), is_armed: false };
     limit.hosts.set_gate(stamp(), Api::Rest, Gate { pause: Some(paused), quota: None });
     let waiting = Decision::Wait { until: at(90), reason: Reason::WaitingForHost };
     assert_eq!(limit.of(now(0), "repo:a"), waiting, "the host still waits");

@@ -32,19 +32,14 @@
 //!    pause, which counts on the monotonic clock (D22).
 //!
 //! The policy reads the gate's pause only at a tick; the engine decides again at the tick after a
-//! pause it saw ended or had its probe armed, so a unit held by a limit goes on at once.
+//! pause it saw ended or had its probe move, so a unit held by a limit goes on at once.
 //!
 //! Then the due loads are ordered (class first; inside a class rank `Mine` > `Named` > `Favorite` >
 //! `Rest`, then the oldest answer, then first come) and pass the rules that span units: a paused
-//! host lets one armed probe through and nothing else; the quota guard holds `Soon` and
-//! `Background` loads until the reset; the in-flight bound per connection and kind; loads due by
-//! age start [`Schedule::stagger`] apart, so a return after a while catches up without a burst.
-//!
-//! Known limit: the gate's `http::Pause::is_probing` is true both while "Retry now" has armed its
-//! probe and while that probe flies. The policy cannot tell the two apart, so while another
-//! caller's probe flies it may decide one `Probe` load of its own; that load meets the pause inside
-//! `http::without_waiting`, fails at once and stores a limit on its unit (rule 4). Telling armed
-//! from sent needs a field in `review_core::http::Pause`.
+//! host lets one load through while "Retry now" has armed its probe and no request carries it yet
+//! (`http::ProbeState::Armed`), and nothing while the probe is out; the quota guard holds `Soon`
+//! and `Background` loads until the reset; the in-flight bound per connection and kind; loads due
+//! by age start [`Schedule::stagger`] apart, so a return after a while catches up without a burst.
 //!
 //! Every number here is ours unless a comment cites a host's documentation.
 
@@ -323,7 +318,7 @@ fn limit_wait(inputs: &Inputs<'_>, facts: &UnitFacts, error: &UnitError) -> Resu
     let now = inputs.now.wall;
     let gate = inputs.hosts.gate(&facts.key.connection, facts.unit.api);
     if let Some(pause) = gate.pause.filter(|pause| pause.until > now) {
-        if pause.is_probing {
+        if pause.is_armed {
             return Ok(());
         }
         let until = limit_until(error, now).filter(|until| *until > now).unwrap_or(pause.until);
@@ -406,7 +401,7 @@ fn cross(inputs: &Inputs<'_>, due: Vec<Candidate<'_>>) -> Vec<Decided> {
         let mut cause = candidate.cause;
         let decision = 'decision: {
             if let Some(pause) = gate.pause.filter(|pause| pause.until > now.wall) {
-                if !pause.is_probing || !probing.insert((connection, facts.unit.api)) {
+                if !pause.is_armed || !probing.insert((connection, facts.unit.api)) {
                     let until = pause.until;
                     break 'decision Decision::Wait { until, reason: Reason::WaitingForHost };
                 }

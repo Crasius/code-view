@@ -294,7 +294,7 @@ impl Engine {
             }
             let pause = pause.map(|pause| Paused {
                 until: now.plus(pause.resumes_in),
-                is_probing: pause.probe != ProbeState::None,
+                is_armed: pause.probe == ProbeState::Armed,
             });
             let quota = self.gates.quota(connection, api).map(|reading| Quota {
                 remaining: reading.remaining,

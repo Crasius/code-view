@@ -221,6 +221,27 @@ fn a_pause_that_ended_without_a_list_answer_frees_the_held_unit_at_the_next_tick
     assert_eq!(fetcher.calls().len(), 2, "asked again at the tick after the pause ended");
 }
 
+/// Regression (review of prl-engine): the policy could not tell an armed probe from one that is
+/// out, so while another caller's probe flew it sent one of its own, which met the pause. Only an
+/// armed probe lets a load through.
+#[test]
+fn only_an_armed_probe_lets_a_load_through() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let out = http::Pause { resumes_in: Duration::from_secs(600), probe: http::ProbeState::Out };
+    rig.host.set_pause(Some(out));
+    rig.shown(vec![unit("repo:a")]);
+
+    let lines = rig.tick();
+    assert!(rig.engine.quiet(), "no load while the probe is out");
+    assert_eq!(held_by(&lines, Reason::WaitingForHost), ["repo:a"]);
+
+    rig.host.set_pause(Some(http::Pause { probe: http::ProbeState::Armed, ..out }));
+    rig.tick();
+    cv_testkit::poll_until("the probe to land", || rig.engine.quiet());
+    assert_eq!(fetcher.calls(), [vec!["repo:a".to_owned()]], "the armed probe goes");
+}
+
 /// Regression (review of prl-engine): a load asked with the window the unit's last answer applied,
 /// so the first load asked with none and a widened window was never asked for. The first load
 /// asks with the window its list asks for, and after the page widened it the next load asks with
