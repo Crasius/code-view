@@ -618,7 +618,7 @@ fn an_entry_restored_without_its_unit_files_is_planned_again() {
     assert!(restarted.facts().is_empty(), "nothing would load it");
     planned(&restarted, &open, &["org"]);
     assert!(restarted.has_recipe(&open));
-    let lease = Lease { key: open.clone(), class: SHOWN, repositories: Vec::new() };
+    let lease = Lease { key: open, class: SHOWN, repositories: Vec::new() };
     restarted.set_leases("page", vec![lease]);
     let now = Now { wall: clock.wall(), mono: Duration::ZERO };
     let units = restarted.facts();
