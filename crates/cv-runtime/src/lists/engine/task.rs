@@ -1,5 +1,6 @@
 //! One load: a batch of units asked in one request, its answers merged into the store from the
-//! task itself, and a failed batch asked again unit by unit (module doc of [`super`]).
+//! task itself, and the failed units of a batch that did not fail as a whole asked again unit by
+//! unit (module doc of [`super`]).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -73,10 +74,10 @@ pub(super) async fn run(batch: Batch, shared: Shared) {
     let requests: Vec<UnitRequest> = units.iter().map(|(_, request)| request.clone()).collect();
     let (asked, answers, took) = ask(&shared, &connection, class, &requests).await;
     let mut outcomes = by_unit(answers);
-    let is_batch = units.len() > 1;
+    let asks_alone = units.len() > 1 && !failed_whole(&units, &outcomes);
     for (key, request) in &units {
         let outcome = take(&mut outcomes, request);
-        let is_asked_again = is_batch
+        let is_asked_again = asks_alone
             && outcome.as_ref().is_err_and(|error| ErrorKind::of(error) != ErrorKind::RateLimited);
         if !is_asked_again {
             landing.land(key, request, (asked, took), outcome, class);
@@ -87,6 +88,18 @@ pub(super) async fn run(batch: Batch, shared: Shared) {
         let outcome = take(&mut by_unit(answers), request);
         landing.land(key, request, (asked, took), outcome, class);
     }
+}
+
+/// Every unit of the batch failed with a network or server error: the host or the way to it
+/// failed, not one listing, and asking each unit alone would only multiply the requests.
+fn failed_whole(units: &[(UnitKey, UnitRequest)], outcomes: &HashMap<UnitId, Outcome>) -> bool {
+    units.iter().all(|(_, request)| {
+        outcomes.get(&request.unit.id).is_some_and(|outcome| {
+            outcome.as_ref().is_err_and(|error| {
+                matches!(ErrorKind::of(error), ErrorKind::Network | ErrorKind::Server)
+            })
+        })
+    })
 }
 
 /// Sends `requests` in `class`, failing at once at a paused host: when it was asked, the

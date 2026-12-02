@@ -216,7 +216,7 @@ impl ListStore {
         else {
             return Merged::Unknown;
         };
-        if record.is_older(asked) {
+        if record.is_older(asked, now) {
             return Merged::Refused;
         }
         let observation = Observation { asked, source: Source::Listing };
@@ -249,11 +249,31 @@ impl ListStore {
         let Some(record) = state.unit_mut(unit) else {
             return Merged::Unknown;
         };
-        if record.is_older(asked) {
+        if record.is_older(asked, now) {
             return Merged::Refused;
         }
         record.failed(asked, now, error, tick);
         Merged::Taken
+    }
+
+    /// The sign-in of `connection` was saved again (a new token, a renewal that landed): its units
+    /// refused with a sign-in failure lose that failure and are asked for a load with `want`, so a
+    /// lease that reaches them loads them once more without the owner's retry. Nothing of the
+    /// token is read: the caller says it changed.
+    pub fn forget_refusals(&self, connection: &ConnectionStamp, want: Want) {
+        let now = self.clock.wall();
+        let mut state = self.lock();
+        let rev = state.tick + 1;
+        let Some(units) = state.units.get_mut(connection) else {
+            return;
+        };
+        let mut is_changed = false;
+        for record in units.values_mut() {
+            is_changed |= record.forget_refusal(want, now, rev);
+        }
+        if is_changed {
+            state.touch();
+        }
     }
 
     /// Takes in a row the pull request page read, asked for at `asked`.

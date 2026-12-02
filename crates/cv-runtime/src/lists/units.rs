@@ -8,6 +8,10 @@
 //! - An answer asked for before the one the unit holds is refused whole: it cannot be newer.
 //! - A request for a load ([`Pending`]) is cleared only by a fetch that started at or after the
 //!   request, so a refresh asked for while a load runs is never swallowed by that load.
+//! - A held ask, failure or request dated after now comes from a wall clock set back since (D22):
+//!   one fetch of a unit runs at a time, so the fetch that lands is the newer one. Its answer or
+//!   failure is taken, clears that failure and serves that request; otherwise every load would be
+//!   refused and the unit asked again until the clock caught up.
 
 use std::time::Duration;
 
@@ -151,9 +155,10 @@ impl UnitRecord {
         }
     }
 
-    /// An answer or failure of a fetch sent at `asked` comes from before the answer held.
-    pub(crate) fn is_older(&self, asked: WallTime) -> bool {
-        self.asked_at.is_some_and(|held| asked < held)
+    /// An answer or failure of a fetch sent at `asked` comes from before the answer held; a held
+    /// ask after `now` does not count (module doc).
+    pub(crate) fn is_older(&self, asked: WallTime, now: WallTime) -> bool {
+        self.asked_at.is_some_and(|held| asked < held && held <= now)
     }
 
     /// Takes in the unit's own answer, of a fetch sent at `asked`, arrived at `now`. A full answer
@@ -193,11 +198,11 @@ impl UnitRecord {
         self.asked_at = Some(asked);
         self.answered_at = Some(now);
         self.origin = Some(Origin::Answered);
-        if self.error.as_ref().is_none_or(|error| error.asked <= asked) {
+        if self.error.as_ref().is_none_or(|error| error.asked <= asked || error.asked > now) {
             self.error = None;
             self.failures = 0;
         }
-        self.served(asked);
+        self.served(asked, now);
         self.rev = rev;
     }
 
@@ -214,8 +219,20 @@ impl UnitRecord {
             self.failures = self.failures.saturating_add(1);
         }
         self.error = Some(UnitError { kind, error, asked, at: now });
-        self.served(asked);
+        self.served(asked, now);
         self.rev = rev;
+    }
+
+    /// Drops a sign-in failure (its connection's sign-in was saved again) and asks for a load with
+    /// `want` at `now`; false when the unit was not refused.
+    pub(crate) fn forget_refusal(&mut self, want: Want, now: WallTime, rev: u64) -> bool {
+        if self.error.as_ref().is_none_or(|error| error.kind != ErrorKind::Access) {
+            return false;
+        }
+        self.error = None;
+        self.failures = 0;
+        self.want(want, now, rev);
+        true
     }
 
     /// Weighs the unit by every row it names now, the ones a delta kept included.
@@ -250,9 +267,11 @@ impl UnitRecord {
         self.rev = rev;
     }
 
-    /// A fetch sent at `asked` landed: it serves the request when it started at or after it.
-    fn served(&mut self, asked: WallTime) {
-        if self.pending.is_some_and(|pending| pending.not_before <= asked) {
+    /// A fetch sent at `asked` landed at `now`: it serves the request when it started at or after
+    /// it, or when the request is dated after `now` (module doc).
+    fn served(&mut self, asked: WallTime, now: WallTime) {
+        let serves = |pending: Pending| pending.not_before <= asked || pending.not_before > now;
+        if self.pending.is_some_and(serves) {
             self.pending = None;
         }
     }

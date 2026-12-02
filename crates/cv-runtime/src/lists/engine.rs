@@ -9,8 +9,11 @@
 //! A load is one batch: due units of one connection, kind and API, at most `ListUnit.batch` of
 //! them, sent in one request through the [`Fetcher`] inside `http::in_class` (the most urgent class
 //! of its units) and `http::without_waiting`: a paused host answers at once with a limit, which the
-//! store keeps as "waiting until" on the unit, not as a failure. A failed batch of more than one
-//! unit is asked again unit by unit. The task merges each answer into the store itself (the store's
+//! store keeps as "waiting until" on the unit, not as a failure. In a batch of more than one unit
+//! whose units failed only in part, each failed unit is asked again alone, so one bad repository
+//! fails alone (D4). A batch whose every unit failed with a network or server error failed as a
+//! whole: its units land with the batch's one ask time and are not asked again one by one, and the
+//! policy lets them retry together, in one request again. The task merges each answer into the store itself (the store's
 //! lock covers the merge only), so an answer lands whatever became of the page that wanted it; the
 //! units it found join their lists there and load at the next tick.
 //!

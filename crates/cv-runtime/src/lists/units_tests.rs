@@ -78,6 +78,7 @@ fn a_failed_unit_keeps_its_rows_and_its_age() {
     assert_eq!(view.state, ListState::PartlyFailed { failed: 1, of: 2 });
     assert_eq!(note_of(&store, "group:b").error.map(|error| error.kind), None, "fails alone");
 
+    clock.advance(Duration::from_secs(10));
     store.merge_answer(&unit_key("group:a"), at(310), full(vec![row(1)]));
     assert_eq!(store.fail_unit(&unit_key("group:a"), at(305), network()), Merged::Refused);
     assert!(note_of(&store, "group:a").error.is_none());

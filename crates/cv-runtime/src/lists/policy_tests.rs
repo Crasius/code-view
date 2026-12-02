@@ -442,25 +442,41 @@ fn a_limit_time_in_the_future_waits_for_the_gate_alone() {
 #[test]
 fn a_success_on_an_origin_wakes_its_failed_units() {
     let network = || ProviderError::Network("reset".into());
-    let answered_later = UnitFacts { answered_at: Some(at(10)), ..facts("repo:b") };
-    let case = Case::new(vec![failed("repo:a", network(), 3), answered_later]);
-    assert_eq!(case.of(now(10), "repo:a"), load(Class::Visible, Cause::Retry));
+    let answered_later = UnitFacts { answered_at: Some(at(2)), ..facts("repo:b") };
+    let case = Case::new(vec![failed("repo:a", network(), 1), answered_later]);
+    assert_eq!(case.of(now(2), "repo:a"), load(Class::Visible, Cause::Retry));
 
-    let case = Case::new(vec![failed("repo:a", network(), 3), facts("repo:b")]);
-    assert_eq!(
-        case.of(now(10), "repo:a"),
-        Decision::Wait { until: at(60), reason: Reason::RetryAt }
-    );
+    let case = Case::new(vec![failed("repo:a", network(), 1), facts("repo:b")]);
+    assert_eq!(case.of(now(2), "repo:a"), Decision::Wait { until: at(5), reason: Reason::RetryAt });
     let other_api = UnitFacts {
         unit: ListUnit { api: Api::GraphQl, ..unit("repo:b") },
-        answered_at: Some(at(10)),
+        answered_at: Some(at(2)),
         ..facts("repo:b")
     };
-    let case = Case::new(vec![failed("repo:a", network(), 3), other_api]);
-    assert_eq!(
-        case.of(now(10), "repo:a"),
-        Decision::Wait { until: at(60), reason: Reason::RetryAt }
-    );
+    let case = Case::new(vec![failed("repo:a", network(), 1), other_api]);
+    assert_eq!(case.of(now(2), "repo:a"), Decision::Wait { until: at(5), reason: Reason::RetryAt });
+}
+
+/// Regression (review of prl-switch, finding 10): a unit that kept failing was woken by every
+/// answer of another unit of its connection and API, so it was asked once per such answer. The
+/// wake comes once per failure streak; a unit that failed again after it waits for its steps.
+#[test]
+fn a_woken_unit_that_fails_again_waits_for_its_step() {
+    let network = || ProviderError::Network("reset".into());
+    let mut case = Case::new(vec![failed("repo:a", network(), 1), facts("repo:b")]);
+    let mut loads = Vec::new();
+    for second in 1..=120 {
+        // Another unit of the connection and API answers every second.
+        case.units[1].answered_at = Some(at(second));
+        if matches!(case.of(now(second), "repo:a"), Decision::Load { .. }) {
+            loads.push(second);
+            let failing = &mut case.units[0];
+            failing.failures += 1;
+            let (asked, kind) = (at(second), ErrorKind::Network);
+            failing.error = Some(UnitError { kind, error: network(), asked, at: asked });
+        }
+    }
+    assert_eq!(loads, [1, 16, 76], "woken once, then after 15 s and 60 s");
 }
 
 /// D10: a window that is not visible keeps its lists current at 300 s, and a shown card's units
@@ -632,6 +648,25 @@ fn the_units_of_a_batch_come_due_together() {
 
     case.leased_at.insert(unit_key("repo:slow"), at(30));
     assert_eq!(case.of(now(30), "repo:slow"), fresh, "answered 5 s before the lease appeared");
+}
+
+/// Regression (review of prl-switch, finding 11): the units of a request that failed as a whole
+/// each drew their own retry jitter from their own failure time, milliseconds apart, so their
+/// retries came due in different ticks and went out as single requests. Units that failed in one
+/// request retry together.
+#[test]
+fn units_that_failed_in_one_request_retry_together() {
+    let landed = |id: &str, millis| {
+        let mut facts = failed(id, ProviderError::Network("reset".into()), 1);
+        facts.error.as_mut().expect("failed").at = after_ms(millis).wall;
+        facts
+    };
+    let mut case = Case::new(vec![landed("repo:a", 3), landed("repo:b", 7), landed("repo:c", 900)]);
+    case.schedule = Schedule::today();
+    let decided: Vec<Decision> =
+        ["repo:a", "repo:b", "repo:c"].iter().map(|id| case.of(now(1), id)).collect();
+    assert!(matches!(decided[0], Decision::Wait { reason: Reason::RetryAt, .. }), "{decided:?}");
+    assert!(decided.iter().all(|decision| *decision == decided[0]), "{decided:?}");
 }
 
 /// Regression (switch plan S6): loads due by age started 200 ms apart one unit each, so ten starred

@@ -117,12 +117,19 @@ fn held_by(lines: &[JournalLine], reason: Reason) -> Vec<String> {
         .collect()
 }
 
-/// A search for three repositories that fails is asked again for each repository alone, and each
-/// lands on its own.
+/// A search for three repositories in which one repository fails asks that repository again
+/// alone, and it lands on its own: one bad repository fails alone (D4).
 #[test]
 fn a_batch_that_fails_is_asked_again_unit_by_unit() {
     let fetcher = Scripted::new(|requests| {
-        if requests.len() > 1 { failing(requests, &server_error()) } else { rows(requests) }
+        if requests.len() == 1 {
+            return rows(requests);
+        }
+        let mut answers = rows(requests);
+        for answer in answers.iter_mut().filter(|answer| answer.unit.as_str() == "repo:b") {
+            answer.outcome = Err(server_error());
+        }
+        answers
     });
     let mut rig = Rig::new(fetcher.clone());
     let ids = ["repo:a", "repo:b", "repo:c"];
@@ -131,13 +138,64 @@ fn a_batch_that_fails_is_asked_again_unit_by_unit() {
     rig.tick();
     let lines = rig.settle();
 
-    let alone: Vec<Vec<String>> = ids.iter().map(|id| vec![(*id).to_owned()]).collect();
-    let mut expected = vec![ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>()];
-    expected.extend(alone);
-    assert_eq!(fetcher.calls(), expected, "one search, then each repository alone");
+    let search = ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let expected = [search, vec!["repo:b".to_owned()]];
+    assert_eq!(fetcher.calls(), expected, "one search, then the failed repository alone");
     assert_eq!(rig.store.view(&open).expect("planned").state, ListState::Checked);
     let loaded = lines.iter().filter(|line| matches!(line.logged, Logged::Loaded { .. })).count();
     assert_eq!(loaded, 3, "{lines:?}");
+}
+
+/// Regression (review of prl-switch, finding 11): a search of ten repositories that failed as a
+/// whole (the host down) was asked again for each repository alone, and the retries came due
+/// apart, so each retry step sent single searches. The ten fail together and retry together: one
+/// search per step.
+#[test]
+fn a_batch_that_fails_as_a_whole_retries_as_one_request() {
+    let fetcher = Scripted::new(|requests| failing(requests, &server_error()));
+    let mut rig = Rig::new(fetcher.clone());
+    let ids: Vec<String> = (0..10).map(|index| format!("repo:{index}")).collect();
+    rig.shown(ids.iter().map(|id| kind(id, UnitKind::Repository, 10)).collect());
+
+    rig.tick();
+    rig.settle();
+    for _ in 0..3 {
+        let next = rig.engine.tick(SEEN, &rig.ctx).next.expect("a retry is due");
+        rig.clock.advance(next);
+        rig.tick();
+        rig.settle();
+    }
+
+    let calls = fetcher.calls();
+    assert_eq!(calls.len(), 4, "the first search and its retries after 5, 15 and 60 s: {calls:?}");
+    assert!(calls.iter().all(|call| call.len() == 10), "{calls:?}");
+}
+
+/// Regression (review of prl-switch, finding 9): with the wall clock set back, a unit whose held
+/// ask lay ahead of the clock was due, and the store refused the answer of every load, so the unit
+/// was asked again at every tick. The answer lands and the unit is fresh again.
+#[test]
+fn a_unit_asked_before_the_clock_was_set_back_loads_once() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    rig.shown(vec![unit("repo:a")]);
+    rig.tick();
+    rig.settle();
+    rig.clock.jump_wall(-3_600_000);
+    // The engine's next due time counts on the monotonic clock: its interval passes.
+    rig.clock.advance(Duration::from_secs(120));
+    let asked = rig.clock.wall();
+
+    rig.tick();
+    sent(&fetcher, 2);
+    rig.settle();
+    // Past the stagger that paces loads due by age.
+    rig.clock.advance(Duration::from_secs(1));
+    rig.settle();
+
+    assert_eq!(fetcher.calls().len(), 2, "asked once after the clock was set back");
+    let facts = rig.store.facts().into_iter().next().expect("one unit");
+    assert_eq!(facts.asked_at, Some(asked), "the new answer is held");
 }
 
 /// The page that wanted a load went away while it ran: the answer lands all the same.

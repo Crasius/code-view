@@ -75,6 +75,37 @@ fn a_view_never_shows_an_answer_the_merge_refused() {
     assert_eq!(view.age, Some(at(0)), "the held answer's time");
 }
 
+/// Regression (review of prl-switch, finding 9): with the wall clock set back, the ask a unit held
+/// lay ahead of every new fetch, so the store refused each answer and failure and the policy asked
+/// again at every tick. A held ask, failure or want dated ahead of the clock is no newer fetch:
+/// the answer and the failure are taken, and they serve the want.
+#[test]
+fn an_answer_after_the_clock_was_set_back_is_taken() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search", "group:a", "group:b"]);
+    clock.advance(Duration::from_secs(3_600));
+    for id in ["search", "group:a", "group:b"] {
+        store.merge_answer(&unit_key(id), at(3_600), full(vec![row(1)]));
+    }
+    let network = || ProviderError::Network("reset".into());
+    store.fail_unit(&unit_key("group:a"), at(3_600), network());
+    store.want(std::slice::from_ref(&open), Want { by_user: false, class: 1 }, at(3_600));
+    clock.jump_wall(-3_600_000);
+
+    let answer = store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    let failure = store.fail_unit(&unit_key("group:b"), at(0), network());
+    let cleared = store.merge_answer(&unit_key("group:a"), at(0), full(vec![row(1)]));
+    assert_eq!([answer, failure, cleared], [Merged::Taken; 3]);
+    let facts = store.facts();
+    let of = |id: &str| facts.iter().find(|facts| facts.key == unit_key(id)).expect("a unit");
+    assert_eq!([of("search").asked_at, of("group:a").asked_at], [Some(at(0)); 2]);
+    let ids = ["search", "group:a", "group:b"];
+    assert!(ids.iter().all(|id| of(id).pending.is_none()), "the fetches served the want");
+    assert!(of("group:a").error.is_none(), "the failure held from ahead of the clock gives way");
+    assert_eq!(of("group:b").error.as_ref().map(|error| error.asked), Some(at(0)));
+}
+
 /// The pull request page saw a merge: every open list of the connection drops the row at once and
 /// nothing is asked of a host; the list of every state keeps it, merged.
 #[test]
