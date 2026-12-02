@@ -121,7 +121,9 @@ pub(super) fn wait_for<T>(
         if let Some(found) = find(harness) {
             return found;
         }
-        if idle > IDLE_LIMIT || started.elapsed() > LIMIT {
+        // The idle limit ends a wait only on a frame that started idle: one with work in flight
+        // waits for that work, which [`LIMIT`] bounds.
+        if (!is_busy && idle > IDLE_LIMIT) || started.elapsed() > LIMIT {
             let labels: Vec<String> = harness
                 .query_all_by(|_| true)
                 .filter_map(|node| {
