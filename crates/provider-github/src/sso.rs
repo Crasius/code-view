@@ -100,6 +100,7 @@ pub(crate) fn actions(connection: &Connection, blocked: &[Blocked]) -> Vec<Probl
                 |login| format!("Authorize for {login}"),
             ),
             url: authorize_url(connection, entry.login.as_deref()),
+            organization: entry.login.clone(),
         })
         .collect()
 }

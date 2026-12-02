@@ -144,6 +144,8 @@ pub struct Engine {
     last_paced: Option<Duration>,
     /// The reason each held unit was last journalled with.
     logged: HashMap<UnitKey, Reason>,
+    /// The wait the last decision gave each unit: when, and why ([`Engine::waiting`]).
+    waits: HashMap<UnitKey, (WallTime, Reason)>,
     /// The gates the last decision saw paused, with where their probe stood: a tick decides again
     /// when one of them ended or its probe moved (rule 4 of the policy).
     paused: Vec<(ConnectionStamp, Api, ProbeState)>,
@@ -163,6 +165,7 @@ impl Engine {
             leased_at: HashMap::new(),
             last_paced: None,
             logged: HashMap::new(),
+            waits: HashMap::new(),
             paused: Vec::new(),
         }
     }
@@ -187,6 +190,12 @@ impl Engine {
     /// A load of `unit` runs: from its start at a tick to its landing.
     pub fn is_in_flight(&self, unit: &UnitKey) -> bool {
         self.shared.flight().units.contains(unit)
+    }
+
+    /// Until when and why the last decision let `unit` wait (a planned retry: `Reason::RetryAt`);
+    /// `None` when it loaded, was skipped or was not decided on.
+    pub fn waiting(&self, unit: &UnitKey) -> Option<(WallTime, Reason)> {
+        self.waits.get(unit).copied()
     }
 
     /// Decides and starts what is due, and asks `ctx` for the frame of the next due time.
@@ -234,6 +243,7 @@ impl Engine {
         let by_key: HashMap<&UnitKey, &UnitFacts> =
             facts.iter().map(|facts| (&facts.key, facts)).collect();
         self.logged.retain(|key, _| by_key.contains_key(key));
+        self.waits.clear();
         let (mut lines, mut loads, mut next) = (Vec::new(), Vec::new(), None::<WallTime>);
         for Decided { key, decision } in decided {
             let Some(&facts) = by_key.get(&key) else {
@@ -249,6 +259,7 @@ impl Engine {
                 }
                 Decision::Wait { until, reason } => {
                     next = Some(next.map_or(until, |next| next.min(until)));
+                    self.waits.insert(key.clone(), (until, reason));
                     lines.extend(self.held(facts, reason, now.wall));
                 }
                 Decision::Skip { reason } => lines.extend(self.held(facts, reason, now.wall)),

@@ -1,16 +1,17 @@
 //! A card: how it is built, and how the rest of the list reads it, through these methods only,
 //! never its fields (the seam over views, plan D17). What a card shows comes from its copy of the
-//! lists service's view ([`Shown`], `view.rs`); how current it is, and whether the owner's refresh
-//! of it runs.
+//! lists service's view ([`Shown`], `view.rs`); how current it is, whether the owner's refresh of
+//! it runs, and what each of its sources says ([`Source`]).
 
 use cv_runtime::lists::ListKey;
 use cv_services::Services;
 use review_core::http::Api;
-use review_core::listing::ListAsk;
+use review_core::listing::{ListAsk, Truncated};
 use review_core::{Connection, PullRequestSummary, StateFilter, WallTime};
 
 use super::super::changes::RowChanges;
 use super::super::pauses::Pauses;
+use super::sources::{Source, Star};
 use super::view::Shown;
 use super::{ConnectionResult, Leaving};
 
@@ -91,6 +92,23 @@ impl ConnectionResult {
             .or_else(|| (!repositories.is_empty()).then(|| repositories.join(", ")))
     }
 
+    /// The starred repository the card lists: a Favorites card's, whose "Remove star" unstars it.
+    pub(crate) fn star(&self) -> Option<Star> {
+        let [repository] = self.ask.repositories.as_slice() else {
+            return None;
+        };
+        self.ask.repository.is_none().then(|| Star {
+            connection_id: self.connection_id.clone(),
+            repository_key: repository.clone(),
+        })
+    }
+
+    /// The card lists one repository, a starred one or the repository page's: a source of it
+    /// that is gone says "Repository not found".
+    pub(super) fn can_be_gone(&self) -> bool {
+        self.ask.repository.is_some() || self.star().is_some()
+    }
+
     /// The state filter the rows are listed by.
     pub(super) fn state(&self) -> StateFilter {
         self.ask.state
@@ -110,6 +128,22 @@ impl ConnectionResult {
     /// Why a unit's last load failed while the rows stayed.
     pub(crate) fn refresh_error(&self) -> Option<&str> {
         self.shown.notes.failure.as_deref().filter(|_| self.shown.rows.is_some())
+    }
+
+    /// One source per unit of the card's view, in recipe order: its label, failure, access
+    /// problem, age and row limit (`sources.rs`).
+    pub(crate) fn sources(&self) -> &[Source] {
+        &self.shown.notes.sources
+    }
+
+    /// The units that stopped at their row limit: the rows they showed, added up.
+    pub(crate) fn truncated(&self) -> Option<Truncated> {
+        self.shown.truncated
+    }
+
+    /// When the engine retries a failed unit of the card next, the earliest of them.
+    pub(super) fn next_try(&self) -> Option<WallTime> {
+        self.shown.next_try
     }
 
     /// A load of the card's list runs now, the owner's or the schedule's.
@@ -206,10 +240,21 @@ impl ConnectionResult {
         }
     }
 
-    /// The card's last load failed with `message`.
+    /// The card's last load failed with `message`, from the host's side (a 5xx).
     #[cfg(test)]
     pub(crate) fn failed_for_test(&mut self, message: &str) {
         self.shown.notes.failure = Some(message.to_owned());
+        let error = Some((review_core::listing::ErrorKind::Server, message.to_owned()));
+        let source = Source {
+            unit: None,
+            label: self.connection_id.clone(),
+            error,
+            access: None,
+            answered_at: self.shown.notes.age,
+            is_unanswered: false,
+            truncated: None,
+        };
+        self.shown.notes.sources = vec![source];
     }
 
     /// The card's units go through `apis`.

@@ -9,6 +9,7 @@ use cv_widgets::freshness::{self, ChipAction};
 
 use super::SEARCH_TOOLTIP;
 use super::queries::CardFreshness;
+use super::queries::sources::WayOut;
 
 /// The overview's star tool: on while the Favorites lane is shown. The Settings row (`cv-settings`,
 /// `settings/rows.rs`) repeats this text.
@@ -177,6 +178,9 @@ pub(crate) struct HeaderAsks {
     pub toggles_sections: bool,
     /// The chip's "Retry now": the origin whose rate-limit pause ends now.
     pub resume: Option<String>,
+    /// The chip's way out of a failure: Fix, Authorize, Remove star, Open repositories, a
+    /// source's own action or Retry all.
+    pub way_out: Option<WayOut>,
 }
 
 /// The overview's tools and whether each is on.
@@ -230,16 +234,18 @@ pub(crate) fn header_tools(
         ui.add_space(width);
         return;
     };
-    let chip = slot.chip();
-    let picked = if layout.compact_status {
-        freshness::show_icon(ui, title, &chip)
-    } else {
-        freshness::show(ui, title, &chip)
-    };
+    let picked = slot.with_chip(|chip| {
+        if layout.compact_status {
+            freshness::show_icon(ui, title, chip)
+        } else {
+            freshness::show(ui, title, chip)
+        }
+    });
     match picked {
         Some(ChipAction::Refresh | ChipAction::Retry) => asks.wants_refresh = true,
         Some(ChipAction::RetryNow) => asks.resume = slot.origin().map(str::to_owned),
-        _ => {}
+        Some(action) => asks.way_out = slot.way_out(action),
+        None => {}
     }
 }
 

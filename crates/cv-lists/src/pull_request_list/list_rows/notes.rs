@@ -3,48 +3,81 @@
 
 use cv_base::theme::{self, icons, style};
 use cv_runtime::intents;
+use cv_runtime::route::Navigator;
+use cv_widgets::freshness::ChipAction;
 use cv_widgets::numbers::counted;
 use cv_widgets::states::{self, Action};
 use cv_widgets::{buttons, glyph, skeleton};
 use egui::{Rect, Ui, pos2, vec2};
 use review_core::ProviderKind;
 
+use super::super::actions::way_out;
 use super::super::favorites::HiddenFavorites;
-use super::super::queries::ConnectionResult;
+use super::super::queries::{CardFreshness, ConnectionResult, Moment, card_freshness};
 use super::indicators::{self, REVIEWER_SIZE};
 use super::{
     AVATAR_SIZE, Columns, EmptyOffer, LINE_OFFSET, ListAction, META_MARK_GAP, ROW_PADDING,
     RowFilter, size,
 };
 
-/// A failed first answer with Retry and the connection's setup. Where the request named
-/// repositories (the Favorites card mixes several), the message says which.
+/// A failed first answer with the way out its card's chip offers: Fix for a refused token,
+/// Authorize for single sign-on, Remove star and "Open repositories" for a starred repository that
+/// is gone ("Open repositories" alone on the repository's page), else Retry and the connection's
+/// setup. Where the request named repositories (the Favorites card mixes several), the message
+/// says which.
 pub(crate) fn paint_message(
     ui: &mut Ui,
     rect: Rect,
     result: &ConnectionResult,
+    (moment, navigator): (&Moment, &mut Navigator),
 ) -> Option<ListAction> {
     let message = result.error()?;
     let message = match result.repositories_label() {
         Some(repositories) => format!("{repositories} on {}: {message}", result.connection_name),
         None => message.to_owned(),
     };
+    let state = card_freshness::of(result, moment);
+    let offers = offers(state.as_ref());
     let mut picked = None;
     ui.scope_builder(
         egui::UiBuilder::new().max_rect(rect.shrink2(vec2(ROW_PADDING, style::SPACE_M))),
         |ui| {
-            let actions = [
-                Action::primary(icons::ARROW_CLOCKWISE, "Retry"),
-                Action::secondary(icons::GEAR, "Check connection"),
-            ];
+            let actions: Vec<Action> = offers.iter().map(|(action, _)| *action).collect();
             picked = states::error_with_actions(ui, &message, &actions);
         },
     );
-    if picked? == 0 {
-        Some(ListAction::Retry)
-    } else {
-        intents::request_fix(ui.ctx(), &result.connection_id);
-        None
+    match offers.get(picked?)?.1 {
+        ChipAction::Retry => Some(ListAction::Retry),
+        ChipAction::Fix => {
+            intents::request_fix(ui.ctx(), &result.connection_id);
+            None
+        }
+        action => state?.way_out(action).and_then(|way| way_out(way, ui.ctx(), navigator)),
+    }
+}
+
+/// The buttons of a failed card's note for its `state`, each with the chip's action it takes.
+fn offers(state: Option<&CardFreshness>) -> Vec<(Action<'static>, ChipAction)> {
+    let retry = (Action::secondary(icons::ARROW_CLOCKWISE, "Retry"), ChipAction::Retry);
+    let repositories = |action: fn(&'static str, &'static str) -> Action<'static>| {
+        (action(icons::BOOKS, "Open repositories"), ChipAction::OpenRepositories)
+    };
+    match state {
+        Some(CardFreshness::SignInNeeded { .. }) => {
+            vec![(Action::primary(icons::KEY, "Fix"), ChipAction::Fix), retry]
+        }
+        Some(CardFreshness::NeedsSso { .. }) => {
+            vec![(Action::primary(icons::KEY, "Authorize"), ChipAction::Authorize), retry]
+        }
+        Some(CardFreshness::NotFound { star: Some(_), .. }) => vec![
+            (Action::primary(icons::STAR, "Remove star"), ChipAction::RemoveStar),
+            repositories(Action::secondary),
+        ],
+        Some(CardFreshness::NotFound { star: None, .. }) => vec![repositories(Action::primary)],
+        _ => vec![
+            (Action::primary(icons::ARROW_CLOCKWISE, "Retry"), ChipAction::Retry),
+            (Action::secondary(icons::GEAR, "Check connection"), ChipAction::Fix),
+        ],
     }
 }
 
@@ -112,7 +145,7 @@ pub(crate) fn paint_no_favorites(ui: &mut Ui, rect: Rect) -> bool {
 /// A note whose `button` keeps its width at the row's right; the sentence `text` is cut to the
 /// rest, and `spoken` (its words without glyphs) is its accessible name and full text on hover.
 /// Returns what `button` returned.
-fn note_with_button(
+pub(super) fn note_with_button(
     ui: &mut Ui,
     rect: Rect,
     text: &str,
