@@ -426,9 +426,9 @@ fn a_unit_file_of_the_old_version_is_skipped() {
     }
 }
 
-/// Pull request 1 at minute 1 with ann's approval and cy, who commented without a vote.
-fn reviewed_by_ann_and_cy() -> PullRequestSummary {
-    let reviewer = |login: &str, vote| Reviewer {
+/// The reviewer `login` with `vote`.
+fn reviewer(login: &str, vote: ReviewVote) -> Reviewer {
+    Reviewer {
         identity: UserIdentity {
             id: login.into(),
             login: Some(login.into()),
@@ -437,9 +437,51 @@ fn reviewed_by_ann_and_cy() -> PullRequestSummary {
         vote,
         is_required: false,
         is_group: false,
-    };
+    }
+}
+
+/// Pull request 1 at minute 1 with ann's approval and cy, who commented without a vote.
+fn reviewed_by_ann_and_cy() -> PullRequestSummary {
     let reviewers = vec![reviewer("ann", ReviewVote::Approved), reviewer("cy", ReviewVote::None)];
     PullRequestSummary { reviewers, ..updated(row(1), 1) }
+}
+
+/// Regression guard (review of the second fix round of prl-row-reports): an answer bumps only the
+/// answering unit's content, so a REST unit's file keeps the copy of a shared row it answered,
+/// while the full unit's file holds the copy the full answer of the same batch brought after it.
+/// At a restart that adopts the full unit first, the REST copy takes over by the merge guard's
+/// equal ask time; while the full unit lists the row, it keeps the full row's reviewers, in both
+/// orders of the recipe, before any answer of this run.
+#[test]
+fn a_stale_rest_copy_on_disk_keeps_the_full_rows_reviewers() {
+    let votes = Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
+    let rest = Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING };
+    let orders: [(&str, [(&str, Reports); 2]); 2] = [
+        ("search adopted first", [("search", votes), ("rest", rest)]),
+        ("rest adopted first", [("rest", rest), ("search", votes)]),
+    ];
+    for (order, units) in orders {
+        let dir = ScratchDir::new(&format!("lists-stale-rest-copy-{}", units[0].0));
+        let cold = ColdTier::new(&dir.app_paths());
+        let (store, clock) = store();
+        // Every ask lies in the past: a held ask after now would give way to any copy.
+        clock.advance(Duration::from_secs(60));
+        let open = key(StateFilter::Open);
+        planned_reporting(&store, &open, &units);
+        assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+        let requested = vec![reviewer("dee", ReviewVote::None)];
+        let dee = PullRequestSummary { reviewers: requested, ..updated(row(1), 1) };
+        store.merge_answer(&unit_key("rest"), at(10), full(vec![dee]));
+        store.save(&cold);
+        cold.flush();
+        store.merge_answer(&unit_key("search"), at(10), full(vec![reviewed_by_ann_and_cy()]));
+        store.save(&cold);
+        cold.flush();
+
+        let restarted = next_run(&cold, &clock);
+        let reviewers = restarted.row(&pr(1)).expect("the saved row").reviewers.clone();
+        assert_eq!(reviewers, reviewed_by_ann_and_cy().reviewers, "{order}");
+    }
 }
 
 /// Regression (second review of prl-row-reports, entries 2, 6 and 7): which source brought a row's

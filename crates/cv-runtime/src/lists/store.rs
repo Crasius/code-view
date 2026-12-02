@@ -19,7 +19,7 @@ use super::persist::{self, Restored};
 use super::policy::SHOWN;
 use super::rows::{Observation, Overlay, Source};
 use super::state::{State, key_of};
-use super::units::{Answered, Origin, Pending, UnitError, Want, listed_with_votes};
+use super::units::{Answered, Origin, Pending, UnitError, Want, voted_elsewhere};
 use crate::cache::cold::ColdTier;
 use crate::cache::memory::debug_weight;
 use crate::route::PullRequestKey;
@@ -267,11 +267,13 @@ impl ListStore {
         let Some(held) = units.get_mut(&unit.connection) else {
             return Merged::Unknown;
         };
-        // Who lists each row now, before the answer replaces this unit's ids (`rows.rs`).
-        let voted: Vec<bool> = {
-            let listed = listed_with_votes(held, &unit.unit);
-            weighed.iter().map(|(key, ..)| listed.contains(key)).collect()
+        let Some(reviewers) = held.get(&unit.unit).map(|record| record.unit.reports.reviewers)
+        else {
+            return Merged::Unknown;
         };
+        // Who lists each row now, before the answer replaces this unit's ids (`rows.rs`).
+        let voted =
+            voted_elsewhere(held, &unit.unit, reviewers, weighed.iter().map(|(key, ..)| key));
         let Some(record) = held.get_mut(&unit.unit) else {
             return Merged::Unknown;
         };

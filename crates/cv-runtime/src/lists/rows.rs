@@ -47,7 +47,9 @@
 //!   Known and not built: a row that only a unit without a reviewer report lists (GitHub's slim
 //!   owner node) keeps the reviewers it held, whoever brought them; GitHub's full node names at
 //!   most its page of requests and drops a bot's and a mannequin's, so such a request shows on
-//!   a row a full unit lists only once no full unit lists it.
+//!   a row a full unit lists only once no full unit lists it. A unit with votes whose fetches
+//!   fail keeps its rows (`ListStore::fail_unit`), so the reviewers of the rows it lists wait for
+//!   its next answer, however long it fails: a request taken back stays until then.
 //! - **A detail** (the pull request page's read) changes only what a detail owns
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
@@ -173,7 +175,9 @@ impl Rows {
     /// Takes `row`, asked for at `asked` and weighing `weight` bytes, in by the merge guard at
     /// `now`; true when the copy lists show changed. `is_voted_elsewhere`: a unit of the same
     /// connection other than the answering one, whose rows name every reviewer with their vote,
-    /// lists the row now (the store asks its units; module doc). A detail does not read it.
+    /// lists the row now (the store asks its units; module doc). Only a listing that names who is
+    /// asked reads it; the store passes false for every other (`units::voted_elsewhere`), and a
+    /// detail does not read it.
     pub(crate) fn observe(
         &mut self,
         key: &PullRequestKey,

@@ -313,20 +313,28 @@ impl UnitRecord {
     }
 }
 
-/// The rows listed now by those `units` of one connection, other than `except`, whose rows name
-/// every reviewer with their vote: over such a row, a listing that names only who is asked keeps
-/// the held reviewers (the module doc of `rows.rs`).
-pub(crate) fn listed_with_votes<'a>(
-    units: &'a HashMap<UnitId, UnitRecord>,
+/// For each of `keys`, whether one of those `units` of one connection, other than `except`, whose
+/// rows name every reviewer with their vote lists it now: over such a row, a listing that names
+/// only who is asked keeps the held reviewers (the module doc of `rows.rs`). Only such a listing
+/// (`reviewers` is `Asked`) reads the answer, so for any other the answer is false throughout and
+/// no unit's ids are read.
+pub(crate) fn voted_elsewhere<'k>(
+    units: &HashMap<UnitId, UnitRecord>,
     except: &UnitId,
-) -> HashSet<&'a PullRequestKey> {
-    units
+    reviewers: ReviewerReport,
+    keys: impl Iterator<Item = &'k PullRequestKey>,
+) -> Vec<bool> {
+    if reviewers != ReviewerReport::Asked {
+        return keys.map(|_| false).collect();
+    }
+    let listed: HashSet<&PullRequestKey> = units
         .iter()
         .filter(|(id, record)| {
             *id != except && record.unit.reports.reviewers == ReviewerReport::WithVotes
         })
         .flat_map(|(_, record)| &record.ids)
-        .collect()
+        .collect();
+    keys.map(|key| listed.contains(key)).collect()
 }
 
 #[cfg(test)]

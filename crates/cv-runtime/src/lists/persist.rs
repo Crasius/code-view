@@ -26,7 +26,10 @@
 //!   hold unit ids only (the recipe and the found pairs), never a description.
 //! - At adoption the saved rows merge as an answer of their unit does: the reviewers a listing
 //!   names without votes keep the held ones while another unit with votes lists the row
-//!   (`units::listed_with_votes` over the units adopted so far; the module doc of `rows.rs`).
+//!   (`units::voted_elsewhere` over the units adopted so far; the module doc of `rows.rs`). The
+//!   guard is needed here as at a merge: an answer bumps only the answering unit's content, so
+//!   another unit's file may keep an older copy of a shared row with the same ask time, which
+//!   takes over by the merge guard's rule 3 when it is adopted after.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -41,7 +44,7 @@ use serde_json::{Value, json};
 use super::entry::{ConnectionStamp, Entry, ListKey};
 use super::rows::{Observation, Source};
 use super::state::{State, key_of};
-use super::units::{Origin, SavedMark, UnitRecord, listed_with_votes};
+use super::units::{Origin, SavedMark, UnitRecord, voted_elsewhere};
 use crate::cache::cold::ColdTier;
 use crate::cache::memory::debug_weight;
 
@@ -214,10 +217,7 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
             continue;
         }
         let keys: Vec<_> = form.rows.iter().map(|row| key_of(&form.connection, row)).collect();
-        let voted: Vec<bool> = {
-            let listed = listed_with_votes(held, &form.unit.id);
-            keys.iter().map(|key| listed.contains(key)).collect()
-        };
+        let voted = voted_elsewhere(held, &form.unit.id, form.unit.reports.reviewers, keys.iter());
         let record =
             held.entry(form.unit.id.clone()).or_insert_with(|| UnitRecord::new(form.unit.clone()));
         let asked = form.asked_at.unwrap_or(form.answered_at);
