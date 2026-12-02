@@ -1,13 +1,15 @@
 //! Request building: API roots, GitHub headers, auth and `Link`-header pagination, and what one
-//! connection keeps in memory between list loads: owner kinds, the reach, the login, the
-//! organization names single sign-on hid, the statuses the full-node searches brought (dropped
-//! by a REST listing of the same rows, and by a slim search or the full search itself once no
-//! full search's latest answer lists the row), and when a search last ran out of
-//! time at a page size ([`PAGE_TRIAL_WAIT`]). Nothing of it is saved; each start learns it again.
+//! connection keeps in memory between list loads: owner kinds (one lookup per owner, shared by the
+//! loads that ask at the same time), the reach, the login, the organization names single sign-on
+//! hid, the statuses the full-node searches brought (dropped by a REST listing of the same rows,
+//! and by a slim search or the full unit itself once no full unit's latest answer lists the row),
+//! when a search last ran out of time at a page size or tried a larger one ([`PAGE_TRIAL_WAIT`]),
+//! and the batch members a grouped search cannot carry ([`ALONE_TTL`]). Nothing of it is saved;
+//! each start learns it again.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use reqwest::header::ACCEPT;
 use reqwest::{Client, Method, RequestBuilder, Url};
@@ -27,6 +29,21 @@ pub(crate) const PER_PAGE: usize = 100;
 /// How long a search page size that a gateway timeout made smaller is kept before a load tries the
 /// double again (`pull_requests::units::search`): our own number.
 pub(crate) const PAGE_TRIAL_WAIT: Duration = Duration::from_secs(3600);
+
+/// How long a batch member the host refused alone answers that refusal without a request before
+/// it is asked alone once more: our own number.
+pub(crate) const ALONE_TTL: Duration = Duration::from_secs(600);
+
+/// Why a batch member is asked outside its group.
+#[derive(Debug, Clone)]
+pub(crate) enum Alone {
+    /// The host refused the member's own search with `error`: answered from memory until `until`
+    /// ([`ALONE_TTL`]), then asked alone.
+    Refused { until: Instant, error: ProviderError },
+    /// The member's own search answered rows of another name (a renamed or moved repository or
+    /// owner): asked alone, where every row is its own, until its rows carry its name again.
+    Renamed,
+}
 
 /// REST and GraphQL endpoints derived from the web root the user configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,24 +98,30 @@ pub(crate) struct GitHubClient {
     http: Client,
     connection: Connection,
     roots: ApiRoots,
-    owner_kinds: Mutex<HashMap<String, OwnerKind>>,
+    /// Each owner's kind by its lowercase name, in a cell the loads that ask at the same time share:
+    /// the first asks the host, the others wait for its answer. A failed lookup leaves the cell
+    /// empty, so the next load asks again.
+    owner_kinds: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<OwnerKind>>>>,
     /// The signed-in user and their organizations with the time they were looked up; an async
     /// lock so concurrent loads share one lookup.
-    reach: tokio::sync::Mutex<Option<(std::time::Instant, Reach)>>,
+    reach: tokio::sync::Mutex<Option<(Instant, Reach)>>,
     /// The signed-in user's login, once any answer named it.
     login: Mutex<Option<String>>,
-    /// When a search last ran out of time at a page size or tried a larger one, by its query: a
-    /// smaller learned size is tried larger again [`PAGE_TRIAL_WAIT`] after it.
-    page_trials: Mutex<HashMap<String, std::time::Instant>>,
+    /// When a search first had a learned page size, last ran out of time at a page size or tried a
+    /// larger one, by its query: a smaller learned size is tried larger [`PAGE_TRIAL_WAIT`] after it.
+    page_trials: Mutex<HashMap<String, Instant>>,
+    /// The batch members asked outside their group, by their lowercase owner or repository.
+    alone: Mutex<HashMap<String, Alone>>,
     organization_logins: Mutex<HashMap<u64, String>>,
-    /// The checks of the rows the full-node searches listed, by repository and number: what a list
-    /// row's checks are answered from without a request. Each full search answer replaces its rows'
-    /// entries; a REST listing drops them, and so do a slim search and a full search that no longer
-    /// lists a row, unless a full search's latest answer still lists it. At most
+    /// The checks of the rows the full-node units listed, by repository and number: what a list
+    /// row's checks are answered from without a request. Each full answer replaces its rows'
+    /// entries; a REST listing drops them, and so do a slim search and a full unit that no longer
+    /// lists a row, unless a full unit's latest answer still lists it. At most
     /// [`MAX_LISTED_STATUSES`] are kept.
     listed_statuses: Mutex<HashMap<(String, u64), RowStatus>>,
-    /// The rows each full-node search listed in its latest answer, by its query: whether a
-    /// remembered status is still as current as the latest listing of its row.
+    /// The rows each full-node unit listed in its latest answer, by the unit's id (a batch member
+    /// with its own rows, whatever the batch it was asked in): whether a remembered status is still
+    /// as current as the latest listing of its row.
     full_listings: Mutex<HashMap<String, HashSet<RowKey>>>,
 }
 
@@ -119,6 +142,7 @@ impl GitHubClient {
             reach: tokio::sync::Mutex::new(None),
             login: Mutex::new(None),
             page_trials: Mutex::new(HashMap::new()),
+            alone: Mutex::new(HashMap::new()),
             organization_logins: Mutex::new(HashMap::new()),
             listed_statuses: Mutex::new(HashMap::new()),
             full_listings: Mutex::new(HashMap::new()),
@@ -238,15 +262,18 @@ impl GitHubClient {
         Err(ProviderError::Decode(format!("pagination link {url} leaves {}", self.roots.rest)))
     }
 
-    pub(crate) fn cached_owner_kind(&self, owner: &str) -> Option<OwnerKind> {
-        lock(&self.owner_kinds).get(&owner.to_ascii_lowercase()).copied()
+    /// The cell that holds `owner`'s kind, shared by every load of this connection.
+    pub(crate) fn owner_kind_cell(&self, owner: &str) -> Arc<tokio::sync::OnceCell<OwnerKind>> {
+        let mut kinds = lock(&self.owner_kinds);
+        Arc::clone(kinds.entry(owner.to_ascii_lowercase()).or_default())
     }
 
     pub(crate) fn remember_owner_kind(&self, owner: &str, kind: OwnerKind) {
-        lock(&self.owner_kinds).insert(owner.to_ascii_lowercase(), kind);
+        // A kind already known stays: an owner's kind does not change while the app runs.
+        let _known = self.owner_kind_cell(owner).set(kind);
     }
 
-    pub(crate) fn reach_cache(&self) -> &tokio::sync::Mutex<Option<(std::time::Instant, Reach)>> {
+    pub(crate) fn reach_cache(&self) -> &tokio::sync::Mutex<Option<(Instant, Reach)>> {
         &self.reach
     }
 
@@ -260,26 +287,61 @@ impl GitHubClient {
     }
 
     /// Whether the search `query`, whose learned page size is smaller than [`PER_PAGE`], tries a
-    /// larger one now: none ran out of time or tried for [`PAGE_TRIAL_WAIT`]. A yes books the try.
+    /// larger one now: [`PAGE_TRIAL_WAIT`] passed since it first had the learned size in this
+    /// process (a size the engine kept from an earlier start counts from the first load), ran out
+    /// of time or tried. A yes books the try.
     pub(crate) fn takes_page_trial(&self, query: &str) -> bool {
         let mut trials = lock(&self.page_trials);
-        let now = std::time::Instant::now();
-        let is_due = trials.get(query).is_none_or(|at| now.duration_since(*at) >= PAGE_TRIAL_WAIT);
-        if is_due {
-            trials.insert(query.to_owned(), now);
+        let now = Instant::now();
+        let is_due = trials.get(query).is_some_and(|next| now >= *next);
+        if is_due || !trials.contains_key(query) {
+            trials.insert(query.to_owned(), now + PAGE_TRIAL_WAIT);
         }
         is_due
     }
 
     /// The search `query` ran out of time at a page size: no larger one for [`PAGE_TRIAL_WAIT`].
     pub(crate) fn note_page_timeout(&self, query: &str) {
-        lock(&self.page_trials).insert(query.to_owned(), std::time::Instant::now());
+        lock(&self.page_trials).insert(query.to_owned(), Instant::now() + PAGE_TRIAL_WAIT);
     }
 
-    /// Forgets every page size trial, as if [`PAGE_TRIAL_WAIT`] had passed for each.
+    /// Makes every page size trial due, as if [`PAGE_TRIAL_WAIT`] had passed for each.
     #[cfg(test)]
-    pub(crate) fn forget_page_trials(&self) {
-        lock(&self.page_trials).clear();
+    pub(crate) fn age_page_trials(&self) {
+        let now = Instant::now();
+        lock(&self.page_trials).values_mut().for_each(|next| *next = now);
+    }
+
+    /// Why the batch member `scope` is asked outside its group, while it is.
+    pub(crate) fn alone(&self, scope: &str) -> Option<Alone> {
+        lock(&self.alone).get(&scope.to_ascii_lowercase()).cloned()
+    }
+
+    /// The host refused the batch member `scope` alone with `error` ([`ALONE_TTL`]).
+    pub(crate) fn keep_refused(&self, scope: &str, error: ProviderError) {
+        let alone = Alone::Refused { until: Instant::now() + ALONE_TTL, error };
+        lock(&self.alone).insert(scope.to_ascii_lowercase(), alone);
+    }
+
+    /// The batch member `scope` answered rows of another name alone.
+    pub(crate) fn keep_renamed(&self, scope: &str) {
+        lock(&self.alone).insert(scope.to_ascii_lowercase(), Alone::Renamed);
+    }
+
+    /// The batch member `scope` answered alone with its own rows: it goes back into its group.
+    pub(crate) fn rejoin(&self, scope: &str) {
+        lock(&self.alone).remove(&scope.to_ascii_lowercase());
+    }
+
+    /// Ends every refusal's time, as if [`ALONE_TTL`] had passed for each.
+    #[cfg(test)]
+    pub(crate) fn age_refusals(&self) {
+        let now = Instant::now();
+        for alone in lock(&self.alone).values_mut() {
+            if let Alone::Refused { until, .. } = alone {
+                *until = now;
+            }
+        }
     }
 
     pub(crate) fn cached_organization_login(&self, id: u64) -> Option<String> {
@@ -308,11 +370,11 @@ impl GitHubClient {
         }
     }
 
-    /// The full-node search `query` answered with `rows`: the rows that left it lose their
-    /// remembered status unless another full search's latest answer lists them.
-    pub(crate) fn settle_full_listing(&self, query: &str, rows: HashSet<RowKey>) {
+    /// The full-node unit `unit` answered with `rows`: the rows that left it lose their
+    /// remembered status unless another full unit's latest answer lists them.
+    pub(crate) fn settle_full_listing(&self, unit: &str, rows: HashSet<RowKey>) {
         let mut listings = lock(&self.full_listings);
-        let left = listings.insert(query.to_owned(), rows).unwrap_or_default();
+        let left = listings.insert(unit.to_owned(), rows).unwrap_or_default();
         let mut cache = lock(&self.listed_statuses);
         for key in left {
             if !listings.values().any(|listed| listed.contains(&key)) {
@@ -322,7 +384,7 @@ impl GitHubClient {
     }
 
     /// A listing without checks (a slim search node) names `rows`: each loses its remembered
-    /// status unless a full search's latest answer lists it too, whose status is then as current.
+    /// status unless a full unit's latest answer lists it too, whose status is then as current.
     /// Deterministic whichever of the two answered first.
     pub(crate) fn forget_unlisted_statuses(&self, rows: impl IntoIterator<Item = RowKey>) {
         let listings = lock(&self.full_listings);

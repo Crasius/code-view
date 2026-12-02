@@ -61,8 +61,20 @@
 //!   search page documents each qualifier alone; the release before the list units grouped
 //!   repositories this way). A search refused as a whole with a validation error (a repository or
 //!   owner the token cannot see) asks each unit of the batch alone in the same load, so one bad
-//!   unit fails alone. A batch cut at its limit makes each of its units say `Truncated` with its own
-//!   rows and no total; a unit alone in its search takes the search's `issueCount` as its total.
+//!   unit fails alone, and the client keeps the refused unit out of the group: for
+//!   `ALONE_TTL` (ten minutes, ours) it answers its refusal without a request, also when the
+//!   engine asks a unit that failed in a mixed batch alone once more, then it is asked alone once.
+//!   The load after the first is one grouped search for the batch; the first is one grouped
+//!   search, one per unit, nothing more. A grouped search with a row no unit owns (a repository or
+//!   owner renamed or moved: the host answers with the new name, \[untested\]) asks each unit
+//!   alone the same way, and the unit whose own rows carry another name is asked alone from then
+//!   on, every row its own, until they carry its name again: one search more per load. A batch
+//!   cut at its limit makes each of its units say `Truncated` with its own rows and no total; a
+//!   unit alone in its search takes all its rows and the search's `issueCount` as its total.
+//! - A `mine:` unit with chosen owners looks their kinds up side by side, one lookup per owner
+//!   shared with the owner units of the same load. An owner whose lookup fails is left out of the
+//!   search (its `owner:` unit, in "All", says why); the unit fails only when no owner is left. A
+//!   search refused as a whole asks each owner alone and merges what answered.
 //! - Owners. Thirteen owners (twelve organizations and the own account) are two owner searches per
 //!   load of the overview (ten and three), each one to three pages and, after more than one, its
 //!   first page once more, beside two role searches and the reach's two REST requests: a count per
@@ -85,7 +97,8 @@
 mod batch;
 mod search;
 
-use futures_util::future::join_all;
+use futures_util::FutureExt as _;
+use futures_util::future::{self, BoxFuture, join_all};
 use review_core::http::Api;
 use review_core::listing::{
     Keep, ListAsk, ListUnit, Listed, Rank, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest,
@@ -186,11 +199,6 @@ fn role_qualifier(role: PullRequestScope) -> &'static str {
 /// The rows a unit in `state` lists at most when it lists `open` rows in Open.
 fn limit(state: StateFilter, open: usize) -> usize {
     if state == StateFilter::Open { open } else { SETTLED_ROWS }
-}
-
-/// The search pages a unit in `state` reads at most: in Open to its limit, else the first.
-fn max_pages(state: StateFilter) -> usize {
-    if state == StateFilter::Open { usize::MAX } else { 1 }
 }
 
 impl Spec {
@@ -373,29 +381,45 @@ fn chosen_owners(client: &GitHubClient) -> impl Iterator<Item = String> + '_ {
 /// Answers every unit of `requests` in their order: owner and repository role units of one role,
 /// state and window as one search each, every other unit on its own, all side by side.
 pub(crate) async fn load(client: &GitHubClient, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
-    let mut alone = Vec::new();
+    let mut alone: Vec<(&UnitRequest, BoxFuture<'_, Result<UnitRows>>)> = Vec::new();
     let mut groups: Vec<batch::Group> = Vec::new();
-    for request in requests {
-        match Spec::parse(&request.unit.id) {
-            Some(spec) => match batch::Group::key_of(&spec, request) {
-                Some(key) => match groups.iter_mut().find(|group| group.key == key) {
-                    Some(group) => group.add(spec, request),
-                    None => groups.push(batch::Group::new(key, spec, request)),
-                },
-                None => alone.push((request, Some(spec))),
-            },
-            None => alone.push((request, None)),
+    let mut group = |key: batch::Key, scope: String, request| {
+        if let Some(group) = groups.iter_mut().find(|group| group.key == key) {
+            group.add(scope, request);
+        } else {
+            let mut group = batch::Group::new(key);
+            group.add(scope, request);
+            groups.push(group);
         }
-    }
-    let singles = join_all(alone.into_iter().map(|(request, spec)| async move {
-        let outcome = match spec {
-            Some(spec) => answer(client, spec, request).await,
-            None => Err(unknown(request)),
+    };
+    for request in requests {
+        let Some(spec) = Spec::parse(&request.unit.id) else {
+            alone.push((request, future::ready(Err(unknown(request))).boxed()));
+            continue;
         };
-        UnitAnswer { unit: request.unit.id.clone(), outcome }
+        let single = match spec {
+            Spec::Mine { role, owners, state } => {
+                mine(client, role, owners, state, request).boxed()
+            }
+            Spec::Login => login(client).boxed(),
+            Spec::Reach { state } => reach(client, state).boxed(),
+            Spec::Repository { key, state } => repository(client, key, state).boxed(),
+            Spec::Owner { name, state } => {
+                group(batch::Key::Owners { state, window: request.window }, name, request);
+                continue;
+            }
+            Spec::RepositoryRole { key, role, state } => {
+                group(batch::Key::Repositories { role, state }, key, request);
+                continue;
+            }
+        };
+        alone.push((request, single));
+    }
+    let singles = join_all(alone.into_iter().map(|(request, single)| async move {
+        UnitAnswer { unit: request.unit.id.clone(), outcome: single.await }
     }));
     let grouped = join_all(groups.iter().map(|group| group.answer(client)));
-    let (singles, grouped) = futures_util::future::join(singles, grouped).await;
+    let (singles, grouped) = future::join(singles, grouped).await;
     let mut answers: Vec<UnitAnswer> =
         singles.into_iter().chain(grouped.into_iter().flatten()).collect();
     let order = |answer: &UnitAnswer| {
@@ -405,62 +429,84 @@ pub(crate) async fn load(client: &GitHubClient, requests: &[UnitRequest]) -> Vec
     answers
 }
 
-async fn answer(client: &GitHubClient, spec: Spec, request: &UnitRequest) -> Result<UnitRows> {
-    match spec {
-        Spec::Mine { role, owners, state } => {
-            client.require_token("Listing pull requests across repositories")?;
-            let mut terms = vec![role.qualifier().to_owned()];
-            for owner in &owners {
-                terms.push(owners::owner_kind(client, owner).await?.search_qualifier(owner));
-            }
-            let terms: Vec<&str> = terms.iter().map(String::as_str).collect();
-            let query = search::query(state, &terms);
-            let search = Search {
-                query: &query,
-                node: Node::Full,
-                limit: limit(state, MAX_SEARCH_RESULTS),
-                max_pages: max_pages(state),
-                first_page: None,
-                page_size: request.page_size,
-            };
-            let found = search::pages(client, search).await?;
-            let access = found.access(client);
-            let shown = found.rows.len();
-            Ok(UnitRows {
-                truncated: found.has_more.then_some(Truncated { shown, total: found.matched }),
-                page_size: found.page_size,
-                access,
-                ..UnitRows::full(found.rows)
-            })
-        }
-        Spec::Login => {
-            client.require_token("Reading your account")?;
-            owners::login(client).await?;
-            Ok(UnitRows::full(Vec::new()))
-        }
-        Spec::Reach { state } => reach(client, state).await,
-        Spec::Repository { key, state } => {
-            let walk = super::list_repository(client, &key, state).await?;
-            let shown = walk.items.len();
-            Ok(UnitRows {
-                truncated: walk.has_more.then_some(Truncated { shown, total: None }),
-                ..UnitRows::full(walk.items)
-            })
-        }
-        // A batch of one: the units of a batch are answered together (`batch.rs`).
-        Spec::Owner { .. } | Spec::RepositoryRole { .. } => {
-            let key = batch::Group::key_of(&spec, request);
-            let group = key.map(|key| batch::Group::new(key, spec, request));
-            let answers = match group {
-                Some(group) => group.answer(client).await,
-                None => Vec::new(),
-            };
-            answers
-                .into_iter()
-                .next()
-                .map_or_else(|| Err(unknown(request)), |answer| answer.outcome)
+/// A `mine:` unit: its role across the host, or across the chosen owners whose kind is known. An
+/// owner whose lookup failed is left out (its own `owner:` unit says why); the unit fails only
+/// when no owner is left. A search the host refuses as a whole for one of several owners asks
+/// each owner alone and merges what answered.
+async fn mine(
+    client: &GitHubClient,
+    role: Role,
+    owners: Vec<String>,
+    state: StateFilter,
+    request: &UnitRequest,
+) -> Result<UnitRows> {
+    client.require_token("Listing pull requests across repositories")?;
+    let kinds = join_all(owners.iter().map(|owner| owners::owner_kind(client, owner))).await;
+    let mut qualifiers = Vec::new();
+    let mut lookup_error = None;
+    for (owner, kind) in owners.iter().zip(kinds) {
+        match kind {
+            Ok(kind) => qualifiers.push(kind.search_qualifier(owner)),
+            Err(error) => lookup_error = lookup_error.or(Some(error)),
         }
     }
+    if let Some(error) = lookup_error.filter(|_| qualifiers.is_empty()) {
+        return Err(error);
+    }
+    let search = |qualifiers: Vec<String>| async move {
+        let terms: Vec<&str> = std::iter::once(role.qualifier())
+            .chain(qualifiers.iter().map(String::as_str))
+            .collect();
+        let query = search::query(state, &terms);
+        let search = Search {
+            query: &query,
+            node: Node::Full,
+            limit: limit(state, MAX_SEARCH_RESULTS),
+            first_page: None,
+            page_size: request.page_size,
+        };
+        search::pages(client, search).await
+    };
+    let found = match search(qualifiers.clone()).await {
+        Err(error) if search::is_refused_as_a_whole(&error) && qualifiers.len() > 1 => {
+            let each = join_all(qualifiers.into_iter().map(|one| search(vec![one]))).await;
+            let (answered, refused): (Vec<_>, Vec<_>) = each.into_iter().partition(Result::is_ok);
+            if answered.is_empty() {
+                return Err(refused.into_iter().find_map(Result::err).unwrap_or(error));
+            }
+            search::merge(answered.into_iter().filter_map(Result::ok).collect())
+        }
+        found => found?,
+    };
+    client.settle_full_listing(
+        request.unit.id.as_str(),
+        found.rows.iter().map(search::row_key).collect(),
+    );
+    let access = found.access(client);
+    let shown = found.rows.len();
+    Ok(UnitRows {
+        truncated: found.has_more.then_some(Truncated { shown, total: found.matched }),
+        page_size: found.page_size,
+        access,
+        ..UnitRows::full(found.rows)
+    })
+}
+
+/// The `login` unit: no rows, the login learned.
+async fn login(client: &GitHubClient) -> Result<UnitRows> {
+    client.require_token("Reading your account")?;
+    owners::login(client).await?;
+    Ok(UnitRows::full(Vec::new()))
+}
+
+/// A `repo:{key}` unit: the repository's REST list.
+async fn repository(client: &GitHubClient, key: String, state: StateFilter) -> Result<UnitRows> {
+    let walk = super::list_repository(client, &key, state).await?;
+    let shown = walk.items.len();
+    Ok(UnitRows {
+        truncated: walk.has_more.then_some(Truncated { shown, total: None }),
+        ..UnitRows::full(walk.items)
+    })
 }
 
 fn unknown(request: &UnitRequest) -> ProviderError {

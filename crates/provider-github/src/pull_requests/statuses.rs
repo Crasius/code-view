@@ -4,15 +4,22 @@
 //! commit's check rollup with its first page of check runs and statuses, and the review decision,
 //! and the client keeps them ([`GitHubClient::listed_status`]), so those rows cost no request.
 //! Rows of a slim search (the owner units) and of a repository's REST listing have neither checks
-//! nor votes. A kept status is served only while a full search's latest answer lists its row (a
-//! REST listing drops it at once), so nothing stale is answered. For those rows, the ones on screen, one GraphQL request per [`ROWS_PER_QUERY`] asks
-//! each pull request under an alias (`pr7: pullRequest(number: 7)`), which also tells the required
-//! checks (`isRequired` takes the pull request as an argument, so only a query that names it can
-//! ask) and every user's latest review. A listing asks no status itself: a repository unit answers
-//! its rows at once, also off screen and when every page answered 304. A number GitHub does not
-//! know comes back as `null` with a `NOT_FOUND` error and is left out
-//! ([`graphql::execute_found`]). GraphQL needs a token: anonymous rows report nothing and keep the
-//! listed reviewers.
+//! nor votes. A kept status is served only while a full unit's latest answer lists its row; a REST
+//! listing drops it at once, a slim page when no full unit lists the row (`units/search.rs` names
+//! the one case this does not cover).
+//!
+//! For the other rows, the ones on screen, one GraphQL request per [`ROWS_PER_QUERY`] asks each
+//! pull request under an alias (`pr7: pullRequest(number: 7)`), which also tells the required
+//! checks and every user's latest review. `isRequired` takes the pull request as an argument
+//! (\[docs\] GraphQL objects `CheckRun` and `StatusContext`, field `isRequired` with the argument
+//! `pullRequestNumber`), so only a query that names the pull request can ask. A listing asks no
+//! status itself: a repository unit answers its rows at once, also off screen and when every page
+//! answered 304.
+//!
+//! A number GitHub does not know comes back as `null` with a `NOT_FOUND` error (\[untested\]
+//! against github.com; the shape the mock answers, `graphql::execute_found`) and is left out.
+//! Without a token no status is asked (\[docs\] "Forming calls with GraphQL": the GraphQL API
+//! needs authentication): anonymous rows report nothing and keep the listed reviewers.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;

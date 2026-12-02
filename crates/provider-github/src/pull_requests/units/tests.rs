@@ -1,6 +1,6 @@
 //! The list units of the GitHub provider against a mock GitHub Enterprise host: the role searches
-//! (`involves:@me`, `review-requested:@me`), the reach lookup, one search per owner and one REST
-//! list per repository, each answered on its own. `.expect(n)` is verified when the server drops.
+//! (`involves:@me`, `review-requested:@me`), the reach lookup, the grouped owner searches and one
+//! REST list per repository, each unit answered on its own. `.expect(n)` is verified when the server drops.
 //! The tests of the fixes of the second review sit in the child modules: `batches.rs` (the grouped
 //! searches, the chosen owners, the login unit), `walks.rs` (limits, cuts, page sizes, moved rows)
 //! and `rows.rs` (what a row carries, the reach's access problem, restored cases).
@@ -627,7 +627,7 @@ async fn a_page_size_learned_from_a_504_is_kept_and_grows_back() {
         .expect(0)
         .mount(&server)
         .await;
-    provider.client.forget_page_trials();
+    provider.client.age_page_trials();
     let grown = answer(&provider, at(Some(50))).await.expect("tries 100 again");
     assert_eq!((numbers(&grown.rows), grown.page_size), (vec![5], Some(100)));
     server.verify().await;
@@ -636,6 +636,27 @@ async fn a_page_size_learned_from_a_504_is_kept_and_grows_back() {
     graphql(REVIEW).respond_with(timed_out()).expect(4).mount(&server).await;
     let error = answer(&provider, at(None)).await.expect_err("every size");
     assert_eq!(error.to_string(), "504 Gateway Time-out (504 from /api/graphql)");
+    server.verify().await;
+
+    // Should-fix finding 1 of the fix review: a size the engine kept from an earlier start was
+    // tried at its double on every start's first load. A fresh provider starts at it.
+    server.reset().await;
+    graphql(REVIEW)
+        .and(body_string_contains(r#""first":50"#))
+        .respond_with(results(&[node("acme/app", 5, "2026-10-01T10:00:00Z", None)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    graphql(REVIEW)
+        .and(body_string_contains(r#""first":100"#))
+        .respond_with(timed_out())
+        .expect(0)
+        .mount(&server)
+        .await;
+    let restarted = provider_with_token(&server);
+    let request = UnitRequest { page_size: Some(50), ..UnitRequest::full(review) };
+    let kept = answer(&restarted, request).await.expect("starts at 50");
+    assert_eq!((numbers(&kept.rows), kept.page_size), (vec![5], Some(50)));
 }
 
 /// Each page of a repository's list is revalidated on its own: page 1 answered 304 brings its

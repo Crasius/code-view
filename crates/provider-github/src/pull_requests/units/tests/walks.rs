@@ -10,8 +10,8 @@ use wiremock::matchers::{body_string_contains, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use super::{
-    INVOLVED, answer, fixture, graphql, in_repository, node, numbers, ok_json, page_number,
-    provider_with_token, query, unit,
+    INVOLVED, Paged, answer, fixture, graphql, in_repository, node, numbers, ok_json, page_number,
+    page_of, provider_with_token, query, results, timed_out, unit,
 };
 
 /// `GET /repos/acme/site/pulls?state=closed` with `pages` linked pages of 100 rows, each with three
@@ -241,6 +241,94 @@ async fn a_pull_request_updated_while_a_repository_pages_stays_listed() {
     assert_eq!(listed.first(), Some(&120), "the moved row, first");
     listed.sort_unstable();
     assert_eq!(listed, (1..=150).collect::<Vec<_>>(), "every row once");
+}
+
+/// Regression (blocking finding 2 of the fix review): a merged or closed repository role unit read
+/// its small first page and stopped there, 20 rows of the whole batch. The row limit ends the walk:
+/// the newest 100, cut only while the host names more.
+#[tokio::test]
+async fn a_merged_repository_role_unit_takes_the_newest_100() {
+    for (served, cut) in [(100, None), (150, Some(Truncated { shown: 100, total: Some(150) }))] {
+        let server = MockServer::start().await;
+        // The first page of 20, the other 80, the first page once more.
+        graphql(r#""q":"is:pr is:merged review-requested:@me repo:acme/app sort:updated""#)
+            .respond_with(Paged { served, matched: served })
+            .expect(3)
+            .mount(&server)
+            .await;
+        let provider = provider_with_token(&server);
+        let merged = ListAsk {
+            state: StateFilter::Merged,
+            repositories: vec!["acme/app".to_owned()],
+            ..query(PullRequestScope::ReviewRequested)
+        };
+        let role = PullRequestScope::ReviewRequested.name();
+        let app = unit(&provider, &merged, &format!("repo:acme/app:{role}:merged"));
+
+        let rows = answer(&provider, UnitRequest::full(app)).await.expect("the newest");
+        assert_eq!(rows.rows.len(), 100, "served {served}");
+        assert_eq!(rows.truncated, cut, "served {served}");
+    }
+}
+
+/// Regression (should-fix finding 4 of the fix review): a gateway timeout on the small first page
+/// halved the page size from 100, so the same page of 20 was asked again three times. It is asked
+/// at half the size that ran out of time.
+#[tokio::test]
+async fn a_timed_out_small_first_page_is_asked_at_half_its_size() {
+    let server = MockServer::start().await;
+    let review = r#""q":"is:pr is:open review-requested:@me repo:acme/app sort:updated""#;
+    graphql(review)
+        .and(body_string_contains(r#""first":20"#))
+        .respond_with(timed_out())
+        .expect(1)
+        .mount(&server)
+        .await;
+    graphql(review)
+        .and(body_string_contains(r#""first":10,"#))
+        .respond_with(results(&[node("acme/app", 7, "2026-10-01T10:00:00Z", None)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider_with_token(&server);
+    let role = PullRequestScope::ReviewRequested.name();
+    let ask = in_repository("acme/app", PullRequestScope::ReviewRequested);
+    let app = unit(&provider, &ask, &format!("repo:acme/app:{role}:open"));
+
+    let rows = answer(&provider, UnitRequest::full(app)).await.expect("10 passed");
+    assert_eq!((numbers(&rows.rows), rows.page_size), (vec![7], Some(10)));
+}
+
+/// Should-fix finding 4 of the fix review: the closing read of the first page only adds rows, so
+/// its failure failed a unit whose pages were all read. The walked rows stand.
+#[tokio::test]
+async fn a_failed_second_read_of_the_first_page_keeps_the_walked_rows() {
+    let server = MockServer::start().await;
+    graphql(INVOLVED)
+        .and(body_string_contains(r#""cursor":null"#))
+        .respond_with(page_of(&[node("acme/app", 1, "2026-10-02T10:00:00Z", None)], true))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    graphql(INVOLVED)
+        .and(body_string_contains(r#""cursor":null"#))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&server)
+        .await;
+    graphql(INVOLVED)
+        .and(body_string_contains(r#""cursor":"c""#))
+        .respond_with(results(&[node("acme/app", 2, "2026-10-01T10:00:00Z", None)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider_with_token(&server);
+    let involved = unit(&provider, &query(PullRequestScope::Visible), "mine:involved:open");
+
+    let rows = answer(&provider, UnitRequest::full(involved)).await.expect("both pages");
+    assert_eq!(numbers(&rows.rows), [1, 2]);
 }
 
 /// A search in Open reads its small first page, then pages on at full size only while the host

@@ -59,15 +59,18 @@ impl OwnerKind {
     }
 }
 
-/// Looks the owner up once per connection (`GET /users/{owner}` answers for organizations too).
+/// Looks the owner up once per connection: `GET /users/{owner}` answers for organizations too
+/// (\[untested\] here; the release before the list units looked owners up the same way). Loads
+/// that ask at the same time share one lookup; a failed one is asked again by the next load.
 pub(crate) async fn owner_kind(client: &GitHubClient, owner: &str) -> Result<OwnerKind> {
-    if let Some(kind) = client.cached_owner_kind(owner) {
-        return Ok(kind);
-    }
-    let dto: OwnerDto = client.get_json(&format!("/users/{}", encode(owner))).await?;
-    let kind = OwnerKind::from_type(&dto.kind);
-    client.remember_owner_kind(owner, kind);
-    Ok(kind)
+    let cell = client.owner_kind_cell(owner);
+    let kind = cell
+        .get_or_try_init(|| async {
+            let dto: OwnerDto = client.get_json(&format!("/users/{}", encode(owner))).await?;
+            Ok::<_, ProviderError>(OwnerKind::from_type(&dto.kind))
+        })
+        .await?;
+    Ok(*kind)
 }
 
 /// The signed-in user and the organizations the token sees: the owners of a connection that shows
@@ -97,12 +100,23 @@ impl Reach {
     pub(crate) fn problem(&self, client: &GitHubClient) -> Option<AccessProblem> {
         let connection = client.connection();
         let web = connection.base_url().trim_end_matches('/');
+        let no_scope = "Your organizations can't be listed: the token lacks the read:org scope.";
         match self.unlisted {
+            // A GitHub CLI token is not changed on the token page (`sso.rs`): `gh` adds the scope.
+            Some(Unlisted::MissingScope) if sso::is_oauth_token(connection) => Some(AccessProblem {
+                status: 403,
+                title: no_scope.to_owned(),
+                fix: "Run gh auth refresh -s read:org in a terminal, then choose Fix token and Use \
+                      my GitHub CLI sign-in again, or name the organizations in the connection's \
+                      owners."
+                    .to_owned(),
+                actions: Vec::new(),
+            }),
             Some(Unlisted::MissingScope) => Some(AccessProblem {
                 status: 403,
-                title: "Your organizations can't be listed: the token lacks the read:org scope."
-                    .to_owned(),
-                fix: "Add the read:org scope to the token on its page, or name the organizations                       in the connection's owners."
+                title: no_scope.to_owned(),
+                fix: "Add the read:org scope to the token on its page, or name the organizations \
+                      in the connection's owners."
                     .to_owned(),
                 actions: vec![ProblemAction {
                     label: "Add read:org".to_owned(),
@@ -112,7 +126,8 @@ impl Reach {
             }),
             Some(Unlisted::FineGrained) => Some(AccessProblem {
                 status: 403,
-                title: "A fine-grained token can't list your organizations: only your own                         account is listed."
+                title: "A fine-grained token can't list your organizations: only your own account \
+                        is listed."
                     .to_owned(),
                 fix: "Name the token's organization in the connection's owners with Fix.".to_owned(),
                 actions: Vec::new(),

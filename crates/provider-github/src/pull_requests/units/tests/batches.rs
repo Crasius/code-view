@@ -129,10 +129,11 @@ async fn an_owner_batch_cut_at_its_limit_says_truncated_on_each_unit() {
     let server = MockServer::start().await;
     mount_organization(&server, "acme").await;
     mount_organization(&server, "tools").await;
+    let nodes: Vec<_> =
+        (1..=100).map(|number| node("acme/app", number, "2026-10-01T10:00:00Z", None)).collect();
     graphql(r#""q":"is:pr is:merged org:acme org:tools sort:updated""#)
         .respond_with(ok_json(json!({ "data": { "search": { "issueCount": 400,
-            "pageInfo": { "hasNextPage": true, "endCursor": "c" },
-            "nodes": [node("acme/app", 1, "2026-10-01T10:00:00Z", None)] } } })))
+            "pageInfo": { "hasNextPage": true, "endCursor": "c" }, "nodes": nodes } } })))
         .expect(1)
         .mount(&server)
         .await;
@@ -146,8 +147,147 @@ async fn an_owner_batch_cut_at_its_limit_says_truncated_on_each_unit() {
         answers.iter().map(|answer| answer.outcome.as_ref().expect("rows").truncated).collect();
     assert_eq!(
         cut,
-        [Some(Truncated { shown: 1, total: None }), Some(Truncated { shown: 0, total: None })]
+        [Some(Truncated { shown: 100, total: None }), Some(Truncated { shown: 0, total: None })]
     );
+}
+
+/// Regression (blocking finding 3 of the fix review): one chosen owner the host does not know
+/// failed every role search of the connection. The owner is left out of the search, and its own
+/// `owner:` unit says why.
+#[tokio::test]
+async fn a_chosen_owner_that_cannot_be_looked_up_leaves_the_role_search_to_the_others() {
+    let server = MockServer::start().await;
+    mount_organization(&server, "acme").await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/users/gone"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "message": "Not Found" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    graphql(r#""q":"is:pr is:open involves:@me org:acme sort:updated""#)
+        .respond_with(results(&[node("acme/app", 4, "2026-10-01T10:00:00Z", None)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["acme", "gone"], Some(TOKEN));
+    let all = query(PullRequestScope::Visible);
+    let involved = unit(&provider, &all, "mine:involved:acme,gone:open");
+
+    let rows = answer(&provider, UnitRequest::full(involved)).await.expect("acme's rows");
+    assert_eq!(numbers(&rows.rows), [4]);
+}
+
+/// A narrowed role search the host refuses as a whole for one of its owners asks each owner alone
+/// and merges what answered, the most recently updated first.
+#[tokio::test]
+async fn a_refused_role_search_asks_each_chosen_owner_alone() {
+    let server = MockServer::start().await;
+    mount_organization(&server, "acme").await;
+    mount_organization(&server, "tools").await;
+    mount_organization(&server, "hidden").await;
+    let involved = |owners: &str| {
+        graphql(&format!(r#""q":"is:pr is:open involves:@me {owners} sort:updated""#))
+    };
+    involved("org:acme org:tools org:hidden")
+        .respond_with(invalid_search())
+        .expect(1)
+        .mount(&server)
+        .await;
+    involved("org:acme")
+        .respond_with(results(&[node("acme/app", 1, "2026-10-01T10:00:00Z", None)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    involved("org:tools")
+        .respond_with(results(&[node("tools/cli", 2, "2026-10-02T10:00:00Z", None)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    involved("org:hidden").respond_with(invalid_search()).expect(1).mount(&server).await;
+    let provider = provider(&server, &["acme", "tools", "hidden"], Some(TOKEN));
+    let unit =
+        unit(&provider, &query(PullRequestScope::Visible), "mine:involved:acme,tools,hidden:open");
+
+    let rows = answer(&provider, UnitRequest::full(unit)).await.expect("the owners that answered");
+    assert_eq!(numbers(&rows.rows), [2, 1]);
+}
+
+/// Regression (should-fix finding 2 of the fix review): a repository the token cannot see cost a
+/// refused grouped search and one search per repository on every load. The refused one is kept
+/// out of the group: the next load is one grouped search, and its refusal, also when asked alone,
+/// is answered from memory until our wait passed; then it is asked alone once.
+#[tokio::test]
+async fn a_refused_repository_is_kept_out_of_its_batch() {
+    let server = MockServer::start().await;
+    let review = |repositories: &str| {
+        graphql(&format!(r#""q":"is:pr is:open review-requested:@me {repositories} sort:updated""#))
+    };
+    review("repo:acme/app repo:acme/site repo:acme/gone")
+        .respond_with(invalid_search())
+        .expect(1)
+        .mount(&server)
+        .await;
+    review("repo:acme/app repo:acme/site")
+        .respond_with(results(&[node("acme/site", 8, "2026-10-02T10:00:00Z", None)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for key in ["acme/app", "acme/site"] {
+        review(&format!("repo:{key}")).respond_with(results(&[])).expect(1).mount(&server).await;
+    }
+    review("repo:acme/gone").respond_with(invalid_search()).expect(2).mount(&server).await;
+    let provider = provider_with_token(&server);
+    let request = |key: &str| {
+        let listed = provider.list_units(&favorite(key, PullRequestScope::ReviewRequested));
+        UnitRequest::full(listed.units[0].clone())
+    };
+    let batch = [request("acme/app"), request("acme/site"), request("acme/gone")];
+
+    for load in 0..2 {
+        let answers = provider.load_units(&batch).await;
+        assert!(answers[0].outcome.is_ok() && answers[1].outcome.is_ok(), "load {load}");
+        assert_eq!(answers[2].outcome.as_ref().expect_err("gone").status(), Some(422));
+    }
+    let again = provider.load_units(&batch[2..]).await;
+    assert_eq!(again[0].outcome.as_ref().expect_err("from memory").status(), Some(422));
+    provider.client.age_refusals();
+    let after = provider.load_units(&batch[2..]).await;
+    assert_eq!(after[0].outcome.as_ref().expect_err("asked alone once").status(), Some(422));
+}
+
+/// Regression (should-fix finding 3 of the fix review): rows no unit of a grouped search owns
+/// (`acme/old` was renamed to `acme/new`, and its search answers the new name) were dropped. The
+/// batch asks each repository alone, where every row is the unit's own, and keeps the renamed one
+/// alone from then on.
+#[tokio::test]
+async fn a_renamed_repository_keeps_its_rows() {
+    let server = MockServer::start().await;
+    let review = |repositories: &str| {
+        graphql(&format!(r#""q":"is:pr is:open review-requested:@me {repositories} sort:updated""#))
+    };
+    let renamed = node("acme/new", 3, "2026-10-01T10:00:00Z", None);
+    review("repo:acme/old repo:acme/site")
+        .respond_with(results(std::slice::from_ref(&renamed)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    review("repo:acme/old").respond_with(results(&[renamed])).expect(2).mount(&server).await;
+    review("repo:acme/site").respond_with(results(&[])).expect(2).mount(&server).await;
+    let provider = provider_with_token(&server);
+    let request = |key: &str| {
+        let listed = provider.list_units(&favorite(key, PullRequestScope::ReviewRequested));
+        UnitRequest::full(listed.units[0].clone())
+    };
+    let batch = [request("acme/old"), request("acme/site")];
+
+    for load in 0..2 {
+        let answers = provider.load_units(&batch).await;
+        let rows: Vec<Vec<u64>> = answers
+            .iter()
+            .map(|answer| numbers(&answer.outcome.as_ref().expect("rows").rows))
+            .collect();
+        assert_eq!(rows, [vec![3], vec![]], "load {load}");
+    }
 }
 
 /// Regression (entry 18 of the second review): on a connection that chose owners, the role lists
@@ -156,10 +296,12 @@ async fn an_owner_batch_cut_at_its_limit_says_truncated_on_each_unit() {
 #[tokio::test]
 async fn a_connection_with_chosen_owners_lists_nothing_outside_them() {
     let server = MockServer::start().await;
-    // The three role units look the owner's kind up side by side, before any answer is kept.
+    // The three role units look the owner's kind up side by side and share one lookup (should-fix
+    // finding 7 of the fix review: each asked on its own).
     Mock::given(method("GET"))
         .and(path("/api/v3/users/contoso"))
         .respond_with(ok_json(json!({ "login": "contoso", "type": "Organization" })))
+        .expect(1)
         .mount(&server)
         .await;
     for role in ["involves:@me", "review-requested:@me", "author:@me"] {

@@ -148,8 +148,42 @@ async fn a_token_without_read_org_says_why_its_organizations_are_missing() {
     let found = answer(&provider, UnitRequest::full(reach)).await.expect("the reach");
     assert_eq!(super::ids(&found.found), ["owner:mona:open"]);
     let problem = found.access.expect("the organizations are unknown");
-    assert!(problem.title.contains("read:org"), "{}", problem.title);
+    assert_eq!(
+        problem.title,
+        "Your organizations can't be listed: the token lacks the read:org scope."
+    );
+    assert_eq!(
+        problem.fix,
+        "Add the read:org scope to the token on its page, or name the organizations in the \
+         connection's owners."
+    );
+    assert_eq!(problem.actions[0].label, "Add read:org");
     assert_eq!(problem.actions[0].url, format!("{}/settings/tokens", server.uri()));
+}
+
+/// A GitHub CLI token without `read:org` is not changed on the token page: the reach names the
+/// `gh` command that adds the scope instead of a link there.
+#[tokio::test]
+async fn a_cli_token_without_read_org_names_gh_auth_refresh() {
+    let server = MockServer::start().await;
+    mount_user(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/user/orgs"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "message": "Forbidden" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &[], Some(CLI_TOKEN));
+    let reach = unit(&provider, &query(PullRequestScope::Visible), "reach:open");
+
+    let found = answer(&provider, UnitRequest::full(reach)).await.expect("the reach");
+    let problem = found.access.expect("the organizations are unknown");
+    assert_eq!(
+        problem.fix,
+        "Run gh auth refresh -s read:org in a terminal, then choose Fix token and Use my GitHub \
+         CLI sign-in again, or name the organizations in the connection's owners."
+    );
+    assert!(problem.actions.is_empty(), "{:?}", problem.actions);
 }
 
 /// A fine-grained token gets an empty list of organizations whatever it can see: the reach says
@@ -175,8 +209,62 @@ async fn a_fine_grained_token_says_it_cannot_list_organizations() {
 
     let found = answer(&provider, UnitRequest::full(reach)).await.expect("the reach");
     let problem = found.access.expect("the organizations are unknown");
-    assert!(problem.title.contains("fine-grained"), "{}", problem.title);
-    assert!(problem.fix.contains("owners"), "{}", problem.fix);
+    assert_eq!(
+        problem.title,
+        "A fine-grained token can't list your organizations: only your own account is listed."
+    );
+    assert_eq!(problem.fix, "Name the token's organization in the connection's owners with Fix.");
+}
+
+/// Regression (blocking finding 4 of the fix review): the latest listing of a full search was kept
+/// by its query, and a batch's query changes with its composition. A row an old composition listed
+/// stayed "listed by a full search" for good, so a slim owner row served its old status. The
+/// listing is kept by unit: `acme/a`'s own answer without #9 replaces the one with it.
+#[tokio::test]
+async fn a_batch_of_another_composition_replaces_its_units_listing() {
+    let server = MockServer::start().await;
+    mount_organization(&server, "acme").await;
+    let pending = node("acme/a", 9, "2026-10-01T10:00:00Z", Some("PENDING"));
+    graphql(r#""q":"is:pr is:open review-requested:@me repo:acme/a repo:acme/b sort:updated""#)
+        .respond_with(results(std::slice::from_ref(&pending)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    graphql(r#""q":"is:pr is:open review-requested:@me repo:acme/a sort:updated""#)
+        .respond_with(results(&[]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    graphql(r#""q":"is:pr is:open org:acme sort:updated""#)
+        .respond_with(results(&[pending]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .and(body_string_contains("pr9: pullRequest(number: 9)"))
+        .respond_with(ok_json(json!({ "data": { "repository": { "pr9": {
+            "number": 9, "reviewDecision": "APPROVED",
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] }
+        } } } })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["acme"], Some(TOKEN));
+    let request = |key: &str| {
+        let review = ListAsk {
+            repositories: vec![key.to_owned()],
+            ..query(PullRequestScope::ReviewRequested)
+        };
+        UnitRequest::full(provider.list_units(&review).units[0].clone())
+    };
+    let acme = unit(&provider, &query(PullRequestScope::Visible), "owner:acme:open");
+
+    provider.load_units(&[request("acme/a"), request("acme/b")]).await;
+    provider.load_units(&[request("acme/a")]).await;
+    answer(&provider, UnitRequest::full(acme)).await.expect("the slim search");
+    let status = provider.row_statuses("acme/a", &[9]).await.expect("a status")[0].1.reported;
+    assert_eq!(status, Some(CheckState::Passed), "asked again");
 }
 
 /// Restored (entry 23 of the second review): "Created by me" before the login is known asks

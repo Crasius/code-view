@@ -5,9 +5,12 @@
 //!   statuses cost no request of their own and the client keeps them; an owner search asks the
 //!   slim node (no contexts, no reviews): its rows name no reviewer, and their checks and votes
 //!   come from `row_statuses` for the rows on screen. A kept status is served only while a full
-//!   search's latest answer lists its row: a full search forgets the rows that left it, a slim
-//!   page the rows no full search lists, so a row that stays in a slim search after it left the
-//!   full ones has its status asked again, whichever unit answered first.
+//!   unit's latest answer lists its row. The caller settles each full unit's rows under the unit's
+//!   id (a batch member with its own rows, so a batch of another composition replaces the same
+//!   entry): a full unit forgets the rows that left it, a slim page the rows no full unit lists,
+//!   so a row that stays in a slim search after it left the full ones has its status asked again,
+//!   whichever unit answered first. Not covered: a full unit nothing loads any more keeps its
+//!   latest listing until its rows' statuses are replaced or the cache starts over.
 //! - Cost, derived from the documented formula and not measured (\[docs\] GraphQL rate and query
 //!   limits: "Add up the number of requests needed to fulfill each unique connection in the call.
 //!   Assume every request will reach the first or last argument limits", "Divide the number by
@@ -20,10 +23,13 @@
 //!   (\[docs\] "If GitHub takes more than 10 seconds to process an API request, GitHub will terminate
 //!   the request", GraphQL rate and query limits, Timeouts). A full page can time out where a
 //!   smaller one passes (\[observed\] with a fine-grained token), so such a page is asked again at
-//!   half the page size, down to [`MIN_SEARCH_PAGE`]; the size that passed goes back with the
+//!   half the size it asked, down to [`MIN_SEARCH_PAGE`]; the size that passed goes back with the
 //!   answer and the unit's next load starts there. A smaller learned size is tried at its double
-//!   once [`PAGE_TRIAL_WAIT`] passed since the search last ran out of time or tried: the stored
-//!   size follows the host back up, and a host that stays slow costs one timed-out page per hour.
+//!   once [`PAGE_TRIAL_WAIT`] passed since the search first had it in this process, last ran out
+//!   of time or tried: the stored size follows the host back up, and a host that stays slow costs
+//!   one timed-out page per search and [`PAGE_TRIAL_WAIT`], none at a start.
+//! - A unit in state Open pages to its limit; in any other state its limit is the newest 100
+//!   (`units.rs`), so the row limit ends the walk there too, whatever the page size.
 //! - A search says how many results matched: `issueCount` (\[docs\] "The total number of issues
 //!   that matched the search query. Regardless of the total number of matches, a maximum of 1,000
 //!   results will be available across all types", `SearchResultItemConnection`). A null node (a
@@ -33,9 +39,10 @@
 //! - The results are sorted by update, so a pull request updated while a search pages moves to
 //!   the front and can slip past the pages still to read. A walk of more than one page reads its
 //!   first page once more at the end and adds the rows it had not seen; a row read twice (the
-//!   shift moved it onto the next page too) is kept once. Not covered: a pull request that leaves
-//!   the search during the walk (closed) moves the later ones up, so one of them can be skipped
-//!   until the next load.
+//!   shift moved it onto the next page too) is kept once. That read only adds: when it fails, the
+//!   rows already walked stand and the next load catches up. Not covered: a pull request that
+//!   leaves the search during the walk (closed) moves the later ones up, so one of them can be
+//!   skipped until the next load.
 //!
 //! [`PAGE_TRIAL_WAIT`]: crate::client::PAGE_TRIAL_WAIT
 
@@ -109,9 +116,8 @@ pub(super) enum Node {
 pub(super) struct Search<'a> {
     pub query: &'a str,
     pub node: Node,
+    /// Results read at most: they end the walk.
     pub limit: usize,
-    /// Pages read at most: one for a unit in a state other than Open, which lists the newest.
-    pub max_pages: usize,
     /// A smaller first page than the page size, for a search that usually answers few rows.
     pub first_page: Option<usize>,
     /// The page size that passed last time.
@@ -213,8 +219,9 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
         let first = (search.limit - walked.fetched).min(size);
         let page = match ask(first, walked.cursor.clone()).await {
             Ok(page) => page,
-            Err(error) if is_gateway_timeout(&error) && page_size / 2 >= MIN_SEARCH_PAGE => {
-                page_size /= 2;
+            Err(error) if is_gateway_timeout(&error) && first / 2 >= MIN_SEARCH_PAGE => {
+                // Smaller than the size that ran out of time, also on a small first page.
+                page_size = page_size.min(first / 2);
                 client.note_page_timeout(search.query);
                 continue;
             }
@@ -222,14 +229,15 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
         };
         walked.pages += 1;
         first_size = first_size.or(Some(first));
-        if !walked.take(page) || walked.pages >= search.max_pages {
+        if !walked.take(page) {
             break;
         }
     }
     if walked.pages > 1
         && let Some(first) = first_size
+        // Only adds rows: on a failure the rows already walked stand (module doc).
+        && let Ok(again) = ask(first, None).await
     {
-        let again = ask(first, None).await?;
         let mut moved: Vec<PullRequestSummary> = again
             .rows
             .into_iter()
@@ -239,15 +247,50 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
         walked.rows = moved;
     }
     let page_size = (learned.is_some() || page_size < PER_PAGE).then_some(page_size);
-    let found = walked.settle(client, search.limit, page_size).await;
-    if search.node == Node::Full {
-        client.settle_full_listing(search.query, found.rows.iter().map(row_key).collect());
-    }
-    Ok(found)
+    Ok(walked.settle(client, search.limit, page_size).await)
 }
 
-fn row_key(row: &PullRequestSummary) -> RowKey {
+/// A row of a listing as the client keys it.
+pub(super) fn row_key(row: &PullRequestSummary) -> RowKey {
     (row.repository_key.clone(), row.number)
+}
+
+/// A search refused as a whole for what it names: GitHub's validation error (a GraphQL error
+/// other than not found or forbidden reads as 422, `graphql.rs`), as for a repository or owner
+/// the token cannot see. \[untested\]: the exact error GitHub's GraphQL search answers then.
+pub(super) fn is_refused_as_a_whole(error: &ProviderError) -> bool {
+    error.status() == Some(422)
+}
+
+/// The searches of one unit asked one owner at a time, as one answer: each row once, the most
+/// recently updated first, cut when any of them is cut; the total is unknown.
+pub(super) fn merge(searches: Vec<Searched>) -> Searched {
+    let mut merged = Searched {
+        rows: Vec::new(),
+        has_more: false,
+        matched: None,
+        page_size: None,
+        blocked: Vec::new(),
+    };
+    for searched in searches {
+        merged.has_more |= searched.has_more;
+        merged.page_size = match (merged.page_size, searched.page_size) {
+            (Some(one), Some(other)) => Some(one.min(other)),
+            (one, other) => one.or(other),
+        };
+        for row in searched.rows {
+            if !merged.rows.iter().any(|seen| is_same(seen, &row)) {
+                merged.rows.push(row);
+            }
+        }
+        for blocked in searched.blocked {
+            if !merged.blocked.contains(&blocked) {
+                merged.blocked.push(blocked);
+            }
+        }
+    }
+    merged.rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
+    merged
 }
 
 /// What the pages of one walk brought.
