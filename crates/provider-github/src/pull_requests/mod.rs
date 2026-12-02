@@ -15,7 +15,7 @@ use review_core::{
     DiffStat, MergeOptions, PullRequestDetail, PullRequestSummary, Result, StateFilter,
 };
 
-use crate::client::{GitHubClient, Paging, pages_for, per_page};
+use crate::client::{GitHubClient, PER_PAGE, Paging, pages_for, per_page};
 use crate::dto::pull_request::PullRequestDto;
 use crate::mapping::pull_request;
 use crate::repo_key::RepoKey;
@@ -63,7 +63,10 @@ pub(crate) async fn list_repository(
         )
         .await?;
     client.forget_statuses(rows.iter().map(|row| (row.repository_key.as_str(), row.number)));
-    statuses::attach(client, &mut rows).await;
+    // Only the first page, the most recently updated rows a card shows first: the later rows'
+    // checks and reviewers come from `row_statuses` once they are on screen.
+    let first_page = rows.len().min(PER_PAGE);
+    statuses::attach(client, &mut rows[..first_page]).await;
     Ok(rows)
 }
 

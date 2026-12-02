@@ -12,10 +12,14 @@
 //!   unit's next load starts there.
 //! - The documented search limit of 30 requests per minute is stated for the REST search; the
 //!   GraphQL pages do not say whether `search` counts against it (docs: not stated), so owner
-//!   searches leave [`OWNER_SEARCH_SPACING`] between each other (ours). Role searches are two per
-//!   list and go out at once.
-
-use std::time::Duration;
+//!   searches leave [`OWNER_SEARCH_SPACING`](crate::client::OWNER_SEARCH_SPACING) between each
+//!   other (ours; none against the tests' mock hosts). Role searches are two per list and go out
+//!   at once.
+//! - A search says how many results matched: `issueCount` (docs: "The total number of issues that
+//!   matched the search query. Regardless of the total number of matches, a maximum of 1,000
+//!   results will be available across all types", `SearchResultItemConnection`). A unit that
+//!   stopped at its limit with more matched says it is cut, whether or not the last page still
+//!   names a next one.
 
 use review_core::listing::Window;
 use review_core::{AccessProblem, ProviderError, PullRequestSummary, Result, StateFilter};
@@ -33,10 +37,6 @@ pub(super) const MAX_SEARCH_RESULTS: usize = 1000;
 
 /// The smallest search page a timed-out search is cut down to before its error is shown.
 const MIN_SEARCH_PAGE: usize = 10;
-
-/// Time between two owner searches of one connection: our own spacing, while the documentation
-/// does not say whether GraphQL `search` counts against the search limit of 30 per minute.
-pub(super) const OWNER_SEARCH_SPACING: Duration = Duration::from_secs(2);
 
 const FULL_NODE: &str = "number title url state isDraft createdAt updatedAt headRefName baseRefName
       author { ...actor }
@@ -87,7 +87,7 @@ pub(super) struct Search<'a> {
     pub limit: usize,
     /// The page size that passed last time, if smaller than [`PER_PAGE`].
     pub page_size: Option<usize>,
-    /// Leaves [`OWNER_SEARCH_SPACING`] to the connection's other spaced searches.
+    /// Leaves the connection's owner search spacing to its other spaced searches.
     pub is_spaced: bool,
 }
 
@@ -96,6 +96,8 @@ pub(super) struct Searched {
     pub rows: Vec<PullRequestSummary>,
     /// The search had more than its limit let in.
     pub has_more: bool,
+    /// How many pull requests matched, as the host counts them.
+    pub matched: Option<u64>,
     /// The page size that passed, when a timeout made it smaller than [`PER_PAGE`].
     pub page_size: Option<usize>,
     /// What SAML single sign-on hid from it.
@@ -138,6 +140,7 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
     let document = format!(
         "query($q: String!, $first: Int!, $cursor: String) {{
   search(type: ISSUE, query: $q, first: $first, after: $cursor) {{
+    issueCount
     pageInfo {{ hasNextPage endCursor }}
     nodes {{ ... on PullRequest {{ {fields} }} }}
   }}
@@ -148,6 +151,7 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
     let mut page_size = search.page_size.unwrap_or(PER_PAGE).clamp(MIN_SEARCH_PAGE, PER_PAGE);
     let mut blocked_ids: Vec<u64> = Vec::new();
     let mut is_saml_denied = false;
+    let mut matched: Option<u64> = None;
     while rows.len() < search.limit {
         let first = (search.limit - rows.len()).min(page_size);
         if search.is_spaced {
@@ -171,7 +175,8 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
             }
         }
         is_saml_denied |= answer.is_saml_denied;
-        let (page, nodes) = answer.data.search.into_nodes();
+        matched = answer.data.search.issue_count.or(matched);
+        let (page, nodes) = answer.data.search.page.into_nodes();
         let (found, statuses): (Vec<PullRequestSummary>, Vec<_>) = nodes
             .into_iter()
             .map(search::summary)
@@ -193,9 +198,12 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
     if is_saml_denied && blocked.is_empty() {
         blocked.push(sso::Blocked { login: None });
     }
+    let shown = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+    let is_at_limit = rows.len() >= search.limit;
     Ok(Searched {
+        has_more: cursor.is_some() || (is_at_limit && matched.is_some_and(|count| count > shown)),
+        matched,
         rows,
-        has_more: cursor.is_some(),
         page_size: (page_size < PER_PAGE).then_some(page_size),
         access: sso::problem(client.connection(), &blocked),
     })
@@ -207,7 +215,7 @@ async fn space(client: &GitHubClient) {
         let mut next = client.owner_search_at().lock().await;
         let now = tokio::time::Instant::now();
         let at = next.map_or(now, |next| next.max(now));
-        *next = Some(at + OWNER_SEARCH_SPACING);
+        *next = Some(at + client.owner_search_spacing());
         at
     };
     tokio::time::sleep_until(at).await;
@@ -220,10 +228,13 @@ fn is_gateway_timeout(error: &ProviderError) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use review_core::StateFilter;
     use review_core::listing::Window;
 
-    use super::{query, updated_since};
+    use super::{query, space, updated_since};
+    use crate::client::{GitHubClient, OWNER_SEARCH_SPACING, test_connection};
 
     #[test]
     fn queries_name_the_state_and_sort_by_update() {
@@ -243,11 +254,30 @@ mod tests {
 
     #[test]
     fn a_window_asks_from_its_first_day() {
+        let iso = time::macros::format_description!("[year]-[month]-[day]");
+        let expected = |today: time::Date| {
+            let first = (today - time::Duration::days(30)).format(&iso).expect("an ISO date");
+            format!("updated:>={first}")
+        };
+        let before = time::OffsetDateTime::now_utc().date();
         let since = updated_since(Window { days: 30 });
-        let date = since.strip_prefix("updated:>=").expect("the qualifier");
-        assert_eq!(date.len(), 10, "{since}");
-        let today = time::OffsetDateTime::now_utc().date();
-        let expected = today - time::Duration::days(30);
-        assert!(date.starts_with(&expected.year().to_string()), "{since}");
+        let after = time::OffsetDateTime::now_utc().date();
+        assert!(since == expected(before) || since == expected(after), "{since}");
+    }
+
+    /// Owner searches of one connection go out [`OWNER_SEARCH_SPACING`] apart: the first at once,
+    /// each next one booked behind the one before. On a paused clock, without a request.
+    #[tokio::test(start_paused = true)]
+    async fn owner_searches_go_out_spaced() {
+        let connection = test_connection("http://127.0.0.1:9", Some("token"));
+        let client = GitHubClient::new(connection, reqwest::Client::new())
+            .with_owner_search_spacing(OWNER_SEARCH_SPACING);
+        let start = tokio::time::Instant::now();
+        space(&client).await;
+        assert_eq!(start.elapsed(), Duration::ZERO, "the first goes out at once");
+        space(&client).await;
+        assert_eq!(start.elapsed(), OWNER_SEARCH_SPACING, "the second waits its spacing");
+        space(&client).await;
+        assert_eq!(start.elapsed(), OWNER_SEARCH_SPACING * 2);
     }
 }

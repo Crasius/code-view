@@ -13,8 +13,15 @@
 //!   the rows of `mine:involved` its login wrote (`Keep::AuthoredBy`), "Review requested" is
 //!   `mine:review`, "All" is both, `reach` and the owner units: a role switch sends nothing.
 //!   Before any answer named the login in this process, "Created by me" asks `author:@me`
-//!   (`mine:created:{state}`) and a role inside repositories searches each one
-//!   (`repo:{key}:{role}:{state}`), since a keep rule needs the login.
+//!   (`mine:created:{state}`) and inside repositories searches each one
+//!   (`repo:{key}:{role}:{state}`), since a keep rule needs the login. The login lives in memory
+//!   only: each start learns it again from its first `reach`.
+//! - "Review requested" inside repositories always searches each one with
+//!   `review-requested:@me repo:{key}`, as `mine:review` does: the search drops a request once the
+//!   review is in (docs: "Requested reviewers are no longer listed in the search results after
+//!   they review a pull request") and matches a request through a team (docs: only
+//!   `user-review-requested:@me` is the one "directly been asked to review"). The REST rows name
+//!   reviewers whose review is in and no team member, so no keep rule on them can tell it.
 //! - `reach:{state}`: `GET /user` and every page of `GET /user/orgs`; no rows, the owner units it
 //!   finds (`found`). Reused for [`owners::REACH_TTL`], also while an organization is blocked by
 //!   single sign-on. With chosen owners it only learns the login.
@@ -232,9 +239,9 @@ pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
     }
 }
 
-/// The units of `repositories`: each one's REST list, kept to the owner's `role` by login. While
-/// the login is unknown, a role searches each repository instead; without a token the role is
-/// not applied (the search is closed, REST cannot tell it).
+/// The units of `repositories`: each one's REST list, "Created by me" kept to the login's rows.
+/// "Review requested", and "Created by me" while the login is unknown, search each repository
+/// instead; without a token the role is not applied (the search is closed, REST cannot tell it).
 fn in_repositories(
     repositories: &[String],
     rank: Rank,
@@ -245,9 +252,6 @@ fn in_repositories(
 ) -> Listed {
     let keep = match (role, login) {
         (PullRequestScope::CreatedByMe, Some(login)) if has_token => Keep::AuthoredBy(login.into()),
-        (PullRequestScope::ReviewRequested, Some(login)) if has_token => {
-            Keep::ReviewRequestedOf(login.into())
-        }
         _ => Keep::All,
     };
     let searches = has_token && keep == Keep::All && !role_qualifier(role).is_empty();
@@ -341,7 +345,7 @@ async fn owner(
 fn rows_of(found: search::Searched) -> UnitRows {
     let shown = found.rows.len();
     UnitRows {
-        truncated: found.has_more.then_some(Truncated { shown, total: None }),
+        truncated: found.has_more.then_some(Truncated { shown, total: found.matched }),
         page_size: found.page_size,
         access: found.access,
         ..UnitRows::full(found.rows)
@@ -370,44 +374,4 @@ async fn reach(client: &GitHubClient, state: StateFilter) -> Result<UnitRows> {
 }
 
 #[cfg(test)]
-mod tests {
-    use review_core::listing::UnitId;
-    use review_core::{PullRequestScope, StateFilter};
-
-    use super::{Role, Spec};
-
-    #[test]
-    fn unit_ids_name_their_request() {
-        let open = StateFilter::Open;
-        let specs = [
-            Spec::Mine { role: Role::Involved, state: open },
-            Spec::Mine { role: Role::Review, state: StateFilter::Merged },
-            Spec::Reach { state: open },
-            Spec::Owner { name: "acme".into(), state: StateFilter::All },
-            Spec::Repository { key: "acme/site".into(), state: StateFilter::Closed },
-            Spec::RepositoryRole {
-                key: "acme/site".into(),
-                role: PullRequestScope::CreatedByMe,
-                state: open,
-            },
-        ];
-        let ids: Vec<String> = specs.iter().map(|spec| spec.id().to_string()).collect();
-        assert_eq!(
-            ids,
-            [
-                "mine:involved:open",
-                "mine:review:merged",
-                "reach:open",
-                "owner:acme:all",
-                "repo:acme/site:closed",
-                format!("repo:acme/site:{}:open", PullRequestScope::CreatedByMe.name()).as_str(),
-            ]
-        );
-        for spec in specs {
-            assert_eq!(Spec::parse(&spec.id()), Some(spec));
-        }
-        for unknown in ["all:visible:open", "reach", "owner::open", "mine:nobody:open"] {
-            assert_eq!(Spec::parse(&UnitId::new(unknown)), None, "{unknown}");
-        }
-    }
-}
+mod tests;

@@ -175,7 +175,7 @@ fn pulls(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
 }
 
 /// GraphQL `search(type: ISSUE ...)`: the rows its qualifiers keep, by creation or update, paged
-/// by an offset cursor. Rows of SSO-blocked organisations are left out and named in `x-github-sso`.
+/// by an offset cursor, with their count (`issueCount`). Rows of SSO-blocked organisations are left out and named in `x-github-sso`.
 fn search(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     if ask.path != GRAPHQL || !ask.document().contains(UNITS[0].0) {
         return None;
@@ -210,7 +210,7 @@ fn search(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
         kept.iter().skip(offset).take(first.unwrap_or(100)).map(|row| search_node(row)).collect();
     let end = offset + nodes.len();
     let has_next = end < kept.len();
-    let search = json!({ "pageInfo": { "hasNextPage": has_next, "endCursor": end.to_string() }, "nodes": nodes });
+    let search = json!({ "issueCount": kept.len(), "pageInfo": { "hasNextPage": has_next, "endCursor": end.to_string() }, "nodes": nodes });
     Some(with_sso(ok(&json!({ "data": { "search": search } })), world, blocked.into_iter()))
 }
 

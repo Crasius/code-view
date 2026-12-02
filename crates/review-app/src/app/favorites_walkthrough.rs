@@ -16,7 +16,7 @@ use super::github_mock::GitHubHost;
 use super::mock_host::MockHost;
 use super::walkthrough::{
     app_with, has, press, pump, saved_paths, saved_settings, secondary_press, set_focus,
-    wait_until_unsettled,
+    wait_until, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::FAVORITES_LANE;
 use cv_runtime::route::Route;
@@ -154,8 +154,8 @@ fn card_mixes_two_platforms_newest_updated_first() {
 
 /// The overview's role filter narrows the Favorites card like every other card: "Created by me"
 /// keeps the user's own pull requests (GitLab: the project's listing with `scope=created_by_me`;
-/// GitHub: the rows of the repositories' lists the signed-in user wrote, or while the login is
-/// not known yet the search with `author:@me`), so rows of others leave it.
+/// GitHub: the rows of the repositories' lists the signed-in user wrote, which the card holds
+/// already once the login is known), so rows of others leave it.
 #[test]
 fn card_follows_the_role_filter() {
     let gitlab = GitLabHost::start();
@@ -167,9 +167,13 @@ fn card_follows_the_role_filter() {
         &[gitlab.connection("gitlab", "Team GitLab"), github.connection("github", "Acme GitHub")],
         &[("gitlab", "team/app"), ("github", "acme/widgets"), ("github", "acme/tools")],
     );
-    wait_until_unsettled(&mut harness, "the Favorites card's rows", |harness| {
+    // Settled after the overview's reach asked the login: the role switch knows it.
+    wait_until(&mut harness, "the Favorites card's rows and the login", |harness| {
         has(harness, "Favorites (3 repositories), 4 pull requests, expanded")
+            && github.count("GET", "/api/v3/user") > 0
     });
+    let listed_before: Vec<usize> =
+        STARRED.iter().map(|repository| github.count("GET", &pulls_path(repository))).collect();
     press(&mut harness, "Created by me");
     // Grace wrote both merge requests of team/app; the mock lists none of them as the user's.
     wait_until_unsettled(&mut harness, "the user's own favorites", |harness| {
@@ -179,13 +183,14 @@ fn card_follows_the_role_filter() {
     let listed = gitlab.queries(APP_LISTING);
     assert!(listed.last().is_some_and(|query| query.contains("scope=created_by_me")), "{listed:?}");
     assert!(has(&harness, "Widgets: faster startup"), "the user's own GitHub rows stay");
+    let listed_after: Vec<usize> =
+        STARRED.iter().map(|repository| github.count("GET", &pulls_path(repository))).collect();
+    assert_eq!(listed_after, listed_before, "the role keeps the repositories' lists it holds");
+    assert_eq!(listed_before, [1, 1], "one REST list per starred repository");
     let searches = github_searches(&github);
     assert!(
-        searches
-            .iter()
-            .filter(|query| query.contains("repo:"))
-            .all(|query| query.contains("author:@me")),
-        "a search inside the repositories asks only the user's part: {searches:?}"
+        !searches.iter().any(|query| query.contains("repo:")),
+        "no search inside the repositories: {searches:?}"
     );
 }
 

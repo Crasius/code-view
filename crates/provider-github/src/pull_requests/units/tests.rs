@@ -1,29 +1,98 @@
 //! The list units of the GitHub provider against a mock GitHub Enterprise host: the role searches
 //! (`involves:@me`, `review-requested:@me`), the reach lookup, one search per owner and one REST
 //! list per repository, each answered on its own. `.expect(n)` is verified when the server drops.
+//! They sit inside the crate, where the test build leaves out the owner searches' spacing, so no
+//! test waits for it (`client::OWNER_SEARCH_SPACING`).
 
 use std::time::Duration;
 
-use provider_github::GitHubProvider;
 use review_core::listing::{
-    Keep, ListAsk, ListUnit, Truncated, UnitAnswer, UnitKind, UnitRequest, UnitRows, Window,
+    Keep, ListAsk, ListUnit, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest, UnitRows, Window,
 };
 use review_core::{
-    CheckState, DiffStat, Provider, ProviderError, PullRequestScope, PullRequestSummary,
-    ReviewVote, StateFilter,
+    CheckState, Connection, DiffStat, Provider, ProviderError, ProviderKind, PullRequestScope,
+    PullRequestSummary, ReviewVote, StateFilter, http,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{
     body_string_contains, header, method, path, query_param, query_param_is_missing,
 };
-use wiremock::{Mock, MockBuilder, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockBuilder, MockServer, Request, Respond, ResponseTemplate};
 
-use crate::support::{self, TOKEN, fixture, ok_json};
+use super::{Role, Spec};
+use crate::GitHubProvider;
+
+const TOKEN: &str = "test-token";
+
+/// A connection to the mock host `server` as a GitHub Enterprise Server.
+fn mock_connection(server: &MockServer, token: Option<&str>) -> Connection {
+    Connection {
+        id: "mock".to_owned(),
+        name: "Mock GitHub Enterprise".to_owned(),
+        kind: ProviderKind::GitHub,
+        base_url: server.uri(),
+        organizations: Vec::new(),
+        token: token.map(str::to_owned),
+    }
+}
+
+/// The provider on the app's HTTP client. review-core keeps rate-limit pauses per origin for the
+/// whole process, and wiremock hands a finished test's port out again: the origin starts unpaused.
+fn provider_for(connection: Connection) -> GitHubProvider {
+    http::resume(&connection.base_url);
+    GitHubProvider::new(connection, http::build_client())
+}
+
+fn ok_json(body: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+/// `tests/fixtures/{name}.json`.
+fn fixture(name: &str) -> Value {
+    let file = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(file).expect("the fixture file reads");
+    serde_json::from_str(&text).expect("the fixture is JSON")
+}
 
 fn provider(server: &MockServer, organizations: &[&str], token: Option<&str>) -> GitHubProvider {
-    let mut connection = support::connection(server, token);
+    let mut connection = mock_connection(server, token);
     connection.organizations = organizations.iter().map(|owner| (*owner).to_owned()).collect();
-    support::provider_for(connection)
+    provider_for(connection)
+}
+
+#[test]
+fn unit_ids_name_their_request() {
+    let open = StateFilter::Open;
+    let specs = [
+        Spec::Mine { role: Role::Involved, state: open },
+        Spec::Mine { role: Role::Review, state: StateFilter::Merged },
+        Spec::Reach { state: open },
+        Spec::Owner { name: "acme".into(), state: StateFilter::All },
+        Spec::Repository { key: "acme/site".into(), state: StateFilter::Closed },
+        Spec::RepositoryRole {
+            key: "acme/site".into(),
+            role: PullRequestScope::CreatedByMe,
+            state: open,
+        },
+    ];
+    let ids: Vec<String> = specs.iter().map(|spec| spec.id().to_string()).collect();
+    assert_eq!(
+        ids,
+        [
+            "mine:involved:open",
+            "mine:review:merged",
+            "reach:open",
+            "owner:acme:all",
+            "repo:acme/site:closed",
+            format!("repo:acme/site:{}:open", PullRequestScope::CreatedByMe.name()).as_str(),
+        ]
+    );
+    for spec in specs {
+        assert_eq!(Spec::parse(&spec.id()), Some(spec));
+    }
+    for unknown in ["all:visible:open", "reach", "owner::open", "mine:nobody:open"] {
+        assert_eq!(Spec::parse(&UnitId::new(unknown)), None, "{unknown}");
+    }
 }
 
 /// The overview's list of `scope`, open pull requests.
@@ -122,6 +191,31 @@ fn page_of(nodes: &[Value], has_next: bool) -> ResponseTemplate {
     }))
 }
 
+/// A search page of `nodes` from `matched` results in all (`issueCount`).
+fn counted_page(nodes: &[Value], has_next: bool, matched: u64) -> ResponseTemplate {
+    ok_json(json!({
+        "data": { "search": { "issueCount": matched,
+            "pageInfo": { "hasNextPage": has_next, "endCursor": "c" }, "nodes": nodes } }
+    }))
+}
+
+/// 100 search nodes of `acme/app`, numbered from `first`.
+fn hundred_nodes(first: u64) -> Vec<Value> {
+    (first..first + 100)
+        .map(|number| node("acme/app", number, "2026-10-01T10:00:00Z", None))
+        .collect()
+}
+
+/// The `page` query parameter of `request`; 1 without one.
+fn page_number(request: &Request) -> u64 {
+    request
+        .url
+        .query_pairs()
+        .find(|(name, _)| name == "page")
+        .and_then(|(_, value)| value.parse::<u64>().ok())
+        .unwrap_or(1)
+}
+
 /// The signed-in user `mona`, asked for once.
 async fn mount_user(server: &MockServer) {
     Mock::given(method("GET"))
@@ -198,7 +292,7 @@ async fn own_rows_arrive_after_one_round_trip() {
     );
     let request = |id: &str| UnitRequest::full(unit(&provider, &all, id));
     let reach = tokio::spawn({
-        let provider = support::provider_for(support::connection(&server, Some(TOKEN)));
+        let provider = provider_for(mock_connection(&server, Some(TOKEN)));
         let request = request("reach:open");
         async move { provider.load_units(&[request]).await }
     });
@@ -361,13 +455,20 @@ fn provider_with_token(server: &MockServer) -> GitHubProvider {
 }
 
 /// A unit that reaches its row limit says so: the role search stops at the search maximum of
-/// 1,000 rows.
+/// 1,000 rows. The host may name no next page there although more matched; its `issueCount`
+/// tells, and becomes the total.
 #[tokio::test]
 async fn a_unit_over_its_row_limit_says_truncated() {
     let server = MockServer::start().await;
-    let nodes: Vec<Value> =
-        (1..=100).map(|number| node("acme/app", number, "2026-10-01T10:00:00Z", None)).collect();
-    graphql(REVIEW).respond_with(page_of(&nodes, true)).expect(10).mount(&server).await;
+    let nodes = hundred_nodes(1);
+    graphql(REVIEW)
+        .respond_with(counted_page(&nodes, true, 1500))
+        .up_to_n_times(9)
+        .with_priority(1)
+        .expect(9)
+        .mount(&server)
+        .await;
+    graphql(REVIEW).respond_with(counted_page(&nodes, false, 1500)).expect(1).mount(&server).await;
     let provider = provider(&server, &[], Some(TOKEN));
     let ask = query(PullRequestScope::ReviewRequested);
     assert_eq!(ids(&provider.list_units(&ask).units), ["mine:review:open"]);
@@ -375,6 +476,78 @@ async fn a_unit_over_its_row_limit_says_truncated() {
     let rows = answer(&provider, UnitRequest::full(unit(&provider, &ask, "mine:review:open")))
         .await
         .expect("the review requests");
+    assert_eq!(rows.rows.len(), 1000);
+    assert_eq!(rows.truncated, Some(Truncated { shown: 1000, total: Some(1500) }));
+}
+
+/// An owner unit stops at its own limit of 300 rows and says so.
+#[tokio::test]
+async fn an_owner_over_its_row_limit_says_truncated() {
+    let server = MockServer::start().await;
+    mount_organization(&server, "acme").await;
+    graphql(r#""q":"is:pr is:open org:acme sort:updated""#)
+        .respond_with(counted_page(&hundred_nodes(1), true, 400))
+        .expect(3)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["acme"], Some(TOKEN));
+    let acme = unit(&provider, &query(PullRequestScope::Visible), "owner:acme:open");
+
+    let rows = answer(&provider, UnitRequest::full(acme)).await.expect("acme");
+    assert_eq!(rows.rows.len(), 300);
+    assert_eq!(rows.truncated, Some(Truncated { shown: 300, total: Some(400) }));
+}
+
+/// `GET /repos/contoso/app/pulls` with 1,100 open pull requests: page `n` lists 100 of them and
+/// names page `n + 1` up to the eleventh.
+struct BusyRepository(String);
+
+impl Respond for BusyRepository {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let page = page_number(request);
+        let rows: Vec<Value> = (1..=100)
+            .map(|index| {
+                let mut row = fixture("pull_request");
+                row["number"] = json!((page - 1) * 100 + index);
+                row
+            })
+            .collect();
+        let answer = ok_json(Value::Array(rows));
+        if page == 11 {
+            return answer;
+        }
+        let next = format!(
+            "<{}/api/v3/repos/contoso/app/pulls?state=open&sort=updated&direction=desc&per_page=100&page={}>; rel=\"next\"",
+            self.0,
+            page + 1
+        );
+        answer.insert_header("link", next.as_str())
+    }
+}
+
+/// A repository unit stops at its limit of 1,000 rows and says so. Only its first page, the rows a
+/// card shows first, has its statuses asked with the listing: four batches of 25, not forty.
+#[tokio::test]
+async fn a_repository_over_its_row_limit_says_truncated_and_asks_one_pages_statuses() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/contoso/app/pulls"))
+        .respond_with(BusyRepository(server.uri()))
+        .expect(10)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .and(body_string_contains(": pullRequest(number: "))
+        .respond_with(ok_json(json!({ "data": { "repository": {} } })))
+        .expect(4)
+        .mount(&server)
+        .await;
+    let provider = provider_with_token(&server);
+    let repository = in_repository("contoso/app", PullRequestScope::Repository);
+    let busy = unit(&provider, &repository, "repo:contoso/app:open");
+
+    let rows = answer(&provider, UnitRequest::full(busy)).await.expect("the repository");
     assert_eq!(rows.rows.len(), 1000);
     assert_eq!(rows.truncated, Some(Truncated { shown: 1000, total: None }));
 }
@@ -502,6 +675,82 @@ async fn user_orgs_are_read_to_the_last_page() {
 
     let found = answer(&provider, UnitRequest::full(reach)).await.expect("the reach");
     assert_eq!(ids(&found.found), ["owner:mona:open", "owner:acme:open", "owner:tools:open"]);
+}
+
+/// `GET /user/orgs` that names a next page on every page: page `n` lists `org-n`.
+struct EndlessOrganizations(String);
+
+impl Respond for EndlessOrganizations {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let page = page_number(request);
+        let next =
+            format!("<{}/api/v3/user/orgs?per_page=100&page={}>; rel=\"next\"", self.0, page + 1);
+        ok_json(json!([{ "login": format!("org-{page}") }])).insert_header("link", next.as_str())
+    }
+}
+
+/// Regression: a host that names a next page on every page of `/user/orgs` held the reach lookup
+/// forever. It stops after 50 pages with the organizations read so far.
+#[tokio::test]
+async fn user_orgs_stop_at_their_page_bound() {
+    let server = MockServer::start().await;
+    mount_user(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/user/orgs"))
+        .respond_with(EndlessOrganizations(server.uri()))
+        .expect(50)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &[], Some(TOKEN));
+    let reach = unit(&provider, &query(PullRequestScope::Visible), "reach:open");
+
+    let lookup = answer(&provider, UnitRequest::full(reach));
+    let found = tokio::time::timeout(Duration::from_secs(30), lookup)
+        .await
+        .expect("the lookup ends")
+        .expect("the reach");
+    assert_eq!(found.found.len(), 51, "mona and fifty organizations");
+    assert_eq!(found.found[50].id.as_str(), "owner:org-50:open");
+}
+
+/// Regression: once the login was known, "Review requested" inside a repository kept the REST rows
+/// that named the login as a reviewer. Those include pull requests the user already reviewed and
+/// miss requests through a team. It searches the repository with `review-requested:@me`, which
+/// the host answers without the one mona approved and with the one asked of her team.
+#[tokio::test]
+async fn review_requested_in_a_repository_asks_the_search_also_with_the_login_known() {
+    let server = MockServer::start().await;
+    mount_reach(&server, ok_json(json!([]))).await;
+    let mut team_asked = node("contoso/app", 21, "2026-10-01T10:00:00Z", None);
+    team_asked["reviewRequests"] = json!({ "nodes": [{ "requestedReviewer": {
+        "__typename": "Team", "databaseId": 77, "name": "Maintainers", "slug": "maintainers" } }] });
+    graphql(r#""q":"is:pr is:open review-requested:@me repo:contoso/app sort:updated""#)
+        .respond_with(results(&[team_asked]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/contoso/app/pulls"))
+        .respond_with(ok_json(json!([fixture("pull_request")])))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let provider = provider_with_token(&server);
+    let all = query(PullRequestScope::Visible);
+    answer(&provider, UnitRequest::full(unit(&provider, &all, "reach:open"))).await.expect("reach");
+    let review = in_repository("contoso/app", PullRequestScope::ReviewRequested);
+
+    let listed = provider.list_units(&review);
+    let role = PullRequestScope::ReviewRequested.name();
+    assert_eq!(ids(&listed.units), [format!("repo:contoso/app:{role}:open").as_str()]);
+    assert_eq!(listed.keep, Keep::All, "the host answers the role");
+    let rows = list(&provider, &review).await.expect("the search");
+    let kept: Vec<u64> =
+        rows.iter().filter(|row| listed.keep.keeps(row)).map(|row| row.number).collect();
+    assert_eq!(kept, [21]);
+    let created = provider.list_units(&in_repository("contoso/app", PullRequestScope::CreatedByMe));
+    assert_eq!(ids(&created.units), ["repo:contoso/app:open"], "REST, kept by the login");
+    assert_eq!(created.keep, Keep::AuthoredBy("mona".to_owned()));
 }
 
 /// "Created by me" and "Review requested" read the units of "All": once the login is known,

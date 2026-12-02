@@ -124,13 +124,18 @@ async fn look_up_reach(client: &GitHubClient) -> Result<Reach> {
     Ok(Reach { login: user.login, organizations, blocked })
 }
 
-/// Every page of `GET /user/orgs` (`per_page` 100, the documented maximum, then `rel="next"`):
-/// the organizations' logins and the ids `x-github-sso` names as left out.
+/// Pages of `GET /user/orgs` read at most: our own bound (5,000 organizations), so a host that
+/// keeps naming a next page cannot hold the lookup forever.
+const MAX_ORGANIZATION_PAGES: usize = 50;
+
+/// Every page of `GET /user/orgs` (`per_page` 100, the documented maximum, then `rel="next"`), up
+/// to [`MAX_ORGANIZATION_PAGES`]: the organizations' logins and the ids `x-github-sso` names as
+/// left out.
 async fn organizations(client: &GitHubClient) -> Result<(Vec<String>, Vec<u64>)> {
     let mut logins = Vec::new();
     let mut blocked_ids: Vec<u64> = Vec::new();
     let mut request = client.rest(Method::GET, "/user/orgs").query(&[("per_page", PER_PAGE)]);
-    loop {
+    for _ in 0..MAX_ORGANIZATION_PAGES {
         let response = http::send(request).await?;
         for id in sso::left_out_organizations(response.headers()) {
             if !blocked_ids.contains(&id) {
@@ -146,9 +151,11 @@ async fn organizations(client: &GitHubClient) -> Result<(Vec<String>, Vec<u64>)>
         };
         request = client.request(Method::GET, client.same_origin(&next)?);
     }
+    Ok((logins, blocked_ids))
 }
 
-/// The `rel="next"` target of a `Link` header (RFC 8288), as GitHub pages its lists.
+/// The `rel="next"` target of a `Link` header (RFC 8288), as GitHub pages its lists. The same
+/// reading as `review_core::http`'s, which keeps it private.
 fn next_page(headers: &HeaderMap) -> Option<String> {
     let header = headers.get(LINK)?.to_str().ok()?;
     header.split(',').find_map(|part| {

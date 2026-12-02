@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use reqwest::header::ACCEPT;
 use reqwest::{Client, Method, RequestBuilder, Url};
@@ -17,6 +18,11 @@ pub(crate) const PUBLIC_API_ROOT: &str = "https://api.github.com";
 
 /// Page size for every REST and GraphQL listing; GitHub's maximum.
 pub(crate) const PER_PAGE: usize = 100;
+
+/// Time between two owner searches of one connection: our own spacing, while the documentation
+/// does not say whether GraphQL `search` counts against the search limit of 30 per minute
+/// (`pull_requests::units::search`).
+pub(crate) const OWNER_SEARCH_SPACING: Duration = Duration::from_secs(2);
 
 /// REST and GraphQL endpoints derived from the web root the user configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +76,9 @@ pub(crate) struct GitHubClient {
     login: Mutex<Option<String>>,
     /// When the next owner search may go out (`units::search`, spacing of owner searches).
     owner_search_at: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    /// The time between two owner searches: [`OWNER_SEARCH_SPACING`], none in the test builds
+    /// (the crate's own tests, `test-support`): their mock hosts count no search and answer at once.
+    owner_search_spacing: Duration,
     organization_logins: Mutex<HashMap<u64, String>>,
     /// The checks of the rows the searches listed, by repository and number: what a list row's
     /// checks are answered from without a request. Each search answer replaces its rows' entries;
@@ -91,6 +100,11 @@ impl GitHubClient {
             reach: tokio::sync::Mutex::new(None),
             login: Mutex::new(None),
             owner_search_at: tokio::sync::Mutex::new(None),
+            owner_search_spacing: if cfg!(any(test, feature = "test-support")) {
+                Duration::ZERO
+            } else {
+                OWNER_SEARCH_SPACING
+            },
             organization_logins: Mutex::new(HashMap::new()),
             listed_statuses: Mutex::new(HashMap::new()),
         }
@@ -210,6 +224,16 @@ impl GitHubClient {
 
     pub(crate) fn owner_search_at(&self) -> &tokio::sync::Mutex<Option<tokio::time::Instant>> {
         &self.owner_search_at
+    }
+
+    pub(crate) fn owner_search_spacing(&self) -> Duration {
+        self.owner_search_spacing
+    }
+
+    /// The client with `spacing` between its owner searches, whatever the build's default.
+    #[cfg(test)]
+    pub(crate) fn with_owner_search_spacing(self, spacing: Duration) -> Self {
+        Self { owner_search_spacing: spacing, ..self }
     }
 
     pub(crate) fn cached_organization_login(&self, id: u64) -> Option<String> {

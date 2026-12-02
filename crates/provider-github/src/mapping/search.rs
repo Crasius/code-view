@@ -69,7 +69,7 @@ mod tests {
     #[test]
     fn maps_search_rows() {
         let data: SearchData = parse(include_str!("../../tests/fixtures/search.json"));
-        let (page, rows) = data.search.into_nodes();
+        let (page, rows) = data.search.page.into_nodes();
         assert!(!page.has_next_page);
         let summaries: Vec<(PullRequestSummary, RowStatus)> =
             rows.into_iter().map(summary).collect();
