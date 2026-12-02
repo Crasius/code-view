@@ -1,0 +1,68 @@
+//! A list row as the statuses see it: what its listing tells about its checks and votes, and when
+//! that listing answered (the parent module's doc).
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use review_core::{CheckState, ProviderKind, PullRequestSummary, WallTime};
+
+use super::super::queries::ConnectionResult;
+
+/// A list row, as far as its checks and votes go.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StatusRow {
+    pub connection_id: String,
+    pub kind: ProviderKind,
+    pub has_token: bool,
+    pub repository_key: String,
+    pub number: u64,
+    /// The pull request's storage key: answers are kept by it.
+    pub storage_key: String,
+    /// When the listing that shows the row last answered, its own answer or another page's it
+    /// caught up with; `None` before any.
+    pub listed_at: Option<WallTime>,
+    /// The listing's combined checks state, where it carries one.
+    pub rollup: Option<CheckState>,
+    /// The row is a saved copy of an earlier run whose card's own listing has not answered or
+    /// failed yet: it waits for that listing (the parent module's doc).
+    pub waits_for_listing: bool,
+    /// What the listing tells about the pull request: head, update time, state, votes, rollup.
+    pub fingerprint: u64,
+}
+
+impl StatusRow {
+    /// `summary`, stored under `storage_key`, as `card` shows it.
+    pub(crate) fn new(
+        card: &ConnectionResult,
+        storage_key: String,
+        summary: &PullRequestSummary,
+    ) -> Self {
+        Self {
+            connection_id: card.connection_id.clone(),
+            kind: card.kind,
+            has_token: card.has_token(),
+            repository_key: summary.repository_key.clone(),
+            number: summary.number,
+            storage_key,
+            listed_at: card.answered_wall(),
+            rollup: summary.checks.map(CheckState::from),
+            waits_for_listing: card.is_saved() && card.refresh_error().is_none(),
+            fingerprint: fingerprint(summary),
+        }
+    }
+}
+
+/// What the listing tells about a pull request, as one number: two rows with the same one show
+/// the same head, update time, state, draft flag, votes and combined checks.
+pub(in crate::pull_request_list) fn fingerprint(summary: &PullRequestSummary) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    summary.head_sha.hash(&mut hasher);
+    summary.updated_at.hash(&mut hasher);
+    summary.state.hash(&mut hasher);
+    summary.is_draft.hash(&mut hasher);
+    summary.checks.hash(&mut hasher);
+    for reviewer in &summary.reviewers {
+        reviewer.identity.id.hash(&mut hasher);
+        reviewer.vote.hash(&mut hasher);
+    }
+    hasher.finish()
+}
