@@ -17,7 +17,8 @@ A lane is one agent with one brief, one set of owned paths and, when it builds o
 - A lane uses absolute paths inside its own worktree in every tool call. It never edits the main checkout.
 - A shell command joins `cd <worktree>` to the rest with `&&`, never `;` or a newline. Why: when the worktree is gone (merged and removed), a failed `cd` leaves the shell in the main checkout, and a `sed` there edited `main`.
 - Once the lead has merged a lane and removed its worktree, the lane is closed. A later message to it is answered with a report, never with edits.
-- A lane that runs the app gets its own data folders (`AppPaths::new` in tests). It stops only processes it started, by process id.
+- A lane that runs the app gets its own data folders (`AppPaths::new` in tests).
+- A lane stops only processes it started: its own job by its task id, or a process by the id its own command printed. A process found by name (`tasklist`, `Get-Process`) is the lane's own only when its executable lies under the lane's worktree; every other one stays. Why: the test executables of all worktrees share one name pattern (`CodeView-<hash>.exe`), and a lane that cleaned up after its own stopped job stopped the lead's test run in another worktree, which ended without a result line and without a message [observed 2026-12-02]. A test executable that ends that way was stopped from outside: run it again and say so in the report.
 
 ## Briefs
 
