@@ -2,9 +2,12 @@
 //!
 //! - A [`ListKey`] names a list: the connection as it is configured now, scope, state and
 //!   repository. Every page that shows the same key reads the same entry and the same view.
-//! - The recipe is the units the provider planned for the key, the [`Keep`] rule that picks a role
-//!   list's rows out of shared units, and the units answers found (the owners a reach lookup
-//!   names), which join it.
+//! - The recipe is the units the provider planned for the key and the [`Keep`] rule that picks a
+//!   role list's rows out of shared units. The units answers found (the owners a reach lookup
+//!   names) join it, each with the units that found it (its finders): a full answer of a finder
+//!   replaces what it found, a delta only adds, a failure changes nothing. A found unit stays while
+//!   the recipe reaches it through its finders; once none is left, it leaves with the units only it
+//!   found, so a new recipe takes no found unit of the old one whose finder it does not name.
 //! - A view lists a row when a unit of the recipe names it, the keep rule holds and the state
 //!   filter lists the row's state as the row table holds it now: a merge seen anywhere leaves every
 //!   open list without a request. Rows come newest created first, so a refresh moves no row.
@@ -15,6 +18,8 @@
 //!   state names what the owner can act on first: sign-in needed, needs SSO, not found, failed,
 //!   partly failed, waiting, loading, checking, saved, checked.
 
+mod found;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -22,6 +27,7 @@ use review_core::http::Api;
 use review_core::listing::{ErrorKind, Keep, Rank, Truncated, UnitId, Window};
 use review_core::{AccessProblem, PullRequestScope, PullRequestSummary, StateFilter, WallTime};
 
+use self::found::FoundUnits;
 use super::rows::Rows;
 use super::units::{Origin, UnitError, UnitRecord};
 use crate::route::PullRequestKey;
@@ -125,8 +131,8 @@ pub enum ListState {
 
 pub(crate) struct Entry {
     pub(crate) recipe: Vec<UnitId>,
-    /// Units answers found, in the order they were found; none of them is in `recipe`.
-    pub(crate) found: Vec<UnitId>,
+    /// Units answers found, with their finders (module doc).
+    pub(crate) found: FoundUnits,
     pub(crate) keep: Keep,
     /// The activity window the page asks its units for; `None` leaves it to the provider. Not
     /// saved: the page sets it again with the recipe.
@@ -154,7 +160,7 @@ impl Entry {
         };
         Self {
             recipe,
-            found: Vec::new(),
+            found: FoundUnits::default(),
             keep,
             window: None,
             shown_at: None,
@@ -167,21 +173,47 @@ impl Entry {
 
     /// The recipe's units, then the found ones.
     pub(crate) fn units(&self) -> impl Iterator<Item = &UnitId> + '_ {
-        self.recipe.iter().chain(&self.found)
+        self.recipe.iter().chain(self.found.ids())
     }
 
     pub(crate) fn names(&self, unit: &UnitId) -> bool {
         self.units().any(|id| id == unit)
     }
 
-    /// Adds `unit` to the found units unless the entry names it; true when it did.
-    pub(crate) fn add_found(&mut self, unit: &UnitId) -> bool {
-        if self.names(unit) {
-            return false;
+    /// Plans `recipe` and `keep`. Found units the recipe names now are no longer found ones, and
+    /// those whose finders all left with the old recipe leave; a change of the keep alone keeps
+    /// them, since what a unit finds depends on its id.
+    pub(crate) fn plan(&mut self, recipe: Vec<UnitId>, keep: Keep) {
+        if self.recipe != recipe {
+            self.found.plan(&recipe);
+            self.recipe = recipe;
+            self.content += 1;
         }
-        self.found.push(unit.clone());
-        self.content += 1;
-        true
+        if self.keep != keep {
+            self.keep = keep;
+            self.content += 1;
+        }
+    }
+
+    /// `finder`'s delta found `unit`: it joins, or gains a finder, unless the recipe names it.
+    pub(crate) fn add_found(&mut self, finder: &UnitId, unit: &UnitId) {
+        if self.found.add(&self.recipe, finder, unit) {
+            self.content += 1;
+        }
+    }
+
+    /// A full answer of `finder` found `units`, and nothing else (`FoundUnits::replace`).
+    pub(crate) fn replace_found(&mut self, finder: &UnitId, units: &[UnitId]) {
+        if self.found.replace(&self.recipe, finder, units) {
+            self.content += 1;
+        }
+    }
+
+    /// Takes the restored (finder, unit) pairs of an earlier run (`FoundUnits::adopt`).
+    pub(crate) fn adopt_found(&mut self, pairs: &[(UnitId, UnitId)]) {
+        if self.found.adopt(&self.recipe, pairs) {
+            self.content += 1;
+        }
     }
 
     /// The view, rebuilt when the store changed (`tick`) since it was built.

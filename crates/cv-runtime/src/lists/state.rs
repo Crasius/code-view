@@ -5,11 +5,12 @@
 //! Memory: units a lease reaches keep their rows. The others keep at most [`UNLEASED_BUDGET`] of
 //! rows, the least recently shown going first: such a unit drops its rows and answer time but
 //! stays a unit of its lists, so an answer under way still lands and a lease loads it again (or
-//! the disk brings it back). Units no entry names are dropped, and rows no unit names.
+//! the disk brings it back). Units no entry names are dropped, and rows no unit names unless a
+//! write's overlay still waits on the row (`Rows::retain`).
 
 use std::collections::{HashMap, HashSet};
 
-use review_core::listing::{ListUnit, UnitId};
+use review_core::listing::{AnswerKind, ListUnit, UnitId};
 use review_core::{PullRequestSummary, WallTime};
 
 use super::entry::{ConnectionStamp, Entry, ListKey, UnitKey};
@@ -71,18 +72,33 @@ impl State {
         }
     }
 
-    /// The units `found` by `unit`'s answer join the store and every entry that names `unit`.
-    pub(crate) fn add_found(&mut self, unit: &UnitKey, found: Vec<ListUnit>, rev: u64) {
-        if found.is_empty() || !self.is_current(&unit.connection) {
+    /// The units `found` by `unit`'s answer of `kind` join the store and every entry that names
+    /// `unit`. A full answer also replaces what `unit` found before in those entries, when it finds
+    /// nothing too; a delta only adds (`Entry::replace_found`). The units that left go at the next
+    /// prune.
+    pub(crate) fn take_found(
+        &mut self,
+        unit: &UnitKey,
+        found: Vec<ListUnit>,
+        kind: AnswerKind,
+        rev: u64,
+    ) {
+        let is_delta = kind == AnswerKind::Delta;
+        if (is_delta && found.is_empty()) || !self.is_current(&unit.connection) {
             return;
         }
         let ids: Vec<UnitId> = found.iter().map(|unit| unit.id.clone()).collect();
         self.add_units(&unit.connection, found, rev);
         for (key, entry) in &mut self.entries {
-            if key.connection == unit.connection && entry.names(&unit.unit) {
+            if key.connection != unit.connection || !entry.names(&unit.unit) {
+                continue;
+            }
+            if is_delta {
                 for id in &ids {
-                    entry.add_found(id);
+                    entry.add_found(&unit.unit, id);
                 }
+            } else {
+                entry.replace_found(&unit.unit, &ids);
             }
         }
     }
@@ -127,7 +143,9 @@ impl State {
     }
 
     /// Keeps the rows of the unleased units within [`UNLEASED_BUDGET`], the least recently shown
-    /// unit dropping its rows first (module doc), then prunes.
+    /// unit dropping its rows first (module doc), then prunes. Only units an entry names count: a
+    /// unit no entry names (a found unit an answer just dropped, a restored one no entry took)
+    /// weighs nothing, since the prune drops it.
     pub(crate) fn evict(&mut self) {
         let leased: HashSet<(&ConnectionStamp, &UnitId)> = self
             .leases
@@ -147,11 +165,13 @@ impl State {
             .units
             .iter()
             .flat_map(|(stamp, units)| units.iter().map(move |(id, record)| (stamp, id, record)))
-            .filter(|(stamp, id, _)| !leased.contains(&(*stamp, *id)))
-            .map(|(stamp, id, record)| {
-                let used = shown.get(&(stamp, id)).copied().max(record.answered_at);
-                let used = used.unwrap_or(WallTime::from_unix_millis(i64::MIN));
-                (used, stamp.clone(), id.clone(), record.bytes)
+            .filter_map(|(stamp, id, record)| {
+                let shown_at = *shown.get(&(stamp, id))?;
+                if leased.contains(&(stamp, id)) {
+                    return None;
+                }
+                let used = shown_at.max(record.answered_at.unwrap_or(shown_at));
+                Some((used, stamp.clone(), id.clone(), record.bytes))
             })
             .collect();
         drop((leased, shown));
@@ -173,7 +193,8 @@ impl State {
         self.prune();
     }
 
-    /// Drops the units no entry names and the rows no unit names.
+    /// Drops the units no entry names and the rows no unit names, except a row a write's overlay
+    /// still waits on (`Rows::retain`).
     pub(crate) fn prune(&mut self) {
         let State { units, entries, rows, .. } = self;
         let listed: HashSet<(&ConnectionStamp, &UnitId)> = entries

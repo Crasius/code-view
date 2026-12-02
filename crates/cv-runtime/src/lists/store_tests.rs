@@ -298,6 +298,31 @@ fn a_unit_without_a_lease_is_dropped_past_the_budget_and_a_leased_one_never() {
     assert_eq!(shown(&store, &c), [2]);
 }
 
+/// Regression (review of prl-found-units): a found unit a full answer had just dropped still
+/// counted against the budget of the unleased rows until the prune at the end of the same
+/// eviction, so another list kept but not shown lost its rows for nothing. A unit no entry names
+/// weighs nothing.
+#[test]
+fn a_found_unit_that_left_does_not_count_against_the_unleased_budget() {
+    let (store, clock) = store();
+    let (overview, kept) = (key(StateFilter::Open), repository("b"));
+    planned(&store, &overview, &["reach"]);
+    planned(&store, &kept, &["repo:b"]);
+    store.set_leases("page", vec![lease(&overview)]);
+    let weighing =
+        |number, chars: usize| PullRequestSummary { title: "x".repeat(chars), ..row(number) };
+    store.merge_answer(&unit_key("repo:b"), at(0), full(vec![weighing(2, 1_500_000)]));
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("reach"), at(10), finds(&["owner:big"]));
+    store.merge_answer(&unit_key("owner:big"), at(10), full(vec![weighing(1, 1_000_000)]));
+
+    store.merge_answer(&unit_key("reach"), at(20), finds(&[]));
+    assert!(!holds(&store, "owner:big"));
+    let facts = store.facts().into_iter().find(|facts| facts.key == unit_key("repo:b"));
+    assert_eq!(facts.and_then(|facts| facts.answered_at), Some(at(0)), "within the budget alone");
+    assert_eq!(shown(&store, &kept), [2]);
+}
+
 /// A delta weighs its unit by every row the unit names, the ones it kept included: the budget
 /// still sees the full weight.
 #[test]
@@ -746,4 +771,262 @@ fn a_kept_read_does_not_count_as_showing() {
     restarted.adopt(crate::lists::restore(&cold, review_core::Clock::wall(&clock)));
     assert!(restarted.view(&merged).is_none(), "last shown more than a week ago");
     assert_eq!(shown(&restarted, &open), [1]);
+}
+
+/// A full answer of `ids` found units and no rows.
+fn finds(ids: &[&str]) -> UnitRows {
+    UnitRows { found: ids.iter().map(|id| unit(id)).collect(), ..full(Vec::new()) }
+}
+
+/// The unit ids the list of `key` names now, the found ones included.
+fn units_of(store: &ListStore, key: &ListKey) -> Vec<String> {
+    store.units_of(key).iter().map(|unit| unit.unit.to_string()).collect()
+}
+
+/// Whether the store holds a record of unit `id`.
+fn holds(store: &ListStore, id: &str) -> bool {
+    store.facts().iter().any(|facts| facts.key == unit_key(id))
+}
+
+/// A row of `number` written by `login`.
+fn written_by(number: u64, login: &str) -> PullRequestSummary {
+    let author = UserIdentity { login: Some(login.into()), ..UserIdentity::default() };
+    PullRequestSummary { author, ..row(number) }
+}
+
+/// Regression (second review of the Azure DevOps units): the units an answer found only ever
+/// grew, so an owner the reach no longer named kept its unit and its rows for good. A full answer
+/// replaces what its unit found: the owner it leaves out leaves the list with its rows.
+#[test]
+fn a_full_answer_replaces_what_its_unit_found() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a", "owner:b"]));
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(1)]));
+    store.merge_answer(&unit_key("owner:b"), at(1), full(vec![row(2)]));
+    assert_eq!(shown(&store, &overview), [1, 2]);
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&["owner:a"]));
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a"]);
+    assert_eq!(shown(&store, &overview), [1], "no row of the owner that left");
+    assert!(!holds(&store, "owner:b"), "its unit is gone from the store");
+    assert_eq!(store.row(&pr(2)), None, "and the rows only it named");
+}
+
+/// A full answer that finds nothing takes every unit its unit found before.
+#[test]
+fn a_full_answer_that_finds_nothing_takes_its_found_units() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a"]));
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(1)]));
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&[]));
+    assert_eq!(units_of(&store, &overview), ["reach"]);
+    assert_eq!(shown(&store, &overview), Vec::<u64>::new());
+    assert!(!holds(&store, "owner:a"));
+}
+
+/// Rule 2 holds in every list that names the finder: two lists plan the same reach, a full answer
+/// replaces what it found in both and a delta adds to both; a list without the reach keeps its own.
+#[test]
+fn a_full_answer_replaces_what_its_unit_found_in_every_list_that_names_it() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    let beside = ListKey { repository: Some("acme/app".into()), ..key(StateFilter::Open) };
+    let site = repository("acme/app");
+    planned(&store, &overview, &["reach"]);
+    planned(&store, &beside, &["reach"]);
+    planned(&store, &site, &["repo:acme/app"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a", "owner:b"]));
+    for list in [&overview, &beside] {
+        assert_eq!(units_of(&store, list), ["reach", "owner:a", "owner:b"], "{list:?}");
+    }
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(1)]));
+    store.merge_answer(&unit_key("owner:b"), at(1), full(vec![row(2)]));
+    store.merge_answer(&unit_key("repo:acme/app"), at(1), full(vec![row(3)]));
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&["owner:a"]));
+    for list in [&overview, &beside] {
+        assert_eq!(units_of(&store, list), ["reach", "owner:a"], "{list:?}");
+    }
+    assert!(!holds(&store, "owner:b"), "no list keeps the owner that left");
+    assert_eq!(store.row(&pr(2)), None);
+    assert_eq!(shown(&store, &site), [3]);
+
+    let delta = UnitRows { kind: AnswerKind::Delta, ..finds(&["owner:c"]) };
+    store.merge_answer(&unit_key("reach"), at(120), delta);
+    for list in [&overview, &beside] {
+        assert_eq!(units_of(&store, list), ["reach", "owner:a", "owner:c"], "{list:?}");
+    }
+    assert_eq!(units_of(&store, &site), ["repo:acme/app"]);
+}
+
+/// A failed answer and a delta change nothing found; a delta only adds.
+#[test]
+fn a_failed_or_delta_answer_keeps_the_found_units() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a"]));
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(1)]));
+
+    let refused =
+        ProviderError::Status { status: 403, path: "/user/orgs".into(), body: String::new() };
+    store.fail_unit(&unit_key("reach"), at(60), refused);
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a"], "a failure keeps them");
+
+    let delta = |ids: &[&str]| UnitRows { kind: AnswerKind::Delta, ..finds(ids) };
+    store.merge_answer(&unit_key("reach"), at(120), delta(&[]));
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a"], "an empty delta keeps them");
+    store.merge_answer(&unit_key("reach"), at(180), delta(&["owner:b"]));
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a", "owner:b"], "a delta adds");
+    assert_eq!(shown(&store, &overview), [1]);
+}
+
+/// Rule 3: an answer the merge refuses (asked before the answer the unit holds) changes nothing
+/// found, whatever it found.
+#[test]
+fn a_refused_answer_keeps_the_found_units() {
+    let (store, clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a"]));
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(1)]));
+    clock.advance(Duration::from_secs(120));
+    let held = store.merge_answer(&unit_key("reach"), at(60), finds(&["owner:a"]));
+    assert_eq!(held, Merged::Taken);
+
+    let late = store.merge_answer(&unit_key("reach"), at(30), finds(&[]));
+    assert_eq!(late, Merged::Refused, "asked before the answer the reach holds");
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a"]);
+    assert_eq!(shown(&store, &overview), [1]);
+    assert!(holds(&store, "owner:a"));
+}
+
+/// A unit two units found stays while either still names it, and leaves with the second.
+#[test]
+fn a_unit_two_units_found_stays_until_both_drop_it() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach:a", "reach:b"]);
+    store.merge_answer(&unit_key("reach:a"), at(0), finds(&["owner:x"]));
+    store.merge_answer(&unit_key("reach:b"), at(0), finds(&["owner:x"]));
+    store.merge_answer(&unit_key("owner:x"), at(1), full(vec![row(1)]));
+    assert_eq!(units_of(&store, &overview), ["reach:a", "reach:b", "owner:x"], "named once");
+
+    store.merge_answer(&unit_key("reach:a"), at(60), finds(&[]));
+    assert_eq!(units_of(&store, &overview), ["reach:a", "reach:b", "owner:x"], "b still names it");
+    assert_eq!(shown(&store, &overview), [1]);
+
+    store.merge_answer(&unit_key("reach:b"), at(60), finds(&[]));
+    assert_eq!(units_of(&store, &overview), ["reach:a", "reach:b"]);
+    assert_eq!(shown(&store, &overview), Vec::<u64>::new());
+}
+
+/// A unit the recipe names is never a found one: it stays when the unit that found it drops it.
+#[test]
+fn a_found_unit_the_recipe_names_stays() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a", "owner:b"]));
+    planned(&store, &overview, &["reach", "owner:a"]);
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a", "owner:b"], "named once");
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(1)]));
+
+    // An answer that names a recipe unit adds no found one, as a delta and as a full answer.
+    let delta = UnitRows { kind: AnswerKind::Delta, ..finds(&["owner:a"]) };
+    store.merge_answer(&unit_key("reach"), at(20), delta);
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a", "owner:b"], "a delta");
+    store.merge_answer(&unit_key("reach"), at(30), finds(&["owner:a", "owner:b"]));
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a", "owner:b"], "a full answer");
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&[]));
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a"]);
+    assert_eq!(shown(&store, &overview), [1]);
+}
+
+/// Rule 1 as built (the module doc of `entry/found.rs`): a finder's answer that names a unit the
+/// recipe names keeps no pair, so when the recipe drops that unit it leaves with its rows, and
+/// comes back only with the finder's next answer that names it.
+#[test]
+fn a_unit_the_recipe_drops_leaves_until_its_finder_names_it_again() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach", "owner:a"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:a"]));
+    store.merge_answer(&unit_key("owner:a"), at(1), full(vec![row(1)]));
+    assert_eq!(shown(&store, &overview), [1]);
+
+    planned(&store, &overview, &["reach"]);
+    assert_eq!(units_of(&store, &overview), ["reach"]);
+    assert!(!holds(&store, "owner:a"));
+    assert_eq!(shown(&store, &overview), Vec::<u64>::new());
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&["owner:a"]));
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:a"], "back as a found unit");
+    assert!(holds(&store, "owner:a"));
+}
+
+/// Units a found unit found leave with it.
+#[test]
+fn units_found_through_a_found_unit_leave_with_it() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:x"]));
+    store.merge_answer(&unit_key("owner:x"), at(1), finds(&["repo:x/y"]));
+    store.merge_answer(&unit_key("repo:x/y"), at(2), full(vec![row(1)]));
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:x", "repo:x/y"]);
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&[]));
+    assert_eq!(units_of(&store, &overview), ["reach"]);
+    assert!(!holds(&store, "repo:x/y"));
+    assert_eq!(shown(&store, &overview), Vec::<u64>::new());
+}
+
+/// Two found units that find each other keep neither in the list: once the reach drops one, both
+/// leave, since the recipe reaches neither any more.
+#[test]
+fn found_units_that_find_each_other_leave_together() {
+    let (store, _clock) = store();
+    let overview = key(StateFilter::Open);
+    planned(&store, &overview, &["reach"]);
+    store.merge_answer(&unit_key("reach"), at(0), finds(&["owner:x"]));
+    store.merge_answer(&unit_key("owner:x"), at(1), finds(&["owner:y"]));
+    let finds_back = UnitRows { found: vec![unit("owner:x")], ..full(vec![row(1)]) };
+    store.merge_answer(&unit_key("owner:y"), at(2), finds_back);
+    assert_eq!(units_of(&store, &overview), ["reach", "owner:x", "owner:y"]);
+    assert_eq!(shown(&store, &overview), [1]);
+
+    store.merge_answer(&unit_key("reach"), at(60), finds(&[]));
+    assert_eq!(units_of(&store, &overview), ["reach"]);
+    assert!(!holds(&store, "owner:x") && !holds(&store, "owner:y"));
+    assert_eq!(shown(&store, &overview), Vec::<u64>::new());
+}
+
+/// Regression (second review of the Azure DevOps units): a recipe change kept the units the old
+/// recipe's reach found, so a role list planned anew under "keep all" showed everybody's rows of
+/// them. Found units leave with their finder; a change of the keep alone keeps them.
+#[test]
+fn found_units_leave_with_their_finder_on_a_recipe_change() {
+    let (store, _clock) = store();
+    let mine = ListKey { scope: PullRequestScope::CreatedByMe, ..key(StateFilter::Open) };
+    planned_keeping(&store, &mine, &["reach:a"], Keep::AuthoredBy("me".into()));
+    store.merge_answer(&unit_key("reach:a"), at(0), finds(&["listing"]));
+    let rows = vec![written_by(1, "me"), written_by(2, "other")];
+    store.merge_answer(&unit_key("listing"), at(1), full(rows));
+    assert_eq!(shown(&store, &mine), [1]);
+
+    planned(&store, &mine, &["reach:a"]);
+    assert_eq!(units_of(&store, &mine), ["reach:a", "listing"], "a change of the keep alone");
+    assert_eq!(shown(&store, &mine), [1, 2]);
+
+    planned(&store, &mine, &["reach:b"]);
+    assert_eq!(units_of(&store, &mine), ["reach:b"]);
+    assert_eq!(shown(&store, &mine), Vec::<u64>::new(), "no row of the old recipe's listing");
+    assert!(!holds(&store, "listing"));
 }

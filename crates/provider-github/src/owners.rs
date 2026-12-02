@@ -126,9 +126,7 @@ impl Reach {
             }),
             Some(Unlisted::FineGrained) => Some(AccessProblem {
                 status: 403,
-                title: "A fine-grained token can't list your organizations: only your own account \
-                        is listed."
-                    .to_owned(),
+                title: "A fine-grained token can't list your organizations.".to_owned(),
                 fix: "Name the token's organization in the connection's owners with Fix.".to_owned(),
                 actions: Vec::new(),
             }),
