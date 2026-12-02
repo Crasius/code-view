@@ -325,6 +325,7 @@ fn what_a_unit_reports_survives_a_restart() {
     let units = [
         ("nothing", Reports::NOTHING),
         ("asked", Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING }),
+        ("requested", Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING }),
         ("votes", Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING }),
         ("checks", Reports { checks: true, ..Reports::NOTHING }),
         ("lines", Reports { line_counts: true, ..Reports::NOTHING }),

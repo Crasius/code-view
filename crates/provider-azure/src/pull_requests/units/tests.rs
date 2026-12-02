@@ -172,6 +172,13 @@ fn each_unit_says_what_its_rows_report() {
     let row = dto.to_summary("north", |_, _| String::new());
     let votes: Vec<ReviewVote> = row.reviewers.iter().map(|reviewer| reviewer.vote).collect();
     assert_eq!(votes, [ReviewVote::Approved, ReviewVote::None]);
+    // The host's reviewers field lists every reviewer with their vote.
+    let voted = votes.iter().any(|vote| *vote != ReviewVote::None);
+    let filled = match (votes.is_empty(), voted) {
+        (true, _) => ReviewerReport::Unreported,
+        (false, false) => ReviewerReport::Asked,
+        (false, true) => ReviewerReport::WithVotes,
+    };
     for id in [
         "org:north:all:open",
         "org:north:deep:open",
@@ -184,6 +191,6 @@ fn each_unit_says_what_its_rows_report() {
         let reports = spec.unit(Rank::Mine).reports;
         assert_eq!(row.checks.is_some(), reports.checks, "{id}");
         assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{id}");
-        assert_eq!(reports.reviewers, ReviewerReport::WithVotes, "{id}");
+        assert_eq!(reports.reviewers, filled, "{id}");
     }
 }

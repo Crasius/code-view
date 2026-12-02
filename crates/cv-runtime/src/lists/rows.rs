@@ -22,9 +22,17 @@
 //!     Those it does not report (a REST listing) stay while the head is the same.
 //!   - Reviewers with their votes (Azure DevOps, GitHub's full search node) stand, an empty list
 //!     included: a removed reviewer leaves.
-//!   - Who is asked, without votes (GitHub's REST listing, GitLab's listings): the held reviewers
-//!     whose vote is in stay, the held ones without a vote give way to the answer's. A reviewer
-//!     asked again keeps the vote, as GitHub's full row shows them.
+//!   - Every reviewer without votes (GitLab's listings): the held reviewers whose vote is in stay,
+//!     the held ones without a vote give way to the answer's. A reviewer asked again keeps the
+//!     vote, as GitHub's full row shows them.
+//!   - Only the pending requests (GitHub's REST listing): over reviewers an answer with votes
+//!     brought, every held reviewer stays and the requests it does not name are added, since a
+//!     reviewer the requests leave out may be one by a review or comment (the full row names
+//!     commenters, dismissed reviewers and bots without a vote); a request taken back leaves with
+//!     the next answer with votes. Over reviewers no such answer brought (a row only the REST
+//!     listing names), the rule above: the held votes stay and the requests stand.
+//!     Who brought the held reviewers is the record's (`RowRecord::has_votes`), so a row stays the
+//!     same while a full and a REST answer take turns.
 //!   - No reviewers (GitHub's slim owner node): the held list stays when the row names none.
 //!   - The head and target commits a row does not name stay.
 //!
@@ -68,7 +76,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use review_core::listing::{Reports, ReviewerReport};
-use review_core::{DiffStat, PullRequestSummary, ReviewVote, Reviewer, UserIdentity, WallTime};
+use review_core::{DiffStat, PullRequestSummary, ReviewVote, Reviewer, WallTime};
 
 use super::units::Want;
 use crate::route::PullRequestKey;
@@ -126,6 +134,10 @@ struct RowRecord {
     observation: Observation,
     /// The bytes of the observed copy, weighed by the caller before the lock.
     weight: usize,
+    /// The held reviewers stand on an answer that named every reviewer with their vote, with the
+    /// requests a [`ReviewerReport::Requested`] answer added since: they stay until the next
+    /// such answer (module doc).
+    has_votes: bool,
 }
 
 /// An overlay as the row table holds it.
@@ -164,16 +176,23 @@ impl Rows {
         now: WallTime,
     ) -> bool {
         let Some(held) = self.records.get(key) else {
+            let has_votes = matches!(
+                observation.source,
+                Source::Listing(Reports { reviewers: ReviewerReport::WithVotes, .. })
+            );
             let shown = Arc::new(self.overlaid(key, &row));
             let observed = Arc::new(row);
-            let record = RowRecord { observed, shown, observation, weight };
+            let record = RowRecord { observed, shown, observation, weight, has_votes };
             self.records.insert(key.clone(), record);
             return true;
         };
         let held_asked = held.observation.asked;
-        let row = match observation.source {
-            Source::Listing(reports) => listing_over(row, &held.observed, reports),
-            Source::Detail => detail_over(&row, &held.observed),
+        let (row, has_votes) = match observation.source {
+            Source::Listing(reports) => {
+                let has_votes = has_votes_after(reports.reviewers, &row, held.has_votes);
+                (listing_over(row, &held.observed, held.has_votes, reports), has_votes)
+            }
+            Source::Detail => (detail_over(&row, &held.observed), held.has_votes),
         };
         if !takes_over(&row, observation.asked, &held.observed, held_asked, now) {
             return false;
@@ -189,6 +208,7 @@ impl Rows {
             held.weight = weight;
         }
         held.observation = observation;
+        held.has_votes = has_votes;
         replace_if_changed(&mut held.shown, shown)
     }
 
@@ -312,14 +332,21 @@ fn takes_over(
 
 /// A listing's `row` over `held` by what its unit `reports` (module doc): what it reports stands,
 /// what it does not keeps the held value (the reviewers when it names none, the checks and line
-/// counts while the head is the same), and the commits it does not name stay.
+/// counts while the head is the same), and the commits it does not name stay. `has_votes`: the
+/// held reviewers stand on an answer with votes ([`RowRecord::has_votes`]).
 fn listing_over(
     mut row: PullRequestSummary,
     held: &PullRequestSummary,
+    has_votes: bool,
     reports: Reports,
 ) -> PullRequestSummary {
     match reports.reviewers {
-        ReviewerReport::Asked => row.reviewers = asked_over(row.reviewers, &held.reviewers),
+        ReviewerReport::Requested if has_votes => {
+            row.reviewers = requested_over(row.reviewers, &held.reviewers);
+        }
+        ReviewerReport::Asked | ReviewerReport::Requested => {
+            row.reviewers = asked_over(row.reviewers, &held.reviewers);
+        }
         ReviewerReport::Unreported if row.reviewers.is_empty() => {
             row.reviewers.clone_from(&held.reviewers);
         }
@@ -345,28 +372,58 @@ fn listing_over(
     row
 }
 
-/// The reviewers after a listing that names only who is `asked`: the `held` reviewers whose vote
-/// is in stay, as they were, then everyone asked who is not among them. A held reviewer without a
-/// vote is asked or gone by the answer. A reviewer asked again keeps the vote, as GitHub's full
-/// row shows one (its reviews come first and a request of the same person adds nothing).
-fn asked_over(asked: Vec<Reviewer>, held: &[Reviewer]) -> Vec<Reviewer> {
-    let mut reviewers: Vec<Reviewer> =
-        held.iter().filter(|reviewer| reviewer.vote != ReviewVote::None).cloned().collect();
-    for reviewer in asked {
-        if !reviewers.iter().any(|kept| is_same_person(&kept.identity, &reviewer.identity)) {
-            reviewers.push(reviewer);
-        }
+/// Whether the reviewers after a listing whose rows report `report` and name `row`'s stand on an
+/// answer with votes, when the held ones did by `has_votes` ([`RowRecord::has_votes`]).
+fn has_votes_after(report: ReviewerReport, row: &PullRequestSummary, has_votes: bool) -> bool {
+    match report {
+        ReviewerReport::WithVotes => true,
+        ReviewerReport::Requested => has_votes,
+        ReviewerReport::Unreported if row.reviewers.is_empty() => has_votes,
+        ReviewerReport::Asked | ReviewerReport::Unreported => false,
     }
-    reviewers
 }
 
-/// The same person or team: the same id, or the same login (any case) where both name one.
-fn is_same_person(one: &UserIdentity, other: &UserIdentity) -> bool {
-    one.id == other.id
-        || matches!(
-            (&one.login, &other.login),
-            (Some(one), Some(other)) if one.eq_ignore_ascii_case(other)
-        )
+/// The reviewers after a listing that names every reviewer without votes (`asked`; also a
+/// listing of requests over reviewers no answer with votes brought): the `held` reviewers whose
+/// vote is in stay, as they were, then everyone asked who is not among them. A held reviewer
+/// without a vote is asked or gone by the answer. A reviewer asked again keeps the vote, as
+/// GitHub's full row shows one (its reviews come first and a request of the same person adds
+/// nothing).
+fn asked_over(asked: Vec<Reviewer>, held: &[Reviewer]) -> Vec<Reviewer> {
+    let kept = held.iter().filter(|reviewer| reviewer.vote != ReviewVote::None).cloned().collect();
+    with_new(kept, asked)
+}
+
+/// The reviewers after a listing of the pending `requested` reviews over `held` reviewers an
+/// answer with votes brought: every held reviewer stays, as they were, since one the requests do
+/// not name may be one by a review or comment (GitHub's full row names commenters, dismissed
+/// reviewers and bots without a vote); then every requested one who is not among them. The next
+/// answer with votes drops a request that was taken back.
+fn requested_over(requested: Vec<Reviewer>, held: &[Reviewer]) -> Vec<Reviewer> {
+    with_new(held.to_vec(), requested)
+}
+
+/// `kept`, then each of `named` who is not among them.
+fn with_new(mut kept: Vec<Reviewer>, named: Vec<Reviewer>) -> Vec<Reviewer> {
+    for reviewer in named {
+        if !kept.iter().any(|it| is_same_reviewer(it, &reviewer)) {
+            kept.push(reviewer);
+        }
+    }
+    kept
+}
+
+/// The same person, or the same team: both persons or both teams (a team's login is its slug,
+/// and users and teams name themselves apart), with the same id or the same login (any case)
+/// where both name one.
+fn is_same_reviewer(one: &Reviewer, other: &Reviewer) -> bool {
+    let (one_id, other_id) = (&one.identity, &other.identity);
+    one.is_group == other.is_group
+        && (one_id.id == other_id.id
+            || matches!(
+                (&one_id.login, &other_id.login),
+                (Some(one), Some(other)) if one.eq_ignore_ascii_case(other)
+            ))
 }
 
 /// The held observed copy with what a `detail` owns (module doc): the shared fields

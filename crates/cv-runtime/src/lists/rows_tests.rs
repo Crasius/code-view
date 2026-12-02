@@ -21,8 +21,11 @@ const AFTER_WRITE: Want = Want { by_user: false, class: 1 };
 const FULL: Reports =
     Reports { checks: true, line_counts: true, reviewers: ReviewerReport::WithVotes };
 
-/// A source that names who is asked and nothing else (GitHub's REST listing, GitLab's listings).
+/// A source that names every reviewer without votes and nothing else (GitLab's listings).
 const ASKED: Reports = Reports { reviewers: ReviewerReport::Asked, ..Reports::NOTHING };
+
+/// A source that names the pending review requests and nothing else (GitHub's REST listing).
+const REQUESTED: Reports = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
 
 /// A source that names every reviewer with their vote and no checks (Azure DevOps).
 const VOTES: Reports = Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING };
@@ -131,8 +134,7 @@ fn an_answer_asked_before_a_write_keeps_the_write() {
 #[test]
 fn a_source_that_does_not_report_checks_keeps_them_while_the_head_is_the_same() {
     let (store, _clock) = store();
-    let units = [("repository", FULL), ("owner", Reports::NOTHING)];
-    planned_reporting(&store, &key(StateFilter::Open), &units);
+    planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", REQUESTED)]);
     let head = |sha: &str, row: PullRequestSummary| PullRequestSummary {
         head_sha: Some(sha.into()),
         ..row
@@ -142,15 +144,15 @@ fn a_source_that_does_not_report_checks_keeps_them_while_the_head_is_the_same() 
         diff_stat: DiffStat::new(3, 1, 2),
         ..head("a", updated(row(1), 1))
     };
-    store.merge_answer(&unit_key("repository"), at(10), full(vec![full_node]));
+    store.merge_answer(&unit_key("search"), at(10), full(vec![full_node]));
 
-    store.merge_answer(&unit_key("owner"), at(20), full(vec![updated(row(1), 2)]));
+    store.merge_answer(&unit_key("rest"), at(20), full(vec![updated(row(1), 2)]));
     let held = store.row(&pr(1)).unwrap();
     assert_eq!((held.checks, held.diff_stat), (Some(RunStatus::Succeeded), DiffStat::new(3, 1, 2)));
     assert_eq!(held.head_sha.as_deref(), Some("a"), "a node without a head keeps the known one");
     assert_eq!(held.updated_at, updated(row(1), 2).updated_at);
 
-    store.merge_answer(&unit_key("owner"), at(30), full(vec![head("b", updated(row(1), 3))]));
+    store.merge_answer(&unit_key("rest"), at(30), full(vec![head("b", updated(row(1), 3))]));
     let held = store.row(&pr(1)).unwrap();
     assert_eq!((held.checks, held.diff_stat), (None, DiffStat::default()), "a new head");
 }
@@ -209,28 +211,94 @@ fn a_source_with_votes_and_no_reviewer_names_none() {
     assert_eq!(reviewers_of(&store, 1), [], "the last reviewer was removed");
 }
 
-/// Regression (gap of prl-row-status, missed point 2): a source that names only who is asked
-/// replaced the whole held list when it named anyone, so the approvals a full row brought left and
-/// came back with its next answer. The held votes stay, the held reviewers without one take the
-/// answer's; a reviewer asked again keeps the vote, as GitHub's full row shows it
-/// (`reviewers::merge` keeps the voted entry and skips the request).
+/// The team `slug` as a reviewer without a vote, named as GitHub names a team (`team:<id>`).
+fn team(slug: &str) -> Reviewer {
+    let identity = UserIdentity {
+        id: format!("team:{slug}"),
+        login: Some(slug.into()),
+        ..UserIdentity::default()
+    };
+    Reviewer { identity, vote: ReviewVote::None, is_required: false, is_group: true }
+}
+
+/// Regression (gap of prl-row-status, missed point 2): a source that names who is asked without
+/// votes replaced the whole held list when it named anyone, so the votes another source brought
+/// left. The held votes stay, the held reviewers without one take the answer's; a reviewer asked
+/// again keeps the vote, as GitHub's full row shows it (`reviewers::merge` keeps the voted entry
+/// and skips the request). A team is not the user of its slug's login.
 #[test]
 fn a_source_that_names_who_is_asked_keeps_the_votes() {
     let (store, _clock) = store();
-    planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", ASKED)]);
+    planned_reporting(&store, &key(StateFilter::Open), &[("votes", VOTES), ("asked", ASKED)]);
     let ann_approved = reviewer("ann", ReviewVote::Approved);
-    let searched = reviewed(updated(row(1), 1), &[ann_approved, reviewer("bob", ReviewVote::None)]);
-    store.merge_answer(&unit_key("search"), at(10), full(vec![searched]));
+    let core_approved = reviewer("core", ReviewVote::Approved);
+    let voted = [ann_approved, core_approved, reviewer("bob", ReviewVote::None)];
+    store.merge_answer(
+        &unit_key("votes"),
+        at(10),
+        full(vec![reviewed(updated(row(1), 1), &voted)]),
+    );
 
-    let asked = reviewed(updated(row(1), 2), &[reviewer("cy", ReviewVote::None)]);
-    store.merge_answer(&unit_key("rest"), at(20), full(vec![asked]));
+    let asked = reviewed(updated(row(1), 2), &[reviewer("cy", ReviewVote::None), team("core")]);
+    store.merge_answer(&unit_key("asked"), at(20), full(vec![asked]));
     let cy = ("cy".to_owned(), ReviewVote::None);
     let ann = ("ann".to_owned(), ReviewVote::Approved);
-    assert_eq!(reviewers_of(&store, 1), [ann.clone(), cy.clone()], "bob left, cy is asked");
+    let core = ("core".to_owned(), ReviewVote::Approved);
+    let core_team = ("team:core".to_owned(), ReviewVote::None);
+    assert_eq!(
+        reviewers_of(&store, 1),
+        [ann.clone(), core.clone(), cy.clone(), core_team.clone()],
+        "bob left, cy and the team core are asked beside the user core"
+    );
 
-    let again = [reviewer("ann", ReviewVote::None), reviewer("cy", ReviewVote::None)];
-    store.merge_answer(&unit_key("rest"), at(30), full(vec![reviewed(updated(row(1), 3), &again)]));
-    assert_eq!(reviewers_of(&store, 1), [ann, cy], "ann asked again keeps her approval");
+    let again = [reviewer("ann", ReviewVote::None), reviewer("cy", ReviewVote::None), team("core")];
+    store.merge_answer(
+        &unit_key("asked"),
+        at(30),
+        full(vec![reviewed(updated(row(1), 3), &again)]),
+    );
+    assert_eq!(reviewers_of(&store, 1), [ann, core, cy, core_team], "ann keeps her approval");
+}
+
+/// Regression (fix round of prl-row-reports, blocking finding): GitHub's full row names reviewers
+/// who are not asked and carry no vote (a commenter), and its REST listing names only the pending
+/// requests. A REST answer dropped the commenter and the next full answer brought them back, so the
+/// row changed with every turn. Over a full answer's reviewers the requests only add.
+#[test]
+fn a_source_that_names_the_requests_keeps_the_full_rows_reviewers() {
+    let (store, _clock) = store();
+    planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", REQUESTED)]);
+    let ann = reviewer("ann", ReviewVote::Approved);
+    let commenter = reviewer("cy", ReviewVote::None);
+    let searched = |minute| reviewed(updated(row(1), minute), &[ann.clone(), commenter.clone()]);
+    let both = [("ann".to_owned(), ReviewVote::Approved), ("cy".to_owned(), ReviewVote::None)];
+    store.merge_answer(&unit_key("search"), at(10), full(vec![searched(1)]));
+    let first = store.row(&pr(1)).unwrap();
+
+    store.merge_answer(&unit_key("rest"), at(20), full(vec![updated(row(1), 1)]));
+    assert_eq!(reviewers_of(&store, 1), both, "a REST answer that names nobody");
+    assert!(Arc::ptr_eq(&first, &store.row(&pr(1)).unwrap()), "the row stays the same");
+    store.merge_answer(&unit_key("search"), at(30), full(vec![searched(1)]));
+    assert_eq!(reviewers_of(&store, 1), both, "the full answer again");
+    assert!(Arc::ptr_eq(&first, &store.row(&pr(1)).unwrap()), "the row stays the same");
+
+    let dee = reviewed(updated(row(1), 1), &[reviewer("dee", ReviewVote::None)]);
+    store.merge_answer(&unit_key("rest"), at(40), full(vec![dee]));
+    let dee = ("dee".to_owned(), ReviewVote::None);
+    assert_eq!(reviewers_of(&store, 1), [both[0].clone(), both[1].clone(), dee], "dee is asked");
+}
+
+/// A row only GitHub's REST listing names has no full answer's reviewers to keep: its requests
+/// stand, and a request taken back leaves.
+#[test]
+fn a_source_that_names_the_requests_alone_takes_them_back() {
+    let (store, _clock) = store();
+    planned_reporting(&store, &key(StateFilter::Open), &[("rest", REQUESTED)]);
+    let asked = [reviewer("ann", ReviewVote::None), reviewer("bob", ReviewVote::None)];
+    store.merge_answer(&unit_key("rest"), at(10), full(vec![reviewed(updated(row(1), 1), &asked)]));
+
+    store.merge_answer(&unit_key("rest"), at(20), full(vec![updated(row(1), 2)]));
+    assert_eq!(reviewers_of(&store, 1), [], "both requests were taken back");
 }
 
 /// A source that does not report reviewers (GitHub's slim owner node) names none: the held list

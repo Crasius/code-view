@@ -505,6 +505,13 @@ mod tests {
         });
         let dto: crate::dto::MergeRequestDto = serde_json::from_value(listed).expect("a row");
         let row = super::to_summary(dto, "acme/cli".to_owned());
+        // The host's reviewers field lists every reviewer: named without a vote is `Asked`.
+        let voted = row.reviewers.iter().any(|it| it.vote != ReviewVote::None);
+        let filled = match (row.reviewers.is_empty(), voted) {
+            (true, _) => ReviewerReport::Unreported,
+            (false, false) => ReviewerReport::Asked,
+            (false, true) => ReviewerReport::WithVotes,
+        };
         let places = [
             Place::Project("acme/cli".into()),
             Place::Group("acme".into()),
@@ -516,9 +523,7 @@ mod tests {
             let reports = unit.reports;
             assert_eq!(row.checks.is_some(), reports.checks, "{}", unit.id);
             assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{}", unit.id);
-            assert_eq!(reports.reviewers, ReviewerReport::Asked, "{}", unit.id);
-            let votes: Vec<ReviewVote> = row.reviewers.iter().map(|it| it.vote).collect();
-            assert_eq!(votes, [ReviewVote::None], "named, without a vote");
+            assert_eq!(reports.reviewers, filled, "{}", unit.id);
         }
     }
 

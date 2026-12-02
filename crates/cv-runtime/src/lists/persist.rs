@@ -1,7 +1,8 @@
 //! The lists' disk form, in kinds of their own in the cold tier: one file per unit (its rows in the
 //! host's order, when it was asked for and answered, its truncation, window, page size, label,
-//! rank and what its rows report) and one per entry (its recipe, the units answers found as (finder, unit) pairs, its keep
-//! rule, when it was last shown). Errors are not saved: a new run asks again.
+//! rank and what its rows report) and one per entry (its recipe, the units answers found as
+//! (finder, unit) pairs, its keep rule, when it was last shown). Errors are not saved: a new run
+//! asks again.
 //!
 //! - Saving takes a snapshot under the store's lock (the rows are shared, not copied) and encodes
 //!   it on the cold tier's writer thread. A unit is written when what it holds changed, or every
@@ -22,7 +23,13 @@
 //!   values), the restored rows merge by what the saved unit reported, and this run's recipe
 //!   replaces the saved `ListUnit` when the page plans its list (`State::add_units`, before or
 //!   after the restore lands), so the unit's first answer of this run merges by what it reports
-//!   now. A unit found by an earlier run's answer takes it with its finder's next answer.
+//!   now. A unit found by an earlier run's answer (GitHub's owner units, Azure DevOps' project
+//!   and deeper units) takes it only with its finder's next answer that names it; an answer of the
+//!   finder that is a delta finding nothing does not replace found units (`State::take_found`). Until then
+//!   its answers merge by the old rule: a check result, a reviewer and the held reviewers'
+//!   provenance (`RowRecord::has_votes`, which old units never set) stay as they did before the
+//!   update. That is a one-time window after the update, accepted to keep the saved lists; a new
+//!   [`UNIT_VERSION`] would close it at the cost of restoring no list once.
 
 use std::collections::HashSet;
 use std::sync::Arc;
