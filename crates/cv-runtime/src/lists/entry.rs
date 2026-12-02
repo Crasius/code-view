@@ -367,17 +367,16 @@ fn state_of(notes: &[UnitNote]) -> ListState {
     }
 }
 
-/// The cut of a view that shows `shown` rows. One cut unit speaks for the list as it said: its
-/// shown rows and the host's total. Several cut units may list the same rows (a role unit beside
-/// the page unit that lists everyone's), so their counts do not add up: the view reports the rows
-/// it shows, and no total, since a sum of totals over overlapping units is wrong the same way.
+/// The cut of a view that shows `shown` rows: the count is always the rows the view shows. A
+/// unit's own count can differ from them: uncut units beside it add other rows, and a cut delta
+/// keeps the unit's earlier rows. Several cut units may list the same rows (a role unit beside the
+/// page unit that lists everyone's), so neither their counts nor their totals add up. The host's
+/// total stays only when exactly one unit is cut and names one.
 fn truncated(notes: &[UnitNote], shown: usize) -> Option<Truncated> {
     let mut cut = notes.iter().filter_map(|note| note.truncated);
     let first = cut.next()?;
-    match cut.next() {
-        None => Some(first),
-        Some(_) => Some(Truncated { shown, total: None }),
-    }
+    let total = if cut.next().is_none() { first.total } else { None };
+    Some(Truncated { shown, total })
 }
 
 #[cfg(test)]

@@ -321,9 +321,11 @@ fn a_role_switch_after_all_sends_nothing() {
     });
     assert_eq!(lists.count(), 0, "no list request: {log}");
     // From the store: every unit of the role's list is a unit of "All", answered before the
-    // switch and not since.
+    // switch and not since, and none is being fetched again: a re-fetch still on its way to the
+    // host leaves `answered_at` as it was and the host's log without it, but marks the unit.
     let role = view(&harness, PullRequestScope::CreatedByMe).expect("the role's list");
     for note in &role.units {
+        assert!(!note.is_checking, "{} is fetched again after the switch", note.id);
         let unit = (note.id.to_string(), note.answered_at.expect("answered before the switch"));
         assert!(before.contains(&unit), "{unit:?} is no unit of All as answered: {before:?}");
     }

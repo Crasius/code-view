@@ -110,9 +110,11 @@ pub(super) async fn walk(
     Ok(read(client, organization, &rows, limit, is_cut))
 }
 
-/// Whether a walk that read `pages` pages ends with what it read after `error`: only when the
-/// gate refused a later request because the host asked for a pause. Any other failure, and any
-/// failure of the first request, fails the walk.
+/// Whether a walk that read `pages` pages ends with what it read after `error`: only when a later
+/// request was refused for a pause, by the gate because the host asked for one or by the host's
+/// own 429. Any other failure, and any failure of the first request, fails the walk. A refused
+/// re-read of the first page after a walk that reached its end ends it so too, and the answer says
+/// cut although every page was read: rows created during the walk may be missing.
 fn paused(error: ProviderError, pages: usize) -> Result<(), Failed> {
     if pages > 0 && matches!(error, ProviderError::RateLimited { .. }) {
         Ok(())

@@ -1,5 +1,5 @@
 use review_core::StateFilter;
-use review_core::listing::{Rank, Truncated, UnitId, UnitRows};
+use review_core::listing::{AnswerKind, Rank, Truncated, UnitId, UnitRows};
 
 use super::note;
 use crate::lists::fixture::{at, full, key, planned, row, store, unit_key};
@@ -48,9 +48,9 @@ fn units_cut_over_the_same_rows_report_the_rows_the_view_shows() {
     assert_eq!((view.rows.len(), view.truncated.map(|cut| cut.shown)), (250, Some(250)));
 }
 
-/// One cut unit speaks for the list as it said: its shown rows and the host's total.
+/// One cut unit keeps the host's total it named; the count is the rows the view shows.
 #[test]
-fn one_cut_unit_keeps_its_count_and_total() {
+fn one_cut_unit_keeps_its_total() {
     let (lists, _clock) = store();
     let list = key(StateFilter::Open);
     planned(&lists, &list, &["page", "created"]);
@@ -58,4 +58,33 @@ fn one_cut_unit_keeps_its_count_and_total() {
     lists.merge_answer(&unit_key("created"), at(0), full(vec![row(7)]));
     let view = lists.view(&list).expect("planned");
     assert_eq!(view.truncated, Some(Truncated { shown: 100, total: Some(400) }));
+}
+
+/// Regression: one cut unit reported its own count, so a cut unit of 100 rows beside an uncut
+/// unit with 20 other rows said "the newest 100" over 120 rows.
+#[test]
+fn one_cut_unit_beside_other_rows_reports_the_rows_the_view_shows() {
+    let (lists, _clock) = store();
+    let list = key(StateFilter::Open);
+    planned(&lists, &list, &["page", "created"]);
+    lists.merge_answer(&unit_key("page"), at(0), cut(1..=100, Some(400)));
+    lists.merge_answer(&unit_key("created"), at(0), full((101..=120).map(row).collect()));
+    let view = lists.view(&list).expect("planned");
+    assert_eq!(view.rows.len(), 120);
+    assert_eq!(view.truncated, Some(Truncated { shown: 120, total: Some(400) }));
+}
+
+/// Regression: a delta keeps the unit's rows and takes the delta's cut, so a unit of 800 rows
+/// that a paused walk answered with 300 rows said "the newest 300" over 800 rows.
+#[test]
+fn a_cut_delta_over_more_rows_reports_the_rows_the_view_shows() {
+    let (lists, _clock) = store();
+    let list = key(StateFilter::Open);
+    planned(&lists, &list, &["page"]);
+    lists.merge_answer(&unit_key("page"), at(0), full((1..=800).map(row).collect()));
+    let delta = UnitRows { kind: AnswerKind::Delta, ..cut(501..=800, None) };
+    lists.merge_answer(&unit_key("page"), at(10), delta);
+    let view = lists.view(&list).expect("planned");
+    assert_eq!(view.rows.len(), 800);
+    assert_eq!(view.truncated, Some(Truncated { shown: 800, total: None }));
 }

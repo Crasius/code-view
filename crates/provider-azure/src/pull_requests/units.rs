@@ -81,8 +81,10 @@
 //!   pause ends the walk: the unit answers the rows it read as `Delta` with `Truncated` (they are
 //!   added and updated, none leaves, and the list says it is cut), so no answered request is
 //!   thrown away. The host asked for less: there is no sleep and no retry here, and the next load
-//!   walks again after the pause, by the engine's rule. A refusal of the first request is the
-//!   unit's failure.
+//!   walks again after the pause, by the engine's rule. A host's own 429 on a later request ends
+//!   the walk the same way. A refused re-read of the first page after a walk that reached its end
+//!   says cut too, although every page was read: rows created during the walk may be missing. A
+//!   refusal of the first request is the unit's failure.
 //! - Cuts. The host names no total and no next page, so a full page is the sign of more; a unit
 //!   with exactly [`PAGE_ROWS`] pull requests says `Truncated` too.
 //! - Behind a 404. Only the first request of a page or role unit decides: when it answers 404
