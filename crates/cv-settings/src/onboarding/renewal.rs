@@ -199,9 +199,10 @@ fn outlasts_renewal(connection: &Connection, now: WallTime) -> bool {
     connection.token().and_then(token_expiry).is_some_and(|expiry| expiry > now.plus(TRUST_MARGIN))
 }
 
-/// After a renewal of `connection` answered and its answer was saved: the renewal brought a
-/// sign-in, so the connection holds one that needs no renewal by lapse (module doc). A connection that no longer signs in with the Azure CLI (the user saved
-/// another token meanwhile) needs no renewal, and an unreadable expiry is due only with the timer.
+/// Whether a renewal of `connection` brought a sign-in, read after its answer was saved (module
+/// doc): the stored sign-in outlasts `TRUST_MARGIN`, or its expiry cannot be read (due only with
+/// the timer), or the connection no longer signs in with the Azure CLI (the user saved another
+/// token meanwhile).
 fn holds_a_sign_in(connection: &Connection, now: WallTime) -> bool {
     !uses_azure_cli(connection)
         || connection

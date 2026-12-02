@@ -90,13 +90,15 @@ fn a_page_left_and_then_hidden_asks_nothing() {
 /// from a leave 60 s after the page settled, so a page that took long to settle (frames stepped
 /// while a loaded machine answered) reached the kept lists' scheduled load at 120 s plus its
 /// jitter inside the window, and the walkthrough failed on a correct build. Here the page settles
-/// 25 s of frames late, as such a machine's waits would: leaving still asks nothing.
+/// 60 s of frames late, as such a machine's waits would: the leave comes about 90 s in, so the
+/// schedule's bound (the interval) ends the quiet window before the fixed 40 s would, and leaving
+/// still asks nothing.
 #[test]
 fn a_slow_start_still_leaves_quietly() {
     let host = GitLabListHost::start(World::generated(1, 1, 2));
     let scratch = ScratchDir::new("leaving-after-a-slow-start");
     let harness = app_on(&host, &scratch, CONNECTION, &[STAR]);
-    let page = Page { repository: STAR, listings: 3, kept: LISTINGS, hidden: false, slow: 25.0 };
+    let page = Page { repository: STAR, listings: 3, kept: LISTINGS, hidden: false, slow: 60.0 };
     leaves_quietly(harness, &host, Leave::Rail, &page);
 }
 
@@ -171,9 +173,9 @@ struct Page<'a> {
 
 /// When the page is left, on the frames' clock, at the earliest.
 const LEAVE_AT: f64 = 60.0;
-/// How much older than the 20 s a lease that appears loads at the page's answers are at the leave,
-/// at the least (ours).
-const OLDER_THAN_ON_LEASE: f64 = 25.0;
+/// The least age of the page's answers at the leave: past the 20 s a lease that appears loads at
+/// (ours).
+const LEAST_AGE_AT_LEAVE: f64 = 25.0;
 /// How long the window is minimized after the leave in the hidden cases.
 const HIDDEN_FOR: f64 = 20.0;
 /// How long the quiet window after the leave lasts where the schedule leaves room.
@@ -210,7 +212,7 @@ fn leaves_quietly(
     let longest = interval * (1.0 + Schedule::unseen().interval_jitter);
 
     log.enter("before");
-    let leave_at = LEAVE_AT.max(settled + OLDER_THAN_ON_LEASE);
+    let leave_at = LEAVE_AT.max(settled + LEAST_AGE_AT_LEAVE);
     pump(&mut harness, leave_at - settled);
     assert_eq!(log.count("before", LISTINGS), 0, "inside the interval: {log}");
     let journal = journal_lines(&harness);

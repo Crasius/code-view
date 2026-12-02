@@ -387,6 +387,7 @@ fn a_click_on_the_shown_lists_entry_refreshes_it() {
     harness.click_at(harness.get_by_role_and_label(egui::Role::Button, "Pull requests").rect());
     pump(&mut harness, 2.0);
     wait_background_idle_without_frames(&harness);
+    assert_before_the_first_beat(&harness);
     let clicked = fixture.recorder.endpoints("clicked");
     assert_eq!(clicked.get(GROUP_LISTING).copied(), Some(1), "a refresh: {clicked:?}");
     assert_eq!(harness.state().route, Route::MyPullRequests);
@@ -418,6 +419,7 @@ fn the_list_shown_asked_for_from_elsewhere_loads_nothing() {
     pump(&mut harness, 2.0);
     wait_background_idle_without_frames(&harness);
     assert!(!has(&harness, "Show all pull requests"), "the search closed");
+    assert_before_the_first_beat(&harness);
     let asked = fixture.recorder.endpoints("asked again");
     assert_eq!(asked.get(GROUP_LISTING), None, "the list is fresh: nothing loads: {asked:?}");
     assert_eq!(harness.state().route, Route::MyPullRequests);
@@ -446,6 +448,7 @@ fn a_click_on_the_shown_settings_entry_loads_no_list() {
     harness.click_at(harness.get_by_role_and_label(egui::Role::Button, entry).rect());
     pump(&mut harness, 2.0);
     wait_background_idle_without_frames(&harness);
+    assert_before_the_first_beat(&harness);
     let clicked = fixture.recorder.endpoints("clicked again");
     assert_eq!(clicked.get(GROUP_LISTING), None, "no list loads: {clicked:?}");
     assert_eq!(clicked.get(MINE_LISTING), None, "no list loads: {clicked:?}");
@@ -1047,8 +1050,10 @@ fn the_overview_asks_only_for_cards_on_screen() {
 
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 2.0);
-    // What the return asked lands in the phase before (point 6 of the fix round): the scrolled
-    // phase counts only what the scroll asks.
+    // The return's requests land before the scrolled phase is entered, so that phase counts only
+    // what the scroll asks. This does not explain the one failure seen ("scrolled 0 + 4"): one
+    // card asked twice by the owner during the scroll, in the app's own journal. That double ask
+    // is open (handover, "Timing findings of walkthroughs, open"; `Leasing::follow_asks`).
     wait_background_idle_without_frames(&harness);
     fixture.recorder.enter("scrolled");
     scroll_list(&mut harness, 20_000.0);
@@ -1751,6 +1756,19 @@ fn enter_phase(recorder: &Recorder, harness: &Harness<'_, ReviewApp>, phase: &st
     recorder.enter(phase);
 }
 
+/// The phase just counted ended before the lists' first beat can be due: every listing was asked
+/// at or after time 0, so none is due again before [`LIST_INTERVAL`] (2 s clear of it). The waits
+/// before the count step frames while real work finishes, so a slow machine moves the phase on
+/// the frames' clock; it then fails here, naming the cause, and not with a beat's listing counted.
+fn assert_before_the_first_beat(harness: &Harness<'_, ReviewApp>) {
+    let now = harness_time(harness);
+    let first_beat = LIST_INTERVAL.as_secs_f64();
+    assert!(
+        now + 2.0 < first_beat,
+        "slow start: the phase reaches the lists' first beat ({now} s)"
+    );
+}
+
 /// Waits in real time, without a frame, until the background work in flight has finished, so the
 /// requests it sends land in the current phase and no simulated time passes.
 fn wait_background_idle_without_frames(harness: &Harness<'_, ReviewApp>) {
@@ -1766,7 +1784,9 @@ fn wait_background_idle_without_frames(harness: &Harness<'_, ReviewApp>) {
 /// flight has finished: what the frame sent reached the host and landed before the next frame. A
 /// count over landed frames covers the same simulated time on every machine: a slow answer, a
 /// slow git job or a starved test thread costs real time, never frames (review of
-/// prl-schedule-followups' fix round, point 7).
+/// prl-schedule-followups' fix round, point 7). Not [`walkthrough::frame_and_land`], which waits
+/// only until the lists are quiet: the walkthroughs here count also the rows' checks and the git
+/// jobs an answer starts, which run as background work after the list load landed.
 fn landed_frame(harness: &mut Harness<'_, ReviewApp>) {
     walkthrough::step(harness);
     wait_background_idle_without_frames(harness);
