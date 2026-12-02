@@ -19,6 +19,7 @@
 //!   fast-forward), `SemiLinear` = `rebaseMerge`. The target branch's "Require a merge strategy"
 //!   policy narrows them (see `merge_policy`); an auto-complete's strategy is the pull request's default.
 //! * Pull request statuses need sign-in even on public projects; anonymous connections see builds only.
+//! * Lists are units of documented project and repository listings (`pull_requests::units`).
 //! * List rows show the branch policies' evaluations (`policies`), one request per pull request.
 //! * Stage dependencies: the build timeline has no `dependsOn`, and a stage's `order` stays
 //!   sequential even for parallel stages, so the graph is inferred from start and finish times.
@@ -65,6 +66,7 @@ pub struct AzureDevOpsProvider {
     client: Client,
     users: CurrentUsers,
     projects: ProjectIds,
+    lists: units::Memory,
     capabilities: Capabilities,
     token: TokenFacts,
 }
@@ -90,6 +92,7 @@ impl AzureDevOpsProvider {
             client: Client::new(connection, http),
             users: CurrentUsers::default(),
             projects: ProjectIds::default(),
+            lists: units::Memory::default(),
             capabilities,
             token,
         }
@@ -118,11 +121,11 @@ impl Provider for AzureDevOpsProvider {
 
     /// A connection without an organization lists through no unit: it has nothing to list.
     fn list_units(&self, ask: &ListAsk) -> Listed {
-        units::list(self.client.organizations().unwrap_or_default(), ask)
+        units::list(&self.client, &self.users, &self.lists, ask)
     }
 
     async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
-        units::load(&self.client, &self.users, requests).await
+        units::load(&self.client, &self.users, &self.lists, requests).await
     }
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
