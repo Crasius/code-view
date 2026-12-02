@@ -40,8 +40,8 @@ use cv_runtime::background::{Background, Task, TaskPoll};
 use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
-    Apply, ConnectionStamp, Engine, Lease, ListKey, ListStore, ListView, Parts, Presence, Restored,
-    Schedule, UnitKey, Want,
+    Apply, ConnectionStamp, Engine, Lease, ListKey, ListStore, ListView, Parts, Presence, Reason,
+    Restored, Schedule, UnitKey, Want,
 };
 use cv_runtime::route::PullRequestKey;
 use review_core::listing::{Listed, Window};
@@ -202,6 +202,19 @@ impl Lists {
     /// refresh and retry.
     pub fn refresh(&self, keys: &[ListKey], want: Want) {
         self.store.want(keys, want, self.clock.wall());
+    }
+
+    /// Asks for a load of `units` alone: the owner's retry of one source of a list.
+    pub fn refresh_units(&self, units: &[UnitKey], want: Want) {
+        self.store.want_units(units, want, self.clock.wall());
+    }
+
+    /// The earliest retry the engine planned among the units of the list of `key`: a failed list
+    /// says when it tries again. A planned wait moves no view, so a page reads this every frame.
+    pub fn next_try(&self, key: &ListKey) -> Option<WallTime> {
+        let units = self.store.units_of(key);
+        let waits = units.iter().filter_map(|unit| self.engine.waiting(unit));
+        waits.filter(|(_, reason)| *reason == Reason::RetryAt).map(|(at, _)| at).min()
     }
 
     /// An own write that succeeded at `written`: `change` shows on the row of `key` in every list

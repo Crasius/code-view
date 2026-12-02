@@ -6,15 +6,22 @@
 //!   over the user's writes it may not show yet.
 //! - **A card's Refresh**: that card, or the lane's cards; the other cards keep the writes.
 //! - **Retry now**: one probe through the paused origin, then as Refresh.
+//! - **A failure's way out** (a chip or a failed card's note): Fix opens the connection's setup,
+//!   Authorize the host's page, "Open repositories" the repositories; Remove star unstars; a
+//!   source's Retry and "Retry all" ask those units alone, by the owner.
 //! - **Expanding a card or the lane**: the owner asks for what has no fresh answer.
 //! - **The return to the window**: the leased cards load now, as the schedule's own loads do.
 
+use cv_runtime::intents;
+use cv_runtime::route::{Navigator, Route};
 use cv_services::Services;
 use cv_services::diff_stats;
 use review_core::StateFilter;
 use review_store::ListFilters;
 
 use super::list_rows::{self, ListAction};
+use super::queries::leases::BY_USER;
+use super::queries::sources::WayOut;
 use super::{PullRequestListPage, loaded, show_lane, toggle_favorite};
 
 /// "Retry now" on a waiting chip: arms one probe through `origin`'s pauses and loads the page
@@ -30,6 +37,26 @@ pub(super) fn reload_by_hand(page: &mut PullRequestListPage, services: &mut Serv
     services.lists.retire_overlays();
     page.queries.revalidate(services);
     page.favorites.revalidate(services);
+}
+
+/// A way out a chip or a note offered: what needs only the window or the navigator happens here;
+/// removing a star and a retry of sources come back as the page's [`ListAction`].
+pub(super) fn way_out(
+    way: WayOut,
+    ctx: &egui::Context,
+    navigator: &mut Navigator,
+) -> Option<ListAction> {
+    match way {
+        WayOut::Fix(connection_id) => intents::request_fix(ctx, &connection_id),
+        WayOut::Authorize(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+        WayOut::OpenRepositories => navigator.go(Route::Repositories),
+        WayOut::RemoveStar(star) => {
+            let (connection_id, repository_key) = (star.connection_id, star.repository_key);
+            return Some(ListAction::ToggleStar { connection_id, repository_key });
+        }
+        WayOut::Retry(units) => return Some(ListAction::RetrySources(units)),
+    }
+    None
 }
 
 /// Carries out what a card's button asked for.
@@ -69,6 +96,7 @@ pub(super) fn apply(page: &mut PullRequestListPage, services: &mut Services, act
             }
         }
         ListAction::RetryNow(origin) => retry_now(page, services, &origin),
+        ListAction::RetrySources(units) => services.lists.refresh_units(&units, BY_USER),
         ListAction::ClearFilters => {
             let filters = &mut services.settings.list_filters;
             let defaults = ListFilters::default();

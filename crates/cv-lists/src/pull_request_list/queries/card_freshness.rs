@@ -1,22 +1,25 @@
 //! How current a card is, in the states of the freshness chip ([`cv_widgets::freshness`]), from
-//! what the card already records: its failure, the pause on an API its units use, its first
-//! load, a load the user asked for, a saved copy, its wall-clock answer time. A set of cards (the
-//! Favorites card, the page) shows the state that must be seen first, the oldest answer among
-//! equals ([`roll_up`]).
+//! what the card already records: its sources' failures (`sources.rs`), the pause on an API its
+//! units use, its first load, a load the user asked for, a saved copy, its wall-clock answer time.
+//! A set of cards (the Favorites card, the page) shows what its failed sources need first; without
+//! one, the state that must be seen first, the oldest answer among equals ([`roll_up`]).
 //!
 //! The chip borrows its texts; [`CardFreshness`] owns them, so the page builds it once a frame.
+//! A way out the chip offers beyond a refresh ([`CardFreshness::way_out`]) names what it acts on:
+//! the connection to fix, the page that authorizes, the star to remove, the units to retry.
 
 use std::cmp::Reverse;
 use std::time::Duration;
 
 use cv_services::Services;
-use cv_widgets::freshness::{self, Freshness, Next};
+use cv_widgets::freshness::{self, ChipAction, FailedSource, Freshness, Next, SourceAction};
 use cv_widgets::time_text;
 use review_core::WallTime;
 use review_core::http::{self, Api, ProbeState};
 
 use super::super::pauses::Pauses;
 use super::ConnectionResult;
+use super::sources::{self, Line, Star, WayOut};
 
 /// What the chips read besides the cards: now on the wall clock, and the rate-limit pauses in
 /// force with the time each has left.
@@ -86,10 +89,37 @@ impl Moment {
 /// A card's freshness with the texts the chip borrows (see the module doc).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CardFreshness {
+    /// The host refused the token; Fix opens `connection_id`'s setup.
+    SignInNeeded {
+        host: &'static str,
+        message: String,
+        age: Option<Duration>,
+        connection_id: String,
+    },
+    /// An organisation hides its pull requests until the token is authorized at `url`.
+    NeedsSso {
+        host: &'static str,
+        org: String,
+        age: Option<Duration>,
+        url: String,
+    },
+    /// A starred repository (`star`) or the repository page's own (no star) is gone.
+    NotFound {
+        repository: String,
+        host: &'static str,
+        star: Option<Star>,
+    },
     Failed {
         has_rows: bool,
         message: String,
         age: Option<Duration>,
+        /// Until the planned retry.
+        next_try: Option<Duration>,
+    },
+    /// Some of `of` sources failed, of different kinds: one line each.
+    PartlyFailed {
+        of: usize,
+        lines: Vec<Line>,
     },
     /// The pause on the listing's API; "Retry now" sends a probe to `origin`.
     Waiting {
@@ -99,7 +129,13 @@ pub(crate) enum CardFreshness {
         age: Option<Duration>,
         origin: String,
     },
-    Loading,
+    /// First rows: `done` of `of` sources answered; `pending` names those still loading when there
+    /// are several.
+    Loading {
+        done: usize,
+        of: usize,
+        pending: Vec<String>,
+    },
     Checking {
         host: &'static str,
     },
@@ -115,16 +151,39 @@ pub(crate) enum CardFreshness {
 }
 
 impl CardFreshness {
-    /// The chip's state.
-    pub(crate) fn chip(&self) -> Freshness<'_> {
+    /// Hands the chip's state to `show`; the lists it borrows live for the call.
+    pub(crate) fn with_chip<R>(&self, show: impl FnOnce(&Freshness<'_>) -> R) -> R {
+        let lines: Vec<FailedSource<'_>> = match self {
+            Self::PartlyFailed { lines, .. } => lines.iter().map(Line::chip).collect(),
+            _ => Vec::new(),
+        };
+        let pending: Vec<&str> = match self {
+            Self::Loading { pending, .. } => pending.iter().map(String::as_str).collect(),
+            _ => Vec::new(),
+        };
+        show(&self.chip(&lines, &pending))
+    }
+
+    fn chip<'a>(&'a self, lines: &'a [FailedSource<'a>], pending: &'a [&'a str]) -> Freshness<'a> {
         match self {
-            Self::Failed { has_rows, message, age } => {
-                Freshness::Failed { has_rows: *has_rows, message, age: *age, next_try: None }
+            Self::SignInNeeded { host, message, age, .. } => {
+                Freshness::SignInNeeded { host, message, age: *age }
+            }
+            Self::NeedsSso { host, org, age, .. } => Freshness::NeedsSso { host, org, age: *age },
+            Self::NotFound { repository, host, star } => {
+                Freshness::NotFound { repository, host, on_repository_page: star.is_none() }
+            }
+            Self::Failed { has_rows, message, age, next_try } => {
+                Freshness::Failed { has_rows: *has_rows, message, age: *age, next_try: *next_try }
+            }
+            Self::PartlyFailed { of, lines: own } => {
+                let can_retry = own.iter().any(|line| line.action == SourceAction::Retry);
+                Freshness::PartlyFailed { failed: own.len(), of: *of, sources: lines, can_retry }
             }
             Self::Waiting { host, until, at, age, .. } => {
                 Freshness::Waiting { host, until: *until, at, age: *age }
             }
-            Self::Loading => Freshness::Loading { done: 0, of: 1, pending: &[] },
+            Self::Loading { done, of, .. } => Freshness::Loading { done: *done, of: *of, pending },
             Self::Checking { host } => Freshness::Checking { host },
             Self::Saved { age, exact, is_checking } => {
                 let next = if *is_checking { Next::CheckingNow } else { Next::WhenShown };
@@ -142,27 +201,66 @@ impl CardFreshness {
         }
     }
 
+    /// What `action` asks for where it is a way out of a failure (Fix, Authorize, Remove star,
+    /// Open repositories, a source's own action, Retry all); `None` for a refresh or a probe.
+    pub(crate) fn way_out(&self, action: ChipAction) -> Option<WayOut> {
+        sources::way_out(self, action)
+    }
+
     /// How old the rows are, where known.
     fn age(&self) -> Option<Duration> {
         match self {
-            Self::Failed { age, .. } | Self::Waiting { age, .. } => *age,
+            Self::SignInNeeded { age, .. }
+            | Self::NeedsSso { age, .. }
+            | Self::Failed { age, .. }
+            | Self::Waiting { age, .. } => *age,
             Self::Saved { age, .. } | Self::Checked { age, .. } => Some(*age),
-            Self::Loading | Self::Checking { .. } => None,
+            Self::NotFound { .. }
+            | Self::PartlyFailed { .. }
+            | Self::Loading { .. }
+            | Self::Checking { .. } => None,
         }
     }
 }
 
 /// `card`'s freshness at `moment`, failure first; `None` for rows of no known answer time and for
-/// a card without rows whose load does not run, so a set of cards leaves it out. A card of several
-/// units says "Loading" while a unit of it is on its first load, also when the others' rows show.
+/// a card without rows whose load does not run, so a set of cards leaves it out.
 pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
+    roll_up([card], moment)
+}
+
+/// What a set of cards shows: what its failed sources need (`sources.rs`), else the state that
+/// must be seen first, the oldest answer among equals. Only cards that have a state count, with
+/// all their sources; "Loading" counts them as "{k} of {n}".
+pub(crate) fn roll_up<'a>(
+    cards: impl IntoIterator<Item = &'a ConnectionResult>,
+    moment: &Moment,
+) -> Option<CardFreshness> {
+    let quiet: Vec<(&ConnectionResult, Option<CardFreshness>)> =
+        cards.into_iter().map(|card| (card, quiet(card, moment))).collect();
+    let counted: Vec<&ConnectionResult> = quiet
+        .iter()
+        .filter(|(card, state)| state.is_some() || sources::has_trouble(card))
+        .map(|(card, _)| *card)
+        .collect();
+    if let Some(trouble) = sources::trouble(&counted, moment) {
+        return Some(trouble);
+    }
+    let mut states: Vec<CardFreshness> = quiet.into_iter().filter_map(|(_, state)| state).collect();
+    states.sort_by_key(|state| Reverse(state.age()));
+    // A quiet state carries no failed source and no pending name: its chip borrows nothing.
+    let chips: Vec<Freshness<'_>> = states.iter().map(|state| state.chip(&[], &[])).collect();
+    let index = freshness::roll_up(&chips)?;
+    Some(match states.swap_remove(index) {
+        CardFreshness::Loading { .. } => sources::loading(&counted),
+        state => state,
+    })
+}
+
+/// `card`'s state while none of its sources failed: the host's pause, its first load (a card of
+/// several units also while the others' rows show), the owner's refresh, a saved copy, its age.
+fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
     let age = card.answered_wall().map(|at| moment.now.since(at));
-    if let Some(message) = card.refresh_error() {
-        return Some(CardFreshness::Failed { has_rows: true, message: message.into(), age });
-    }
-    if let Some(message) = card.error() {
-        return Some(CardFreshness::Failed { has_rows: false, message: message.into(), age });
-    }
     let host = card.kind.label();
     if let Some(hold) = card.apis().find_map(|api| moment.hold(&card.connection_id, api)) {
         let at = moment.now.plus(hold.resumes_in).to_date_time().map(time_text::exact);
@@ -174,13 +272,14 @@ pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshne
             origin: hold.origin.clone(),
         });
     }
+    let loading = CardFreshness::Loading { done: 0, of: 1, pending: Vec::new() };
     if card.rows().is_none() {
         // Only a load that runs is loading: a collapsed card, one off screen or one without a
         // provider has no rows and asks for none, and has nothing to say yet.
-        return card.is_loading().then_some(CardFreshness::Loading);
+        return card.is_loading().then_some(loading);
     }
     if card.is_loading() && card.is_unanswered() {
-        return Some(CardFreshness::Loading);
+        return Some(loading);
     }
     if card.is_checking() {
         return Some(CardFreshness::Checking { host });
@@ -193,16 +292,4 @@ pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshne
     } else {
         CardFreshness::Checked { age, exact }
     })
-}
-
-/// What a set of cards shows: the state that must be seen first, the oldest answer among equals.
-pub(crate) fn roll_up<'a>(
-    cards: impl IntoIterator<Item = &'a ConnectionResult>,
-    moment: &Moment,
-) -> Option<CardFreshness> {
-    let mut states: Vec<CardFreshness> =
-        cards.into_iter().filter_map(|card| of(card, moment)).collect();
-    states.sort_by_key(|state| Reverse(state.age()));
-    let index = freshness::roll_up(&states.iter().map(CardFreshness::chip).collect::<Vec<_>>())?;
-    Some(states.swap_remove(index))
 }

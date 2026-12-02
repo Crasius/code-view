@@ -1,11 +1,13 @@
 //! A card's header: chevron (overview only), the card's mark and name, the row count and, at the
 //! right end, how current the card is: the freshness chip ([`cv_widgets::freshness`]) with its
-//! action (Retry, Retry now, Refresh), or its words alone on a collapsed card. The Favorites card's
+//! action (Retry, Retry now, Refresh, or a failure's way out: Fix, Authorize, Remove star, Open
+//! repositories, a source's own), or its words alone on a collapsed card. The Favorites card's
 //! context menu hides its lane. While a refresh the user asked for runs, a bar on the header's
 //! bottom line says so ([`super::refresh_bar`]); the header's accessible name ends with the chip's
 //! state.
 
 use cv_base::theme::{self, Palette, icons, style};
+use cv_runtime::route::Navigator;
 use cv_widgets::freshness::{self, ChipAction};
 use cv_widgets::numbers::counted;
 use cv_widgets::{buttons, elide, provider_icon, row, star};
@@ -14,6 +16,7 @@ use egui::{
     pos2, vec2,
 };
 
+use super::super::actions::way_out;
 use super::{CHIP_HEIGHT, Group, Header, ListAction, ROW_PADDING, chip_width, paint_chip};
 
 /// The Favorites card's menu entry; the overview's star tool and Settings bring the lane back.
@@ -35,6 +38,7 @@ pub(crate) fn paint(
     rect: Rect,
     group: &Group<'_>,
     is_collapsible: bool,
+    navigator: &mut Navigator,
 ) -> Option<ListAction> {
     let palette = theme::palette(ui.ctx());
     let key = group.key();
@@ -65,7 +69,7 @@ pub(crate) fn paint(
         }
     }
     let right = paint_count(&painter, &palette, rect, group.count);
-    let (right, picked) = freshness_chip(ui, rect, right, group, &name);
+    let (right, picked) = freshness_chip(ui, rect, right, group, &name, navigator);
     let title_left = left + MARK_TO_TITLE;
     // Over the header's toggle a title of its own would not get the pointer: the toggle names it.
     let hover_key = toggle.is_none().then_some(key);
@@ -77,29 +81,32 @@ pub(crate) fn paint(
 }
 
 /// The card's freshness, ending at `right`: the chip on an open card, its words on a collapsed
-/// one. Returns where the title's room ends and the chip's action.
+/// one. Returns where the title's room ends and the chip's action; a way out that needs only the
+/// window or the `navigator` is taken here.
 fn freshness_chip(
     ui: &mut Ui,
     rect: Rect,
     right: f32,
     group: &Group<'_>,
     name: &str,
+    navigator: &mut Navigator,
 ) -> (f32, Option<ListAction>) {
     let Some(state) = &group.freshness else {
         return (right, None);
     };
-    let chip = state.chip();
     let is_open = group.opening > 0.5;
     let width = if is_open { freshness::width(ui.ctx()) } else { COMPACT_WIDTH };
     let slot = Rect::from_x_y_ranges(right - width..=right, rect.y_range());
     let mut child =
         ui.new_child(UiBuilder::new().max_rect(slot).layout(Layout::right_to_left(Align::Center)));
-    let picked = if is_open {
-        freshness::show(&mut child, name, &chip)
-    } else {
-        freshness::show_compact(&mut child, &chip);
-        None
-    };
+    let picked = state.with_chip(|chip| {
+        if is_open {
+            freshness::show(&mut child, name, chip)
+        } else {
+            freshness::show_compact(&mut child, chip);
+            None
+        }
+    });
     let action = match picked {
         Some(ChipAction::Refresh | ChipAction::Retry) => {
             Some(ListAction::RefreshCard(group.key().to_owned()))
@@ -107,7 +114,8 @@ fn freshness_chip(
         Some(ChipAction::RetryNow) => {
             state.origin().map(|origin| ListAction::RetryNow(origin.into()))
         }
-        _ => None,
+        Some(action) => state.way_out(action).and_then(|way| way_out(way, ui.ctx(), navigator)),
+        None => None,
     };
     // The chip draws from the slot's right end; the title may use what its text leaves.
     let used = child.min_rect().left().max(slot.left()).min(right);
@@ -214,7 +222,8 @@ fn toggle(ui: &Ui, rect: Rect, group: &Group<'_>, name: &str, detail: &str) -> e
         String::new()
     };
     let freshness = group.freshness.as_ref();
-    let suffix = freshness.map_or_else(String::new, |state| freshness::state_suffix(&state.chip()));
+    let suffix =
+        freshness.map_or_else(String::new, |state| state.with_chip(freshness::state_suffix));
     let accessible = format!("{name}{detail}{count}, {state}{suffix}");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible));
     let fill = row::state_fill(ui, &response, Color32::TRANSPARENT);
@@ -324,7 +333,8 @@ mod tests {
                     freshness: card_freshness::of(&result, &moment),
                 };
                 let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 56.0));
-                super::paint(ui, rect, &group, true);
+                let mut navigator = cv_runtime::route::Navigator::default();
+                super::paint(ui, rect, &group, true, &mut navigator);
             });
         harness.run();
         harness.query_by_role_and_label(Role::Button, name).is_some()

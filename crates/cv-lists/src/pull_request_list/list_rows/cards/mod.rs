@@ -2,6 +2,7 @@
 //! Favorites card ([`favorites`]), as the rows the list paints, grouped by repository under their
 //! section headers when the overview asks for it ([`sections`]).
 
+pub(crate) mod footer;
 pub(crate) mod sections;
 
 use cv_base::theme::motion;
@@ -17,7 +18,8 @@ use super::{
 };
 
 /// A connection's card: skeleton rows until its first answer, a note when it failed or waits for
-/// the host's rate limit, then its matching rows.
+/// the host's rate limit, then its matching rows, and a footer when a unit stopped at its row
+/// limit.
 pub(crate) fn connection<'a>(
     ui: &Ui,
     queries: &ConnectionQueries,
@@ -57,6 +59,7 @@ pub(crate) fn connection<'a>(
         if let Some(grouping) = hosts.sections {
             sections::split(&mut body, SectionCard::Connection, grouping);
         }
+        body.extend(result.truncated().map(Row::Footer));
     } else if result.error().is_some() {
         body.push(Row::Message(result));
     } else if hosts.pauses.holds_any(&result.connection_id) {

@@ -816,3 +816,56 @@ fn a_write_reaches_every_list_that_shows_the_row() {
     assert!(crate::writes::record(&mut rig.services, &pr("gh", 8), added, None));
     assert_eq!([version(&rig, &open), version(&rig, &all)], before, "a typed name stays out");
 }
+
+/// Regression (switch plan S9): no view said when a failed unit is tried next. A unit that failed
+/// on the network names its planned retry, which moves on after the retry failed again; a unit
+/// the host refused is not retried on its own and names none.
+#[test]
+fn a_failed_unit_names_its_next_try() {
+    let dir = ScratchDir::new("lists-next-try");
+    let offline = || ProviderError::Network("offline".into());
+    let units = Units::new(UnitAnswers::default().failing("mine:open", offline()));
+    let gone = Units::new(UnitAnswers::default().failing("mine:open", not_found()));
+    let mut rig = Rig::new(&dir, &[("gh", &units), ("gl", &gone)]);
+    let (key, refused) = (rig.key("gh"), rig.key("gl"));
+    assert_eq!(rig.services.lists.next_try(&key), None, "nothing planned before a recipe");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.show(&refused, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+
+    let first = rig.services.lists.next_try(&key).expect("a retry is planned");
+    assert!(first > START && first <= START.plus(Duration::from_secs(60)), "{first:?}");
+    assert_eq!(rig.services.lists.next_try(&refused), None, "a refusal waits for the owner");
+
+    rig.clock.advance(first.since(START) + Duration::from_millis(1));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked(), ["mine:open", "mine:open"], "the retry went out");
+    let second = rig.services.lists.next_try(&key).expect("the next retry is planned");
+    assert!(second > first, "{second:?} after {first:?}");
+}
+
+/// Regression (switch plan S10): a single source could not be retried, a want named whole lists.
+/// The owner's retry of one unit asks that unit alone; the other unit of the same list stays.
+#[test]
+fn a_want_on_one_unit_leaves_the_others_alone() {
+    let dir = ScratchDir::new("lists-want-one-unit");
+    let answers = UnitAnswers::default().rows("mine:a", vec![row(1)]).rows("mine:b", vec![row(2)]);
+    let units = Units::new(answers);
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:a"), unit("mine:b")]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2);
+
+    let one = cv_runtime::lists::UnitKey {
+        connection: key.connection.clone(),
+        unit: review_core::listing::UnitId::new("mine:a"),
+    };
+    rig.services.lists.refresh_units(&[one], Want { by_user: true, class: 0 });
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked()[2..], ["mine:a"], "only the retried source was asked");
+}
