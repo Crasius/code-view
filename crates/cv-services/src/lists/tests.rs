@@ -914,22 +914,59 @@ fn a_failed_unit_names_its_next_try() {
     let gone = Units::new(UnitAnswers::default().failing("mine:open", not_found()));
     let mut rig = Rig::new(&dir, &[("gh", &units), ("gl", &gone)]);
     let (key, refused) = (rig.key("gh"), rig.key("gl"));
-    assert_eq!(rig.services.lists.next_try(&key), None, "nothing planned before a recipe");
+    assert_eq!(rig.services.lists.activity(&key).next_try, None, "nothing planned before a recipe");
     rig.show(&key, vec![unit("mine:open")]);
     rig.show(&refused, vec![unit("mine:open")]);
     rig.frame();
     rig.settle();
 
-    let first = rig.services.lists.next_try(&key).expect("a retry is planned");
+    let first = rig.services.lists.activity(&key).next_try.expect("a retry is planned");
     assert!(first > START && first <= START.plus(Duration::from_secs(60)), "{first:?}");
-    assert_eq!(rig.services.lists.next_try(&refused), None, "a refusal waits for the owner");
+    assert_eq!(
+        rig.services.lists.activity(&refused).next_try,
+        None,
+        "a refusal waits for the owner"
+    );
 
     rig.clock.advance(first.since(START) + Duration::from_millis(1));
     rig.frame();
     rig.settle();
     assert_eq!(units.asked(), ["mine:open", "mine:open"], "the retry went out");
-    let second = rig.services.lists.next_try(&key).expect("the next retry is planned");
+    let second = rig.services.lists.activity(&key).next_try.expect("the next retry is planned");
     assert!(second > first, "{second:?} after {first:?}");
+}
+
+/// Review of prl-schedule (findings 11 and 20): a card read the units of its list three times a
+/// frame, once each for its load, its retry and its slowed state. One read answers all three: a
+/// list with one unit in flight and one that failed loads and names its retry, slowed by nothing.
+#[test]
+fn one_read_of_a_lists_units_answers_its_activity() {
+    let dir = ScratchDir::new("lists-activity");
+    let hold = Hold::default();
+    let offline = ProviderError::Network("offline".into());
+    let answers = UnitAnswers::default()
+        .failing("mine:a", offline)
+        .rows("mine:b", vec![row(1)])
+        .held("mine:b", &hold);
+    let units = Units::new(answers);
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:a"), unit("mine:b")]);
+    rig.frame();
+    cv_testkit::poll_until("the failure to land", || {
+        rig.frame();
+        rig.services.lists.activity(&key).next_try.is_some()
+    });
+
+    let reads = rig.services.lists.units_reads();
+    let activity = rig.services.lists.activity(&key);
+    assert_eq!(rig.services.lists.units_reads(), reads + 1, "one read of the units");
+    assert!(activity.is_loading, "mine:b flies");
+    assert!(activity.next_try.is_some_and(|at| at > START), "{activity:?}");
+    assert_eq!(activity.slowed, None, "our quota guard holds nothing");
+    hold.release();
+    rig.settle();
+    assert!(!rig.services.lists.activity(&key).is_loading, "the answer landed");
 }
 
 /// Regression (switch plan S10): a single source could not be retried, a want named whole lists.
@@ -1026,4 +1063,66 @@ fn the_away_steps_follow_the_owners_input() {
     rig.frame();
     rig.settle();
     assert_eq!(units.asked().len(), 3, "back: due at 120 s again");
+}
+
+/// A pass with the window minimized or restored, and focused or not, and no input; its frame
+/// does not end here ([`Rig::frame`]).
+fn window_pass(rig: &Rig, minimized: bool, focused: bool) {
+    let mut input = egui::RawInput::default();
+    let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    viewport.minimized = Some(minimized);
+    viewport.focused = Some(focused);
+    let _output = rig.ctx.run_logic(&input, |_| {});
+}
+
+/// Regression (review of prl-schedule, findings 2 and 15): a return to the window was no input, so
+/// after two hours away a restore from the taskbar kept the away step's 900 s until the first
+/// pointer move in the window. A window that becomes visible or focused again counts as the owner's
+/// input: the away step ends in that tick and what is older than its normal interval loads, once.
+#[test]
+fn a_return_to_the_window_counts_as_the_owners_input() {
+    let dir = ScratchDir::new("lists-return-is-input");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 1);
+
+    window_pass(&rig, true, false);
+    rig.clock.advance(Duration::from_mins(125));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "due at the minimized window's interval");
+    rig.clock.advance(Duration::from_secs(200));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 2, "away for 2 h: due at 900 s");
+
+    window_pass(&rig, false, true);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "the return ends the away step: older than 120 s loads");
+    assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, rig.clock.mono());
+    rig.clock.advance(Duration::from_secs(60));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "the return loads once");
+}
+
+/// The first reading of the window only records it, and an unknown state never counts as a
+/// return: a start, or a system that does not say, is no input of the owner's.
+#[test]
+fn the_first_window_reading_is_no_return() {
+    let dir = ScratchDir::new("lists-first-reading");
+    let units = Units::new(UnitAnswers::default());
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let started = rig.services.lists.presence(&rig.ctx).last_input;
+    rig.clock.advance(Duration::from_mins(40));
+    window_pass(&rig, false, true);
+    assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, started, "unknown, then known");
+    rig.clock.advance(Duration::from_mins(1));
+    let _output = rig.ctx.run_logic(&egui::RawInput::default(), |_| {});
+    assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, started, "unknown again");
 }

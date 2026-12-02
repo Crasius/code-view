@@ -97,18 +97,29 @@ impl Leasing {
         }
     }
 
-    /// Sets `holder`'s kept lists for this frame: `kept` in class [`KEPT`] and the last-used
-    /// other state's cards in class [`BACKGROUND`] (module doc), both in a stable order. A key of a
-    /// connection whose stamp changed since is left out: its lists are not the connection's now.
-    pub(crate) fn keep(&self, services: &mut Services, holder: &str, kept: &[ListKey]) {
+    /// Sets `holder`'s kept lists for this frame: `kept` in class [`KEPT`] and `background` (the
+    /// last-used other state's cards, [`Self::other`] on the overview) in class [`BACKGROUND`]
+    /// (module doc), both in a stable order. A key of a connection whose stamp changed since is
+    /// left out: its lists are not the connection's now.
+    pub(crate) fn keep(
+        services: &mut Services,
+        holder: &str,
+        kept: &[ListKey],
+        background: &[ListKey],
+    ) {
         let lease =
             |key: &ListKey, class| Lease { key: key.clone(), class, repositories: Vec::new() };
         let kept: Vec<&ListKey> = kept.iter().filter(|key| is_current(services, key)).collect();
         let other =
-            self.other.iter().filter(|key| !kept.contains(key) && is_current(services, key));
+            background.iter().filter(|key| !kept.contains(key) && is_current(services, key));
         let kept = kept.iter().map(|key| lease(key, KEPT));
         let leases = kept.chain(other.map(|key| lease(key, BACKGROUND))).collect();
         services.lists.set_leases(holder, leases);
+    }
+
+    /// The cards of the last-used other state filter.
+    pub(crate) fn other(&self) -> &[ListKey] {
+        &self.other
     }
 
     /// The page switched to another state filter: the cards leased last become the other state's,

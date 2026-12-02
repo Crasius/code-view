@@ -2,9 +2,12 @@
 //! set up with "Use my Azure CLI sign-in" (their stored token is a JWT) are renewed from the Azure
 //! CLI when the app starts and then periodically, so they keep working without another click.
 //!
-//! The one timer that keeps running while the window is inactive: it only starts the local Azure
-//! CLI (no request to a review host), and a token that lapsed while the app sat in the background
-//! would make the catch-up refreshes on focus fail with 401 and a misleading "Fix token" banner.
+//! The one timer that keeps running while the window is inactive, hidden included: it only starts
+//! the local Azure CLI (no request to a review host), and a token that lapsed while the app sat in
+//! the background would make the catch-up refreshes on focus and the lists' loads fail with 401
+//! and a misleading "Fix token" banner. It times itself on the services' monotonic clock, not on
+//! egui's input time, which stands while the window is hidden, and runs in the hidden window's
+//! pass as well (`SettingsPage::renew_sign_ins`, `App::logic`).
 //! A renewal makes its own connection wait only when the stored sign-in cannot be trusted to
 //! outlast it: its expiry (the JWT's `exp`, `provider_azure::setup::token_expiry`) is unreadable
 //! or no more than `TRUST_MARGIN` away. Then the scheduled refreshes of that connection
@@ -24,7 +27,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cv_runtime::background::{Task, TaskPoll};
-use cv_runtime::refresh::{NO_CONNECTION, WhenInactive};
 use cv_runtime::toasts::ToastAction;
 use cv_services::Services;
 use provider_azure::setup::token_expiry;
@@ -34,7 +36,6 @@ use super::cli::{CliLogin, CliTools};
 
 /// Entra tokens are valid for at least five and at most sixty minutes after they are issued.
 const RENEW_EVERY: Duration = Duration::from_mins(40);
-const REFRESH_KEY: &str = "azure-cli-renewal";
 /// A stored sign-in that expires within this margin is not trusted to outlast its renewal (ours):
 /// the Azure CLI answers in seconds, at most its 45 s timeout, and a load sent just before the
 /// expiry must still reach the host in time.
@@ -45,7 +46,8 @@ type AskCli =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>> + Send + Sync>;
 
 pub(crate) struct CliRenewal {
-    has_started: bool,
+    /// When the last renewal started, on the services' monotonic clock; `None` before the first.
+    last_started: Option<Duration>,
     /// The renewals in flight.
     running: Vec<Running>,
     ask: AskCli,
@@ -66,7 +68,7 @@ impl Default for CliRenewal {
 
 impl CliRenewal {
     fn asking(ask: AskCli) -> Self {
-        Self { has_started: false, running: Vec::new(), ask }
+        Self { last_started: None, running: Vec::new(), ask }
     }
 
     pub(crate) fn update(&mut self, ctx: &egui::Context, services: &mut Services, tools: CliTools) {
@@ -84,18 +86,17 @@ impl CliRenewal {
         if renewable.is_empty() {
             return;
         }
-        let is_due = services.refresh.due(
-            ctx,
-            NO_CONNECTION,
-            REFRESH_KEY,
-            RENEW_EVERY,
-            WhenInactive::KeepRunning,
-        );
-        if self.has_started && !is_due {
-            return;
+        let started = services.clock.mono();
+        if let Some(last) = self.last_started {
+            let since = started.saturating_sub(last);
+            if since < RENEW_EVERY {
+                // The pass of the due time, drawn or not (`App::logic` runs for it too).
+                ctx.request_repaint_after(RENEW_EVERY - since);
+                return;
+            }
         }
-        self.has_started = true;
-        services.refresh.restart(ctx, REFRESH_KEY);
+        self.last_started = Some(started);
+        ctx.request_repaint_after(RENEW_EVERY);
         let now = services.wall_now();
         for connection_id in renewable {
             let is_holding = !services
@@ -403,6 +404,19 @@ mod tests {
             fired
         }
 
+        /// A pass of a window that is not visible: eframe runs `App::logic` alone, egui's input
+        /// time stands, and the renewal runs there before the lists tick (`App::logic`).
+        fn hidden_frame(&mut self) {
+            let mut input = egui::RawInput::default();
+            let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            viewport.minimized = Some(true);
+            viewport.focused = Some(false);
+            let tools = CliTools { github: false, azure: true };
+            let Self { services, renewal, ctx, .. } = self;
+            let _output = ctx.run_logic(&input, |ctx| renewal.update(ctx, services, tools));
+            services.end_frame(ctx);
+        }
+
         /// Waits until the list loads landed, then ends a frame.
         fn settle(&mut self) {
             cv_testkit::poll_until("the list loads to land", || self.services.lists.quiet());
@@ -586,5 +600,28 @@ mod tests {
         rig.settle();
         assert_eq!(rig.answered("ado"), Some(START), "the other hold still stops the loads");
         assert_eq!(rig.token(), Some(valid.as_str()));
+    }
+
+    /// Regression (review of prl-schedule, finding 14): the renewal ran only in drawn frames and
+    /// timed itself on egui's input time, which stands while the window is not visible, so a
+    /// minimized window's Azure CLI sign-in lapsed and its lists' loads went out with it and were
+    /// refused. The renewal times itself on the services' clock and runs in the hidden pass too.
+    #[test]
+    fn the_renewal_runs_while_the_window_is_hidden() {
+        let dir = ScratchDir::new("renewal-while-hidden");
+        let mut rig = Rig::new(&dir, &sign_in_expiring(-60));
+        rig.frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "the first frame renews");
+        rig.cli.as_ref().expect("the CLI runs").send_replace(Some(Ok(RENEWED.into())));
+        rig.idle();
+        rig.hidden_frame();
+        assert_eq!(rig.token(), Some(RENEWED), "the renewal landed in a hidden pass");
+
+        rig.clock.advance(RENEW_EVERY / 2);
+        rig.hidden_frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 1, "not due before its interval");
+        rig.clock.advance(RENEW_EVERY / 2 + Duration::from_secs(1));
+        rig.hidden_frame();
+        assert_eq!(rig.asks.load(Ordering::SeqCst), 2, "renewed while the window is hidden");
     }
 }

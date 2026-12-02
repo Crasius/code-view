@@ -671,3 +671,54 @@ fn at_most_three_owner_units_fly_per_connection() {
     assert!(rig.store.facts().iter().all(|facts| facts.answered_at.is_some()));
     assert!(owners.iter().all(|id| rig.store.facts().iter().any(|f| f.key == unit_key(id))));
 }
+
+/// Regression (review of prl-schedule, findings 4, 17 and 19): the next decision was held on the
+/// monotonic clock alone. Where that clock stands still in sleep, a wake found the units hours past
+/// their interval on the wall clock and loaded nothing until the old monotonic deadline. The wall
+/// time of the next decision counts too.
+#[test]
+fn a_wall_clock_that_ran_ahead_decides_at_the_next_tick() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    rig.shown(vec![unit("repo:a")]);
+    rig.tick();
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 1);
+
+    rig.clock.advance(Duration::from_secs(30));
+    rig.tick();
+    assert!(!rig.engine.is_in_flight(&unit_key("repo:a")), "fresh 30 s after its answer");
+    // The wall clock moves 3 h, the monotonic one stands: a wake from sleep where it stops.
+    rig.clock.jump_wall(3 * 3_600_000);
+    rig.tick();
+    assert!(rig.engine.is_in_flight(&unit_key("repo:a")), "due by the wall clock: loads now");
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 2);
+
+    // Back by 3 h: the monotonic due time stands as it was, nothing loads before it.
+    rig.clock.jump_wall(-3 * 3_600_000);
+    rig.clock.advance(Duration::from_secs(30));
+    rig.tick();
+    assert!(!rig.engine.is_in_flight(&unit_key("repo:a")), "a clock set back loads nothing");
+}
+
+/// Regression (review of prl-schedule, its lane's report): the in-flight bound divided the units in
+/// flight by the batch size, so three owner units asked alone (a retry, a member refused from its
+/// batch) counted as one request of ten, and a fourth request went out beside them. It counts the
+/// requests started.
+#[test]
+fn three_single_unit_owner_requests_hold_a_fourth() {
+    let fetcher = Scripted::held(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let owners = ["owner:a", "owner:b", "owner:c", "owner:d"];
+    for count in 1..=owners.len() {
+        rig.shown(owners[..count].iter().map(|id| kind(id, UnitKind::Owner, 10)).collect());
+        rig.tick();
+        // The next owner is due by its appearance after each tick: one request each.
+        rig.clock.advance(Duration::from_secs(1));
+    }
+    let flying = owners.iter().filter(|id| rig.engine.is_in_flight(&unit_key(id))).count();
+    assert_eq!(flying, 3, "three requests fly, the fourth waits: {:?}", fetcher.calls());
+    fetcher.release();
+    rig.settle();
+}

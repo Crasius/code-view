@@ -141,12 +141,13 @@ pub(in crate::pull_request_list) fn sync(
     let Some(key) = card.key.clone() else {
         return;
     };
-    card.shown.is_loading = services.lists.is_loading(&key);
+    // One read of the list's units answers all three (`Lists::activity`).
+    let activity = services.lists.activity(&key);
+    card.shown.is_loading = activity.is_loading;
     card.shown.is_leased = is_leased;
-    card.shown.next_try = services.lists.next_try(&key);
-    let slowed = services.lists.slowed_until(&key);
-    if slowed.is_some() {
-        card.shown.slowed = slowed;
+    card.shown.next_try = activity.next_try;
+    if activity.slowed.is_some() {
+        card.shown.slowed = activity.slowed;
     }
     let was_shown = card.shown.synced_at.is_some_and(|at| now - at < f64::from(LEAVE_SECONDS));
     card.shown.synced_at = Some(now);
@@ -198,7 +199,7 @@ pub(in crate::pull_request_list) fn sync(
     }
     if is_answered {
         finish(card, services, &view);
-        card.shown.slowed = slowed;
+        card.shown.slowed = activity.slowed;
     }
     take_notes(card, &view, rows.is_some());
     card.shown.rows = rows;

@@ -17,8 +17,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::listing::{Keep, ListAsk, Listed, UnitRequest, UnitRows};
 use review_core::{
-    Connection, ProviderError, ProviderKind, PullRequestDetail, PullRequestScope, PullRequestState,
-    PullRequestSummary, StateFilter, WallTime,
+    Clock, Connection, ProviderError, ProviderKind, PullRequestDetail, PullRequestScope,
+    PullRequestState, PullRequestSummary, StateFilter, WallTime,
 };
 use review_store::ListFilters;
 
@@ -990,22 +990,16 @@ fn pr(connection_id: &str, number: u64) -> PullRequestKey {
     }
 }
 
-/// The app's frames while another page shows: the writes land, the hidden page catches up with its
-/// views (`App::catch_up_lists`), and the frame ends; until no list load flies.
+/// The app's frames while another page shows ([`hidden_frame`]), until no list load flies.
 fn hidden_frames(scene: &mut Scene, ctx: &egui::Context) {
     let Scene { services, page, .. } = scene;
     let services = services.as_mut().expect("made in the first frame");
-    let frame = |services: &mut Services, page: &mut PullRequestListPage| {
-        writes::land(services);
-        page.catch_up(services);
-        services.end_frame(ctx);
-    };
-    frame(services, page);
+    hidden_frame(page, services, ctx);
     cv_testkit::poll_until("the hidden loads", || {
-        frame(services, page);
+        hidden_frame(page, services, ctx);
         services.lists.quiet() && services.background.running() == 0
     });
-    frame(services, page);
+    hidden_frame(page, services, ctx);
 }
 
 /// Regression (review of prl-switch, finding 3): the overview is hidden, the user writes to row 1
@@ -1080,8 +1074,27 @@ fn a_hidden_page_follows_its_lists_each_frame() {
     assert!(!card.changes().is_changed("acme/app", 1), "the write is followed in its own");
 }
 
+/// Review of prl-schedule (findings 11 and 20): each card read its list's units three times a frame
+/// (loading, next retry, slowed). A card's frame reads them once (`Lists::activity`).
+#[test]
+fn a_cards_frame_reads_its_lists_units_once() {
+    let open = overview_unit(StateFilter::Open);
+    let (gh, gl) = (Host::new(UnitAnswers::default()), Host::new(UnitAnswers::default()));
+    let mut harness = page("lists-one-read", Setup::new(&[("gh", &gh), ("gl", &gl)]));
+    settle(&mut harness);
+    assert_eq!(asked(&gh, &open) + asked(&gl, &open), 2);
+    let cards = harness.state().page.queries.cards().len();
+    assert_eq!(cards, 2);
+    let reads = harness.state_mut().services().lists.units_reads();
+    harness.step();
+    let read = harness.state_mut().services().lists.units_reads() - reads;
+    assert_eq!(read, 2, "one read per card");
+}
+
 /// D9: a card on screen loads in class `Visible`; the same card kept while another page shows
-/// loads at its interval in class `Soon`, as the lists' journal writes it.
+/// loads at its interval in class `Soon`, as the lists' journal writes it. Leaving asks nothing,
+/// also once the answer is older than a lease that appears loads (review of prl-schedule, findings 5
+/// and 8): the kept card's next load comes one interval after its last one, not before.
 #[test]
 fn a_kept_lease_is_soon_and_a_shown_one_visible() {
     let open = overview_unit(StateFilter::Open);
@@ -1090,7 +1103,15 @@ fn a_kept_lease_is_soon_and_a_shown_one_visible() {
     settle(&mut harness);
     let ctx = harness.ctx.clone();
     let scene = harness.state_mut();
-    scene.clock.advance(longest_interval());
+    let left = Schedule::unseen().on_lease + Duration::from_secs(1);
+    scene.clock.advance(left);
+    hidden_frames(scene, &ctx);
+    assert_eq!(asked(&host, &open), 1, "leaving asks nothing");
+    let before = super::LIST_INTERVAL - Duration::from_secs(1);
+    scene.clock.advance(before - left);
+    hidden_frames(scene, &ctx);
+    assert_eq!(asked(&host, &open), 1, "nothing before the interval");
+    scene.clock.advance(longest_interval() - before);
     hidden_frames(scene, &ctx);
     assert_eq!(asked(&host, &open), 2, "the kept card loaded at its interval");
     let services = scene.services.as_ref().expect("made in the first frame");
@@ -1136,24 +1157,21 @@ fn show_until_asked(
     });
 }
 
-/// Frames while another page shows, the clock moving on by 250 ms each (past the stagger of
-/// 200 ms, ours), until the loads they started landed.
+/// Frames while another page shows ([`hidden_frame`]): eight that move the clock on by 250 ms each
+/// (past the stagger of 200 ms, ours, of up to eight loads), then frames that leave it where it is
+/// until the loads they started landed, however long that takes in real time.
 fn kept_frames(
     clock: &ManualClock,
     page: &mut PullRequestListPage,
     services: &mut Services,
     ctx: &egui::Context,
 ) {
-    let mut frame = |services: &mut Services| {
-        clock.advance(Duration::from_millis(250));
-        page.catch_up(services);
-        services.end_frame(ctx);
-    };
     for _ in 0..8 {
-        frame(services);
+        clock.advance(Duration::from_millis(250));
+        hidden_frame(page, services, ctx);
     }
     cv_testkit::poll_until("the kept loads", || {
-        frame(services);
+        hidden_frame(page, services, ctx);
         services.lists.quiet() && services.background.running() == 0
     });
 }
@@ -1197,55 +1215,69 @@ fn only_three_repository_lists_stay_kept() {
     };
     cv_testkit::poll_until("the kept lists' loads", || {
         clock.advance(Duration::from_millis(250));
-        last.catch_up(services);
-        services.end_frame(&ctx);
+        hidden_frame(&mut last, services, &ctx);
         kept_loaded() && services.lists.quiet()
     });
     assert_eq!(count(&repositories[0]), before[0], "the fourth list pushed the first out");
 }
 
-/// Regression (review of prl-schedule, blocking 3): the repository lists used last were noted by
-/// their whole key, its state included, so a state switch on the last repository took a second of
-/// the three slots and pushed the first repository out, and its former state was kept in `Soon`
-/// beside its background lease. A repository holds one slot, in the state it was used in last; the
-/// former state is the other state's alone and loads in the background.
+/// Regression (review of prl-schedule, blocking 3, and its deep review, finding 10): a repository
+/// holds one slot of the three, whatever states it was used in. The slot follows the repository
+/// state filter in force, which is one setting for every repository page: the state used last
+/// before the switch froze each slot, so the lists a return to an earlier repository shows were
+/// never kept, and the state left loaded in `Soon`. Now every slot keeps the state in force in
+/// `Soon`, the state left by the switch is the one background slot of each, and the page that
+/// replaces the last one keeps both.
 #[test]
 fn a_state_switch_keeps_one_slot_per_repository() {
     let repositories = ["acme/a", "acme/b", "acme/c"];
-    let merged = repository_unit_in("acme/c", StateFilter::Merged);
-    let overview = UnitAnswers::default()
-        .rows(&overview_unit(StateFilter::Open), Vec::new())
-        .rows(&merged, Vec::new());
-    let answers = repositories.iter().fold(overview, |answers, repository| {
-        answers.rows(&repository_unit(repository), vec![row(repository, 1)])
-    });
+    let open: Vec<String> = repositories.iter().map(|it| repository_unit(it)).collect();
+    let merged: Vec<String> =
+        repositories.iter().map(|it| repository_unit_in(it, StateFilter::Merged)).collect();
+    let mut answers = UnitAnswers::default().rows(&overview_unit(StateFilter::Open), Vec::new());
+    for ((repository, open), merged) in repositories.iter().zip(&open).zip(&merged) {
+        answers = answers.rows(open, vec![row(repository, 1)]).rows(merged, Vec::new());
+    }
     let host = Host::new(answers);
     let mut harness = page("lists-state-switch-one-slot", Setup::new(&[("gl", &host)]));
     settle(&mut harness);
     let ctx = harness.ctx.clone();
     let Scene { services, navigator, clock, .. } = harness.state_mut();
     let services = services.as_mut().expect("made in the first frame");
-    let units: Vec<String> = repositories.iter().map(|it| repository_unit(it)).collect();
     let mut left: Option<PullRequestListPage> = None;
-    for (repository, unit) in repositories.iter().zip(&units) {
+    for (repository, unit) in repositories.iter().zip(&open) {
         let mut shown = PullRequestListPage::after(repository_source(repository), left.take());
         show_until_asked(&mut shown, services, navigator, &ctx, (&host, unit));
         left = Some(shown);
     }
     let mut last = left.expect("the last repository page");
     services.settings.list_filters.repository_state = StateFilter::Merged;
-    show_until_asked(&mut last, services, navigator, &ctx, (&host, &merged));
+    show_until_asked(&mut last, services, navigator, &ctx, (&host, &merged[2]));
 
-    let before: Vec<usize> = units.iter().map(|unit| asked(&host, unit)).collect();
     clock.advance(longest_interval());
     kept_frames(clock, &mut last, services, &ctx);
-    let after = units.iter().map(|unit| asked(&host, unit));
-    let loaded: Vec<bool> = after.zip(&before).map(|(after, before)| after > *before).collect();
-    assert_eq!(loaded, [true; 3], "the three repositories used stay kept");
-    assert_eq!(asked(&host, &merged), 2, "the state in use is kept");
-    let open = loads(services, &units[2]);
-    let last_load = open.last().expect("acme/c's open list loaded");
-    assert!(last_load.contains(" background loaded"), "the former state: {open:?}");
+    let counts = |units: &[String]| units.iter().map(|unit| asked(&host, unit)).collect::<Vec<_>>();
+    // Each slot took the state in force at the switch (its first load) and loaded at its interval.
+    assert_eq!(counts(&merged), [2, 2, 2], "every slot keeps the state in force");
+    for unit in &merged[..2] {
+        let loaded = loads(services, unit);
+        assert!(loaded.iter().all(|line| line.contains(" soon loaded")), "kept: {loaded:?}");
+    }
+    assert_eq!(counts(&open), [2, 2, 2], "the state left stays current");
+    for unit in &open {
+        let loaded = loads(services, unit);
+        let last_load = loaded.last().expect("loaded");
+        assert!(last_load.contains(" background loaded"), "the state left: {loaded:?}");
+    }
+
+    // Another repository page replaces the last one: it keeps the slots and the state left.
+    let mut next = PullRequestListPage::after(repository_source("acme/b"), Some(last));
+    show_until_asked(&mut next, services, navigator, &ctx, (&host, &merged[1]));
+    clock.advance(longest_interval());
+    kept_frames(clock, &mut next, services, &ctx);
+    assert_eq!(asked(&host, &open[2]), 3, "acme/c's state left stays current");
+    let loaded = loads(services, &open[2]);
+    assert!(loaded.last().expect("loaded").contains(" background loaded"), "{loaded:?}");
 }
 
 /// D28: the overview switched from the open to the merged list; while another page shows, the open
@@ -1795,4 +1827,132 @@ fn an_owners_refresh_that_could_not_start_is_owed_again() {
     let services = harness.state().services.as_ref().expect("made");
     let journal: Vec<&str> = services.lists.journal().collect();
     assert!(journal.iter().any(|line| line.contains(" user loaded")), "by the user: {journal:#?}");
+}
+
+/// The app's frame while another page shows, as `App::catch_up_lists` and `list_pages::end_frame`
+/// run it: the writes land, the page catches up with its views and keeps its lists, the frame ends.
+fn hidden_frame(page: &mut PullRequestListPage, services: &mut Services, ctx: &egui::Context) {
+    writes::land(services);
+    page.catch_up(services);
+    page.keep(services);
+    services.end_frame(ctx);
+}
+
+/// Regression (review of prl-schedule, finding 12, part a): the overview behind another page kept
+/// its Favorites lane's lists current after the lane was switched off in Settings, at every
+/// interval, and its rows stayed in the title bar's search. A hidden lane keeps nothing.
+#[test]
+fn a_lane_switched_off_while_the_overview_is_hidden_keeps_no_list() {
+    let a = favorite_unit("acme/a");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&a, vec![row("acme/a", 1)]);
+    let host = Host::new(answers);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/a"]);
+    let mut harness = page("lists-lane-off-while-hidden", setup);
+    settle(&mut harness);
+    assert_eq!(asked(&host, &a), 1);
+    let ctx = harness.ctx.clone();
+    let Scene { services, page, clock, .. } = harness.state_mut();
+    let services = services.as_mut().expect("made in the first frame");
+    hidden_frame(page, services, &ctx);
+    services.settings.favorites.is_lane_shown = false;
+    clock.advance(longest_interval());
+    kept_frames(clock, page, services, &ctx);
+    assert_eq!(asked(&host, &a), 1, "the lane switched off keeps nothing");
+    assert!(page.favorites.cards().is_empty(), "no lane row for the search");
+}
+
+/// Regression (review of prl-schedule, finding 12, part b): a repository unstarred while the
+/// overview was hidden stayed in the lane's kept set until the overview showed again.
+#[test]
+fn a_repository_unstarred_while_the_overview_is_hidden_is_kept_no_more() {
+    let (a, b) = (favorite_unit("acme/a"), favorite_unit("acme/b"));
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&a, vec![row("acme/a", 1)])
+        .rows(&b, vec![row("acme/b", 2)]);
+    let host = Host::new(answers);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/a", "acme/b"]);
+    let mut harness = page("lists-unstar-while-hidden", setup);
+    settle(&mut harness);
+    assert_eq!((asked(&host, &a), asked(&host, &b)), (1, 1));
+    let ctx = harness.ctx.clone();
+    let Scene { services, page, clock, .. } = harness.state_mut();
+    let services = services.as_mut().expect("made in the first frame");
+    hidden_frame(page, services, &ctx);
+    super::toggle_favorite(services, "gl", "acme/a");
+    clock.advance(longest_interval());
+    kept_frames(clock, page, services, &ctx);
+    assert_eq!(asked(&host, &a), 1, "the unstarred repository is kept no more");
+    assert_eq!(asked(&host, &b), 2, "the other star stays current");
+}
+
+/// Regression (review of prl-schedule, finding 21): with every card collapsed no card is leased,
+/// nothing loads, and the page's slot named the oldest card's age with a Refresh that asked
+/// nothing. An age from a card nobody leases never reaches the page's slot.
+#[test]
+fn a_page_with_no_card_leased_names_no_age() {
+    let open = overview_unit(StateFilter::Open);
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]));
+    let mut harness = page("lists-no-card-leased", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    assert!(has(&harness, "Pull requests: Checked"), "the open card's age");
+    harness.state_mut().apply(ListAction::ToggleConnectionCard("gl".into()));
+    harness.run_steps(3);
+    harness.state().clock.advance(Duration::from_hours(48));
+    harness.run_steps(3);
+    assert!(!has(&harness, "Pull requests: Checked"), "no age of a card nobody leases");
+
+    harness.key_press(egui::Key::F5);
+    harness.run_steps(3);
+    assert_eq!(asked(&host, &open), 1, "F5 asks nothing of a collapsed card");
+    assert!(!has(&harness, "Pull requests: Checked"));
+}
+
+/// Regression (review of prl-schedule, finding 29): `kept_frames` moved the clock on in every frame
+/// that waited for a landing, so a landing that took long in real time (a loaded machine) let the
+/// kept lists come due once more and the exact counts failed. The frames that wait leave the clock
+/// alone. The open list's answer is held until the clock moved 135 s on (past the longest interval
+/// of 132 s), or 8 s of real time passed.
+#[test]
+fn kept_frames_do_not_move_the_clock_while_a_load_flies() {
+    let (open, merged) = (overview_unit(StateFilter::Open), overview_unit(StateFilter::Merged));
+    let answers =
+        UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]).rows(&merged, Vec::new());
+    let host = Host::new(answers.clone());
+    let mut harness = page("lists-kept-frames-clock", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    harness.state_mut().services().settings.list_filters.state = StateFilter::Merged;
+    settle(&mut harness);
+    let hold = Hold::default();
+    host.answer(answers.held(&open, &hold));
+
+    let ctx = harness.ctx.clone();
+    let Scene { services, page, clock, .. } = harness.state_mut();
+    let services = services.as_mut().expect("made in the first frame");
+    clock.advance(longest_interval());
+    let release = {
+        let (host, clock, open, hold) = (host.clone(), clock.clone(), open.clone(), hold.clone());
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let asked_at = loop {
+                if asked(&host, &open) == 2 {
+                    break clock.wall();
+                }
+                assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "the open list was not asked");
+                cv_testkit::let_threads_run(Duration::from_millis(5));
+            };
+            let waited = std::time::Instant::now();
+            while clock.wall().since(asked_at) < Duration::from_secs(135)
+                && waited.elapsed() < Duration::from_secs(8)
+            {
+                cv_testkit::let_threads_run(Duration::from_millis(5));
+            }
+            hold.release();
+        })
+    };
+    kept_frames(clock, page, services, &ctx);
+    release.join().expect("the release thread");
+    assert_eq!((asked(&host, &open), asked(&host, &merged)), (2, 2), "one load each");
 }

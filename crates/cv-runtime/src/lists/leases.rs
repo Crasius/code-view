@@ -43,6 +43,11 @@ impl Leases {
         Some(self.by_holder.insert(holder.to_owned(), leases).unwrap_or_default())
     }
 
+    /// `holder`'s leases; none for a holder that has none.
+    pub(crate) fn of(&self, holder: &str) -> &[Lease] {
+        self.by_holder.get(holder).map_or(&[], Vec::as_slice)
+    }
+
     /// Every lease of every holder.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Lease> + '_ {
         self.by_holder.values().flatten()

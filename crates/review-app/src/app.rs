@@ -724,8 +724,13 @@ fn save_settings_on_close(ctx: &egui::Context, services: &mut Services) {
 impl eframe::App for ReviewApp {
     /// While the window is hidden eframe 0.37 runs this alone, no `ui` (`App::logic`; it also
     /// runs for the frame of `request_repaint_after`, at least 100 ms apart, \[observed\] in its
-    /// source): the list pages keep their lists current and the lists tick, once per pass.
+    /// source): the sign-ins due for renewal renew (`SettingsPage::renew_sign_ins`; a visible
+    /// window renews them in `ui`), the list pages keep their lists current and the lists tick,
+    /// once per pass.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !ctx.input(|input| platform::is_window_visible(input.viewport())) {
+            self.settings.renew_sign_ins(ctx, &mut self.services);
+        }
         let (route, services, pages) = self.list_pages();
         self.lists_ticked = list_pages::tick_while_hidden(ctx, route, services, pages);
     }
@@ -783,7 +788,9 @@ impl eframe::App for ReviewApp {
             self.services.settings.comment_editors = editors;
             self.services.save_settings();
         }
-        list_pages::end_frame(&ctx, &mut self.services, self.lists_ticked);
+        let is_ended = self.lists_ticked;
+        let (route, services, pages) = self.list_pages();
+        list_pages::end_frame(&ctx, route, services, pages, is_ended);
         self.services.image_clipboard.update(&ctx, &mut self.services.toasts);
         self.services.toasts.show(&ctx);
         cv_markdown::show_lightbox(&ctx);

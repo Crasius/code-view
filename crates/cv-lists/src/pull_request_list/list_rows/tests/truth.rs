@@ -242,13 +242,13 @@ fn the_page_slot_shows_the_oldest_answer() {
         card("ado", ProviderKind::AzureDevOps, vec![row(3)], 4 * MINUTE).leased_for_test(),
         card("collapsed", ProviderKind::GitLab, vec![row(4)], 30 * MINUTE),
     ];
-    let mut harness = page_slot(card_freshness::roll_up(&cards, &Moment::at(NOW)), false);
+    let mut harness = page_slot(card_freshness::page_slot(&cards, &Moment::at(NOW)), false);
     harness.run();
     assert!(harness.query_by_label("Pull requests: Checked 10 min ago").is_some());
 
     let held = [card("gh", ProviderKind::GitHub, vec![row(1)], 3 * MINUTE)];
     let moment = Moment::at(NOW).holding("gh", Api::GraphQl, 5 * MINUTE);
-    harness.state_mut().slot = card_freshness::roll_up(&held, &moment);
+    harness.state_mut().slot = card_freshness::page_slot(&held, &moment);
     harness.run();
     harness.click_at(harness.get_by_role_and_label(Role::Button, "Retry now Pull requests").rect());
     harness.run();
@@ -263,11 +263,35 @@ fn an_unloaded_card_leaves_the_page_slot_to_the_checked_one() {
     let idle =
         ConnectionResult::loaded_for_test("gh", ProviderKind::GitHub, Vec::new()).without_rows();
     assert_eq!(card_freshness::of(&idle, &Moment::at(NOW)), None, "no load runs");
-    let cards = [idle, card("gl", ProviderKind::GitLab, vec![row(1)], 3 * MINUTE)];
-    let mut harness = page_slot(card_freshness::roll_up(&cards, &Moment::at(NOW)), true);
+    let checked = card("gl", ProviderKind::GitLab, vec![row(1)], 3 * MINUTE).leased_for_test();
+    let cards = [idle, checked];
+    let mut harness = page_slot(card_freshness::page_slot(&cards, &Moment::at(NOW)), true);
     // Settles: `run` fails when a frame keeps asking for the next, as a spinner does.
     harness.run();
     let label = "Pull requests: Checked 3 min ago";
     harness.get_by_role_and_label(Role::Button, label);
     assert!(harness.query_by_label_contains("Loading").is_none());
+}
+
+/// Regression (review of prl-schedule, finding 18): a card nobody leases shares a unit with a kept
+/// list our quota guard holds; its "slowed" with its own old age won the page's slot over the
+/// leased cards' fresh "Checked", and a click on it asked nothing. While a leased card has a state,
+/// an unleased card's "slowed" stays out of the slot as its age does; a set of that card alone (the
+/// collapsed lane) still says it.
+#[test]
+fn an_unleased_cards_slowed_leaves_the_slot_to_the_leased_ones() {
+    let leased = card("gl", ProviderKind::GitLab, vec![row(1)], MINUTE).leased_for_test();
+    let slowed = card("repo", ProviderKind::GitLab, vec![row(2)], 47 * MINUTE)
+        .slowed_for_test(NOW.plus(55 * MINUTE));
+    let moment = Moment::at(NOW);
+    let both = card_freshness::roll_up([&leased, &slowed], &moment);
+    assert!(
+        matches!(both, Some(card_freshness::CardFreshness::Checked { age, .. }) if age == MINUTE),
+        "the leased card's age: {both:?}"
+    );
+    let alone = card_freshness::roll_up([&slowed], &moment);
+    assert!(
+        matches!(alone, Some(card_freshness::CardFreshness::Slowed { .. })),
+        "alone it says slowed: {alone:?}"
+    );
 }

@@ -1030,3 +1030,26 @@ fn found_units_leave_with_their_finder_on_a_recipe_change() {
     assert_eq!(shown(&store, &mine), Vec::<u64>::new(), "no row of the old recipe's listing");
     assert!(!holds(&store, "listing"));
 }
+
+/// Regression (review of prl-schedule, its lane's report): every lease of every holder stamped
+/// `shown_at` whenever any holder set its leases, so a list kept behind another page or leased in
+/// the background counted as shown each frame, and the eviction order and the restore window
+/// followed the kept lists instead of the last list the user saw. Only a shown lease stamps it, of
+/// the holder that set it.
+#[test]
+fn only_a_shown_lease_counts_as_showing_its_list() {
+    let (store, clock) = store();
+    let (shown_list, kept_list) = (key(StateFilter::Open), key(StateFilter::Merged));
+    planned(&store, &shown_list, &["repo:a"]);
+    planned(&store, &kept_list, &["repo:b"]);
+    let shown_at = |key: &ListKey| store.lock().entries.get(key).and_then(|entry| entry.shown_at);
+    let lease = |key: &ListKey, class| Lease { key: key.clone(), class, repositories: Vec::new() };
+
+    store.set_leases("page", vec![lease(&shown_list, 1)]);
+    assert_eq!(shown_at(&shown_list), Some(at(0)), "a shown lease shows its list");
+    clock.advance(Duration::from_secs(10));
+    store.set_leases("page:kept", vec![lease(&shown_list, 2), lease(&kept_list, 2)]);
+    store.set_leases("page:other", vec![lease(&kept_list, 3)]);
+    assert_eq!(shown_at(&shown_list), Some(at(0)), "another holder's kept lease shows nothing");
+    assert_eq!(shown_at(&kept_list), None, "a kept or background lease shows nothing");
+}

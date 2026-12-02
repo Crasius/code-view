@@ -32,8 +32,20 @@ const AWAY: [Away; 2] = [
 ];
 /// List requests per connection and hour an idle window may send (D26).
 const CEILING_PER_HOUR: u32 = 1_000;
+/// The share of the ceiling held for the units leased in the background (the last-used other
+/// state's), whatever the shown and kept units take: ours.
+const BACKGROUND_SHARE: f64 = 0.1;
 
 const HOUR: f64 = 3_600.0;
+
+/// The intervals of a connection's units under the idle ceiling ([`Schedule::shares`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Shares {
+    /// The shown and kept `Favorite` and `Rest` units'.
+    pub stretched: Duration,
+    /// Every background unit's.
+    pub background: Duration,
+}
 
 /// After this long without input, a unit's interval is at least `interval`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +69,8 @@ pub struct Schedule {
     pub away: &'static [Away],
     /// Hold `Soon` and `Background` loads while a host's quota runs low (D15).
     pub quota_guard: bool,
-    /// List requests per connection and hour; `Favorite` and `Rest` units stretch to stay under.
+    /// List requests per connection and hour; `Favorite` and `Rest` units stretch to stay under,
+    /// and the background's units take what is left ([`Schedule::shares`]).
     pub ceiling: Option<u32>,
     pub interval_jitter: f64,
     pub retry_jitter: f64,
@@ -123,27 +136,33 @@ impl Schedule {
             .min()
     }
 
-    /// The interval of a connection's `Favorite` and `Rest` units under the idle ceiling, when its
-    /// counted `units` share `base`: `Mine` and `Named` units keep `base` and the others share
-    /// what is left of the ceiling (D26; 92 units at 120 s give the 90 others 345 s).
-    pub(super) fn stretched(&self, base: Duration, units: &[&UnitFacts]) -> Duration {
+    /// How a connection's counted units share the idle ceiling (D26) at `base`: the units leased
+    /// to be seen (`seen`: shown and kept) share it among themselves, less [`BACKGROUND_SHARE`] of
+    /// it; their `Mine` and `Named` units keep `base` and their `Favorite` and `Rest` units stretch
+    /// to what is left (2 own and 90 other units at 120 s give the 90 others 386 s). The
+    /// `background` units, whatever their rank, take what the others leave of the whole ceiling,
+    /// never less than the background's share: a list nobody sees never slows one on screen.
+    pub(super) fn shares(&self, base: Duration, seen: &[&UnitFacts], background: usize) -> Shares {
         let Some(ceiling) = self.ceiling else {
-            return base;
+            return Shares { stretched: base, background: base };
         };
-        let count = |is_kept: bool| {
-            let found = units
-                .iter()
-                .filter(|facts| matches!(facts.unit.rank, Rank::Mine | Rank::Named) == is_kept)
-                .count();
-            f64::from(u32::try_from(found).unwrap_or(u32::MAX))
-        };
-        let (kept, others) = (count(true), count(false));
+        let count = |found: usize| f64::from(u32::try_from(found).unwrap_or(u32::MAX));
+        let own = seen.iter().filter(|facts| matches!(facts.unit.rank, Rank::Mine | Rank::Named));
+        let kept = count(own.count());
+        let others = count(seen.len()) - kept;
         let per_unit = HOUR / base.as_secs_f64().max(f64::EPSILON);
         let ceiling = f64::from(ceiling);
-        if (kept + others) * per_unit <= ceiling {
-            return base;
-        }
-        let left = (ceiling - kept * per_unit).max(1.0);
-        base.max(Duration::from_secs_f64(others * HOUR / left))
+        let reserved = ceiling * BACKGROUND_SHARE;
+        let room = ceiling - reserved;
+        let stretched = if (kept + others) * per_unit <= room {
+            base
+        } else {
+            let left = (room - kept * per_unit).max(1.0);
+            base.max(Duration::from_secs_f64(others * HOUR / left))
+        };
+        let used = kept * per_unit + others * HOUR / stretched.as_secs_f64().max(f64::EPSILON);
+        let left = (ceiling - used).max(reserved);
+        let background = base.max(Duration::from_secs_f64(count(background) * HOUR / left));
+        Shares { stretched, background }
     }
 }

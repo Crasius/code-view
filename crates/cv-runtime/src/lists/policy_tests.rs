@@ -72,6 +72,8 @@ struct Case {
     units: Vec<UnitFacts>,
     leased_at: HashMap<UnitKey, WallTime>,
     in_flight: HashSet<UnitKey>,
+    /// The requests in flight per connection and kind, as the engine counts its started batches.
+    requests: HashMap<(ConnectionStamp, UnitKind), usize>,
     hosts: Hosts,
     presence: Option<Presence>,
     last_paced: Option<Duration>,
@@ -87,6 +89,7 @@ impl Case {
             units,
             leased_at,
             in_flight: HashSet::new(),
+            requests: HashMap::new(),
             hosts: Hosts::default(),
             presence: None,
             last_paced: None,
@@ -100,6 +103,7 @@ impl Case {
             units: &self.units,
             leased_at: &self.leased_at,
             in_flight: &self.in_flight,
+            requests: &self.requests,
             hosts: &self.hosts,
             presence: self.presence.unwrap_or_else(|| seen(now)),
             now,
@@ -341,7 +345,8 @@ fn a_shown_list_is_never_refused_by_the_quota_guard() {
 }
 
 /// D26's arithmetic: 2 own and 90 other units at 120 s would send 2,760 list requests an hour; the
-/// 90 others stretch to 345 s, the own units keep 120 s. With 20 others nothing stretches.
+/// 90 others stretch to 386 s (they share 900 of the 1,000 an hour, the background's tenth held
+/// back), the own units keep 120 s. With 20 others nothing stretches.
 #[test]
 fn the_idle_ceiling_stretches_favorite_and_rest_units() {
     let connection = |others: usize| {
@@ -366,7 +371,7 @@ fn the_idle_ceiling_stretches_favorite_and_rest_units() {
     let crowded = connection(90);
     assert_eq!(until(&crowded, "mine:a"), Duration::from_secs(120));
     let stretched = until(&crowded, "repo:7");
-    assert!((344_000..=346_000).contains(&stretched.as_millis()), "{stretched:?}");
+    assert!((385_000..=387_000).contains(&stretched.as_millis()), "{stretched:?}");
     assert_eq!(until(&crowded, "repo:8"), stretched, "favorites alike");
 
     let small = connection(20);
@@ -703,12 +708,14 @@ fn the_in_flight_bound_counts_per_connection_and_kind() {
 
     let mut case = Case::new(units(UnitKind::Owner));
     case.in_flight.insert(unit_key("u:0"));
+    case.requests.insert((stamp(), UnitKind::Owner), 1);
     assert_eq!(case.loads(now(0)).len(), 2, "one flies already");
 }
 
 /// Regression (review of the provider units, `prl-github-fix`): the bound counted units, so a batch
 /// of 10 GitHub owners went out as searches of 3. It counts requests: 13 owners in batches of 10
-/// are 2 searches, all 13 owners go out; 3 searches in flight hold the next one.
+/// are 2 searches, all 13 owners go out; 3 searches in flight hold the next one, and so do 3
+/// requests of one owner each (the engine counts its started batches, `engine_tests.rs`).
 #[test]
 fn a_batch_goes_out_whole_under_the_in_flight_bound() {
     let owner = |index: usize| {
@@ -723,8 +730,10 @@ fn a_batch_goes_out_whole_under_the_in_flight_bound() {
     for index in 0..21 {
         case.in_flight.insert(unit_key(&format!("owner:{index}")));
     }
+    case.requests.insert((stamp(), UnitKind::Owner), 3);
     assert_eq!(case.loads(now(0)).len(), 0, "three searches fly, the bound is reached");
     case.in_flight.remove(&unit_key("owner:20"));
+    case.requests.insert((stamp(), UnitKind::Owner), 2);
     assert_eq!(case.loads(now(0)).len(), 10, "two searches fly: one more of 10 goes out");
 }
 
@@ -1096,4 +1105,48 @@ fn a_failed_unit_is_retried_within_its_bound() {
         let is_waiting = matches!(early, Decision::Wait { reason: Reason::RetryAt, .. });
         assert!(is_waiting, "case {seed}, {failures} failures: {early:?}");
     }
+}
+
+/// Regression (review of prl-schedule, finding 9): kept and background units shared the idle
+/// ceiling with the shown ones, so one look at another state filter (its cards stay leased in the
+/// background) slowed the shown Favorite and Rest units from 222 s to 439 s. The shown and kept units
+/// share the ceiling among themselves, less the background's share (a tenth, ours); the background
+/// units take what is left. A list nobody sees never slows one on screen.
+#[test]
+fn background_units_do_not_slow_the_shown_ones() {
+    let ranked = |id: &str, rank, class| UnitFacts {
+        unit: ListUnit { rank, ..unit(id) },
+        class: Some(class),
+        ..facts(id)
+    };
+    let units = |prefix: &str, class| {
+        let mine = (0..3).map(|index| (format!("{prefix}mine:{index}"), Rank::Mine));
+        let rest = (0..10).map(|index| (format!("{prefix}owner:{index}"), Rank::Rest));
+        let favorite = (0..40).map(|index| (format!("{prefix}repo:{index}"), Rank::Favorite));
+        let all: Vec<(String, Rank)> = mine.chain(rest).chain(favorite).collect();
+        all.into_iter().map(|(id, rank)| ranked(&id, rank, class)).collect::<Vec<_>>()
+    };
+    let interval = |case: &Case, id: &str| match case.of(now(1), id) {
+        Decision::Wait { until, reason: Reason::Fresh } => until.since(at(0)),
+        other => panic!("{id}: {other:?}"),
+    };
+    let shown = Case::new(units("", SHOWN));
+    let mut both = Case::new(units("", SHOWN));
+    both.units.extend(units("other:", BACKGROUND));
+    both.leased_at = both.units.iter().map(|facts| (facts.key.clone(), at(0))).collect();
+
+    for id in ["mine:0", "owner:3", "repo:7"] {
+        assert_eq!(interval(&both, id), interval(&shown, id), "{id} keeps its interval");
+    }
+    assert_eq!(interval(&both, "mine:0"), Duration::from_secs(120));
+    let background = interval(&both, "other:repo:7");
+    assert!(background > interval(&both, "repo:7"), "{background:?}");
+    assert_eq!(interval(&both, "other:mine:0"), background, "the background shares one rate");
+    let hourly: f64 = both
+        .units
+        .iter()
+        .map(|facts| 3_600.0 / interval(&both, facts.key.unit.as_str()).as_secs_f64())
+        .sum();
+    // Due times count whole milliseconds: an interval may lie up to 1 ms short of its share.
+    assert!(hourly <= 1_000.0 + 0.01, "{hourly} list requests an hour");
 }

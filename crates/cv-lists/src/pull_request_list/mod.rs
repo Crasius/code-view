@@ -18,18 +18,23 @@
 //! The page loads nothing itself: each card is a view of a list of the lists service
 //! (`Services::lists`), which loads, saves and schedules. Each frame the page is shown it leases
 //! the open cards on screen (`list_rows::Painted::cards`) for that frame; only leased lists load.
-//! Every frame, shown or not, the page also keeps its lists current (`keep`, D9): the overview the
-//! cards and the Favorites lane it leased when last shown, a repository page the lists of the
-//! [`RECENT_REPOSITORIES`] repositories used last (the one behind an open pull request among them),
-//! one slot per repository in the state it was used in last, each with the cards of its last-used
-//! other state filter in the background. The kept sets keep their order from frame to frame, so
-//! an unchanged set costs the store nothing, and drop the lists of a connection whose stamp
-//! changed. A page that is not
-//! shown syncs its cards with their views every frame (`catch_up`). The owner's Refresh and Retry
+//! Every frame, shown or not, the page also keeps its lists current
+//! ([`PullRequestListPage::keep`], D9): the overview the cards and the Favorites lane it leased when
+//! last shown, as far as the settings still show them (a lane switched off or a repository
+//! unstarred is kept no more), with the cards of its last-used other state filter in the
+//! background; a repository page the lists of the [`RECENT_REPOSITORIES`] repositories used last
+//! (the one behind an open pull request among them), one slot per repository in the repository
+//! state filter in force, and the same repositories in the state a switch left in the background.
+//! A shown page keeps them when it leases its cards; the app keeps every other page once per frame,
+//! right before the lists tick, whatever way the route changed in that frame (`list_pages.rs`).
+//! The kept sets keep their order from frame to frame, so an unchanged set costs the store nothing,
+//! and drop the lists of a connection whose stamp changed. A page that is not shown syncs its
+//! cards with their views every frame (`catch_up`). The owner's Refresh and Retry
 //! ask the leased cards at once and are owed to the others until they scroll in or are expanded,
 //! the failed ones aside: the page's Retry leases them until their load landed (`actions`,
-//! `queries::leases`). The page header's slot takes "Saved" and "Checked" with their age from the
-//! cards the page keeps current, failures and loads from every card (`queries::card_freshness`). A
+//! `queries::leases`). The page header's slot takes "Saved", "Slowed" and "Checked" with their age
+//! from the cards on screen alone, failures and loads from every card; with none on screen it names
+//! no age (`queries::card_freshness::page_slot`). A
 //! warm leases the cards that were on screen for one frame; a page never shown yet knows no screen,
 //! so a warm before its first frame loads nothing. The size column, the checks and the read-ahead
 //! ask for rows on screen only, while the window is visible (`statuses`, `warm`,
@@ -54,7 +59,7 @@ mod statuses;
 mod toolbar;
 mod warm;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, icons, style};
@@ -78,6 +83,7 @@ use self::list_rows::{EmptyOffer, FavoritesLane, ListInput, RowFilter, SIDE_MARG
 use self::pauses::Pauses;
 use self::person::PersonMatch;
 pub(crate) use self::queries::cache_stamp;
+use self::queries::leases::Leasing;
 use self::queries::view::Reader;
 use self::queries::{CardFreshness, ConnectionQueries, Moment, card_freshness};
 use self::statuses::RowStatuses;
@@ -156,8 +162,15 @@ pub struct PullRequestListPage {
     /// `None` before its first frame.
     on_screen: Option<BTreeSet<String>>,
     /// A repository page's lists of the repositories used last, the latest first, one per
-    /// repository.
+    /// repository, whatever state each was used in.
     recent: Vec<ListKey>,
+    /// The repository state filter a repository page's slots were last kept in.
+    state_in_use: Option<StateFilter>,
+    /// The repository state filter a switch left: its slots stay current in the background.
+    former: Option<StateFilter>,
+    /// The kept lists whose recipe a repository page set, at the lists' epoch: a slot in a state
+    /// no card showed has no recipe yet.
+    recipes: (u64, HashSet<ListKey>),
 }
 
 impl PullRequestListPage {
@@ -171,14 +184,20 @@ impl PullRequestListPage {
             warming: Warming::default(),
             on_screen: None,
             recent: Vec::new(),
+            state_in_use: None,
+            former: None,
+            recipes: (0, HashSet::new()),
         }
     }
 
     /// The repository page of `source`, which takes over the repository lists `left` (the page it
-    /// replaces) used last: they stay current.
+    /// replaces) used last, in the state in force and the state a switch left: they stay current.
     pub fn after(source: ListSource, left: Option<Self>) -> Self {
-        let recent = left.map(|left| left.recent).unwrap_or_default();
-        Self { recent, ..Self::new(source) }
+        let Some(left) = left else {
+            return Self::new(source);
+        };
+        let Self { recent, state_in_use, former, recipes, .. } = left;
+        Self { recent, state_in_use, former, recipes, ..Self::new(source) }
     }
 
     pub fn source(&self) -> &ListSource {
@@ -203,12 +222,15 @@ impl PullRequestListPage {
     /// Once per frame while another page shows, or while the window is hidden
     /// (`App::catch_up_lists`, after the writes landed and before the title bar): brings every card
     /// up to date with its view, so a write is followed in its own frame, an answer that lands
-    /// meanwhile is marked in its own, and the title bar's search reads current rows, and keeps the
-    /// page's lists current (`keep`). Its read does not count as showing the lists
-    /// (`Lists::view_kept`); a page that was never shown has no cards.
+    /// meanwhile is marked in its own, and the title bar's search reads current rows. A lane the
+    /// settings switched off meanwhile goes, as on a shown page. Its read does not count as showing
+    /// the lists (`Lists::view_kept`); a page that was never shown has no cards. The lists stay
+    /// current through [`Self::keep`], at the frame's end.
     pub fn catch_up(&mut self, services: &mut Services) {
+        if !self.has_lane(services) {
+            self.favorites = FavoriteQueries::default();
+        }
         self.sync(services, Reader::Kept);
-        self.keep(services);
     }
 
     /// Refresh (F5) of the whole page: what a click on the navigation entry of the list shown does.
@@ -244,26 +266,72 @@ impl PullRequestListPage {
         self.keep(services);
     }
 
-    /// Every frame, shown or not: sets the lists the page keeps current (module doc, D9). The
-    /// overview keeps the cards and the lane it leased last; a repository page notes its own list
-    /// first among the ones used last and keeps those.
-    fn keep(&mut self, services: &mut Services) {
+    /// Once per frame, shown or not: sets the lists the page keeps current (module doc, D9). A
+    /// shown page calls it when it leases its cards; the app calls it for every other page right
+    /// before the lists tick (`list_pages::end_frame`), so no route change leaves a frame in which
+    /// the lists a page keeps are leased by nobody. The overview keeps the cards and the lane it
+    /// leased last, the lane's only while the settings star them; a repository page notes its own
+    /// list first among the ones used last and keeps those.
+    pub fn keep(&mut self, services: &mut Services) {
         if self.source.is_overview() {
             let kept: Vec<ListKey> = self.queries.leasing().leased().cloned().collect();
-            self.queries.leasing().keep(services, KEPT_OVERVIEW, &kept);
-            let lane: Vec<ListKey> = self.favorites.leasing().leased().cloned().collect();
-            self.favorites.leasing().keep(services, KEPT_LANE, &lane);
+            let other = self.queries.leasing().other().to_vec();
+            Leasing::keep(services, KEPT_OVERVIEW, &kept, &other);
+            let favorites = &services.settings.favorites;
+            let is_starred = |key: &&ListKey| {
+                key.repository
+                    .as_ref()
+                    .is_some_and(|repository| favorites.contains(&key.connection.id, repository))
+            };
+            let lane = self.favorites.leasing();
+            let kept: Vec<ListKey> = lane.leased().filter(is_starred).cloned().collect();
+            let other: Vec<ListKey> = lane.other().iter().filter(is_starred).cloned().collect();
+            Leasing::keep(services, KEPT_LANE, &kept, &other);
             return;
         }
-        // One slot per repository, in the state it was used in last: a state switch leaves the
-        // former state to the other state's background lease, not to a slot of the repositories.
+        // One slot per repository, in the state in force: the state filter is one setting for
+        // every repository page. The state a switch left keeps the same slots in the background.
         for key in self.queries.leasing().leased() {
             self.recent.retain(|recent| !is_same_repository(recent, key));
             self.recent.insert(0, key.clone());
         }
         self.recent.retain(|key| queries::leases::is_current(services, key));
         self.recent.truncate(RECENT_REPOSITORIES);
-        self.queries.leasing().keep(services, KEPT_REPOSITORIES, &self.recent);
+        let state = services.settings.list_filters.repository_state;
+        if self.state_in_use.is_some_and(|used| used != state) {
+            self.former = self.state_in_use;
+        }
+        self.state_in_use = Some(state);
+        let in_state = |state: StateFilter| -> Vec<ListKey> {
+            self.recent.iter().map(|key| ListKey { state, ..key.clone() }).collect()
+        };
+        let kept = in_state(state);
+        let background = self.former.filter(|former| *former != state).map(in_state);
+        let background = background.unwrap_or_default();
+        self.set_recipes(services, kept.iter().chain(&background));
+        Leasing::keep(services, KEPT_REPOSITORIES, &kept, &background);
+    }
+
+    /// Sets the recipe of each kept repository list this page has not set one for at the lists'
+    /// epoch: a slot in a state no card of it showed yet has none, and loads nothing without it.
+    fn set_recipes<'a>(
+        &mut self,
+        services: &mut Services,
+        keys: impl Iterator<Item = &'a ListKey>,
+    ) {
+        let epoch = services.lists.epoch();
+        if self.recipes.0 != epoch {
+            self.recipes = (epoch, HashSet::new());
+        }
+        for key in keys {
+            if !self.recipes.1.insert(key.clone()) {
+                continue;
+            }
+            let ask = queries::ask(key.scope, key.state, key.repository.clone());
+            if let Some(provider) = services.provider(&key.connection.id) {
+                services.lists.set_recipe(key, provider.list_units(&ask), None);
+            }
+        }
     }
 
     /// Brings every card up to date with its view.
@@ -302,7 +370,7 @@ impl PullRequestListPage {
         let moment = Moment::of(services);
         let pauses = moment.pauses();
         let cards = self.queries.cards().iter().chain(self.favorites.cards());
-        let slot = card_freshness::roll_up(cards, &moment);
+        let slot = card_freshness::page_slot(cards, &moment);
         let me = self.me(services);
         let asks = self.header(ui, &mut services.settings, slot.as_ref(), me.as_ref());
         if asks.wants_refresh {

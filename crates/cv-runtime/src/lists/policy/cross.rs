@@ -1,7 +1,8 @@
 //! The rules that span units, over the due candidates in order (module doc of [`super`]): a paused
 //! host's probe, the quota guard, the stagger of loads due by age (never between units that share
-//! one request) and the in-flight bounds, which count requests: a unit that rides in a request
-//! already let through costs none, so a batch goes out whole.
+//! one request) and the in-flight bounds, which count requests: the requests in flight are the
+//! batches the engine started (`Inputs::requests`), one each whatever number of units it carries,
+//! and a unit that rides in a request already let through costs none, so a batch goes out whole.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,20 +28,15 @@ const QUOTA_GUARD_PERCENT: u64 = 20;
 pub(super) fn cross(inputs: &Inputs<'_>, due: Vec<Candidate<'_>>) -> Vec<Decided> {
     let now = inputs.now;
     let mut probing: HashSet<(&ConnectionStamp, Api)> = HashSet::new();
-    // The units in flight per request kind, with the room of one request.
-    let mut in_flight: HashMap<(&ConnectionStamp, UnitKind, Api), (usize, usize)> = HashMap::new();
     for facts in inputs.units.iter().filter(|facts| inputs.in_flight.contains(&facts.key)) {
-        let units = in_flight
-            .entry((&facts.key.connection, facts.unit.kind, facts.unit.api))
-            .or_insert((0, facts.unit.batch.max(1)));
-        units.0 += 1;
         probing.insert((&facts.key.connection, facts.unit.api));
     }
-    // The requests in flight per connection and kind: at least one per `batch` units.
-    let mut flying: HashMap<(&ConnectionStamp, UnitKind), usize> = HashMap::new();
-    for ((connection, kind, _), (units, room)) in in_flight {
-        *flying.entry((connection, kind)).or_default() += units.div_ceil(room);
-    }
+    // The requests in flight per connection and kind, as the engine started them.
+    let mut flying: HashMap<(&ConnectionStamp, UnitKind), usize> = inputs
+        .requests
+        .iter()
+        .map(|((connection, kind), requests)| ((connection, *kind), *requests))
+        .collect();
     let stagger = inputs.schedule.stagger;
     let mut next_paced = inputs.last_paced.map_or(now.mono, |last| (last + stagger).max(now.mono));
     // The loads let through per request kind, in start order: the engine fills a request up to

@@ -3,7 +3,8 @@
 //! units use, its first load, a load the user asked for, a saved copy, its wall-clock answer time.
 //! A set of cards (the Favorites card, the page) shows what its failed sources need first; without
 //! one, the state that must be seen first, the oldest answer among equals; an age from the cards
-//! the user looks at, while one of them has a state ([`roll_up`]).
+//! the user looks at, while one of them has a state ([`roll_up`]). The page's slot takes an age
+//! from those cards alone: with none leased it names no age ([`page_slot`]).
 //!
 //! The chip borrows its texts; [`CardFreshness`] owns them, so the page builds it once a frame.
 //! A way out the chip offers beyond a refresh ([`CardFreshness::way_out`]) names what it acts on:
@@ -215,9 +216,10 @@ impl CardFreshness {
         sources::way_out(self, action)
     }
 
-    /// The state says only how old the rows are: "Saved" or "Checked".
+    /// The state says how old the rows are and no more than a refresh would clear: "Saved",
+    /// "Slowed" or "Checked".
     fn tells_age(&self) -> bool {
-        matches!(self, Self::Saved { .. } | Self::Checked { .. })
+        matches!(self, Self::Saved { .. } | Self::Slowed { .. } | Self::Checked { .. })
     }
 
     /// How old the rows are, where known.
@@ -246,13 +248,41 @@ pub(crate) fn of(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshne
 
 /// What a set of cards shows: what its failed sources need (`sources.rs`), else the state that
 /// must be seen first, the oldest answer among equals. Only cards that have a state count, with
-/// all their sources; "Loading" counts them as "{k} of {n}". An age ("Saved", "Checked") speaks of
-/// the cards the user looks at: while a leased card has a state, an unleased card's age is left
-/// out (a collapsed or scrolled-off card is not refreshed and would age the slot for nothing).
-/// Failures, pauses, loads and checks count from every card.
+/// all their sources; "Loading" counts them as "{k} of {n}". An age ("Saved", "Slowed",
+/// "Checked") speaks of the cards the user looks at: while a leased card has a state, an unleased
+/// card's age is left out (a collapsed or scrolled-off card is not refreshed and would age the slot
+/// for nothing). A set of unleased cards alone (the collapsed lane) still names its age. Failures,
+/// pauses, loads and checks count from every card.
 pub(crate) fn roll_up<'a>(
     cards: impl IntoIterator<Item = &'a ConnectionResult>,
     moment: &Moment,
+) -> Option<CardFreshness> {
+    rolled(cards, moment, Ages::OfLeasedFirst)
+}
+
+/// What the page's slot shows: [`roll_up`], but an age only from a leased card. With no card
+/// leased (all collapsed or scrolled off) the slot names no age, which would only grow while
+/// nothing refreshes it; a click on it would ask nothing either.
+pub(crate) fn page_slot<'a>(
+    cards: impl IntoIterator<Item = &'a ConnectionResult>,
+    moment: &Moment,
+) -> Option<CardFreshness> {
+    rolled(cards, moment, Ages::OfLeasedOnly)
+}
+
+/// Whose age a set of cards names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ages {
+    /// The leased cards', the others' while none of the leased ones has a state.
+    OfLeasedFirst,
+    /// The leased cards' alone.
+    OfLeasedOnly,
+}
+
+fn rolled<'a>(
+    cards: impl IntoIterator<Item = &'a ConnectionResult>,
+    moment: &Moment,
+    ages: Ages,
 ) -> Option<CardFreshness> {
     let quiet: Vec<(&ConnectionResult, Option<CardFreshness>)> =
         cards.into_iter().map(|card| (card, quiet(card, moment))).collect();
@@ -264,7 +294,8 @@ pub(crate) fn roll_up<'a>(
     if let Some(trouble) = sources::trouble(&counted, moment) {
         return Some(trouble);
     }
-    let is_any_leased = quiet.iter().any(|(card, state)| card.is_leased() && state.is_some());
+    let is_any_leased = ages == Ages::OfLeasedOnly
+        || quiet.iter().any(|(card, state)| card.is_leased() && state.is_some());
     let mut states: Vec<CardFreshness> = quiet
         .into_iter()
         .filter(|(card, state)| {

@@ -254,6 +254,13 @@ impl ConnectionResult {
         self
     }
 
+    /// Our quota guard holds a unit of the card until `until`.
+    #[cfg(test)]
+    pub(crate) fn slowed_for_test(mut self, until: WallTime) -> Self {
+        self.shown.slowed = Some(until);
+        self
+    }
+
     /// A load of the card runs; `by_user`: the owner's Refresh or Retry, on a leased card.
     #[cfg(test)]
     pub(crate) fn loading_for_test(&mut self, by_user: bool) {
