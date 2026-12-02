@@ -259,6 +259,40 @@ async fn an_older_host_is_asked_for_reviews_by_the_users_id() {
     }
 }
 
+/// Only a 400 marks a host as older: a review list that failed otherwise (here 500) asks the
+/// scope again on the next load, and no load asks `/user`.
+#[tokio::test]
+async fn a_failed_review_list_asks_the_reviews_scope_again() {
+    let server = MockServer::start().await;
+    mount_user(&server, 0).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("scope", "reviews_for_me"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("scope", "reviews_for_me"))
+        .and(query_param_is_missing("reviewer_id"))
+        .respond_with(listing(vec![merge_request("team/app", 4, 5, 4)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &[], Some(TOKEN));
+
+    let failed = list(&provider, &query(PullRequestScope::ReviewRequested)).await;
+    assert!(
+        matches!(failed, Err(ProviderError::Status { status: 500, .. })),
+        "the failure stays the unit's own: {failed:?}"
+    );
+    let rows =
+        list(&provider, &query(PullRequestScope::ReviewRequested)).await.expect("review requested");
+    assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [5]);
+}
+
 /// "Created by me" is the user's own listing across GitLab, not one listing per group.
 #[tokio::test]
 async fn created_by_me_is_the_users_own_listing() {

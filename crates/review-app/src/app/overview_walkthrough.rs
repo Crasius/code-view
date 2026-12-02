@@ -31,6 +31,8 @@ const TOKEN: &str = "glpat-mock-only";
 const GROUP: &str = "team";
 const PROJECT: &str = "team/app";
 const LISTING: &str = "/api/v4/groups/team/merge_requests";
+/// The user's own merge requests across GitLab: the role lists.
+const MINE: &str = "/api/v4/merge_requests";
 
 #[test]
 fn list_revisit_shows_known_rows_at_once_then_updates() {
@@ -91,6 +93,13 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
     wait_until_unsettled(&mut harness, "the refresh request", |_| host.count(LISTING) >= 4);
     pump(&mut harness, 2.0);
     assert_eq!(host.count(LISTING), 4);
+
+    // A role list is the user's own listing across GitLab, not the group's.
+    press(&mut harness, "Created by me");
+    wait_until_unsettled(&mut harness, "the user's own rows", |harness| {
+        host.count(MINE) == 1 && has(harness, "Change 2")
+    });
+    assert_eq!(host.count(LISTING), 4, "the role list asks no group listing");
 }
 
 #[test]
@@ -614,7 +623,7 @@ impl Respond for Responder {
         let edited = self.state.edited.load(Ordering::SeqCst) == 1;
         let delay = Duration::from_millis(self.state.delay_ms.load(Ordering::SeqCst) as u64);
         let project = format!("/api/v4/projects/{}", urlencoding::encode(PROJECT));
-        let body = if path == LISTING {
+        let body = if path == LISTING || path == MINE {
             Value::Array((1..=count).rev().map(|iid| self.merge_request(iid, false)).collect())
         } else if let Some((iid, tail)) = merge_request_route(&path, PROJECT) {
             match tail {
