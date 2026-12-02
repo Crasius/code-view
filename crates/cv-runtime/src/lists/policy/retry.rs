@@ -125,9 +125,11 @@ pub(super) fn retry(
 /// When a unit whose answer could not be decoded is due again: one interval after its ask, with
 /// no retry steps and no wake by a neighbour. The body came whole but in another shape (a proxy's
 /// sign-in page, a cut answer that still parsed): that heals on its own, without a click, while a
-/// host that keeps sending another shape costs one request per interval. A body that broke off on
-/// its way is no decode failure but a network one (`review_core::ProviderError`'s `From`), retried
-/// at the steps. A failure dated in the future (the wall clock was set back) is due now (D22).
+/// host that keeps sending another shape costs one request per interval, plus one per unit of a
+/// batch, since the engine asks the units of a batch that failed so again one by one. A body that
+/// broke off on its way is no decode failure but a network one (`review_core::ProviderError`'s
+/// `From`), retried at the steps. A failure dated in the future (the wall clock was set back) is
+/// due now (D22).
 fn decode_retry(
     now: WallTime,
     error: &UnitError,

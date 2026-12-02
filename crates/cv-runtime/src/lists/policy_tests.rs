@@ -243,6 +243,16 @@ fn an_undecodable_answer_is_asked_again_at_the_interval() {
         "a neighbour's answer wakes no undecodable unit"
     );
 
+    let mut set_back = failed("repo:a", ProviderError::Decode("expected a list".into()), 1);
+    if let Some(error) = set_back.error.as_mut() {
+        (error.asked, error.at) = (at(500), at(500));
+    }
+    assert_eq!(
+        Case::new(vec![set_back]).of(now(10), "repo:a"),
+        load(Class::Visible, Cause::Retry),
+        "a failure dated after now (the clock was set back) is due now"
+    );
+
     let unsupported = Case::new(vec![failed("repo:a", ProviderError::requires_token("x"), 1)]);
     assert_eq!(
         unsupported.of(now(86_400), "repo:a"),

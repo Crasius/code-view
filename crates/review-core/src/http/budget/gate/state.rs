@@ -1,6 +1,6 @@
 //! What one gate keeps behind its lock: the slots held by class, the queue that waits for them, the
-//! pause with its probe, and the last quota reading of each connection; with the rooms' numbers and the order in which
-//! freed slots go to the queue (the gate's module doc says why).
+//! pause with its probe, and the last quota reading of each connection; with the rooms' numbers
+//! and the order in which freed slots go to the queue (the gate's module doc says why).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;

@@ -287,9 +287,9 @@ impl Gate {
         })
     }
 
-    /// Keeps `reading` as the quota of `connection` (`None`: requests outside any connection); a
-    /// reading whose window reset since leaves, so the gate keeps no more readings than
-    /// connections.
+    /// Keeps `reading` as the quota of `connection` (`None`: requests outside any connection),
+    /// replacing that connection's last one. A reading whose window reset since leaves; one without
+    /// a reset time stays until its connection's next answer replaces it.
     pub(super) fn keep_quota(&self, connection: Option<&str>, reading: QuotaReading) {
         let now = Instant::now();
         let mut state = self.lock();
