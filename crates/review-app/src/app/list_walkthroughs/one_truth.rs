@@ -3,17 +3,18 @@
 //! alone and names its way out, what the pull request page read shows in the lists without a
 //! request, and rows survive an exit with their age. Each test asserts what the app shows and the
 //! host's request log, never pixels; time moves with `pump` on the harness's clock (`FrameClock`).
+//! A test that bounds when a request leaves moves time frame by frame and lets each frame's loads
+//! land before the next (`frame`), so a bound counts from the frame the app dated its failure at,
+//! not from the frame the walkthrough happened to notice it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::PullRequestState;
 use review_store::AppSettings;
 
-use super::super::walkthrough::{
-    app_with, has, pump, saved_paths, wait_idle, wait_until, wait_until_unsettled,
-};
+use super::super::walkthrough::{app_with, has, pump, saved_paths, wait_idle, wait_until};
 use super::super::{ReviewApp, startup};
 use super::hosts::{GitLabListHost, LimitAnswer, START, World};
 use cv_lists::pull_request_list::LIST_INTERVAL;
@@ -75,11 +76,64 @@ fn time(harness: &Harness<'_, ReviewApp>) -> f64 {
     harness.ctx.input(|input| input.time)
 }
 
-/// Pumps until `seconds` after `since` on egui's clock.
-fn pump_to(harness: &mut Harness<'_, ReviewApp>, since: f64, seconds: f64) {
-    let left = since + seconds - time(harness);
-    assert!(left > 0.0, "{seconds} s after {since} already passed: {}", time(harness));
-    pump(harness, left);
+/// The simulated seconds one frame of [`app_on`] and `GitLabListHost::harness` moves egui's clock
+/// on by.
+const STEP: f64 = 0.25;
+
+/// One frame, then real time until every load it started landed. List time is egui's time
+/// (`FrameClock`) and stands still between frames, so a load the frame started is asked, answered
+/// and landed at that frame's time however long the host took in real time: a failure is dated
+/// at the frame that sent its request, and a retry step counts from there.
+fn frame(harness: &mut Harness<'_, ReviewApp>) {
+    harness.step();
+    cv_testkit::poll_until("the loads of the frame to land", || {
+        harness.state().services.lists.quiet()
+    });
+}
+
+/// [`frame`]s until `is_done` holds; the time of the frame it held at.
+fn frames_until(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
+    is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
+) -> f64 {
+    let _step = cv_testkit::step(format!("framing until {what}"));
+    let started = Instant::now();
+    while !is_done(harness) {
+        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "timed out waiting for {what}");
+        frame(harness);
+    }
+    time(harness)
+}
+
+/// [`frame`]s until `seconds` after `since` on egui's clock.
+fn frames_to(harness: &mut Harness<'_, ReviewApp>, since: f64, seconds: f64) {
+    let end = since + seconds;
+    assert!(time(harness) < end, "{seconds} s after {since} already passed: {}", time(harness));
+    while time(harness) < end {
+        frame(harness);
+    }
+}
+
+/// `host`'s listing request number `count` (from 1) leaves at a retry step (its shortest and
+/// longest wait) after the failure dated `failed`: none before the shortest wait, and one by the
+/// first frame that reaches the longest. Returns the time of the frame it left at, which dates
+/// its failure ([`frame`]).
+fn retry_at_step(
+    harness: &mut Harness<'_, ReviewApp>,
+    host: &GitLabListHost,
+    failed: f64,
+    (shortest, longest): (f64, f64),
+    count: usize,
+) -> f64 {
+    let log = host.script().log();
+    frames_to(harness, failed, shortest - STEP);
+    assert_eq!(log.count(START, LISTING), count - 1, "no retry before its step: {log}");
+    let sent = frames_until(harness, "the retry", |_| log.count(START, LISTING) >= count);
+    assert_eq!(log.count(START, LISTING), count, "one retry at its step: {log}");
+    let step = sent - failed;
+    assert!(step < longest + STEP, "the retry left {step} s after the failure: {log}");
+    sent
 }
 
 /// The overview's chip of a failed refresh, while its rows stay.
@@ -88,7 +142,9 @@ const NOT_UPDATED: &str = "Pull requests: Not updated";
 /// The list's own refresh fails twice, then the host answers. The card says "Not updated" with
 /// Retry and the time of its next try, the engine retries at its steps (5 s, then 15 s, each
 /// +-20 %, `cv_runtime::lists::policy`) and no sooner, and the rows come back checked just now
-/// without a click, with no retry after.
+/// without a click, with no retry after. From the first refresh on, time moves frame by frame with
+/// every load landed in its frame ([`frame`]): a step is measured from the frame that sent the
+/// failed request, which is the failure's time in the app.
 #[test]
 fn a_failed_listing_recovers_without_a_click() {
     let host = GitLabListHost::start(World::generated(1, 1, 2));
@@ -99,37 +155,29 @@ fn a_failed_listing_recovers_without_a_click() {
     let log = host.script().log();
     assert_eq!(log.count(START, LISTING), 1, "{log}");
 
+    // The first listing was asked at egui time zero or later: its refresh is due no sooner than
+    // the interval on egui's clock.
     host.script().fail(LISTING, 500, 2);
-    pump(&mut harness, LIST_INTERVAL.as_secs_f64() - 10.0);
-    assert_eq!(log.count(START, LISTING), 1, "nothing within the interval: {log}");
-    wait_until_unsettled(&mut harness, "the failed refresh", |harness| has(harness, NOT_UPDATED));
-    let failed = time(&harness);
+    let failed = frames_until(&mut harness, "the refresh", |_| log.count(START, LISTING) >= 2);
+    let interval = LIST_INTERVAL.as_secs_f64();
+    assert!(failed >= interval, "nothing within the interval, refreshed at {failed} s: {log}");
     assert_eq!(log.count(START, LISTING), 2, "{log}");
+    frames_until(&mut harness, "the failed refresh", |harness| has(harness, NOT_UPDATED));
     assert!(has(&harness, &row), "the rows stay");
     assert!(has(&harness, "Retry Pull requests"), "the chip offers Retry");
     harness.hover_at(harness.get_by_label(NOT_UPDATED).rect().center());
-    wait_until_unsettled(&mut harness, "the chip's tooltip", |harness| {
+    frames_until(&mut harness, "the chip's tooltip", |harness| {
         harness.query_by_label_contains(" Next try in ").is_some()
     });
 
-    // First step: 5 s +-20 % after the failure.
-    pump_to(&mut harness, failed, 3.5);
-    assert_eq!(log.count(START, LISTING), 2, "no retry before its step: {log}");
-    pump_to(&mut harness, failed, 6.25);
-    wait_until_unsettled(&mut harness, "the first retry", |_| log.count(START, LISTING) >= 3);
-    // The retry fails as it lands, at or after this frame: the second step counts from here at
-    // the earliest.
-    let failed_again = time(&harness);
-    assert_eq!(log.count(START, LISTING), 3, "one retry at the first step: {log}");
-
-    // Second step: 15 s +-20 % after the second failure.
-    pump_to(&mut harness, failed_again, 11.5);
-    assert_eq!(log.count(START, LISTING), 3, "no retry before its step: {log}");
-    pump_to(&mut harness, failed_again, 18.25);
+    // First step: 5 s +-20 % after the failure; it fails again as it lands.
+    let failed_again = retry_at_step(&mut harness, &host, failed, (4.0, 6.0), 3);
+    // Second step: 15 s +-20 % after the second failure; the host answers it.
+    retry_at_step(&mut harness, &host, failed_again, (12.0, 18.0), 4);
     wait_until(&mut harness, "the rows checked again", |harness| {
         has(harness, "Pull requests: Checked just now")
     });
-    assert_eq!(log.count(START, LISTING), 4, "one retry at the second step, no click: {log}");
+    assert_eq!(log.count(START, LISTING), 4, "no click: {log}");
     assert!(!has(&harness, NOT_UPDATED), "the failure is gone with the answer");
     assert!(has(&harness, &row));
     pump(&mut harness, 30.0);
