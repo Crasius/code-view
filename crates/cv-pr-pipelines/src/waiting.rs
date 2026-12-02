@@ -41,11 +41,11 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
     let platform = session.kind.label();
     let open_label = states::open_on_platform(session.kind);
     let web_url = session.detail.ready().map(|detail| detail.summary.web_url.clone());
-    // Out: a request went out as "Retry now"'s test and its answer is not in. Armed: the next
-    // request goes out as the test, and Retry now stays usable.
-    let probe =
-        http::pause_of(&limit.origin, Api::Rest).map_or(ProbeState::None, |pause| pause.probe);
-    let is_probing = probe == ProbeState::Out;
+    // A request went out as "Retry now"'s test and its answer is not in. The tab waits only while
+    // its own REST load waits out the pause, and that load takes an armed probe at once, so the
+    // tab has no armed state of its own to tell.
+    let is_probing = http::pause_of(&limit.origin, Api::Rest)
+        .is_some_and(|pause| pause.probe == ProbeState::Out);
     let mut choices = Vec::new();
     if !session.has_token {
         choices.push((Action::primary(icons::KEY, "Add a token"), WaitChoice::AddToken));
@@ -64,10 +64,6 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
     let detail = if is_probing {
         format!(
             "One request is on its way to see whether {platform} accepts requests again. If not, the pipelines load on their own in {resumes_in}."
-        )
-    } else if probe == ProbeState::Armed {
-        format!(
-            "The next request to {platform} goes out as a test. Until one does, the pipelines load on their own in {resumes_in}."
         )
     } else if session.has_token {
         format!(

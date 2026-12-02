@@ -2,7 +2,7 @@
 //! auth headers go on each request, never on the client.
 //!
 //! Every request goes through the per-host `budget`: at most six requests (`MAX_IN_FLIGHT` in
-//! `budget/gate.rs`) wait for an answer per host and API kind (REST, GraphQL), taken in the order
+//! `budget/gate/state.rs`) wait for an answer per host and API kind (REST, GraphQL), taken in the order
 //! of their [`Class`] ([`in_class`]); a 429 (or GitHub's rate-limit 403, or a spent quota) pauses
 //! that host's REST or GraphQL requests until its `Retry-After` / reset time and the request is
 //! retried once; "Retry now" sends one [`probe`]; and the [`traffic`] counters record it per
@@ -32,9 +32,12 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use crate::error::Result;
 
 pub use budget::{
-    Api, Class, Pause, ProbeState, QuotaReading, RateLimitNotice, Slots, in_class, pause_of, probe,
-    quota, rate_limits, report_limit, resume, slots, without_waiting,
+    Api, Class, Pause, ProbeState, QuotaReading, RateLimitNotice, in_class, pause_of, probe, quota,
+    rate_limits, report_limit, resume, without_waiting,
 };
+/// The gate's slots, for tests that wait on it.
+#[cfg(any(test, feature = "test-support"))]
+pub use budget::{Slots, slots};
 pub use cache::{cached_bytes, write_epoch};
 pub use traffic::{ConnectionTraffic, for_connection};
 

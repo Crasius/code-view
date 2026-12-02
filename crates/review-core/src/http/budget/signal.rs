@@ -23,13 +23,16 @@
 //!   `X-RateLimit-Resource` is for people: "We recommend displaying this string to a human, but
 //!   not relying on it for computation" \[docs\]; and `X-RateLimit-Remaining` is 0 "If requests are
 //!   already delayed or blocked" \[docs\], so a `403` with it is a limit only under a GitHub
-//!   resource name.
+//!   resource name. A delayed answer carries `Retry-After`, so a `403` with one counts as a limit
+//!   only under a GitHub resource name or none (whether Azure DevOps puts it on a `403` is
+//!   NOT-VERIFIED).
 //!   <https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits>
 //!
 //! Reset times and dated `Retry-After` values are measured against the answer's own `Date` where
 //! it has one: host time against host time, so a local clock that runs ahead or behind neither
 //! shortens nor lengthens a pause. A reset at or before that time says nothing about when the host
-//! accepts requests again (the clocks disagree), so it counts as unknown.
+//! accepts requests again (the clocks disagree), so it counts as unknown; a dated `Retry-After` at
+//! or before it still asks for a wait and takes the default one.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -87,13 +90,16 @@ impl RateSignal {
         }
     }
 
-    /// 429 always; 403 only when GitHub marks it as a rate limit: a `Retry-After`, a spent quota
-    /// under a GitHub resource name, or the message (module doc).
+    /// 429 always; 403 only when GitHub marks it as a rate limit: a `Retry-After` with no resource
+    /// name or a GitHub one, a spent quota under a GitHub resource name, or the message (module
+    /// doc). Azure DevOps sends `Retry-After` on delayed answers, so its permission 403 sent while
+    /// delayed may carry one; under its resource text the 403 stays a status.
     pub(crate) fn is_limited(&self, status: u16, body: &str) -> bool {
         match status {
             429 => true,
             403 => {
-                self.retry_after.is_some()
+                let is_github = self.resource.is_none() || self.github_resource().is_some();
+                (self.retry_after.is_some() && is_github)
                     || (self.remaining == Some(0) && self.github_resource().is_some())
                     || body.to_ascii_lowercase().contains("rate limit")
             }
@@ -153,12 +159,14 @@ impl RateSignal {
 }
 
 /// `Retry-After` is either seconds or an HTTP date (`Tue, 05 Jan 2021 11:00:00 GMT`), the latter
-/// measured from `reference` (Unix seconds).
+/// measured from `reference` (Unix seconds). A date at or before `reference` (the clocks disagree)
+/// still asks for a wait, of unknown length: [`DEFAULT_LIMITED_WAIT`], not a second.
 fn parse_retry_after(value: &str, reference: u64) -> Option<Duration> {
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
-    Some(Duration::from_secs(http_date(value)?.saturating_sub(reference)))
+    let left = http_date(value)?.saturating_sub(reference);
+    Some(if left == 0 { DEFAULT_LIMITED_WAIT } else { Duration::from_secs(left) })
 }
 
 /// An HTTP date (`Tue, 05 Jan 2021 11:00:00 GMT`) in Unix seconds.
@@ -387,6 +395,13 @@ pub(super) mod tests {
         assert_eq!(signal.exhausted_wait(Api::Rest), None, "no time to pause until");
         let at_reset = RateSignal::read(&headers(&past), at(1_000_000_600));
         assert_eq!(at_reset.limited_wait(), DEFAULT_LIMITED_WAIT);
+        // A dated `Retry-After` at or before the reference: no `Date`, the local clock ahead.
+        for local in [1_609_844_400, 1_609_844_700] {
+            let retry = [("Retry-After", "Tue, 05 Jan 2021 11:00:00 GMT")];
+            let signal = RateSignal::read(&headers(&retry), at(local));
+            assert_eq!(signal.limited_wait(), DEFAULT_LIMITED_WAIT, "{local}");
+            assert_eq!(signal.exhausted_wait(Api::Rest), Some(DEFAULT_LIMITED_WAIT), "{local}");
+        }
     }
 
     /// Regression: every wait was cut to one hour, also a `Retry-After` the host named, so the
@@ -407,28 +422,48 @@ pub(super) mod tests {
 
     /// Regression: an Azure DevOps 403 for a missing permission, sent while the user's requests
     /// were delayed, came back as a rate limit: the gate paused and the screen offered to wait
-    /// instead of the permission's fix.
+    /// instead of the permission's fix. Delayed answers carry `Retry-After` too \[docs\], so the
+    /// second case sends one as well.
     #[tokio::test]
     async fn an_azure_permission_403_while_delayed_is_a_status() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(403)
-                    .insert_header("X-RateLimit-Delay", "2.5")
-                    .insert_header("X-RateLimit-Remaining", "0")
-                    .insert_header("X-RateLimit-Resource", "Core  (user)")
-                    .set_body_json(json!({
-                        "message": "TF401027: You need the Git 'GenericRead' permission"
-                    })),
-            )
-            .mount(&server)
-            .await;
-        let origin = server.uri();
-        resume(&origin);
-        let request = Client::new().get(format!("{origin}/_apis/git")).build().expect("request");
-        let error = without_waiting(execute(&Client::new(), request)).await.expect_err("403");
-        assert!(matches!(error, ProviderError::Status { status: 403, .. }), "{error:?}");
-        assert!(pause_of(&origin, Api::Rest).is_none(), "nothing pauses");
+        for retry_after in [None, Some("3")] {
+            let server = MockServer::start().await;
+            let mut answer = ResponseTemplate::new(403)
+                .insert_header("X-RateLimit-Delay", "2.5")
+                .insert_header("X-RateLimit-Remaining", "0")
+                .insert_header("X-RateLimit-Resource", "Core  (user)")
+                .set_body_json(json!({
+                    "message": "TF401027: You need the Git 'GenericRead' permission"
+                }));
+            if let Some(seconds) = retry_after {
+                answer = answer.insert_header("Retry-After", seconds);
+            }
+            Mock::given(method("GET")).respond_with(answer).mount(&server).await;
+            let origin = server.uri();
+            resume(&origin);
+            let request =
+                Client::new().get(format!("{origin}/_apis/git")).build().expect("request");
+            let error = without_waiting(execute(&Client::new(), request)).await.expect_err("403");
+            assert!(
+                matches!(error, ProviderError::Status { status: 403, .. }),
+                "{retry_after:?}: {error:?}"
+            );
+            assert!(pause_of(&origin, Api::Rest).is_none(), "{retry_after:?}: nothing pauses");
+        }
+    }
+
+    /// GitHub's secondary limit may answer 403 with only a `Retry-After`, under its resource name
+    /// or none: still a limit.
+    #[test]
+    fn a_github_403_with_retry_after_is_a_limit() {
+        for pairs in [
+            &[("Retry-After", "30")][..],
+            &[("Retry-After", "30"), ("x-ratelimit-resource", "core")],
+        ] {
+            let signal = RateSignal::read(&headers(pairs), at(0));
+            assert!(signal.is_limited(403, ""), "{pairs:?}");
+            assert_eq!(signal.limited_wait(), Duration::from_secs(30), "{pairs:?}");
+        }
     }
 
     #[test]

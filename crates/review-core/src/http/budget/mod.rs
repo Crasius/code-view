@@ -2,14 +2,15 @@
 //! is left alone. This module is its surface: the kinds of API a host meters apart ([`Api`]), the
 //! classes of what asks ([`Class`]), the task-local scopes that carry both, and [`execute`], which
 //! sends one request through its host's gate. The parts live in children: `gate` (slots, rooms,
-//! queue, pause, probe), `signal` (what an answer says about limits) and `quota` (the quota the
-//! headers report).
+//! queue, pause, probe), `probe` (the ticket, what a request carries, the GraphQL answer's
+//! verdict), `signal` (what an answer says about limits) and `quota` (the quota the headers
+//! report).
 //!
 //! A limited answer pauses the host's [`Api`] it came from: every request of that kind waits until
 //! the reset, then the limited request is sent once more. "Retry now" sends one probe through the
 //! pause ([`probe()`]), and only the probe's success ends it; a GraphQL probe succeeds only once its
 //! body was read without a limit ([`ProbeAnswer`]). Requests inside [`without_waiting`] fail at
-//! once instead of waiting. [`pause_of`], [`quota()`] and [`slots`] read a gate for the screens.
+//! once instead of waiting. [`pause_of`] and [`quota()`] read a gate for the screens.
 //!
 //! GraphQL is metered apart from REST: GitHub keeps a separate `graphql` quota, and gitlab.com
 //! answered anonymous GraphQL with 429 (`RateLimit-Name: unauthenticated_traffic_per_ip`, a
@@ -208,7 +209,9 @@ pub fn quota(origin: &str, api: Api) -> Option<QuotaReading> {
     gate::existing(origin, api)?.quota()
 }
 
-/// The slots of a host's [`Api`] right now.
+/// The slots of a host's [`Api`] right now, for tests that wait on the gate (theirs and other
+/// crates').
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Slots {
     /// Slots held by requests waiting for an answer, by [`Class`] from `Background` up.
@@ -218,6 +221,7 @@ pub struct Slots {
 }
 
 /// The slots of `origin`'s `api`; none held before its first request.
+#[cfg(any(test, feature = "test-support"))]
 pub fn slots(origin: &str, api: Api) -> Slots {
     gate::existing(origin, api).map(|gate| gate.slots()).unwrap_or_default()
 }
@@ -326,6 +330,11 @@ pub(crate) async fn execute_with(
             }
             probing.succeeded(&mut response, api);
             return Ok(response);
+        }
+        if !matches!(status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+            // Only a 403 or a 429 may be a limit by its body; any other error frees its slot
+            // before a slow body is read.
+            drop(slot);
         }
         let path = response.url().path().to_owned();
         let body: String =
