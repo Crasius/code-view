@@ -332,7 +332,7 @@ impl PullRequestListPage {
         // One read of the pauses for the bar and the chips alike.
         let moment = Moment::of(services);
         let pauses = moment.pauses();
-        let cards = self.queries.cards().iter().chain(self.favorites.cards());
+        let cards = card_freshness::one_per_list(self.queries.cards(), self.favorites.cards());
         let slot = card_freshness::page_slot(cards, &moment);
         let me = self.me(services);
         let mut asks = self.header(ui, services, slot.as_ref(), me.as_ref());

@@ -271,6 +271,27 @@ pub(crate) fn page_slot<'a>(
     rolled(cards, moment, Ages::OfLeasedOnly)
 }
 
+/// The cards the page's slot reads, `cards` (the connections') beside `lane` (the Favorites
+/// lane's), each list once: the overview's repository filter on a starred repository shows the
+/// lane's list on its connection's card, one list and one unit that the slot counts and names
+/// once. The lane's card speaks for it, so a gone repository's line keeps "Remove star", unless
+/// only the filter's card is leased: an age comes from a leased card alone.
+pub(crate) fn one_per_list<'a>(
+    cards: &'a [ConnectionResult],
+    lane: &'a [ConnectionResult],
+) -> Vec<&'a ConnectionResult> {
+    let twin = |card: &ConnectionResult, others: &'a [ConnectionResult]| {
+        card.key().and_then(|key| others.iter().find(|other| other.key() == Some(key)))
+    };
+    // The filter's card gives way unless it is leased and the lane's is not.
+    let gives_way = |card: &ConnectionResult, starred: &ConnectionResult| {
+        starred.is_leased() || !card.is_leased()
+    };
+    let own = cards.iter().filter(|card| twin(card, lane).is_none_or(|it| !gives_way(card, it)));
+    let lane = lane.iter().filter(|it| twin(it, cards).is_none_or(|card| gives_way(card, it)));
+    own.chain(lane).collect()
+}
+
 /// Whose age a set of cards names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ages {

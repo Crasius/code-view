@@ -14,16 +14,16 @@
 //! - **A click on the navigation entry of the list shown**: as Refresh (F5).
 //! - **A filter the header changed**: the cards follow it in the same frame, before the list is
 //!   drawn, so no frame draws the old cards through the new filter. A repository picked on a
-//!   collapsed connection opens that connection's card as the owner's toggle does, so its list is
-//!   leased and asked at once; a filter the page starts with or keeps over a switch leaves the
-//!   collapse alone.
+//!   collapsed connection opens that connection's card, and a closed section of the repository in
+//!   it, as the owner's toggles do, so its list is leased and asked at once and its rows show; a
+//!   filter the page starts with or keeps over a switch leaves both alone.
 
 use cv_runtime::intents;
 use cv_runtime::route::{Navigator, Route};
 use cv_services::Services;
 use cv_services::diff_stats;
 use review_core::{PullRequestScope, StateFilter};
-use review_store::ListFilters;
+use review_store::{ListFilters, SectionCard, SectionKey};
 
 use super::list_rows::{self, ListAction};
 use super::queries::leases::BY_USER;
@@ -51,19 +51,25 @@ pub(super) fn show_lane(services: &mut Services, is_shown: bool) {
 }
 
 /// The header changed the filters (`asks`): the cards follow them now, and a repository picked on
-/// a collapsed connection opens its card (module doc). Returns the role they follow.
+/// a collapsed connection opens its card, a closed section of it its section (module doc).
+/// Returns the role they follow.
 pub(super) fn follow_filters(
     page: &mut PullRequestListPage,
     services: &mut Services,
     asks: &HeaderAsks,
 ) -> PullRequestScope {
     let scope = page.follow(services);
-    let collapsed =
-        asks.picked.as_ref().map(|(connection_id, _)| connection_id).filter(|connection_id| {
-            services.settings.collapsed_connections.contains(connection_id.as_str())
-        });
-    if let Some(connection_id) = collapsed.cloned() {
-        apply(page, services, ListAction::ToggleConnectionCard(connection_id));
+    let Some((connection_id, repository_key)) = asks.picked.clone() else {
+        return scope;
+    };
+    if services.settings.collapsed_connections.contains(&connection_id) {
+        apply(page, services, ListAction::ToggleConnectionCard(connection_id.clone()));
+    }
+    let sections = &services.settings.repository_sections;
+    let card = SectionCard::Connection;
+    if sections.is_grouped && sections.is_collapsed(card, &connection_id, &repository_key) {
+        let section = SectionKey { card, connection_id, repository_key };
+        apply(page, services, ListAction::ToggleSection(section));
     }
     scope
 }

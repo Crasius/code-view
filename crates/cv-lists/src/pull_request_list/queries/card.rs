@@ -75,7 +75,10 @@ impl ConnectionResult {
 
     /// A card for `connection` showing `listing`, whose key and recipe come from one place
     /// (`listing.rs`); a connection the lists hold no stamp of gives no key. The recipe is set
-    /// here, once: setting it moves the store.
+    /// here, only for a list that has none, as `listing::set_recipes` does: another holder of the
+    /// key (the Favorites lane under the overview's repository filter) planned it already, and a
+    /// provider whose plan for one ask changed since (GitHub learns the login) would rewrite the
+    /// shared entry and drop its units with their rows. A changed connection is a new key.
     pub(in crate::pull_request_list) fn new(
         services: &mut Services,
         connection: &Connection,
@@ -85,7 +88,9 @@ impl ConnectionResult {
         let listed = services.provider(&connection.id).map(|provider| provider.list_units(ask));
         let apis = listed.iter().flat_map(|listed| &listed.units).map(|unit| unit.api).collect();
         let key = services.lists.stamp(&connection.id).map(|stamp| listing.key(stamp));
-        if let (Some(key), Some(listed)) = (&key, listed) {
+        if let (Some(key), Some(listed)) = (&key, listed)
+            && !services.lists.has_recipe(key)
+        {
             services.lists.set_recipe(key, listed, None);
         }
         let shown = Shown::of_list(services, key.as_ref());
