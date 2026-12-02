@@ -163,16 +163,14 @@ impl FavoriteQueries {
     }
 
     /// Each frame the lane is open and on screen: `came` on screen, it wants stale answers loaded,
-    /// and each of its listings follows the scheduler's beat. True on a beat.
-    pub(crate) fn follow(&mut self, services: &Services, came: bool) -> bool {
+    /// and each of its listings follows the scheduler's beat.
+    pub(crate) fn follow(&mut self, services: &Services, came: bool) {
         if services.settings.favorites.is_collapsed {
-            return false;
+            return;
         }
-        let mut has_beat = false;
         for result in &mut self.results {
-            has_beat |= queries::follow(result, services, came);
+            queries::follow(result, services, came);
         }
-        has_beat
     }
 
     /// The lane was expanded (a user action): loads what is wanted, missing or stale at once.

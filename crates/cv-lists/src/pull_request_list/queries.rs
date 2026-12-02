@@ -55,8 +55,6 @@ pub(crate) struct ConnectionResult {
     /// The connection's web root, for the platform mark's host.
     pub base_url: String,
     load: Live<Vec<PullRequestSummary>>,
-    /// When the provider last answered ([`Self::listed_at`]).
-    answered_at: f64,
     /// The wall-clock time of the rows' answer ([`Self::answered_wall`], [`Self::is_saved`]).
     answered: Option<Answered>,
     pub(super) cache_key: String,
@@ -200,22 +198,20 @@ impl ConnectionQueries {
     }
 
     /// Each frame: an open card in `on_screen` that was not in `before` wants a load when its
-    /// answer is stale, and every open card on screen follows the scheduler's beat. True on a beat.
+    /// answer is stale, and every open card on screen follows the scheduler's beat.
     pub(crate) fn follow(
         &mut self,
         services: &Services,
         on_screen: &BTreeSet<String>,
         before: Option<&BTreeSet<String>>,
-    ) -> bool {
+    ) {
         let shown = self.shown(services, on_screen);
-        let mut has_beat = false;
         for (result, is_shown) in self.results.iter_mut().zip(shown) {
             if is_shown {
                 let came = before.is_none_or(|before| !before.contains(&result.connection_id));
-                has_beat |= demand::follow(result, services, came);
+                demand::follow(result, services, came);
             }
         }
-        has_beat
     }
 
     /// Per result: its card is open and in `on_screen`.

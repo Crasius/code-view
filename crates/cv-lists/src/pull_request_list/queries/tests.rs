@@ -122,7 +122,6 @@ fn a_patch_keeps_the_failure_and_the_answer_time() {
     assert_eq!(result.load.ready(), Some(&vec![renamed]), "the patched rows show");
     assert_eq!(result.load.refresh_error(), Some("offline"), "the failure stays");
     assert_eq!(result.answered_wall(), answered, "a patch is no answer of the card's");
-    assert!(result.answered_at.abs() < f64::EPSILON, "the rows' checks are not renewed");
 }
 
 /// A repository's list and the Favorites lane list one repository under one page cache key. The

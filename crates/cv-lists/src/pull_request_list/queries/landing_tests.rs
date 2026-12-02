@@ -70,7 +70,6 @@ fn a_dropped_answer_is_never_shown() {
     });
     assert_eq!(result.load.ready(), Some(&held), "the held rows, not the refused answer");
     assert_eq!(result.answered_wall(), seeded, "a refused answer moves no answer time");
-    assert!(result.answered_at.abs() < f64::EPSILON);
     assert!(!result.demand.is_wanted(), "the held answer was asked later: nothing to ask again");
 
     answer(&services, &mut result, vec![row(1, "own, asked at 20")], 20.0);

@@ -139,22 +139,20 @@ pub(in crate::pull_request_list) fn expand(result: &mut ConnectionResult, servic
 
 /// Each frame `result`'s card is on screen and open: wants a load when the card just `came` on
 /// screen with a stale answer, or on the scheduler's beat ([`LIST_INTERVAL`], caught up once
-/// after the window was inactive, at once after a return). True on a beat.
+/// after the window was inactive, at once after a return).
 pub(in crate::pull_request_list) fn follow(
     result: &mut ConnectionResult,
     services: &Services,
     came: bool,
-) -> bool {
+) {
     if came {
         want_if_due(result, services, By::Schedule);
     }
     let interval = if result.has_token { LIST_INTERVAL } else { ANONYMOUS_LIST_INTERVAL };
     let ctx = services.background.ctx();
-    let has_beat = services.refresh.due(&ctx, &refresh_key(result), interval, WhenInactive::Pause);
-    if has_beat {
+    if services.refresh.due(&ctx, &refresh_key(result), interval, WhenInactive::Pause) {
         want(result, services, By::Schedule);
     }
-    has_beat
 }
 
 /// The scheduler's key, per listing: a repository's list and the Favorites card that share one
