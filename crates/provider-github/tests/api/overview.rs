@@ -3,9 +3,10 @@
 //! owners, never a walk over repositories. `.expect(n)` is verified when the server drops.
 
 use provider_github::GitHubProvider;
+use review_core::listing::{ListAsk, Truncated, UnitAnswer, UnitRequest};
 use review_core::{
-    CheckState, DiffStat, Provider, ProviderError, PullRequestQuery, PullRequestScope, ReviewVote,
-    RunStatus, StateFilter,
+    CheckState, DiffStat, Provider, ProviderError, PullRequestScope, PullRequestSummary,
+    ReviewVote, RunStatus, StateFilter,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path, query_param};
@@ -19,8 +20,37 @@ fn provider(server: &MockServer, organizations: &[&str], token: Option<&str>) ->
     support::provider_for(connection)
 }
 
-fn query(scope: PullRequestScope) -> PullRequestQuery {
-    PullRequestQuery { scope, state: StateFilter::Open, repository_key: None, top: 100 }
+/// The overview's list of `scope`, open pull requests.
+fn query(scope: PullRequestScope) -> ListAsk {
+    ListAsk {
+        scope,
+        state: StateFilter::Open,
+        repository: None,
+        repositories: Vec::new(),
+        window: None,
+    }
+}
+
+/// `role`'s part of the open pull requests of `repository`, as a repository's list or the
+/// Favorites card asks it.
+fn in_repository(repository: &str, role: PullRequestScope) -> ListAsk {
+    ListAsk { repository: Some(repository.to_owned()), ..query(role.in_repository()) }
+}
+
+/// Every unit of `ask` loaded, as a card loads them: one answer per unit, in their order.
+async fn load(provider: &GitHubProvider, ask: &ListAsk) -> Vec<UnitAnswer> {
+    let units = provider.list_units(ask).units;
+    provider.load_units(&units.into_iter().map(UnitRequest::full).collect::<Vec<_>>()).await
+}
+
+/// The rows of the one unit of `ask`, or its failure.
+async fn list(
+    provider: &GitHubProvider,
+    ask: &ListAsk,
+) -> Result<Vec<PullRequestSummary>, ProviderError> {
+    let answers = load(provider, ask).await;
+    assert_eq!(answers.len(), 1, "one unit: {answers:?}");
+    answers[0].outcome.clone().map(|rows| rows.rows)
 }
 
 /// What `gh auth token` hands out: an OAuth app token.
@@ -106,8 +136,7 @@ async fn everything_in_the_organizations_is_one_search() {
         .await;
     let provider = provider(&server, &["contoso"], Some(TOKEN));
 
-    let rows =
-        provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("overview");
+    let rows = list(&provider, &query(PullRequestScope::Visible)).await.expect("overview");
     assert_eq!(
         rows.iter().map(|row| (row.repository_key.as_str(), row.number)).collect::<Vec<_>>(),
         [("contoso/app", 12), ("contoso/tools", 4)]
@@ -116,7 +145,7 @@ async fn everything_in_the_organizations_is_one_search() {
     assert_eq!(rows[1].checks, None, "no checks on the head commit");
 
     // A second load searches again; the owner kind (`expect(1)` above) was looked up once.
-    provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("second load");
+    list(&provider, &query(PullRequestScope::Visible)).await.expect("second load");
 }
 
 /// Line and file counts are fields of the search's pull requests: the rows have them without a
@@ -137,8 +166,7 @@ async fn the_search_brings_line_and_file_counts() {
         .await;
     let provider = provider(&server, &["contoso"], Some(TOKEN));
 
-    let rows =
-        provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("overview");
+    let rows = list(&provider, &query(PullRequestScope::Visible)).await.expect("overview");
     assert_eq!(rows[0].diff_stat, DiffStat::new(1240, 312, 18));
     let requests = server.received_requests().await.expect("recorded");
     assert_eq!(
@@ -182,8 +210,9 @@ async fn everything_lists_colleagues_drafts_in_the_users_organizations() {
         .await;
     let provider = provider(&server, &[], Some(CLI_TOKEN));
 
-    let rows =
-        provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("overview");
+    let answers = load(&provider, &query(PullRequestScope::Visible)).await;
+    let unit = answers[0].outcome.as_ref().expect("overview");
+    let rows = &unit.rows;
     let keys: Vec<(&str, u64, bool)> =
         rows.iter().map(|row| (row.repository_key.as_str(), row.number, row.is_draft)).collect();
     assert_eq!(
@@ -199,10 +228,10 @@ async fn everything_lists_colleagues_drafts_in_the_users_organizations() {
     );
     assert_eq!(rows[0].author.login.as_deref(), Some("colleague"));
     assert_eq!(rows[3].checks, Some(RunStatus::Running));
-    assert!(provider.partial_access().is_none(), "nothing was left out");
+    assert!(unit.access.is_none(), "nothing was left out");
 
     // The user and organization lookup (`expect(1)` in `mount_reach`) is cached for the next load.
-    provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("second load");
+    list(&provider, &query(PullRequestScope::Visible)).await.expect("second load");
 }
 
 /// An organization behind SAML single sign-on the CLI token is not authorized for: GitHub leaves
@@ -238,12 +267,10 @@ async fn organizations_behind_sso_surface_an_authorize_action() {
     graphql_as(CLI_TOKEN, "@me").respond_with(results(&[])).expect(2).mount(&server).await;
     let provider = provider(&server, &[], Some(CLI_TOKEN));
 
-    let rows = provider
-        .list_pull_requests(&query(PullRequestScope::Visible))
-        .await
-        .expect("the visible part still lists");
-    assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [31]);
-    let problem = provider.partial_access().expect("the left-out organization is reported");
+    let answers = load(&provider, &query(PullRequestScope::Visible)).await;
+    let unit = answers[0].outcome.as_ref().expect("the visible part still lists");
+    assert_eq!(unit.rows.iter().map(|row| row.number).collect::<Vec<_>>(), [31]);
+    let problem = unit.access.as_ref().expect("the left-out organization is reported");
     assert!(problem.title.contains("secure-corp"), "{}", problem.title);
     assert!(problem.fix.contains("gh auth refresh"), "{}", problem.fix);
     assert_eq!(problem.actions.len(), 1, "named once, from the header of both answers");
@@ -267,15 +294,10 @@ async fn created_by_me_and_assigned_to_me_use_their_qualifiers() {
         .await;
     let provider = provider(&server, &["contoso"], Some(TOKEN));
 
-    let mine = provider
-        .list_pull_requests(&query(PullRequestScope::CreatedByMe))
-        .await
-        .expect("created by me");
+    let mine = list(&provider, &query(PullRequestScope::CreatedByMe)).await.expect("created by me");
     assert_eq!(mine.iter().map(|row| row.number).collect::<Vec<_>>(), [5]);
-    let assigned = provider
-        .list_pull_requests(&query(PullRequestScope::ReviewRequested))
-        .await
-        .expect("assigned to me");
+    let assigned =
+        list(&provider, &query(PullRequestScope::ReviewRequested)).await.expect("assigned to me");
     assert_eq!(assigned.iter().map(|row| row.number).collect::<Vec<_>>(), [6]);
 }
 
@@ -299,10 +321,8 @@ async fn the_users_part_of_one_repository_is_one_search_for_it() {
     for (role, number) in
         [(PullRequestScope::CreatedByMe, 5), (PullRequestScope::ReviewRequested, 6)]
     {
-        let query =
-            PullRequestQuery::in_repository("contoso/app".to_owned(), role, StateFilter::Open, 100);
-        let rows =
-            provider.list_pull_requests(&query).await.expect("the user's part of contoso/app");
+        let query = in_repository("contoso/app", role);
+        let rows = list(&provider, &query).await.expect("the user's part of contoso/app");
         assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [number], "{role:?}");
     }
     let requests = server.received_requests().await.expect("recorded");
@@ -334,19 +354,14 @@ async fn a_timed_out_search_page_is_asked_again_at_half_its_size() {
         .mount(&server)
         .await;
     let provider = provider(&server, &["contoso"], Some(TOKEN));
-    let query = PullRequestQuery::in_repository(
-        "contoso/app".to_owned(),
-        PullRequestScope::CreatedByMe,
-        StateFilter::Open,
-        100,
-    );
+    let query = in_repository("contoso/app", PullRequestScope::CreatedByMe);
 
-    let rows = provider.list_pull_requests(&query).await.expect("the smaller page passed");
+    let rows = list(&provider, &query).await.expect("the smaller page passed");
     assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [5]);
 
     server.reset().await;
     graphql(search).respond_with(bad_gateway()).expect(4).mount(&server).await;
-    let error = provider.list_pull_requests(&query).await.expect_err("every size timed out");
+    let error = list(&provider, &query).await.expect_err("every size timed out");
     assert_eq!(error.status(), Some(502));
     assert_eq!(error.to_string(), "502 Bad Gateway (502 from /api/graphql)");
 }
@@ -386,14 +401,9 @@ async fn a_rest_listing_asks_for_checks_an_earlier_search_listed() {
         .await;
     let provider = provider(&server, &["contoso"], Some(TOKEN));
 
-    provider.list_pull_requests(&query(PullRequestScope::Visible)).await.expect("search");
-    let repository = PullRequestQuery::in_repository(
-        "contoso/app".to_owned(),
-        PullRequestScope::Repository,
-        StateFilter::Open,
-        100,
-    );
-    let rows = provider.list_pull_requests(&repository).await.expect("REST listing");
+    list(&provider, &query(PullRequestScope::Visible)).await.expect("search");
+    let repository = in_repository("contoso/app", PullRequestScope::Repository);
+    let rows = list(&provider, &repository).await.expect("REST listing");
     assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [1234]);
     let statuses = provider.row_statuses("contoso/app", &[1234]).await.expect("checks");
     assert_eq!(
@@ -442,18 +452,13 @@ async fn a_pages_status_batches_go_out_side_by_side_and_each_attaches_its_rows()
     batch(1).respond_with(answer(1..=25)).expect(1).mount(&server).await;
     batch(26).respond_with(answer(26..=30)).expect(1).mount(&server).await;
     let provider = provider(&server, &["contoso"], Some(TOKEN));
-    let repository = PullRequestQuery::in_repository(
-        "contoso/app".to_owned(),
-        PullRequestScope::Repository,
-        StateFilter::Open,
-        100,
-    );
+    let repository = in_repository("contoso/app", PullRequestScope::Repository);
     let has_ann = |row: &review_core::PullRequestSummary| {
         row.reviewers.iter().any(|reviewer| reviewer.identity.login.as_deref() == Some("ann"))
     };
 
     let started = std::time::Instant::now();
-    let listed = provider.list_pull_requests(&repository).await.expect("REST listing");
+    let listed = list(&provider, &repository).await.expect("REST listing");
     let waited = started.elapsed();
     assert_eq!(listed.len(), 30);
     assert!(listed.iter().all(has_ann), "every batch attached its rows");
@@ -469,7 +474,7 @@ async fn a_pages_status_batches_go_out_side_by_side_and_each_attaches_its_rows()
         .expect(1)
         .mount(&server)
         .await;
-    let listed = provider.list_pull_requests(&repository).await.expect("REST listing");
+    let listed = list(&provider, &repository).await.expect("REST listing");
     let attached: Vec<u64> =
         listed.iter().filter(|row| has_ann(row)).map(|row| row.number).collect();
     assert_eq!(attached, (1..=25).collect::<Vec<_>>(), "the failed batch's rows stay as listed");
@@ -506,14 +511,9 @@ async fn a_rest_listing_names_everyone_whose_review_is_in() {
         .mount(&server)
         .await;
     let provider = provider(&server, &["contoso"], Some(TOKEN));
-    let repository = PullRequestQuery::in_repository(
-        "contoso/app".to_owned(),
-        PullRequestScope::Repository,
-        StateFilter::Open,
-        100,
-    );
+    let repository = in_repository("contoso/app", PullRequestScope::Repository);
 
-    let rows = provider.list_pull_requests(&repository).await.expect("REST listing");
+    let rows = list(&provider, &repository).await.expect("REST listing");
     let reviewers: Vec<(&str, ReviewVote)> = rows[0]
         .reviewers
         .iter()
@@ -553,14 +553,9 @@ async fn a_failed_status_request_keeps_the_rest_listing() {
         .mount(&server)
         .await;
     let provider = provider(&server, &["contoso"], Some(TOKEN));
-    let repository = PullRequestQuery::in_repository(
-        "contoso/app".to_owned(),
-        PullRequestScope::Repository,
-        StateFilter::Open,
-        100,
-    );
+    let repository = in_repository("contoso/app", PullRequestScope::Repository);
 
-    let rows = provider.list_pull_requests(&repository).await.expect("the listing still answers");
+    let rows = list(&provider, &repository).await.expect("the listing still answers");
     let listed: Vec<&str> =
         rows[0].reviewers.iter().map(|reviewer| reviewer.identity.id.as_str()).collect();
     assert_eq!(listed, ["3", "team:77"], "the reviewers the REST listing names");
@@ -572,54 +567,11 @@ async fn a_failed_status_request_keeps_the_rest_listing() {
 async fn anonymous_overview_asks_for_a_token_without_a_request() {
     let server = MockServer::start().await;
     let provider = provider(&server, &["contoso"], None);
-    let error = provider
-        .list_pull_requests(&query(PullRequestScope::Visible))
+    let error = list(&provider, &query(PullRequestScope::Visible))
         .await
         .expect_err("GraphQL needs a token");
     assert!(matches!(error, ProviderError::Unsupported(_)), "{error:?}");
     assert!(server.received_requests().await.expect("recorded").is_empty());
-}
-
-/// Several repositories share one search, so one busy repository can fill the page: each keeps at
-/// most `top` rows, and the repositories that came back short while the search had more are
-/// searched again on their own.
-#[tokio::test]
-async fn a_busy_repository_leaves_the_others_their_share() {
-    let server = MockServer::start().await;
-    let busy: Vec<Value> = (1..=4)
-        .map(|number| {
-            node("acme/busy", number, &format!("2026-10-0{}T10:00:00Z", 5 - number), None)
-        })
-        .collect();
-    graphql(r#""q":"is:pr is:open repo:acme/busy repo:acme/quiet sort:updated-desc""#)
-        .and(body_string_contains(r#""first":4"#))
-        .respond_with(ok_json(json!({ "data": { "search": {
-            "pageInfo": { "hasNextPage": true, "endCursor": "c4" }, "nodes": busy
-        } } })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    graphql(r#""q":"is:pr is:open repo:acme/quiet sort:updated-desc""#)
-        .and(body_string_contains(r#""first":2"#))
-        .respond_with(results(&[node("acme/quiet", 9, "2026-09-01T10:00:00Z", None)]))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let provider = provider(&server, &["acme"], Some(TOKEN));
-    let repositories = ["acme/busy".to_owned(), "acme/quiet".to_owned()];
-
-    let rows = provider
-        .list_repositories_pull_requests(
-            &repositories,
-            PullRequestScope::Visible,
-            StateFilter::Open,
-            2,
-        )
-        .await
-        .expect("both repositories");
-    let listed: Vec<(&str, u64)> =
-        rows.iter().map(|row| (row.repository_key.as_str(), row.number)).collect();
-    assert_eq!(listed, [("acme/busy", 1), ("acme/busy", 2), ("acme/quiet", 9)]);
 }
 
 /// A pull request the batched status query names but GitHub does not know comes back as `null`
@@ -665,4 +617,74 @@ async fn a_missing_pull_request_in_the_status_batch_is_left_out() {
         .await;
     let error = provider.row_statuses("contoso/app", &[7, 8]).await.expect_err("not a missing row");
     assert_eq!(error.status(), Some(403));
+}
+
+/// Starred repositories with a token list through one search per ten of them (`batch`), and each
+/// repository's rows answer its own unit; a row under another name stays in the list. A search
+/// that fails fails each of its repositories.
+#[tokio::test]
+async fn a_grouped_repository_search_answers_each_repository_unit() {
+    let server = MockServer::start().await;
+    let search = r#""q":"is:pr is:open repo:acme/app repo:acme/site sort:updated-desc""#;
+    graphql(search)
+        .respond_with(results(&[
+            node("acme/site", 8, "2026-10-03T10:00:00Z", None),
+            node("acme/app", 3, "2026-10-02T10:00:00Z", None),
+            node("Acme/App", 2, "2026-10-01T10:00:00Z", None),
+            // Under a name neither unit asked for (moved since it was starred): kept by the first.
+            node("acme/old-site", 1, "2026-09-30T10:00:00Z", None),
+        ]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["acme"], Some(TOKEN));
+    let ask = ListAsk {
+        repositories: vec!["acme/app".to_owned(), "acme/site".to_owned()],
+        ..query(PullRequestScope::Visible)
+    };
+    let units = provider.list_units(&ask).units;
+    let batches: Vec<(Option<&str>, usize)> =
+        units.iter().map(|unit| (unit.repository.as_deref(), unit.batch)).collect();
+    assert_eq!(batches, [(Some("acme/app"), 10), (Some("acme/site"), 10)]);
+
+    let answers = load(&provider, &ask).await;
+    let numbers: Vec<Vec<u64>> = answers
+        .iter()
+        .map(|answer| {
+            let rows = &answer.outcome.as_ref().expect("the search answered").rows;
+            rows.iter().map(|row| row.number).collect()
+        })
+        .collect();
+    assert_eq!(numbers, [vec![3, 2, 1], vec![8]], "each repository's rows, GitHub's case aside");
+
+    server.reset().await;
+    graphql(search).respond_with(ResponseTemplate::new(500)).expect(1).mount(&server).await;
+    let answers = load(&provider, &ask).await;
+    let failed: Vec<Option<u16>> = answers
+        .iter()
+        .map(|answer| answer.outcome.as_ref().err().and_then(ProviderError::status))
+        .collect();
+    assert_eq!(failed, [Some(500), Some(500)], "the failed search fails both units");
+}
+
+/// The overview's search stops at 100 rows by creation: a unit that had more says so.
+#[tokio::test]
+async fn the_overview_unit_says_it_was_cut_at_its_row_limit() {
+    let server = MockServer::start().await;
+    mount_organization(&server, "contoso").await;
+    let nodes: Vec<Value> =
+        (1..=100).map(|number| node("contoso/app", number, "2026-10-01T10:00:00Z", None)).collect();
+    graphql(r#""q":"is:pr is:open org:contoso sort:created-desc""#)
+        .respond_with(ok_json(json!({ "data": { "search": {
+            "pageInfo": { "hasNextPage": true, "endCursor": "c100" }, "nodes": nodes
+        } } })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &["contoso"], Some(TOKEN));
+
+    let answers = load(&provider, &query(PullRequestScope::Visible)).await;
+    let unit = answers[0].outcome.as_ref().expect("overview");
+    assert_eq!(unit.rows.len(), 100);
+    assert_eq!(unit.truncated, Some(Truncated { shown: 100, total: None }));
 }

@@ -15,9 +15,10 @@ use async_trait::async_trait;
 use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use review_core::listing::ListAsk;
 use review_core::{
     Connection, ItemKind, ItemRef, LinkedItem, LinkedState, ProviderKind, PullRequestDetail,
-    PullRequestQuery, PullRequestSummary, RepositoryInfo, Result,
+    PullRequestSummary, RepositoryInfo, Result,
 };
 
 use super::ReviewApp;
@@ -275,10 +276,7 @@ impl Script for CrumbTrailScript {
         }])
     }
 
-    async fn list_pull_requests(
-        &self,
-        _query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    async fn rows(&self, _ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
         Ok(vec![summary(13), summary(12)])
     }
 

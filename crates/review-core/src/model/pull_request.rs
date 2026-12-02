@@ -129,12 +129,13 @@ pub enum PullRequestScope {
     /// that involves the user (created, assigned or review requested).
     Visible,
     /// Authored by the token's user, across the connection's organizations, or in
-    /// [`PullRequestQuery::repository_key`] when it is set.
+    /// [`crate::listing::ListAsk::repository`] when it is set.
     CreatedByMe,
     /// The token's user is a requested reviewer (assignee where the platform has no reviewers),
-    /// across the connection's organizations, or in [`PullRequestQuery::repository_key`] when it is set.
+    /// across the connection's organizations, or in [`crate::listing::ListAsk::repository`] when
+    /// it is set.
     ReviewRequested,
-    /// All pull requests of [`PullRequestQuery::repository_key`].
+    /// All pull requests of [`crate::listing::ListAsk::repository`].
     Repository,
 }
 
@@ -146,34 +147,32 @@ pub enum StateFilter {
     All,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullRequestQuery {
-    pub scope: PullRequestScope,
-    pub state: StateFilter,
-    /// Required for [`PullRequestScope::Repository`]; narrows [`PullRequestScope::CreatedByMe`]
-    /// and [`PullRequestScope::ReviewRequested`] to this one repository; ignored for
-    /// [`PullRequestScope::Visible`].
-    pub repository_key: Option<String>,
-    /// Maximum rows; providers may stop paging once reached.
-    pub top: usize,
-}
+impl PullRequestScope {
+    const NAMES: [(Self, &'static str); 4] = [
+        (Self::Visible, "all"),
+        (Self::CreatedByMe, "created"),
+        (Self::ReviewRequested, "review"),
+        (Self::Repository, "repository"),
+    ];
 
-impl PullRequestQuery {
-    /// The pull requests of one repository that `role` keeps: every one for
-    /// [`PullRequestScope::Visible`] (and [`PullRequestScope::Repository`]), else the user's part.
-    pub fn in_repository(
-        repository_key: String,
-        role: PullRequestScope,
-        state: StateFilter,
-        top: usize,
-    ) -> Self {
-        let scope = match role {
-            PullRequestScope::CreatedByMe | PullRequestScope::ReviewRequested => role,
-            PullRequestScope::Visible | PullRequestScope::Repository => {
-                PullRequestScope::Repository
-            }
-        };
-        Self { scope, state, repository_key: Some(repository_key), top }
+    /// The short name a provider's unit ids carry ("all", "created", "review", "repository").
+    pub fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|(scope, _)| *scope == self).map_or("", |(_, name)| name)
+    }
+
+    /// The scope [`Self::name`] names.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::NAMES.iter().find(|(_, known)| *known == name).map(|(scope, _)| *scope)
+    }
+
+    /// The scope that lists `role`'s part of one repository: every pull request for
+    /// [`Self::Visible`] (and [`Self::Repository`]), else the user's part.
+    #[must_use]
+    pub fn in_repository(self) -> Self {
+        match self {
+            Self::CreatedByMe | Self::ReviewRequested => self,
+            Self::Visible | Self::Repository => Self::Repository,
+        }
     }
 }
 

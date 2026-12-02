@@ -7,10 +7,11 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
+use review_core::listing::ListAsk;
 use review_core::{
     Capabilities, Connection, GitRemote, MergeStatus, Provider, ProviderError, ProviderKind,
-    PullRequestDetail, PullRequestQuery, PullRequestState, PullRequestSummary, Result, RunStatus,
-    RunningLogs, UserIdentity,
+    PullRequestDetail, PullRequestState, PullRequestSummary, Result, RunStatus, RunningLogs,
+    UserIdentity,
 };
 
 use super::github_mock::FolderBytes;
@@ -180,10 +181,7 @@ impl Script for PlatformScript {
         Ok(GitRemote { clone_url: origin.clone_url.clone(), authorization_header: None })
     }
 
-    async fn list_pull_requests(
-        &self,
-        _query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    async fn rows(&self, _ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
         Ok((1..=3).map(|number| self.summary(number)).collect())
     }
 

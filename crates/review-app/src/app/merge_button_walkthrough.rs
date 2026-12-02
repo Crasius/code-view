@@ -17,10 +17,11 @@ use async_trait::async_trait;
 use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use review_core::listing::ListAsk;
 use review_core::{
     AutoComplete, Capabilities, Connection, MergeOptions, MergePolicy, MergeStatus, MergeStrategy,
-    ProviderError, ProviderKind, PullRequestDetail, PullRequestQuery, PullRequestSummary, Result,
-    ReviewVote, UserIdentity,
+    ProviderError, ProviderKind, PullRequestDetail, PullRequestSummary, Result, ReviewVote,
+    UserIdentity,
 };
 
 use super::ReviewApp;
@@ -317,10 +318,7 @@ impl Script for MergeButtonScript {
         Ok(person("1", "Ada Lovelace"))
     }
 
-    async fn list_pull_requests(
-        &self,
-        _query: &PullRequestQuery,
-    ) -> Result<Vec<PullRequestSummary>> {
+    async fn rows(&self, _ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
         Ok((1..=3).map(summary).collect())
     }
 
