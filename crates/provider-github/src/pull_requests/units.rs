@@ -3,8 +3,8 @@
 //! fails keeps the others' rows, and a role switch reads the rows the shared units already hold.
 //!
 //! The units, each with its request, its batch (units one load answers together), its node and
-//! its row limit. A search unit in state Open pages to its limit; a unit in any other state lists
-//! the newest [`SETTLED_ROWS`] and no more, since a merged or closed list only grows. A repository
+//! its row limit. A search unit in state Open pages to its limit; a search unit in any other state
+//! lists the newest [`SETTLED_ROWS`] and no more, since a merged or closed list only grows. A repository
 //! unit reads one page in every state ([`REPOSITORY_ROWS`]): a busy repository's first rows show
 //! after one round trip, and one REST page of 100 open pull requests of a public repository
 //! weighs 2.05 to 2.41 MB (\[observed\] by the lead on 2026-12-02). Only its merged or closed list

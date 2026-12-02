@@ -17,7 +17,7 @@ use review_core::{
     DiffStat, MergeOptions, PullRequestDetail, PullRequestSummary, Result, StateFilter,
 };
 
-use crate::client::{GitHubClient, Paging, Walk, pages_for, per_page};
+use crate::client::{GitHubClient, Paging, Walk, per_page};
 use crate::dto::pull_request::PullRequestDto;
 use crate::mapping::pull_request;
 use crate::repo_key::RepoKey;
@@ -34,7 +34,7 @@ use crate::repo_key::RepoKey;
 /// kept for them, so `row_statuses` asks for the rows on screen. A pull request updated while the
 /// scan pages moves to the front and can slip past the pages still to read: a scan of more than
 /// one page reads the first page once more and adds the rows it had not seen (a 304 when nothing
-/// moved), and a row read twice is kept once. Not covered: a pull request that leaves the state
+/// moved), a row read twice is kept once, and the oldest rows past the limit leave. Not covered: a pull request that leaves the state
 /// during the scan moves the later ones up, so one of them can be skipped until the next load.
 pub(crate) async fn list_repository(
     client: &GitHubClient,
@@ -50,7 +50,9 @@ pub(crate) async fn list_repository(
     };
     let limit = units::REPOSITORY_ROWS;
     let max_pages = match state {
-        StateFilter::Open | StateFilter::All => pages_for(limit),
+        // One page whatever the row limit: a busy repository's first rows show after one round
+        // trip.
+        StateFilter::Open | StateFilter::All => 1,
         StateFilter::Merged | StateFilter::Closed => units::SETTLED_SCAN_PAGES,
     };
     let parameters = [
@@ -75,6 +77,9 @@ pub(crate) async fn list_repository(
     }
     let mut seen = HashSet::new();
     walk.items.retain(|row| seen.insert(row.number));
+    // The moved rows come before a walk the limit already cut: the oldest leave again.
+    walk.has_more |= walk.items.len() > limit;
+    walk.items.truncate(limit);
     client.forget_statuses(walk.items.iter().map(|row| (row.repository_key.as_str(), row.number)));
     Ok(walk)
 }

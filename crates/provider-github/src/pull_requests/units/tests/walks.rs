@@ -184,21 +184,31 @@ async fn a_pull_request_updated_while_a_search_pages_stays_listed() {
     assert_eq!(listed, (1..=150).collect::<Vec<_>>(), "every row once");
 }
 
-/// `GET /repos/acme/app/pulls?state=closed`: 150 closed pull requests by update, pages of 100, the
-/// even ones closed without a merge. After its first page, #120 is updated and moves to the front.
+/// `GET /repos/acme/app/pulls?state=closed`: `rows` closed pull requests by update, pages of 100,
+/// the even ones closed without a merge. After `moves_after` pages served, #`moved` is updated and
+/// moves to the front.
 struct MovingRepository {
     origin: String,
     served: AtomicU64,
+    rows: u64,
+    moved: u64,
+    moves_after: u64,
+}
+
+impl MovingRepository {
+    fn new(server: &MockServer, rows: u64, moved: u64, moves_after: u64) -> Self {
+        Self { origin: server.uri(), served: AtomicU64::new(0), rows, moved, moves_after }
+    }
 }
 
 impl Respond for MovingRepository {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let page = usize::try_from(page_number(request)).unwrap_or(1);
-        let moved = self.served.fetch_add(1, Ordering::SeqCst) > 0;
-        let mut order: Vec<u64> = (1..=150).collect();
-        if moved {
-            order.retain(|number| *number != 120);
-            order.insert(0, 120);
+        let has_moved = self.served.fetch_add(1, Ordering::SeqCst) >= self.moves_after;
+        let mut order: Vec<u64> = (1..=self.rows).collect();
+        if has_moved {
+            order.retain(|number| *number != self.moved);
+            order.insert(0, self.moved);
         }
         let rows: Vec<Value> = order
             .iter()
@@ -215,12 +225,13 @@ impl Respond for MovingRepository {
             })
             .collect();
         let answer = ok_json(Value::Array(rows));
-        if page > 1 {
+        if u64::try_from(page * 100).unwrap_or(u64::MAX) >= self.rows {
             return answer;
         }
         let next = format!(
-            "<{}/api/v3/repos/acme/app/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=2>; rel=\"next\"",
-            self.origin
+            "<{}/api/v3/repos/acme/app/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={}>; rel=\"next\"",
+            self.origin,
+            page + 1
         );
         answer.insert_header("link", next.as_str())
     }
@@ -234,7 +245,7 @@ async fn a_pull_request_updated_while_a_closed_repository_scans_stays_listed() {
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/acme/app/pulls"))
         .and(query_param("state", "closed"))
-        .respond_with(MovingRepository { origin: server.uri(), served: AtomicU64::new(0) })
+        .respond_with(MovingRepository::new(&server, 150, 120, 1))
         .expect(3)
         .mount(&server)
         .await;
@@ -247,6 +258,31 @@ async fn a_pull_request_updated_while_a_closed_repository_scans_stays_listed() {
     assert_eq!(listed.first(), Some(&120), "the moved row, first");
     listed.sort_unstable();
     assert_eq!(listed, (2..=150).step_by(2).collect::<Vec<_>>(), "every kept row once");
+}
+
+/// Regression (should-fix finding 3 of the one-page review): the scan filled its 100 kept rows,
+/// and the second read of the first page put a moved row before them, so the unit listed 101 rows
+/// and said it showed more than its limit. The moved row stays first, the oldest kept row leaves.
+#[tokio::test]
+async fn a_full_closed_scan_with_a_moved_row_stays_at_its_limit() {
+    let server = MockServer::start().await;
+    // Pages 1 and 2 before the move hold 50 kept rows each; then page 1 with #250 in front.
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/acme/app/pulls"))
+        .and(query_param("state", "closed"))
+        .respond_with(MovingRepository::new(&server, 300, 250, 2))
+        .expect(3)
+        .mount(&server)
+        .await;
+    let provider = provider_with_token(&server);
+    let unit = unit(&provider, &closed("acme/app"), "repo:acme/app:closed");
+
+    let rows = answer(&provider, UnitRequest::full(unit)).await.expect("the rows");
+    assert_eq!(rows.truncated, Some(Truncated { shown: 100, total: None }));
+    let listed = numbers(&rows.rows);
+    assert_eq!(listed.first(), Some(&250), "the moved row, first");
+    let newest: Vec<u64> = (2..=198).step_by(2).collect();
+    assert_eq!(listed.get(1..), Some(newest.as_slice()), "the newest kept rows");
 }
 
 /// Regression (blocking finding 2 of the fix review): a merged or closed repository role unit read
