@@ -404,6 +404,7 @@ impl PullRequestListPage {
                     title_width,
                     filters::fixed_width(ui, &self.source),
                     self.source.is_overview(),
+                    cv_widgets::freshness::width(ui.ctx()),
                 );
                 // One row: title, filters, then the tools from the right edge. Every width is planned
                 // above, so nothing moves while the window keeps its size.
