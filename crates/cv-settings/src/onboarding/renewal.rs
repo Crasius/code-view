@@ -74,13 +74,12 @@ impl CliRenewal {
         if !tools.azure || !self.running.is_empty() {
             return;
         }
-        let now = services.wall_now();
-        let renewable: Vec<(String, bool)> = services
+        let renewable: Vec<String> = services
             .connections
             .all()
             .iter()
             .filter(|connection| uses_azure_cli(connection))
-            .map(|connection| (connection.id.clone(), !outlasts_renewal(connection, now)))
+            .map(|connection| connection.id.clone())
             .collect();
         if renewable.is_empty() {
             return;
@@ -97,7 +96,11 @@ impl CliRenewal {
         }
         self.has_started = true;
         services.refresh.restart(ctx, REFRESH_KEY);
-        for (connection_id, is_holding) in renewable {
+        let now = services.wall_now();
+        for connection_id in renewable {
+            let is_holding = !services
+                .connection(&connection_id)
+                .is_some_and(|connection| outlasts_renewal(connection, now));
             if is_holding {
                 services.refresh.hold(&connection_id);
                 services.lists.hold(&connection_id);
@@ -574,6 +577,7 @@ mod tests {
         rig.idle();
         rig.clock.advance(PAST_INTERVAL);
         assert_eq!(rig.frame(), ["gh"], "the other hold still stops the beat");
+        assert!(rig.renewal.running.is_empty(), "the loss was collected");
         rig.settle();
         assert_eq!(rig.answered("ado"), Some(START), "the other hold still stops the loads");
         assert_eq!(rig.token(), Some(valid.as_str()));
