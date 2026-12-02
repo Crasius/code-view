@@ -44,16 +44,18 @@
 //!
 //! Every number here is ours unless a comment cites a host's documentation.
 
+mod cross;
 mod inputs;
 mod schedule;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
+use review_core::WallTime;
 use review_core::http::{Api, Class};
-use review_core::listing::{ErrorKind, Mode, Rank, UnitKind};
-use review_core::{ProviderKind, WallTime};
+use review_core::listing::{ErrorKind, Mode, Rank};
 
+use self::cross::cross;
 use super::entry::{ConnectionStamp, UnitKey};
 use super::store::UnitFacts;
 use super::units::UnitError;
@@ -70,16 +72,6 @@ const RETRY_DELAYS: [Duration; 3] =
 pub const SHOWN: u8 = 1;
 /// A kept list: the overview behind another page, the list behind the open pull request.
 pub const KEPT: u8 = 2;
-
-/// Our in-flight bound for owner, group and project units of one connection (plan, section 4).
-const UNITS_IN_FLIGHT: usize = 3;
-/// The same for Azure DevOps project units: its documented budget is the tightest of the three
-/// hosts (200 TSTU per five minutes), and a project listing is its heaviest request.
-const AZURE_PROJECTS_IN_FLIGHT: usize = 2;
-
-/// Below this share of a reported quota, in percent, `Soon` and `Background` loads wait for the
-/// reset (D15). The plan's second step at 5 % stops the same two classes, so one bound covers it.
-const QUOTA_GUARD_PERCENT: u64 = 20;
 
 /// The request class of a store class (0 the most urgent); the one place the store's numbers meet
 /// the gate's classes.
@@ -386,78 +378,6 @@ fn fraction(seed: u64, facts: &UnitFacts, salt: i64) -> f64 {
     mixed ^= mixed >> 31;
     let high = u32::try_from(mixed >> 32).unwrap_or(u32::MAX);
     f64::from(high) / f64::from(u32::MAX)
-}
-
-/// The rules that span units, over the candidates in order (module doc).
-fn cross(inputs: &Inputs<'_>, due: Vec<Candidate<'_>>) -> Vec<Decided> {
-    let now = inputs.now;
-    let mut flying: HashMap<(&ConnectionStamp, UnitKind), usize> = HashMap::new();
-    let mut probing: HashSet<(&ConnectionStamp, Api)> = HashSet::new();
-    for facts in inputs.units.iter().filter(|facts| inputs.in_flight.contains(&facts.key)) {
-        *flying.entry((&facts.key.connection, facts.unit.kind)).or_default() += 1;
-        probing.insert((&facts.key.connection, facts.unit.api));
-    }
-    let stagger = inputs.schedule.stagger;
-    let mut next_paced = inputs.last_paced.map_or(now.mono, |last| (last + stagger).max(now.mono));
-    let mut decided = Vec::with_capacity(due.len());
-    for candidate in due {
-        let facts = candidate.facts;
-        let connection = &facts.key.connection;
-        let gate = inputs.hosts.gate(connection, facts.unit.api);
-        let mut cause = candidate.cause;
-        let decision = 'decision: {
-            if let Some(pause) = gate.pause.filter(|pause| pause.until > now.wall) {
-                if !pause.is_armed || !probing.insert((connection, facts.unit.api)) {
-                    let until = pause.until;
-                    break 'decision Decision::Wait { until, reason: Reason::WaitingForHost };
-                }
-                cause = Cause::Probe;
-            }
-            if let Some(reset) = guarded(inputs, gate.quota, candidate.class) {
-                break 'decision Decision::Wait { until: reset, reason: Reason::Slowed };
-            }
-            if cause == Cause::Due && next_paced > now.mono {
-                let until = now.wall.plus(next_paced.saturating_sub(now.mono));
-                next_paced += stagger;
-                break 'decision Decision::Wait { until, reason: Reason::Staggered };
-            }
-            let provider = inputs.hosts.connection(connection).provider;
-            if let Some(bound) = bound(provider, facts.unit.kind) {
-                let count = flying.entry((connection, facts.unit.kind)).or_default();
-                if *count >= bound {
-                    break 'decision Decision::Skip { reason: Reason::BoundReached };
-                }
-                *count += 1;
-            }
-            if cause == Cause::Due {
-                next_paced += stagger;
-            }
-            Decision::Load { class: class_of(candidate.class), mode: Mode::Full, cause }
-        };
-        decided.push(Decided { key: facts.key.clone(), decision });
-    }
-    decided
-}
-
-/// The reset a `Soon` or `Background` load waits for, when the quota guard holds it.
-fn guarded(inputs: &Inputs<'_>, quota: Option<Quota>, class: u8) -> Option<WallTime> {
-    let is_optional = class >= KEPT;
-    if !inputs.schedule.quota_guard || !is_optional {
-        return None;
-    }
-    let quota = quota?;
-    let (limit, reset) = (quota.limit?, quota.reset?);
-    let is_low = quota.remaining.saturating_mul(100) < limit.saturating_mul(QUOTA_GUARD_PERCENT);
-    (is_low && reset > inputs.now.wall).then_some(reset)
-}
-
-/// Our in-flight bound for units of `kind` of one connection; `None`: the gate's own bound only.
-fn bound(provider: ProviderKind, kind: UnitKind) -> Option<usize> {
-    match (provider, kind) {
-        (ProviderKind::AzureDevOps, UnitKind::Project) => Some(AZURE_PROJECTS_IN_FLIGHT),
-        (_, UnitKind::Owner | UnitKind::Group | UnitKind::Project) => Some(UNITS_IN_FLIGHT),
-        (_, UnitKind::Role | UnitKind::Reach | UnitKind::Repository) => None,
-    }
 }
 
 #[cfg(test)]
