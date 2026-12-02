@@ -23,7 +23,11 @@
 //!   back is not asked a second time.
 //! - **A repository page the owner opened**: its lists without an answer of their own in this run
 //!   are owed as by the owner's refresh, so the first frame that leases them asks them by the owner;
-//!   the rows other lists brought show meanwhile (`Lists::view`, known rows).
+//!   the rows other lists brought show meanwhile (`Lists::view`, known rows). Opened by hand means
+//!   the shown page built its cards for the first time (a navigation: the menu, a row's or a
+//!   section's arrow, a footer, back and forward) or for a state the owner switched to. A rebuild
+//!   the app makes asks in the class its lease gives: a connection or token change, the lists'
+//!   epoch, a read-ahead (`warm`), a page kept or caught up while another shows.
 //! - **The page's Retry of failed cards**: a failed card collapsed or below the fold is what the
 //!   header's "Not updated" speaks of. The page's Retry leases it with the shown ones until its
 //!   load landed, answered or failed, and asks it by the owner; a healthy card off screen is still
@@ -62,6 +66,10 @@ pub(crate) struct Leasing {
     retrying: HashSet<ListKey>,
     /// The cards of the last-used other state filter, kept current in the background.
     other: Vec<ListKey>,
+    /// The cards were built once: a later rebuild is no opening of the page.
+    is_built: bool,
+    /// The state filter switched since the cards were built last.
+    is_switched: bool,
 }
 
 impl Leasing {
@@ -149,6 +157,7 @@ impl Leasing {
     /// The page switched to another state filter: the cards leased last become the other state's,
     /// kept current in the background, unless none was leased.
     pub(crate) fn switch_state(&mut self) {
+        self.is_switched = true;
         if !self.leased.is_empty() {
             self.other = std::mem::take(&mut self.leased);
         }
@@ -180,16 +189,14 @@ impl Leasing {
     }
 
     /// The cards were rebuilt for `keys`: only the debts to cards that are still there stay. A
-    /// repository page the owner opened (`is_opened`) owes its lists without an answer of their
-    /// own in this run the owner's refresh (module doc).
-    pub(crate) fn rebuilt(
-        &mut self,
-        services: &Services,
-        keys: &HashSet<&ListKey>,
-        is_opened: bool,
-    ) {
+    /// repository page the owner opened (`by_hand`: the shown page, on its first build or a state
+    /// switch) owes its lists without an answer of their own in this run the owner's refresh; a
+    /// rebuild the app makes (a connection changed, a read-ahead) asks nothing (module doc).
+    pub(crate) fn rebuilt(&mut self, services: &Services, keys: &HashSet<&ListKey>, by_hand: bool) {
+        let is_first = !std::mem::replace(&mut self.is_built, true);
+        let is_switch = std::mem::take(&mut self.is_switched);
         self.keep_owed(keys);
-        if is_opened {
+        if by_hand && (is_first || is_switch) {
             let is_answered = |key: &ListKey| {
                 let answered = |note: &UnitNote| note.origin == Some(Origin::Answered);
                 services.lists.view(key).is_some_and(|view| view.units.iter().any(answered))

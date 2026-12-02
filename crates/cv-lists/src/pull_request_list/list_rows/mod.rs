@@ -186,7 +186,8 @@ enum Header<'a> {
 /// One card: its header and the rows below it.
 struct Group<'a> {
     header: Header<'a>,
-    /// Matching rows of the last answer; `None` before the first one.
+    /// Matching rows of the list's own answers; `None` before the first one. Rows other lists
+    /// brought show without a count (`ConnectionResult::is_counted`).
     count: Option<usize>,
     body: Vec<Row<'a>>,
     /// 1 expanded, 0 collapsed, in between while the card opens or closes.

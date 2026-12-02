@@ -20,7 +20,8 @@ use super::{
 
 /// A connection's card: skeleton rows until its first answer, a note when it failed or waits for
 /// the host's rate limit, then its matching rows (on a repository's list also the rows other lists
-/// brought before its own answer), and a footer when a unit stopped at its row limit.
+/// brought before its own answer, which its header does not count), and a footer when a unit
+/// stopped at its row limit.
 /// While a unit has not answered, the note or the rows keep the skeleton's height
 /// ([`keep_skeleton_height`]); while a pause holds the connection, below a still "Waiting" note.
 pub(crate) fn connection<'a>(
@@ -55,7 +56,8 @@ pub(crate) fn connection<'a>(
         if hosts.lifts_favorites {
             filter::favorites_first(&mut matching, &result.connection_id, hosts.favorites);
         }
-        count = Some(matching.len());
+        let own = matching.iter().filter(|pull_request| !result.is_known_row(pull_request));
+        count = result.is_counted().then(|| own.count());
         let is_complete = !result.is_unanswered();
         if matching.is_empty() && is_complete {
             // The overview filter's own list is the repository's: its note names it.
@@ -133,7 +135,16 @@ pub(crate) fn favorites<'a>(
             .into_iter()
             .filter(|(result, pull_request)| filter.matches(&result.connection_id, pull_request))
             .collect();
-        count = Some(matching.len());
+        // Counted as before rows other lists brought could show: the rows of its cards' own
+        // answers, once one answered, failed or waits.
+        let has_own = |result: &ConnectionResult| {
+            result.is_counted() || result.error().is_some() || is_waiting(result)
+        };
+        let own = matching
+            .iter()
+            .filter(|(result, row)| result.is_counted() && !result.is_known_row(row))
+            .count();
+        count = (cards.is_empty() || cards.iter().any(has_own)).then_some(own);
         let unanswered: Vec<Row<'a>> = cards
             .iter()
             .filter(|result| result.rows().is_none())

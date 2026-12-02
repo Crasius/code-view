@@ -16,7 +16,8 @@
 //!   number per frame.
 //! - A repository's list whose own units have not answered in this run shows the rows the store
 //!   already knows of that repository from other lists' units (`known`), with their age and
-//!   origin; the own answer is the list from then on.
+//!   origin; the own answer is the list from then on. Each such row says so
+//!   (`ListView::is_known`): a preview, which a page counts in no header.
 //! - The list's age is the oldest answer among its units: every row is at least that fresh. Its
 //!   state names what the owner can act on first: sign-in needed, needs SSO, not found, failed,
 //!   partly failed, waiting, loading, checking, saved, checked.
@@ -26,7 +27,7 @@
 mod found;
 mod known;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use review_core::http::Api;
@@ -89,6 +90,8 @@ pub struct ListView {
     /// Set while the rows include rows other lists brought (`known`): whether one of them is this
     /// computer's copy of an earlier run.
     pub known: Option<Origin>,
+    /// The rows other lists brought ([`Self::is_known`]).
+    known_rows: HashSet<PullRequestKey>,
     /// The failed rows, each with the index of the note of the first unit that failed it.
     failures: HashMap<PullRequestKey, usize>,
 }
@@ -170,6 +173,7 @@ impl Entry {
             truncated: None,
             window: None,
             known: None,
+            known_rows: HashSet::new(),
             failures: HashMap::new(),
         };
         Self {
@@ -281,14 +285,15 @@ impl Entry {
         let own: Vec<&UnitId> = records.iter().map(|(id, _)| *id).collect();
         let known = known::of((key, &self.keep, &own), &notes, units, (rows, peers));
         let every = (0..notes.len()).find(failed).filter(|_| (0..notes.len()).all(|i| failed(&i)));
-        let mut known_origin = None;
+        let mut known_rows = HashSet::new();
         for (id, row) in known.rows {
-            if let std::collections::hash_map::Entry::Vacant(failure) = failures.entry(id) {
+            if let std::collections::hash_map::Entry::Vacant(failure) = failures.entry(id.clone()) {
                 failure.insert(every);
                 shown.push(row);
-                known_origin = known.origin;
+                known_rows.insert(id);
             }
         }
+        let known_origin = known.origin.filter(|_| !known_rows.is_empty());
         // Newest created first; rows created at once keep the order their hosts answered in.
         shown.sort_by_key(|row| std::cmp::Reverse(row.created_at));
         let truncated = truncated(&notes, shown.len());
@@ -302,6 +307,7 @@ impl Entry {
             window: notes.iter().filter_map(|note| note.window).min(),
             units: notes,
             known: known_origin,
+            known_rows,
             failures: failures.into_iter().filter_map(|(id, at)| Some((id, at?))).collect(),
         }
     }
@@ -312,6 +318,11 @@ impl ListView {
     /// it failed (module doc).
     pub fn failure(&self, key: &PullRequestKey) -> Option<&UnitNote> {
         self.units.get(*self.failures.get(key)?)
+    }
+
+    /// The row of `key` is one other lists brought (`known`), not one of the list's own answers.
+    pub fn is_known(&self, key: &PullRequestKey) -> bool {
+        self.known_rows.contains(key)
     }
 
     /// Whether `other` says the same: the same rows by identity, the same unit records.
@@ -327,6 +338,7 @@ impl ListView {
             && self.truncated == other.truncated
             && self.window == other.window
             && self.known == other.known
+            && self.known_rows == other.known_rows
             && self.failures == other.failures
     }
 }

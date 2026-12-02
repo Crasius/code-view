@@ -35,7 +35,8 @@ fn github(token: Option<&str>) -> Connection {
 /// The overview's one card of `services`' connection.
 fn overview_card(services: &mut Services) -> ConnectionResult {
     let mut queries = ConnectionQueries::default();
-    queries.ensure(services, &ListSource::Overview, PullRequestScope::Visible, StateFilter::Open);
+    let filters = (PullRequestScope::Visible, StateFilter::Open);
+    queries.ensure((services, &ListSource::Overview), filters, true);
     let mut cards = std::mem::take(&mut queries.results);
     assert_eq!(cards.len(), 1);
     cards.remove(0)

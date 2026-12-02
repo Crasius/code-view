@@ -338,7 +338,9 @@ fn rolled<'a>(
 }
 
 /// `card`'s state while none of its sources failed: the host's pause, its first load (a card of
-/// several units also while the others' rows show), the owner's refresh, a saved copy, its age.
+/// several units also while the others' rows show, a repository's list also while rows other
+/// lists brought show), the owner's refresh, a saved copy, its age. Rows other lists brought this
+/// run name no age of the list's: without a load of its own the card has no state.
 fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
     let age = card.answered_wall().map(|at| moment.now.since(at));
     let host = card.kind.label();
@@ -358,11 +360,13 @@ fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
         // provider has no rows and asks for none, and has nothing to say yet.
         return card.is_loading().then_some(loading);
     }
-    if card.is_loading() && card.is_unanswered() {
+    // Rows other lists brought this run are a preview: their age is not the list's, so the card
+    // says its own first load, and "Checked" waits for its own answer.
+    let is_preview = card.shows_known() && !card.is_saved();
+    if card.is_loading() && (card.is_unanswered() || is_preview) {
         return Some(loading);
     }
-    // Rows other lists brought tell their own age while the card's own load runs.
-    if card.is_checking() && !card.shows_known() {
+    if card.is_checking() {
         return Some(CardFreshness::Checking { host });
     }
     let answered = card.answered_wall()?;
@@ -372,6 +376,7 @@ fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
     Some(match slowed {
         _ if card.is_saved() => CardFreshness::Saved { age, exact, is_checking: card.is_loading() },
         Some(until) => CardFreshness::Slowed { age, host, until },
+        None if is_preview => return None,
         None => CardFreshness::Checked { age, exact },
     })
 }

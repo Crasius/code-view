@@ -27,6 +27,8 @@ use crate::pull_request_list::filters::BROWSE_REPOSITORIES;
 use crate::pull_request_list::queries::{CardFreshness, Moment, card_freshness};
 use crate::pull_request_list::{ListSource, PullRequestListPage};
 
+mod known;
+
 const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
 
 /// A scripted unit's answer, as `async_trait` shapes `Script::load_unit`.
@@ -142,6 +144,11 @@ struct Scene {
     stars: Vec<&'static str>,
     /// What the Repositories page cached of the connection's repositories.
     repositories: Vec<RepositoryInfo>,
+    /// Settings the test sets before the first frame.
+    prepare: fn(&mut Services),
+    /// Another page shows: each frame reads the page ahead (`PullRequestListPage::warm`) instead
+    /// of showing it.
+    is_hidden: bool,
     clock: ManualClock,
     dir: Arc<ScratchDir>,
 }
@@ -168,6 +175,7 @@ impl Scene {
         for repository in &self.stars {
             services.settings.favorites.toggle("gl", repository);
         }
+        (self.prepare)(&mut services);
         services.set_clock(Arc::new(self.clock.clone()));
         services
     }
@@ -189,6 +197,16 @@ fn page_with(
     host: &Host,
     stars: &[&'static str],
 ) -> Harness<'static, Scene> {
+    prepared(name, (source, repositories), host, (stars, |_| {}))
+}
+
+/// [`page_with`], with settings `prepare` sets before the first frame.
+fn prepared(
+    name: &str,
+    (source, repositories): (ListSource, Vec<RepositoryInfo>),
+    host: &Host,
+    (stars, prepare): (&[&'static str], fn(&mut Services)),
+) -> Harness<'static, Scene> {
     let state = Scene {
         services: None,
         page: PullRequestListPage::new(source),
@@ -196,6 +214,8 @@ fn page_with(
         host: host.clone(),
         stars: stars.to_vec(),
         repositories,
+        prepare,
+        is_hidden: false,
         clock: ManualClock::new(START),
         dir: Arc::new(ScratchDir::new(name)),
     };
@@ -205,9 +225,13 @@ fn page_with(
                 cv_base::theme::fonts::install(ui.ctx());
                 scene.services = Some(scene.make(ui.ctx().clone()));
             }
-            let Scene { services, page, navigator, .. } = scene;
+            let Scene { services, page, navigator, is_hidden, .. } = scene;
             let services = services.as_mut().expect("made above");
-            page.show(ui, services, navigator);
+            if *is_hidden {
+                page.warm(services);
+            } else {
+                page.show(ui, services, navigator);
+            }
             services.end_frame(ui.ctx());
         },
         state,
@@ -519,41 +543,6 @@ fn a_cut_repository_card_names_its_count_and_total() {
     assert!(has(&harness, "Showing the 1 most recently updated pull request."));
     let action = harness.query_by_role_and_label(Role::Button, "Open acme/app in browser");
     assert!(action.is_none(), "no web address at hand: no action");
-}
-
-/// Regression: the repository page opened on skeleton rows until its own unit answered, though
-/// the overview had loaded the repository's rows. It opens with them and their age, asks its own
-/// unit by the owner, and its answer then is the list.
-#[test]
-fn a_repository_page_opens_with_the_rows_already_known() {
-    let hold = Hold::default();
-    let site = repository_unit("acme/app");
-    let overview_rows = vec![samples::summary("acme/app", 1), samples::summary("acme/lib", 2)];
-    let answers = UnitAnswers::default()
-        .rows(&overview_unit(), overview_rows)
-        .rows(&site, vec![samples::summary("acme/app", 3)])
-        .held(&site, &hold);
-    let host = Host::new(answers);
-    let mut harness = overview("sources-known-rows", &host);
-    settle(&mut harness);
-
-    harness.state_mut().page = PullRequestListPage::after(repository_page("acme/app"), None);
-    cv_testkit::poll_until("the repository's own unit asked", || {
-        harness.step();
-        host.asked(&site) == 1
-    });
-    harness.run_steps(2);
-    assert!(has(&harness, "Change 1"), "the row the overview brought");
-    assert!(!has(&harness, "Change 2"), "another repository's row");
-    assert!(has(&harness, "acme/app: Checked"), "the rows' own age, not a first load");
-    let key = harness.state().page.queries.cards()[0].key().cloned().expect("a list");
-    let is_checking = harness.state_mut().services().lists.is_checking(&key);
-    assert!(is_checking, "the page opened by hand asks its unit by the owner");
-
-    hold.release();
-    settle(&mut harness);
-    assert!(has(&harness, "Change 3"), "its own answer");
-    assert!(!has(&harness, "Change 1"), "is the list now");
 }
 
 /// Regression: one failed source of a card marked every row of it "was not updated", also the rows

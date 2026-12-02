@@ -7,8 +7,10 @@
 //!   reached), the rows every unit that names them failed, the changed marks and the leaving
 //!   rows, and the retention of the merged and closed rows a new answer lists. A repository's list
 //!   whose own units have not answered in this run shows the rows other lists brought
-//!   (`ListView::known`): they are its rows, as old and as saved as the answers that brought them,
-//!   and the card is no longer on its first load.
+//!   (`ListView::known`): a preview in the card's body, as old and as saved as the answers that
+//!   brought them, and the card is no longer on its first load. A header counts only the rows of
+//!   the list's own answers, in this run or restored from disk (`ConnectionResult::is_counted`),
+//!   never a known row: the list that brought them may be cut or filtered otherwise.
 //! - **Every frame, outside that check**: whether a load of the list runs, whether the page's last
 //!   lease set holds the card, when the engine retries a failed unit, whether our quota guard holds
 //!   one, and which marked rows the pull request page read. None of them moves a view's version: a
@@ -58,10 +60,14 @@ pub(crate) enum Reader {
 #[derive(Debug, Default)]
 pub(crate) struct Shown {
     /// `Some` once a unit of the list has an origin (answered, or restored from disk), or the
-    /// list shows rows other lists brought (`is_known`).
+    /// list shows rows other lists brought (`known_rows`).
     pub(super) rows: Option<Vec<PullRequestSummary>>,
-    /// The rows include rows other lists brought (module doc).
-    pub(super) is_known: bool,
+    /// The rows other lists brought (module doc), (repository, number): a header counts none of
+    /// them.
+    pub(super) known_rows: HashSet<(String, u64)>,
+    /// A unit of the list has an origin of its own (answered in this run or restored from disk):
+    /// the headers count the card's own rows.
+    pub(super) is_counted: bool,
     /// Per row (repository, number) every unit that names failed: "{source}: {failure}".
     pub(super) row_failures: HashMap<(String, u64), String>,
     /// The web address of the repository the card lists, where the page cache held it.
@@ -134,7 +140,7 @@ impl Shown {
     /// A copy holding `rows` of its own, for a card of no list.
     #[cfg(test)]
     pub(super) fn of_rows_for_test(rows: Vec<PullRequestSummary>) -> Self {
-        Self { rows: Some(rows), ..Self::default() }
+        Self { rows: Some(rows), is_counted: true, ..Self::default() }
     }
 }
 
@@ -188,7 +194,8 @@ pub(in crate::pull_request_list) fn sync(
     let answers = answers(&view);
     let is_answered = answers != card.shown.answers;
     let is_reload = card.shown.reloads(&answers);
-    let has_origin = view.units.iter().any(|note| note.origin.is_some()) || view.known.is_some();
+    card.shown.is_counted = view.units.iter().any(|note| note.origin.is_some());
+    let has_origin = card.shown.is_counted || view.known.is_some();
     let rows: Option<Vec<PullRequestSummary>> =
         has_origin.then(|| view.rows.iter().map(|row| (**row).clone()).collect());
     if let Some(rows) = &rows {
@@ -288,7 +295,8 @@ fn take_notes(card: &mut ConnectionResult, view: &ListView, has_rows: bool) {
         if has_rows && notes.len() > 1 { format!("{}: {text}", note.label) } else { text }
     });
     card.shown.notes.age = view.age;
-    card.shown.is_known = view.known.is_some();
+    let known = view.rows.iter().filter(|row| view.is_known(&key_of(&card.connection_id, row)));
+    card.shown.known_rows = known.map(|row| (row.repository_key.clone(), row.number)).collect();
     card.shown.notes.is_saved =
         notes.iter().any(Source::is_saved) || view.known == Some(Origin::Restored);
     card.shown.notes.is_checking = notes.iter().any(|note| note.is_checking);

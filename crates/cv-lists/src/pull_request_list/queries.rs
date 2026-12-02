@@ -110,12 +110,12 @@ pub(crate) struct ConnectionQueries {
 impl ConnectionQueries {
     /// Builds the cards when the role or state filter or the connections changed; each sets its
     /// list's recipe. The overview's repository filter swaps one card (`listing::Filtered`).
+    /// `by_hand`: the shown page follows the owner (`Leasing::rebuilt`), not a read-ahead.
     pub(crate) fn ensure(
         &mut self,
-        services: &mut Services,
-        source: &ListSource,
-        scope: PullRequestScope,
-        state: StateFilter,
+        (services, source): (&mut Services, &ListSource),
+        (scope, state): (PullRequestScope, StateFilter),
+        by_hand: bool,
     ) {
         let connections = services.connections.all().iter();
         let stamped = connections.map(|it| (signature(it), services.lists.stamp(&it.id)));
@@ -156,7 +156,7 @@ impl ConnectionQueries {
         self.filtered.rebuilt(services, cards, (scope, state), filter.as_ref());
         let cards = self.results.iter().chain(self.filtered.own());
         let keys: HashSet<&ListKey> = cards.filter_map(|it| it.key()).collect();
-        self.leasing.rebuilt(services, &keys, !self.collapsible);
+        self.leasing.rebuilt(services, &keys, by_hand && !self.collapsible);
     }
 
     /// A group was expanded (a user action): the owner asks for it unless a fresh answer shows.

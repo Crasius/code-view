@@ -179,7 +179,19 @@ impl ConnectionResult {
     /// The rows include rows other lists brought, while the card's own units have not answered
     /// in this run (`cv_runtime::lists::ListView::known`).
     pub(crate) fn shows_known(&self) -> bool {
-        self.shown.is_known
+        !self.shown.known_rows.is_empty()
+    }
+
+    /// A header counts the card's rows: a unit of its list answered in this run or came from
+    /// disk. Until then its rows (those other lists brought) are a preview without a count.
+    pub(crate) fn is_counted(&self) -> bool {
+        self.shown.is_counted
+    }
+
+    /// `row` is one other lists brought ([`Self::shows_known`]): a header never counts it.
+    pub(crate) fn is_known_row(&self, row: &PullRequestSummary) -> bool {
+        let known = &self.shown.known_rows;
+        !known.is_empty() && known.contains(&(row.repository_key.clone(), row.number))
     }
 
     /// Why the row `number` of `repository` was not updated: every unit of the list that names
