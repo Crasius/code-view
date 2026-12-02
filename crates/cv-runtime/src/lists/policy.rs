@@ -15,7 +15,8 @@
 //!    store and is honoured after the fetch ends, never dropped.
 //! 3. Under [`Schedule::today`] nothing is due while the window is not focused and visible; under
 //!    [`Schedule::unseen`] a window that is not visible loads at the slow interval, no lease counts
-//!    as `Visible`, and a visible, unfocused window counts as seen.
+//!    as `Visible`, and a visible, unfocused window counts as seen. The owner's own want is asked
+//!    before this rule, after rule 4: it loads in any window.
 //! 4. A limit counts no failure and waits while the gate's pause for the unit's connection and API
 //!    is in force, however that pause ends (a probe of any request, its own end); the host's time
 //!    it named only labels the wait. With no pause in force it is retried once the first retry step
@@ -26,11 +27,13 @@
 //!    +-20 % ([`Schedule::retry_jitter`]); an answer of another unit of the same connection and API
 //!    after the failure wakes it at once. A refused token, a missing listing, an unsupported or
 //!    undecodable one wait for the owner.
-//! 7. A lease that appears loads a unit older than 20 s; otherwise a unit is due when its answer is
-//!    older than its interval (plus up to 10 % jitter, so a unit never loads more often than its
-//!    interval), or when its answer time lies in the future (the wall clock was set back). A
-//!    failure dated in the future is retried now; a limit dated so waits only for the gate's
-//!    pause, which counts on the monotonic clock (D22).
+//! 7. A lease that appears loads a unit whose answer arrived more than 20 s ago, and a copy saved
+//!    by an earlier run whatever its age; otherwise a unit is due once its interval passed since
+//!    its answer was asked for (since it arrived when no ask time is known, as in an older saved
+//!    copy), so the units of one request come due together, stretched by the schedule's jitter
+//!    (none today; a unit never loads more often than its interval), or when its ask or answer
+//!    time lies in the future (the wall clock was set back). A failure dated in the future is retried now; a limit dated so waits only for the
+//!    gate's pause, which counts on the monotonic clock (D22).
 //!
 //! The policy reads the gate's pause only at a tick; the engine decides again at the tick after a
 //! pause it saw ended or had its probe move, so a unit held by a limit goes on at once.
@@ -40,26 +43,30 @@
 //! host lets one load through while "Retry now" has armed its probe and no request carries it yet
 //! (`http::ProbeState::Armed`), and nothing while the probe is out; the quota guard holds `Soon`
 //! and `Background` loads until the reset; the in-flight bound per connection and kind; loads due
-//! by age start [`Schedule::stagger`] apart, so a return after a while catches up without a burst.
+//! by age start [`Schedule::stagger`] apart, so a return after a while catches up without a burst,
+//! except a unit that rides along in a request already let through and with room
+//! (`ListUnit::batch`).
 //!
 //! Every number here is ours unless a comment cites a host's documentation.
 
+mod cross;
 mod inputs;
 mod schedule;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
+use review_core::WallTime;
 use review_core::http::{Api, Class};
-use review_core::listing::{ErrorKind, Mode, Rank, UnitKind};
-use review_core::{ProviderKind, WallTime};
+use review_core::listing::{ErrorKind, Mode, Rank};
 
+use self::cross::cross;
 use super::entry::{ConnectionStamp, UnitKey};
 use super::store::UnitFacts;
-use super::units::UnitError;
+use super::units::{Origin, UnitError};
 
 pub use inputs::{ConnectionFacts, Gate, Hosts, Inputs, Now, Paused, Presence, Quota};
-pub use schedule::{Away, Schedule, Unseen};
+pub use schedule::{Away, LIST_INTERVAL, Schedule, Unseen};
 
 /// The waits after the first, second and third network or server failure in a row (D11); from
 /// the fourth on, the unit's interval.
@@ -70,16 +77,6 @@ const RETRY_DELAYS: [Duration; 3] =
 pub const SHOWN: u8 = 1;
 /// A kept list: the overview behind another page, the list behind the open pull request.
 pub const KEPT: u8 = 2;
-
-/// Our in-flight bound for owner, group and project units of one connection (plan, section 4).
-const UNITS_IN_FLIGHT: usize = 3;
-/// The same for Azure DevOps project units: its documented budget is the tightest of the three
-/// hosts (200 TSTU per five minutes), and a project listing is its heaviest request.
-const AZURE_PROJECTS_IN_FLIGHT: usize = 2;
-
-/// Below this share of a reported quota, in percent, `Soon` and `Background` loads wait for the
-/// reset (D15). The plan's second step at 5 % stops the same two classes, so one bound covers it.
-const QUOTA_GUARD_PERCENT: u64 = 20;
 
 /// The request class of a store class (0 the most urgent); the one place the store's numbers meet
 /// the gate's classes.
@@ -248,11 +245,6 @@ fn unit<'a>(
     if inputs.hosts.connection(&facts.key.connection).is_held {
         return Err(skip(Reason::Held));
     }
-    if !schedule.may_load(inputs.presence) {
-        return Err(skip(Reason::NotVisible));
-    }
-    // While the window is not visible no lease counts as `Visible` (D10).
-    let lease = if inputs.presence.visible { lease } else { lease.max(KEPT) };
     let candidate = |class, cause, since| Ok(Candidate { facts, class, cause, since });
     if let Some(error) = &facts.error
         && error.kind == ErrorKind::RateLimited
@@ -262,6 +254,11 @@ fn unit<'a>(
     if let Some(pending) = facts.pending.filter(|pending| pending.want.by_user) {
         return candidate(0, Cause::Asked, pending.not_before);
     }
+    if !schedule.may_load(inputs.presence) {
+        return Err(skip(Reason::NotVisible));
+    }
+    // While the window is not visible no lease counts as `Visible` (D10).
+    let lease = if inputs.presence.visible { lease } else { lease.max(KEPT) };
     if let Some(error) = &facts.error {
         let since = retry(inputs, facts, error, interval, woken)?;
         return candidate(lease, Cause::Retry, since);
@@ -274,13 +271,16 @@ fn unit<'a>(
         return candidate(lease, Cause::Appeared, appeared.unwrap_or(now.wall));
     };
     if let Some(appeared) = appeared
-        && answered.plus(schedule.on_lease) <= appeared
+        && (facts.origin == Some(Origin::Restored) || answered.plus(schedule.on_lease) <= appeared)
     {
         return candidate(lease, Cause::Appeared, appeared);
     }
+    // From the ask: the units of one request come due together, whenever each answer landed.
+    let asked = facts.asked_at.unwrap_or(answered);
     let spread = fraction(inputs.seed, facts, answered.unix_millis());
-    let due = answered.plus(interval.mul_f64(1.0 + schedule.interval_jitter * spread));
-    if answered > now.wall || due <= now.wall {
+    let due = asked.plus(interval.mul_f64(1.0 + schedule.interval_jitter * spread));
+    // An ask or an answer dated in the future means the wall clock was set back: due now (D22).
+    if asked > now.wall || answered > now.wall || due <= now.wall {
         return candidate(lease, Cause::Due, due.min(now.wall));
     }
     Err(Decision::Wait { until: due, reason: Reason::Fresh })
@@ -386,78 +386,6 @@ fn fraction(seed: u64, facts: &UnitFacts, salt: i64) -> f64 {
     mixed ^= mixed >> 31;
     let high = u32::try_from(mixed >> 32).unwrap_or(u32::MAX);
     f64::from(high) / f64::from(u32::MAX)
-}
-
-/// The rules that span units, over the candidates in order (module doc).
-fn cross(inputs: &Inputs<'_>, due: Vec<Candidate<'_>>) -> Vec<Decided> {
-    let now = inputs.now;
-    let mut flying: HashMap<(&ConnectionStamp, UnitKind), usize> = HashMap::new();
-    let mut probing: HashSet<(&ConnectionStamp, Api)> = HashSet::new();
-    for facts in inputs.units.iter().filter(|facts| inputs.in_flight.contains(&facts.key)) {
-        *flying.entry((&facts.key.connection, facts.unit.kind)).or_default() += 1;
-        probing.insert((&facts.key.connection, facts.unit.api));
-    }
-    let stagger = inputs.schedule.stagger;
-    let mut next_paced = inputs.last_paced.map_or(now.mono, |last| (last + stagger).max(now.mono));
-    let mut decided = Vec::with_capacity(due.len());
-    for candidate in due {
-        let facts = candidate.facts;
-        let connection = &facts.key.connection;
-        let gate = inputs.hosts.gate(connection, facts.unit.api);
-        let mut cause = candidate.cause;
-        let decision = 'decision: {
-            if let Some(pause) = gate.pause.filter(|pause| pause.until > now.wall) {
-                if !pause.is_armed || !probing.insert((connection, facts.unit.api)) {
-                    let until = pause.until;
-                    break 'decision Decision::Wait { until, reason: Reason::WaitingForHost };
-                }
-                cause = Cause::Probe;
-            }
-            if let Some(reset) = guarded(inputs, gate.quota, candidate.class) {
-                break 'decision Decision::Wait { until: reset, reason: Reason::Slowed };
-            }
-            if cause == Cause::Due && next_paced > now.mono {
-                let until = now.wall.plus(next_paced.saturating_sub(now.mono));
-                next_paced += stagger;
-                break 'decision Decision::Wait { until, reason: Reason::Staggered };
-            }
-            let provider = inputs.hosts.connection(connection).provider;
-            if let Some(bound) = bound(provider, facts.unit.kind) {
-                let count = flying.entry((connection, facts.unit.kind)).or_default();
-                if *count >= bound {
-                    break 'decision Decision::Skip { reason: Reason::BoundReached };
-                }
-                *count += 1;
-            }
-            if cause == Cause::Due {
-                next_paced += stagger;
-            }
-            Decision::Load { class: class_of(candidate.class), mode: Mode::Full, cause }
-        };
-        decided.push(Decided { key: facts.key.clone(), decision });
-    }
-    decided
-}
-
-/// The reset a `Soon` or `Background` load waits for, when the quota guard holds it.
-fn guarded(inputs: &Inputs<'_>, quota: Option<Quota>, class: u8) -> Option<WallTime> {
-    let is_optional = class >= KEPT;
-    if !inputs.schedule.quota_guard || !is_optional {
-        return None;
-    }
-    let quota = quota?;
-    let (limit, reset) = (quota.limit?, quota.reset?);
-    let is_low = quota.remaining.saturating_mul(100) < limit.saturating_mul(QUOTA_GUARD_PERCENT);
-    (is_low && reset > inputs.now.wall).then_some(reset)
-}
-
-/// Our in-flight bound for units of `kind` of one connection; `None`: the gate's own bound only.
-fn bound(provider: ProviderKind, kind: UnitKind) -> Option<usize> {
-    match (provider, kind) {
-        (ProviderKind::AzureDevOps, UnitKind::Project) => Some(AZURE_PROJECTS_IN_FLIGHT),
-        (_, UnitKind::Owner | UnitKind::Group | UnitKind::Project) => Some(UNITS_IN_FLIGHT),
-        (_, UnitKind::Role | UnitKind::Reach | UnitKind::Repository) => None,
-    }
 }
 
 #[cfg(test)]

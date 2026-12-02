@@ -100,7 +100,10 @@ impl Services {
         paths: AppPaths,
         factory: impl Fn(Connection, reqwest::Client) -> Arc<dyn Provider> + Send + Sync + 'static,
     ) -> Self {
-        Self::with_providers(ctx, paths, ProviderRegistry::new(factory))
+        let mut services = Self::with_providers(ctx, paths, ProviderRegistry::new(factory));
+        // The lists know the stored connections before the first frame builds its cards.
+        services.sync_list_connections();
+        services
     }
 
     fn with_providers(ctx: egui::Context, paths: AppPaths, providers: ProviderRegistry) -> Self {

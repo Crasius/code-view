@@ -73,7 +73,7 @@ fn an_older_observation_never_replaces_a_newer_one() {
 
 /// A merge of the user's at 15; the list's answer, asked at 12, cannot show it. The merge stays and
 /// keeps the row out of the open list, the answer's other rows come in. A later answer that still
-/// lags keeps the overlay; one that shows the merge retires it early.
+/// lags keeps the overlay, and so does one that shows the merge: only its expiry ends it.
 #[test]
 fn an_answer_asked_before_a_write_keeps_the_write() {
     let (store, clock) = store();
@@ -95,9 +95,13 @@ fn an_answer_asked_before_a_write_keeps_the_write() {
     store.merge_answer(&unit_key("search"), at(50), full(vec![row(1), row(2)]));
     assert_eq!(
         store.row(&pr(1)).unwrap().state,
-        PullRequestState::Open,
-        "the answer at 40 showed the merge and retired the overlay; the host's word holds"
+        PullRequestState::Merged,
+        "the answer at 40 showed the merge; the overlay still outlasts the lagging one at 50"
     );
+    assert_eq!(shown(&store, &open), [2]);
+
+    clock.advance(Duration::from_secs(105));
+    assert_eq!(store.row(&pr(1)).unwrap().state, PullRequestState::Open, "expired at 135");
     assert_eq!(shown(&store, &all), [1, 2]);
 }
 

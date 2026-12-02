@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cv_runtime::lists::policy::SHOWN;
-use cv_runtime::lists::{ConnectionStamp, Fetcher, Lease, ListKey, ListState};
+use cv_runtime::lists::{ConnectionStamp, Fetcher, Lease, ListKey, ListState, Want};
 use cv_runtime::route::PullRequestKey;
 use cv_testkit::ScratchDir;
 use cv_testkit::clock::ManualClock;
-use cv_testkit::provider::{Script, Scripted, UnitAnswers, unit};
+use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, unit};
 use cv_testkit::samples;
 use review_core::listing::{Keep, ListUnit, Listed, UnitRequest, UnitRows};
 use review_core::{
@@ -57,6 +57,8 @@ struct Rig {
     services: Services,
     clock: ManualClock,
     ctx: egui::Context,
+    /// The lease sets [`Self::show`] set, renewed each frame as a shown page renews its own.
+    leases: HashMap<String, Vec<Lease>>,
 }
 
 impl Rig {
@@ -71,22 +73,14 @@ impl Rig {
 
     /// An app just built at `now`: its saved units may still be on their way.
     fn at(dir: &ScratchDir, hosts: &[(&str, &Units)], now: WallTime) -> Self {
-        let providers: HashMap<String, Arc<dyn Provider>> = hosts
-            .iter()
-            .map(|(id, units)| {
-                let provider: Arc<dyn Provider> = Arc::new(Scripted((*units).clone()));
-                ((*id).to_owned(), provider)
-            })
-            .collect();
         let ctx = egui::Context::default();
-        let factory = move |connection: Connection, _| providers[&connection.id].clone();
-        let mut services = Services::new(ctx.clone(), dir.app_paths(), factory);
+        let mut services = services(dir, hosts, &ctx);
         for (id, _) in hosts {
             services.connections.upsert(connection(id)).expect("the test profile keeps tokens");
         }
         let clock = ManualClock::new(now);
         services.set_clock(Arc::new(clock.clone()));
-        Self { services, clock, ctx }
+        Self { services, clock, ctx, leases: HashMap::new() }
     }
 
     /// The open list of every pull request of connection `id`.
@@ -100,16 +94,21 @@ impl Rig {
         }
     }
 
-    /// Plans `units` for `key` and leases it as a shown card.
-    fn show(&self, key: &ListKey, units: Vec<ListUnit>) {
-        let lists = &self.services.lists;
+    /// Plans `units` for `key` and leases it as a shown card, in this frame and every later one.
+    fn show(&mut self, key: &ListKey, units: Vec<ListUnit>) {
+        let lists = &mut self.services.lists;
         lists.set_recipe(key, Listed { units, keep: Keep::All }, None);
         let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
         let holder = format!("page {}", key.connection.id);
-        lists.set_leases(&holder, vec![lease]);
+        lists.set_leases(&holder, vec![lease.clone()]);
+        self.leases.insert(holder, vec![lease]);
     }
 
+    /// One frame: the shown lists renew their leases, then the frame ends.
     fn frame(&mut self) {
+        for (holder, leases) in &self.leases {
+            self.services.lists.set_leases(holder, leases.clone());
+        }
         self.services.end_frame(&self.ctx);
     }
 
@@ -138,6 +137,19 @@ impl Rig {
         assert!(journal.flush_within(Duration::from_secs(30)), "the journal's writer is stuck");
         journal_file(dir)
     }
+}
+
+/// `Services` on `dir` as the app builds them, each stored connection answered by its script.
+fn services(dir: &ScratchDir, hosts: &[(&str, &Units)], ctx: &egui::Context) -> Services {
+    let providers: HashMap<String, Arc<dyn Provider>> = hosts
+        .iter()
+        .map(|(id, units)| {
+            let provider: Arc<dyn Provider> = Arc::new(Scripted((*units).clone()));
+            ((*id).to_owned(), provider)
+        })
+        .collect();
+    let factory = move |connection: Connection, _| providers[&connection.id].clone();
+    Services::new(ctx.clone(), dir.app_paths(), factory)
 }
 
 fn connection(id: &str) -> Connection {
@@ -320,8 +332,9 @@ fn an_answer_landed_before_exit_is_restored_with_its_time() {
 }
 
 /// Regression (review of prl-service): the engine ticked while the saved units were still being
-/// read, so a list shown on the first frames had no answer yet and loaded at every start, whatever
-/// its saved answer said. The ticks wait for the restore: a list still fresh on disk is not loaded.
+/// read, so a list shown on the first frames was decided without its saved answer. The ticks wait
+/// for the restore. A saved copy then loads once when its lease appears (switch plan S7), as the
+/// pages always loaded one, and the list shows the saved rows until that answer lands.
 #[test]
 fn a_list_shown_before_the_restore_landed_waits_for_its_saved_answer() {
     let dir = ScratchDir::new("lists-restore-race");
@@ -333,16 +346,32 @@ fn a_list_shown_before_the_restore_landed_waits_for_its_saved_answer() {
     first.settle();
     drop(first);
 
-    let mut second = Rig::at(&dir, &[("gh", &units)], START.plus(Duration::from_secs(10)));
+    let hold = Hold::default();
+    let restarted = Units::new(
+        UnitAnswers::default().rows("mine:open", vec![row(1), row(2)]).held("mine:open", &hold),
+    );
+    let mut second = Rig::at(&dir, &[("gh", &restarted)], START.plus(Duration::from_secs(10)));
     second.show(&key, vec![unit("mine:open")]);
-    second.frame();
-    second.settle();
-    second.frame();
+    cv_testkit::poll_until("the saved copy to be asked", || {
+        second.frame();
+        second.services.lists.is_loading(&key)
+    });
 
-    assert_eq!(units.asked(), ["mine:open"], "the restart asked no host");
     let view = second.services.lists.view(&key).expect("planned");
     assert_eq!(view.rows.iter().map(|row| row.number).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!((view.age, view.state), (Some(START), ListState::Saved));
+    assert_eq!(
+        (view.age, view.state),
+        (Some(START), ListState::Saved),
+        "decided after the restore"
+    );
+    hold.release();
+    second.settle();
+    assert_eq!(restarted.asked(), ["mine:open"], "the saved copy is checked once");
+    let view = second.services.lists.view(&key).expect("planned");
+    assert_eq!(
+        (view.age, view.state),
+        (Some(START.plus(Duration::from_secs(10))), ListState::Checked)
+    );
 }
 
 /// The disk tier's writer is busy past the exit's wait: the exit goes on and says so.
@@ -585,4 +614,119 @@ fn a_removed_connection_fails_its_units_without_a_panic() {
     rig.settle();
     assert!(rig.services.lists.view(&key).is_none(), "its lists left");
     assert_eq!(units.asked(), Vec::<String>::new());
+}
+
+/// Regression (switch plan S1): a lease set lived until its holder replaced it, so a page that was
+/// no longer shown, and so no longer called, kept its lists loading. A lease set lives for the
+/// frame it was set in: a holder that does not renew it loses it at the next tick.
+#[test]
+fn a_lease_not_renewed_in_a_frame_ends_at_the_tick() {
+    let dir = ScratchDir::new("lists-frame-lease");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
+    rig.services.lists.set_recipe(&key, listed, None);
+    let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
+    rig.services.lists.set_leases("hidden page", vec![lease]);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked(), ["mine:open"], "leased in the frame it was set");
+
+    rig.clock.advance(Duration::from_mins(5));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked(), ["mine:open"], "not renewed: no lease, no load");
+
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+    rig.clock.advance(Duration::from_mins(5));
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked().len(), 3, "renewed each frame: due again after the interval");
+}
+
+/// Regression (switch plan S2): no page could tell a running load from a wanted one, which
+/// "Loading" and "Checking now" need. A list says it loads only while a load of one of its units
+/// runs: not while it is only planned or wanted, and not after the answer landed.
+#[test]
+fn a_list_says_loading_only_while_a_load_runs() {
+    let dir = ScratchDir::new("lists-loading");
+    let hold = Hold::default();
+    let answers = UnitAnswers::default().rows("mine:open", vec![row(1)]).held("mine:open", &hold);
+    let units = Units::new(answers);
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
+    rig.services.lists.set_recipe(&key, listed, None);
+    rig.services.lists.refresh(std::slice::from_ref(&key), Want { by_user: true, class: 0 });
+    rig.frame();
+    assert!(!rig.services.lists.is_loading(&key), "wanted, but no lease reaches it");
+
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    assert!(rig.services.lists.is_loading(&key), "its load runs");
+    let other = ListKey { state: StateFilter::Merged, ..key.clone() };
+    assert!(!rig.services.lists.is_loading(&other), "a list nobody planned");
+
+    hold.release();
+    rig.settle();
+    assert!(!rig.services.lists.is_loading(&key), "the answer landed");
+    assert_eq!(units.asked(), ["mine:open"]);
+}
+
+/// Regression (switch plan S8): the lists took the stored connections only at the first frame's
+/// end, so the cards a page built in the first frame had no stamp, no key and no lease.
+#[test]
+fn the_lists_know_the_connections_before_the_first_frame() {
+    let dir = ScratchDir::new("lists-connections-at-start");
+    let units = Units::new(UnitAnswers::default());
+    let stored = Rig::at(&dir, &[("gh", &units)], START);
+    let stamp = stored.services.lists.stamp("gh").expect("synced by the clock's restart");
+    drop(stored);
+
+    let started = services(&dir, &[("gh", &units)], &egui::Context::default());
+    assert_eq!(started.lists.stamp("gh"), Some(stamp), "known before any frame ended");
+}
+
+/// What a page's test waits for (switch plan S13): a list is settled once the saved units are in
+/// and none of its units flies, waits for a want, or has neither an answer nor an error. A hold
+/// is told per connection.
+#[test]
+fn a_list_is_settled_only_after_its_wanted_load_landed() {
+    let dir = ScratchDir::new("lists-settled");
+    let hold = Hold::default();
+    let answers = UnitAnswers::default().rows("mine:open", vec![row(1)]).held("mine:open", &hold);
+    let units = Units::new(answers);
+    let mut rig = Rig::at(&dir, &[("gh", &units)], START);
+    let key = rig.key("gh");
+    let keys = std::slice::from_ref(&key);
+    assert!(!rig.services.lists.is_settled(keys), "the saved units are not in");
+    rig.idle();
+    rig.frame();
+    assert!(!rig.services.lists.is_settled(keys), "not planned yet");
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
+    rig.services.lists.set_recipe(&key, listed, None);
+    assert!(!rig.services.lists.is_settled(keys), "neither an answer nor an error");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    assert!(rig.services.lists.is_loading(&key));
+    assert!(!rig.services.lists.is_settled(keys), "its load flies");
+
+    hold.release();
+    rig.settle();
+    assert!(rig.services.lists.is_settled(keys), "the answer landed");
+    rig.services.lists.refresh(keys, Want { by_user: true, class: 0 });
+    assert!(!rig.services.lists.is_settled(keys), "a want waits");
+    rig.frame();
+    rig.settle();
+    assert!(rig.services.lists.is_settled(keys));
+    assert_eq!(units.asked().len(), 2);
+
+    assert!(!rig.services.lists.is_held("gh"));
+    rig.services.lists.hold("gh");
+    assert!(rig.services.lists.is_held("gh"));
+    rig.services.lists.release("gh");
+    assert!(!rig.services.lists.is_held("gh"));
 }
