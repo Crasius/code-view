@@ -516,15 +516,8 @@ fn paint_pull_request(
     let identities = hosts.identities;
     let me = identities.known(connection_id);
     let ask = RowAsk { connection_id, has_token, is_running, failure, me: me.as_ref(), identities };
-    let status_row = StatusRow::new(
-        connection_id,
-        result.kind,
-        has_token,
-        stat_row.storage_key.clone(),
-        result.answered_wall(),
-        pull_request,
-    );
-    let checks = hosts.statuses.checks(&status_row, pull_request.checks);
+    let status_row = StatusRow::new(result, stat_row.storage_key.clone(), pull_request);
+    let checks = hosts.statuses.checks(&status_row);
     let reviewers = hosts.statuses.reviewers(&status_row, &pull_request.reviewers);
     let required_approvals = hosts.statuses.required_approvals(&status_row);
     let me = me.as_ref().filter(|_| has_token);
