@@ -27,7 +27,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use review_core::http::{self, Api, Class};
+use review_core::http::{self, Api, Class, ProbeState};
 use review_core::listing::{ErrorKind, UnitAnswer, UnitId, UnitRequest};
 use review_core::{Clock, WallTime};
 
@@ -144,9 +144,9 @@ pub struct Engine {
     last_paced: Option<Duration>,
     /// The reason each held unit was last journalled with.
     logged: HashMap<UnitKey, Reason>,
-    /// The gates the last decision saw paused, with whether their probe was armed: a tick decides
-    /// again when one of them ended or changed (rule 4 of the policy).
-    paused: Vec<(ConnectionStamp, Api, bool)>,
+    /// The gates the last decision saw paused, with where their probe stood: a tick decides again
+    /// when one of them ended or its probe moved (rule 4 of the policy).
+    paused: Vec<(ConnectionStamp, Api, ProbeState)>,
 }
 
 impl Engine {
@@ -266,10 +266,10 @@ impl Engine {
         }
     }
 
-    /// A gate the last decision saw paused ended or had its probe armed since.
+    /// A gate the last decision saw paused ended or had its probe move since.
     fn has_gate_moved(&self) -> bool {
-        self.paused.iter().any(|(connection, api, is_probing)| {
-            self.gates.pause(connection, *api).map(|pause| pause.is_probing) != Some(*is_probing)
+        self.paused.iter().any(|(connection, api, probe)| {
+            self.gates.pause(connection, *api).map(|pause| pause.probe) != Some(*probe)
         })
     }
 
@@ -288,13 +288,14 @@ impl Engine {
             hosts.set_connection(connection.clone(), self.gates.connection(connection));
         }
         for (connection, api) in gates {
-            let pause = self.gates.pause(connection, api).map(|pause| Paused {
-                until: now.plus(pause.resumes_in),
-                is_probing: pause.is_probing,
-            });
+            let pause = self.gates.pause(connection, api);
             if let Some(pause) = pause {
-                self.paused.push((connection.clone(), api, pause.is_probing));
+                self.paused.push((connection.clone(), api, pause.probe));
             }
+            let pause = pause.map(|pause| Paused {
+                until: now.plus(pause.resumes_in),
+                is_probing: pause.probe != ProbeState::None,
+            });
             let quota = self.gates.quota(connection, api).map(|reading| Quota {
                 remaining: reading.remaining,
                 limit: reading.limit,

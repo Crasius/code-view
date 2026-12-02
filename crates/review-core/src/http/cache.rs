@@ -109,11 +109,12 @@ impl Cache {
         let priority = Priority::new(budget::priority().class());
         let key = key_of(&request, may_wait);
         let label = traffic::current_connection().unwrap_or_else(|| super::origin(request.url()));
-        let (mut receiver, joined) = {
+        // Only decided under the lock: what the decision starts runs after it is released.
+        let (mut receiver, start) = {
             let mut in_flight = self.in_flight();
             let epoch = self.0.write_epoch.load(Ordering::SeqCst);
             if let Some(flight) = in_flight.get(&key).filter(|flight| flight.epoch == epoch) {
-                (flight.receiver.clone(), Some(flight.priority.clone()))
+                (flight.receiver.clone(), Start::Join(flight.priority.clone()))
             } else {
                 let (sender, receiver) = watch::channel(None);
                 let id = self.0.next_flight.fetch_add(1, Ordering::Relaxed);
@@ -123,15 +124,22 @@ impl Cache {
                 let connection = traffic::current_connection();
                 let scope = Scope { connection, may_wait, priority: priority.clone() };
                 let leader = Leader { cache: self.clone(), key, id };
-                tokio::spawn(send(client, request, leader, sender, scope));
-                (receiver, None)
+                (receiver, Start::Lead(leader, sender, scope))
             }
         };
-        // Outside the lock: raising wakes the gates.
-        let is_shared = joined.is_some();
-        if let Some(leader) = joined {
-            leader.raise(priority.class());
-        }
+        // A runtime that shuts down drops the task inside `spawn`, and with it the leader, which
+        // takes the lock: spawned under it, that thread would wait for itself.
+        let is_shared = match start {
+            Start::Join(leader) => {
+                // Raising wakes the gates.
+                leader.raise(priority.class());
+                true
+            }
+            Start::Lead(leader, sender, scope) => {
+                tokio::spawn(send(client, request, leader, sender, scope));
+                false
+            }
+        };
         match receiver.wait_for(Option::is_some).await {
             Ok(answer) => {
                 if is_shared {
@@ -139,7 +147,8 @@ impl Cache {
                 }
                 answer.clone().expect("waited for a value")
             }
-            // Only a panic inside `send` drops the sender without an answer.
+            // A panic inside `send`, or a runtime that shut down before the task ran, drops the
+            // sender without an answer.
             Err(_) => {
                 Err(ProviderError::Network("the request stopped before it was answered".to_owned()))
             }
@@ -153,6 +162,13 @@ impl Cache {
     fn store(&self) -> MutexGuard<'_, Store> {
         self.0.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// What a fetch found under the lock: a request in flight to join (its class, to raise), or none,
+/// so it leads one.
+enum Start {
+    Join(Priority),
+    Lead(Leader, watch::Sender<Shared>, Scope),
 }
 
 /// The caller's task-local scopes, carried onto the task that sends: its connection, whether it
@@ -325,6 +341,9 @@ impl Store {
 /// only ends more sharing.
 #[cfg(test)]
 mod tests {
+    use std::future::Future as _;
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::task::Poll;
     use std::time::Duration;
 
     use bytes::Bytes;
@@ -333,10 +352,10 @@ mod tests {
     use serde_json::{Value, json};
     use tokio::task::JoinHandle;
     use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
     use super::{Cache, Fetched, MAX_CACHED_BYTES, MAX_ENTRY_BYTES, Store};
-    use crate::error::Result;
+    use crate::error::{ProviderError, Result};
     use crate::http::{self, Api, Class, budget};
 
     fn fetched(bytes: usize) -> Fetched {
@@ -487,12 +506,18 @@ mod tests {
         waited.expect("ran").expect("answer");
     }
 
-    /// Waits in real time until `server` received `count` requests.
-    async fn received(server: &MockServer, count: usize) {
-        let started = std::time::Instant::now();
-        while server.received_requests().await.unwrap_or_default().len() < count {
-            assert!(started.elapsed() < Duration::from_secs(10), "{count} requests arrive");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+    /// Answers with the slots its origin's REST gate holds while the request is at the host, read
+    /// as it answers: the request's slot is held for certain then.
+    struct HeldWhileAnswering {
+        origin: String,
+        held: Arc<Mutex<Option<[usize; 4]>>>,
+    }
+
+    impl Respond for HeldWhileAnswering {
+        fn respond(&self, _: &Request) -> ResponseTemplate {
+            let held = http::slots(&self.origin, Api::Rest).held;
+            *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
+            ResponseTemplate::new(200).set_body_json(json!([{ "id": 1 }]))
         }
     }
 
@@ -500,21 +525,47 @@ mod tests {
     /// read-ahead counted as a click at the gate.
     #[tokio::test]
     async fn the_class_travels_to_the_sending_task() {
-        let server = slow_pipelines_once().await;
+        let server = MockServer::start().await;
+        let held = Arc::new(Mutex::new(None));
+        let responder = HeldWhileAnswering { origin: server.uri(), held: held.clone() };
+        Mock::given(method("GET")).respond_with(responder).expect(1).mount(&server).await;
         let cache = Cache::default();
         let client = Client::new();
         let request = client.get(format!("{}/pipelines", server.uri())).build().expect("request");
-        let fetch = tokio::spawn(http::in_class(Class::Background, {
-            let cache = cache.clone();
-            async move { cache.fetch(client, request).await }
-        }));
-        received(&server, 1).await;
-        assert_eq!(
-            budget::held(&server.uri(), Api::Rest),
-            [1, 0, 0, 0],
-            "the request holds a background slot"
+        http::in_class(Class::Background, cache.fetch(client, request)).await.expect("answer");
+        let held = *held.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(held, Some([1, 0, 0, 0]), "the request held a background slot");
+    }
+
+    /// Regression: the shared request was spawned while the cache's lock was held. A runtime that
+    /// shuts down drops a task inside `spawn`, and with it the leader, which takes that lock: the
+    /// thread waited for itself, and with the app's one cache every later GET waited too. Here the
+    /// runtime is gone before the fetch spawns; nothing reaches the network, as the request's
+    /// future is dropped before its first poll.
+    #[test]
+    fn a_fetch_on_a_runtime_that_shut_down_ends_without_waiting_for_itself() {
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let handle = runtime.handle().clone();
+        drop(runtime);
+        let cache = Cache::default();
+        let (sender, answers) = std::sync::mpsc::channel();
+        let fetching = cache.clone();
+        std::thread::spawn(move || {
+            let _entered = handle.enter();
+            let client = Client::new();
+            let request = client.get("http://127.0.0.1:9/pulls/1").build().expect("request");
+            let fetch = std::pin::pin!(fetching.fetch(client, request));
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            sender.send(fetch.poll(&mut context)).expect("the test waits for the answer");
+        });
+        // Our own bound: the fetch ends at its first poll, or waits for itself forever.
+        let answer = answers.recv_timeout(Duration::from_secs(5)).expect("the fetch ended");
+        assert!(
+            matches!(answer, Poll::Ready(Err(ProviderError::Network(_)))),
+            "the request stopped: {answer:?}"
         );
-        fetch.await.expect("ran").expect("answer");
+        assert!(cache.in_flight().is_empty(), "the stopped request left no flight behind");
     }
 
     /// Regression: a read-ahead queued behind the background room kept a click that asked the same
@@ -562,7 +613,7 @@ mod tests {
     /// Waits in real time until `count` requests queue for a REST slot at `origin`.
     async fn queued(origin: &str, count: usize) {
         let started = std::time::Instant::now();
-        while budget::queued(origin, Api::Rest) != count {
+        while http::slots(origin, Api::Rest).queued != count {
             assert!(started.elapsed() < Duration::from_secs(10), "{count} requests queue");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -601,8 +652,9 @@ mod tests {
             .expect("the click raised the request it joined")
             .expect("ran")
             .expect("answer");
-        assert_eq!(budget::queued(&origin, Api::Rest), 1, "the other read-ahead still waits");
-        assert_eq!(budget::held(&origin, Api::Rest), [2, 0, 0, 0], "only the room's own slots");
+        let slots = http::slots(&origin, Api::Rest);
+        assert_eq!(slots.queued, 1, "the other read-ahead still waits");
+        assert_eq!(slots.held, [2, 0, 0, 0], "only the room's own slots");
         assert_eq!(server.received_requests().await.unwrap_or_default().len(), 1);
         drop(room);
         let (first, second) = read_ahead.await.expect("ran");

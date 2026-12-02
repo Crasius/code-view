@@ -13,7 +13,7 @@ use cv_widgets::states::{self, Action};
 use cv_widgets::time_text::{countdown, countdown_changes_in};
 use egui::Ui;
 use review_core::ProviderKind;
-use review_core::http::{self, Api};
+use review_core::http::{self, Api, ProbeState};
 
 use super::graph::layout as graph_layout;
 use super::graph::stage_card;
@@ -41,8 +41,11 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
     let platform = session.kind.label();
     let open_label = states::open_on_platform(session.kind);
     let web_url = session.detail.ready().map(|detail| detail.summary.web_url.clone());
-    // "Retry now" armed a probe that is not answered yet: the tab's waiting load goes out as a test.
-    let is_probing = http::pause_of(&limit.origin, Api::Rest).is_some_and(|pause| pause.is_probing);
+    // A request went out as "Retry now"'s test and its answer is not in. The tab waits only while
+    // its own REST load waits out the pause, and that load takes an armed probe at once, so the
+    // tab has no armed state of its own to tell.
+    let is_probing = http::pause_of(&limit.origin, Api::Rest)
+        .is_some_and(|pause| pause.probe == ProbeState::Out);
     let mut choices = Vec::new();
     if !session.has_token {
         choices.push((Action::primary(icons::KEY, "Add a token"), WaitChoice::AddToken));
@@ -60,7 +63,7 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
     let resumes_in = countdown(limit.resumes_in);
     let detail = if is_probing {
         format!(
-            "One request goes out to see whether {platform} accepts requests again. If not, the pipelines load on their own in {resumes_in}."
+            "One request is on its way to see whether {platform} accepts requests again. If not, the pipelines load on their own in {resumes_in}."
         )
     } else if session.has_token {
         format!(

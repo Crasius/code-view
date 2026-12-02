@@ -3,7 +3,7 @@
 //! limits, and add a token to an anonymous connection).
 
 use egui::{Align, Frame, Layout, Margin, RichText, Stroke, Ui};
-use review_core::http::{self, Api};
+use review_core::http::{self, Api, ProbeState};
 
 use cv_base::theme::{self, Palette, icons, style};
 use cv_runtime::intents;
@@ -35,10 +35,9 @@ pub fn show(ui: &mut Ui, services: &Services) {
 /// One notice: the clock, what waits and for how long, and the ways forward.
 fn strip(ui: &mut Ui, notice: &RateLimited, palette: &Palette) {
     let platform = notice.connection.kind.label();
-    // "Retry now" armed a probe that is not answered yet: the next request goes out as a test.
-    let is_probing =
-        http::pause_of(&notice.origin, notice.api).is_some_and(|pause| pause.is_probing);
-    let (headline, detail) = texts(notice, platform, is_probing);
+    let probe =
+        http::pause_of(&notice.origin, notice.api).map_or(ProbeState::None, |pause| pause.probe);
+    let (headline, detail) = texts(notice, platform, probe);
     Frame::new()
         .fill(palette.surface_subtle)
         .stroke(Stroke::new(1.0, palette.border))
@@ -73,27 +72,39 @@ fn strip(ui: &mut Ui, notice: &RateLimited, palette: &Palette) {
                     });
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    actions(ui, notice, platform, is_probing);
+                    actions(ui, notice, platform, probe == ProbeState::Out);
                 });
             });
         });
 }
 
-/// The headline and the detail line of `notice`; while a probe is out, what it tries.
-fn texts(notice: &RateLimited, platform: &str, is_probing: bool) -> (String, String) {
-    if is_probing {
-        let what = match notice.api {
-            Api::Rest => "this connection",
-            Api::GraphQl => "this connection's GraphQL requests",
-        };
-        return (
-            format!("{platform} is rate-limiting {what} — trying one request now"),
-            format!(
-                "{}: the next request goes out as a test. If {platform} still refuses it, the rest go out on their own in {}.",
-                notice.connection.name,
-                time_text::countdown(notice.resumes_in)
-            ),
-        );
+/// The headline and the detail line of `notice`, with where "Retry now"'s probe stands: out (one
+/// request is on its way as the test) or armed (the next request to the host will be).
+fn texts(notice: &RateLimited, platform: &str, probe: ProbeState) -> (String, String) {
+    let name = &notice.connection.name;
+    let resumes_in = time_text::countdown(notice.resumes_in);
+    let what = match notice.api {
+        Api::Rest => "this connection",
+        Api::GraphQl => "this connection's GraphQL requests",
+    };
+    match probe {
+        ProbeState::Out => {
+            return (
+                format!("{platform} is rate-limiting {what} — trying one request now"),
+                format!(
+                    "{name}: one request is on its way as a test. If {platform} still refuses it, the rest go out on their own in {resumes_in}."
+                ),
+            );
+        }
+        ProbeState::Armed => {
+            return (
+                format!("{platform} is rate-limiting {what} — retrying in {resumes_in}"),
+                format!(
+                    "{name}: the next request to {platform} goes out as a test. Until one does, the rest go out on their own in {resumes_in}."
+                ),
+            );
+        }
+        ProbeState::None => {}
     }
     match notice.api {
         Api::Rest => (
@@ -121,8 +132,8 @@ fn texts(notice: &RateLimited, platform: &str, is_probing: bool) -> (String, Str
     }
 }
 
-/// The platform's limits, retry now (shown disabled while its probe is out), and for an anonymous
-/// connection: add a token.
+/// The platform's limits, retry now (shown disabled only while its probe is out: armed, it stays
+/// usable), and for an anonymous connection: add a token.
 fn actions(ui: &mut Ui, notice: &RateLimited, platform: &str, is_probing: bool) {
     let docs = rate_limit_docs(&notice.connection);
     let docs_label = format!("Open {platform} rate limit docs");

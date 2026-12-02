@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use review_core::http::ProbeState;
 use review_core::{Connection, ProviderKind};
 use review_store::{AppPaths, AppSettings, ConnectionStore};
 use serde_json::{Value, json};
@@ -259,24 +260,72 @@ fn graphql_limit_does_not_hold_back_the_pipelines() {
     });
     assert!(has(&harness, "everything else loads as usual"));
     assert!(has(&harness, "Add a token"), "an anonymous connection is offered a token");
+    fixture.recorder.enter("probe armed");
     harness.click_at(harness.get_by_label("Retry now").rect());
     // "Retry now" arms one probe: only a GraphQL request that the host answers ends the pause.
     // The tab's GraphQL reads were left out already and none goes out here, so the probe waits for
-    // the next one and the banner stays; before, Retry now ended the pause unasked. The banner
-    // says so instead of offering the same button again.
-    wait_until_unsettled(&mut harness, "the banner saying the probe is out", |harness| {
-        has(
-            harness,
-            "GitLab is rate-limiting this connection's GraphQL requests — trying one request now",
-        )
+    // the next one. Regression: the banner said "trying one request now" with a disabled button
+    // although no request went out; it says what waits for the next one and keeps Retry now.
+    wait_until_unsettled(&mut harness, "the banner saying the next request is the test", |h| {
+        has(h, "the next request to GitLab goes out as a test")
     });
     pump(&mut harness, 1.0);
     let origin = fixture.host.uri().trim_end_matches('/').to_owned();
     let pause = review_core::http::pause_of(&origin, review_core::http::Api::GraphQl);
-    assert!(pause.is_some_and(|pause| pause.is_probing), "a probe is armed: {pause:?}");
-    assert!(has(&harness, "the next request goes out as a test"));
-    assert!(harness.query_by_label("Retry now").is_none(), "no second Retry now meanwhile");
+    assert!(pause.is_some_and(|pause| pause.probe == ProbeState::Armed), "armed: {pause:?}");
+    let sent = fixture.recorder.endpoints("probe armed");
+    assert_eq!(sent.get("POST /api/graphql"), None, "no GraphQL request went out: {sent:?}");
+    assert!(!has(&harness, "trying one request now"), "nothing is being tried");
+    assert!(has(
+        &harness,
+        "GitLab is rate-limiting this connection's GraphQL requests — retrying in"
+    ));
+    assert!(harness.query_by_label("Retry now").is_some(), "Retry now stays usable");
     assert!(has(&harness, "test-3-1"), "the jobs stay on screen");
+}
+
+/// The list chip's own "Retry now" sends the probe: the card's waiting listing goes out as the
+/// test, the banner says one request is being tried, and the chip shows the load that tries
+/// instead of the countdown. Before, nothing tested that the chip probes, nor that a pause whose
+/// probe is out leaves the chip's holds.
+#[test]
+fn the_list_chips_retry_now_sends_the_probe() {
+    let listing = "/api/v4/groups/group/merge_requests";
+    let fixture = Fixture::new("chip-probe", 30);
+    fixture.limit_once(listing, 2391);
+    fixture.recorder.enter("limited");
+    let mut harness = fixture.harness();
+    wait_until_unsettled(&mut harness, "the chip waiting for GitLab", |harness| {
+        has(harness, "Waiting for GitLab")
+    });
+    fixture.opening.hold_next(listing);
+    let chip = harness
+        .query_all_by(|node| node.label().is_some_and(|label| label.starts_with("Retry now ")))
+        .next()
+        .expect("the chip's Retry now")
+        .rect();
+    harness.click_at(chip);
+    wait_until_unsettled(&mut harness, "the probe out at the host", |harness| {
+        fixture.opening.is_holding() && has(harness, "trying one request now")
+    });
+    let origin = fixture.host.uri().trim_end_matches('/').to_owned();
+    let pause = review_core::http::pause_of(&origin, review_core::http::Api::Rest);
+    assert!(pause.is_some_and(|pause| pause.probe == ProbeState::Out), "out: {pause:?}");
+    assert!(has(&harness, "GitLab is rate-limiting this connection — trying one request now"));
+    assert!(has(&harness, "one request is on its way as a test"));
+    assert!(harness.query_by_label("Trying").is_some(), "the banner's button waits for it");
+    assert!(harness.query_by_label("Retry now").is_none(), "no second probe meanwhile");
+    assert!(!has(&harness, "Waiting for GitLab"), "the chip shows the load that tries");
+
+    fixture.opening.let_go();
+    wait_until_unsettled(&mut harness, "the list after the probe", |harness| {
+        has(harness, "Change 27") && !has(harness, "is rate-limiting")
+    });
+    let limited = fixture.recorder.endpoints("limited");
+    assert!(
+        limited.get(&format!("GET {listing}")).is_some_and(|count| *count >= 1),
+        "the probe was the listing: {limited:?}"
+    );
 }
 
 /// A GraphQL pause holds the list rows' checks back for as long as it lasts (gitlab.com's
@@ -390,8 +439,21 @@ fn rate_limited_jobs_show_a_waiting_state_with_ways_out() {
     assert!(has(&harness, "The pipelines load on their own in 40 min; a token raises the limit."));
     assert!(has(&harness, "Add a token") && has(&harness, "Open on GitLab"), "the ways forward");
     assert!(!has(&harness, "test-3-1"));
-    // The banner above offers Retry now as well; either ends the pause.
+    // The banner above offers Retry now as well; either sends the waiting jobs read as the probe,
+    // and the tab says it checks while that one is out.
+    let jobs = format!("/api/v4/projects/{PROJECT_ID}/pipelines/{PIPELINE_ID}/jobs");
+    fixture.opening.hold_next(&jobs);
     harness.click_at(harness.query_all_by_label("Retry now").next().expect("Retry now").rect());
+    // The probe is taken on a background thread, maybe between the banner's and the tab's drawing
+    // in one frame: wait until both drew it out.
+    wait_until_unsettled(&mut harness, "the tab checking GitLab", |harness| {
+        fixture.opening.is_holding()
+            && has(harness, "Checking GitLab")
+            && has(harness, "trying one request now")
+    });
+    assert!(has(&harness, "One request is on its way to see whether GitLab accepts requests"));
+    assert!(harness.query_by_label("Retry now").is_none(), "no second probe meanwhile");
+    fixture.opening.let_go();
     wait_until_unsettled(&mut harness, "the jobs after Retry now", |harness| {
         has(harness, "test-3-1")
     });
@@ -1561,6 +1623,10 @@ fn row_statuses(request: &Request) -> Value {
 /// against 6). A host takes far longer to answer. Once armed, the relay holds the first such read's
 /// answer until both loads asked for their other half (discussions, pipelines), which each sends
 /// right after its merge request read joined or went out: the join no longer rests on timing.
+///
+/// It also holds, on request, the answer to the next GET of a path the test names until the test
+/// lets it go ([`Self::hold_next`], [`Self::let_go`]): a "Retry now" probe stays out for as long
+/// as the test looks at it.
 #[derive(Default)]
 struct OpeningReads {
     state: Mutex<OpeningState>,
@@ -1572,6 +1638,10 @@ struct OpeningState {
     stage: OpeningStage,
     has_discussions: bool,
     has_pipelines: bool,
+    /// The path whose next GET is held, until it reaches the relay.
+    next: Option<String>,
+    /// A GET of that path is held now.
+    is_holding: bool,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -1594,10 +1664,46 @@ impl OpeningReads {
     fn state(&self) -> MutexGuard<'_, OpeningState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Holds the answer to the next GET of `path` (with any query) from now on.
+    fn hold_next(&self, path: &str) {
+        self.state().next = Some(path.to_owned());
+    }
+
+    /// Whether a GET of the named path is held now.
+    fn is_holding(&self) -> bool {
+        self.state().is_holding
+    }
+
+    /// Lets the held answer go out.
+    fn let_go(&self) {
+        self.state().is_holding = false;
+        self.changed.notify_all();
+    }
+
+    /// Whether `target` (a request line's) is the named path's next GET; it is held from now on.
+    fn holds_named(state: &mut OpeningState, target: &[u8]) -> bool {
+        let Some(path) = state.next.as_deref() else {
+            return false;
+        };
+        let rest = target.strip_prefix(path.as_bytes());
+        if !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(b"?")) {
+            return false;
+        }
+        state.next = None;
+        state.is_holding = true;
+        true
+    }
 }
 
 impl Hold for OpeningReads {
     fn holds(&self, line: &[u8]) -> bool {
+        if let Some(target) =
+            line.strip_prefix(b"GET ").and_then(|rest| rest.strip_suffix(b" HTTP/1.1"))
+            && Self::holds_named(&mut self.state(), target)
+        {
+            return true;
+        }
         let merge_request =
             format!("/api/v4/projects/{}/merge_requests/{IID}", urlencoding::encode(PROJECT));
         let Some(target) =
@@ -1622,14 +1728,16 @@ impl Hold for OpeningReads {
         false
     }
 
-    /// Bounded, so an app that stopped asking for one of the halves fails its test (the held load
-    /// times out) instead of leaving the relay's thread waiting.
+    /// Bounded, so an app that stopped asking for one of the halves, or a test that never lets
+    /// go, fails its test (the held load times out) instead of leaving the relay's thread waiting.
     fn release(&self) {
         let state = self.state();
         let _bounded = self
             .changed
             .wait_timeout_while(state, LIMIT, |state| {
-                !(state.has_discussions && state.has_pipelines)
+                state.is_holding
+                    || (state.stage == OpeningStage::Held
+                        && !(state.has_discussions && state.has_pipelines))
             })
             .unwrap_or_else(PoisonError::into_inner);
     }

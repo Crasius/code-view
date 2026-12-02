@@ -174,7 +174,7 @@ fn a_pause_inside_a_load_becomes_waiting() {
     rig.tick();
     // The service's gates read the same pause (`Gates::pause`); the scripted host is told.
     let gate_pause = Duration::from_secs(60);
-    rig.host.set_pause(Some(http::Pause { resumes_in: gate_pause, is_probing: false }));
+    rig.host.set_pause(Some(http::Pause { resumes_in: gate_pause, probe: http::ProbeState::None }));
     let lines = rig.settle();
 
     let facts = rig.store.facts().into_iter().next().expect("one unit");
@@ -209,7 +209,7 @@ fn a_pause_that_ended_without_a_list_answer_frees_the_held_unit_at_the_next_tick
     rig.shown(vec![unit("repo:a")]);
     rig.tick();
     rig.settle();
-    let pause = http::Pause { resumes_in: Duration::from_mins(50), is_probing: false };
+    let pause = http::Pause { resumes_in: Duration::from_mins(50), probe: http::ProbeState::None };
     rig.host.set_pause(Some(pause));
     rig.clock.advance(Duration::from_secs(10));
     rig.tick();
@@ -459,8 +459,10 @@ fn every_load_and_every_skip_gives_a_journal_line() {
         "the hold is written once although two ticks decided it"
     );
 
-    rig.host
-        .set_pause(Some(http::Pause { resumes_in: Duration::from_secs(600), is_probing: false }));
+    rig.host.set_pause(Some(http::Pause {
+        resumes_in: Duration::from_secs(600),
+        probe: http::ProbeState::None,
+    }));
     rig.clock.advance(Duration::from_secs(200));
     let lines = rig.tick();
     assert_eq!(held_by(&lines, Reason::WaitingForHost), ["repo:ok"]);
