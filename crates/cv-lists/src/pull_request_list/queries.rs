@@ -26,10 +26,10 @@ pub(crate) use self::card_freshness::{CardFreshness, Moment};
 pub(crate) use self::connections::cache_stamp;
 use self::connections::takes_part;
 pub(super) use self::connections::{knows_me, signature};
-use self::leases::Leasing;
-use self::listing::Filtered;
+use self::leases::{Leasing, Names};
 #[cfg(test)]
 pub(super) use self::listing::ask;
+use self::listing::{Asked, Filtered};
 pub(super) use self::listing::{Listing, set_recipes};
 use super::ListSource;
 use super::changes::RowChanges;
@@ -125,7 +125,7 @@ impl ConnectionQueries {
         let filter = filter.filter(|_| source.is_overview());
         if self.key.as_ref() == Some(&key) {
             let cards = (&mut self.results[..], &mut self.leasing);
-            self.filtered.follow(services, cards, (scope, state), filter.as_ref(), true);
+            self.filtered.follow(services, cards, (scope, state), filter.as_ref(), Asked::ByOwner);
             return;
         }
         if self.key.as_ref().is_some_and(|old| old.state != key.state) {
@@ -133,7 +133,6 @@ impl ConnectionQueries {
         }
         self.key = Some(key);
         self.results.clear();
-        self.filtered = Filtered::default();
         self.collapsible = source.is_overview();
         self.holder = if source.is_overview() { "overview" } else { "repository" };
         let (connections, repository): (Vec<Connection>, Option<&String>) = match source {
@@ -154,7 +153,7 @@ impl ConnectionQueries {
             self.results.push(ConnectionResult::new(services, &connection, listing));
         }
         let cards = (&mut self.results[..], &mut self.leasing);
-        self.filtered.follow(services, cards, (scope, state), filter.as_ref(), false);
+        self.filtered.rebuilt(services, cards, (scope, state), filter.as_ref());
         let cards = self.results.iter().chain(self.filtered.own());
         let keys: HashSet<&ListKey> = cards.filter_map(|it| it.key()).collect();
         self.leasing.keep_owed(&keys);
@@ -200,12 +199,18 @@ impl ConnectionQueries {
                 && on_screen.contains(&result.connection_id)
         });
         let keys = shown.filter_map(|result| result.key().cloned()).collect();
-        self.leasing.set(services, self.holder, keys, true);
+        self.leasing.set(services, self.holder, keys, Names::Repository);
     }
 
-    /// Every card, and the filtered connection's own card while the filter's takes its place.
-    fn cards_and_own(&self) -> impl Iterator<Item = &ConnectionResult> {
+    /// Every card, and the filtered connection's own one aside: all the page loaded.
+    pub(crate) fn cards_and_own(&self) -> impl Iterator<Item = &ConnectionResult> {
         self.results.iter().chain(self.filtered.own())
+    }
+
+    /// The user saw the row of `pull_request`: no card marks it any more, the own one aside too.
+    pub(in crate::pull_request_list) fn seen(&mut self, pull_request: &PullRequestKey) {
+        seen(&mut self.results, pull_request);
+        seen(self.filtered.own_mut().map(std::slice::from_mut).unwrap_or_default(), pull_request);
     }
 
     /// The cards' leases and what they keep (`leases`).
@@ -227,7 +232,8 @@ impl ConnectionQueries {
         &self.results
     }
 
-    /// Every card, for what the page changes on them (the rows a user saw).
+    /// Every card, for tests that change one.
+    #[cfg(test)]
     pub(in crate::pull_request_list) fn cards_mut(&mut self) -> &mut [ConnectionResult] {
         &mut self.results
     }

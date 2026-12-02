@@ -573,7 +573,7 @@ impl PullRequestListPage {
             visible.seen = Some(key);
         }
         if let Some(key) = visible.seen.take() {
-            queries::seen(self.queries.cards_mut(), &key);
+            self.queries.seen(&key);
             queries::seen(self.favorites.cards_mut(), &key);
         }
         self.warming.rest(services, &visible.ahead, visible.rested);

@@ -1987,33 +1987,169 @@ fn a_repository_filter_lists_a_repository_outside_the_loaded_rows() {
     assert_eq!(numbers(&harness), Some(vec![7]));
     let services = harness.state().services.as_ref().expect("made");
     let lines = loads(services, &web);
-    assert!(lines.iter().all(|line| line.contains(" user loaded")), "by the user: {lines:?}");
+    assert!(lines.len() == 1 && lines[0].contains(" user loaded"), "by the user: {lines:?}");
 }
 
-/// The overview's own load is held when the filter is set: the filtered repository's list does
-/// not wait for it, it loads next, by the user, and shows while the other load still flies.
+/// The overview's two units come due by age: the first one's load is held, the second waits for
+/// the stagger on the stopped clock. The filter set then loads its repository at once, by the
+/// user, before the due unit starts and while the other load still flies.
 #[test]
 fn a_filter_set_during_a_load_loads_that_repository_next() {
-    let (open, web) = (overview_unit(StateFilter::Open), repository_unit("acme/web"));
-    let hold = Hold::default();
+    let web = repository_unit("acme/web");
     let answers = UnitAnswers::default()
-        .rows(&open, vec![row("acme/app", 1)])
-        .held(&open, &hold)
+        .rows("mine:a", vec![row("acme/a", 1)])
+        .rows("mine:b", vec![row("acme/b", 2)])
         .rows(&web, vec![row("acme/web", 7)]);
-    let host = Host::new(answers);
+    let host = Host { is_split: true, ..Host::new(answers.clone()) };
     let mut harness = page("lists-filter-during-load", Setup::new(&[("gl", &host)]));
-    step_until(&mut harness, "the overview's load", |_| asked(&host, &open) > 0);
+    settle(&mut harness);
+    let hold = Hold::default();
+    host.answer(answers.held("mine:a", &hold).held("mine:b", &hold));
+    let overview = |host: &Host| asked(host, "mine:a") + asked(host, "mine:b");
+    harness.state().clock.advance(longest_interval());
+    step_until(&mut harness, "the first due load", |_| overview(&host) == 3);
+    harness.run_steps(3);
+    assert_eq!(overview(&host), 3, "the second due unit waits for the stagger");
 
     filter(&mut harness, Some("acme/web"));
     step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    assert_eq!(overview(&host), 3, "the filter's list loaded before the due unit started");
     let services = harness.state().services.as_ref().expect("made");
-    assert!(loads(services, &open).is_empty(), "the overview's load still flies");
     let lines = loads(services, &web);
     assert!(lines.len() == 1 && lines[0].contains(" user loaded"), "by the user: {lines:?}");
 
     hold.release();
+    harness.state().clock.advance(Duration::from_secs(1));
+    step_until(&mut harness, "the due unit's load", |_| overview(&host) == 4);
     settle(&mut harness);
-    assert_eq!((asked(&host, &open), asked(&host, &web)), (1, 1));
+    assert_eq!(asked(&host, &web), 1);
+}
+
+/// Regression (review of prl-interest-a): the filter's list answers no rows. The card says so and
+/// offers to clear the filters, which brings the overview's rows back.
+#[test]
+fn an_empty_filter_list_offers_to_clear_the_filters() {
+    use cv_testkit::Clicks;
+    use egui::accesskit::Role;
+
+    let web = repository_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&web, Vec::new());
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-empty", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the empty note", |harness| {
+        has(harness, "No pull requests in this view.")
+    });
+    assert!(!has(&harness, "Change 1"), "the filter's card, not the overview's");
+
+    harness.click_at(harness.get_by_role_and_label(Role::Button, "Clear filters").rect());
+    step_until(&mut harness, "the overview's rows", |harness| has(harness, "Change 1"));
+    let filters = &harness.state().services.as_ref().expect("made").settings.list_filters;
+    assert_eq!(filters.repository, None);
+    assert_eq!(numbers(&harness), Some(vec![1]));
+}
+
+/// Regression (review of prl-interest-a): while the filter showed, the picker offered only the
+/// filtered repository, the connection's loaded rows being on its own card aside. They stay offered.
+#[test]
+fn the_picker_keeps_the_loaded_repositories_while_a_filter_is_set() {
+    use cv_testkit::Clicks;
+
+    let web = repository_unit("acme/web");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1), row("acme/other", 2)])
+        .rows(&web, vec![row("acme/web", 7)]);
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-picker-rows", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    settle(&mut harness);
+
+    harness.click_at(harness.get_by_label("Repository: acme/web").rect());
+    harness.run_steps(2);
+    let count = |label: &str| harness.query_all_by_label(label).count();
+    assert_eq!((count("acme/app  ·  gl"), count("acme/other  ·  gl")), (1, 1));
+}
+
+/// Regression (review of prl-interest-a): a state switch moved the filter's list into the other
+/// state's background set, and clearing the filter left it there: it was kept current until the
+/// next switch. A filter that goes leaves no list kept in any state.
+#[test]
+fn a_filter_cleared_after_a_state_switch_keeps_no_list() {
+    let (web_open, web_merged) =
+        (repository_unit("acme/web"), repository_unit_in("acme/web", StateFilter::Merged));
+    let open = overview_unit(StateFilter::Open);
+    let answers = UnitAnswers::default()
+        .rows(&open, vec![row("acme/app", 1)])
+        .rows(&overview_unit(StateFilter::Merged), Vec::new())
+        .rows(&web_open, vec![row("acme/web", 7)])
+        .rows(&web_merged, Vec::new());
+    let host = Host::new(answers);
+    let mut harness = page("lists-filter-cleared-after-switch", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    settle(&mut harness);
+    harness.state_mut().services().settings.list_filters.state = StateFilter::Merged;
+    settle(&mut harness);
+    filter(&mut harness, None);
+    settle(&mut harness);
+    let other = harness.state().page.queries.leasing().other();
+    assert!(other.iter().all(|key| key.repository.is_none()), "no filter's list in the background");
+
+    let ctx = harness.ctx.clone();
+    let Scene { services, page, clock, .. } = harness.state_mut();
+    let services = services.as_mut().expect("made in the first frame");
+    hidden_frame(page, services, &ctx);
+    clock.advance(longest_interval());
+    kept_frames(clock, page, services, &ctx);
+    assert_eq!(asked(&host, &open), 2, "the other state's card stays current");
+    assert_eq!((asked(&host, &web_open), asked(&host, &web_merged)), (1, 1), "the filter's do not");
+}
+
+/// Regression (review of prl-interest-a): a row the user saw in the filter's card stayed marked
+/// on the connection's own card, which syncs aside, and showed marked once the filter went.
+#[test]
+fn a_row_seen_under_the_filter_is_not_marked_once_it_is_cleared() {
+    let (open, web) = (overview_unit(StateFilter::Open), repository_unit("acme/web"));
+    let rows = |listed: PullRequestSummary| {
+        let overview = vec![listed.clone(), row("acme/app", 1)];
+        UnitAnswers::default().rows(&open, overview).rows(&web, vec![listed])
+    };
+    let host = Host::new(rows(row("acme/web", 7)));
+    let mut harness = page("lists-filter-seen", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/web"));
+    step_until(&mut harness, "the repository's rows", |harness| has(harness, "Change 7"));
+    settle(&mut harness);
+
+    host.answer(rows(pushed(row("acme/web", 7))));
+    harness.state().clock.advance(Duration::from_secs(5));
+    harness.state_mut().apply(ListAction::RefreshCard("gl".into()));
+    step_until(&mut harness, "the push", |harness| {
+        harness.state().card("gl").changes().is_changed("acme/web", 7)
+    });
+    harness.run_steps(2);
+    let own = |harness: &Harness<'_, Scene>| {
+        let mut cards = harness.state().page.queries.cards_and_own();
+        let own = cards.find(|card| card.key().is_some_and(|key| key.repository.is_none()));
+        own.expect("the connection's own card").changes().is_changed("acme/web", 7)
+    };
+    assert!(own(&harness), "the own card marks the push too");
+
+    let at = harness.query_all_by_label_contains("Change 7").next().expect("the row").rect();
+    harness.hover_at(at.center());
+    step_until(&mut harness, "the row seen", |harness| {
+        !harness.state().card("gl").changes().is_changed("acme/web", 7)
+    });
+    assert!(!own(&harness), "seen on the own card too");
+    filter(&mut harness, None);
+    step_until(&mut harness, "the overview's rows", |harness| has(harness, "Change 1"));
+    assert!(!harness.state().card("gl").changes().is_changed("acme/web", 7));
 }
 
 /// Removing the filter drops its list's lease and shows the connection's own list again; the

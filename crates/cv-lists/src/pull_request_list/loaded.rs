@@ -1,6 +1,8 @@
 //! What the page reads from the rows its cards loaded: the pickers' repositories and people, and
 //! the rows a platform counts lines of together. The overview's repository picker also offers each
-//! card's connection's repositories the Repositories page cached ([`Cached`]).
+//! card's connection's repositories the Repositories page cached ([`Cached`]). The loaded rows are
+//! every card's and, while the repository filter shows its own list, the filtered connection's own
+//! card's: the picker still offers the repositories it loaded.
 
 use cv_runtime::cache::page_cache::PageCache;
 use cv_services::diff_stats::StatRow;
@@ -16,8 +18,7 @@ pub(super) fn project_rows(page: &PullRequestListPage, row: &StatRow) -> Vec<Sta
     let (connection_id, repository_key) = (row.connection_id.as_str(), row.repository_key.as_str());
     let mut rows: Vec<StatRow> = page
         .queries
-        .cards()
-        .iter()
+        .cards_and_own()
         .chain(page.favorites.cards())
         .filter(|result| result.connection_id == connection_id)
         .flat_map(|result| {
@@ -47,7 +48,7 @@ pub(super) fn known<'a>(
     me: Option<&'a UserIdentity>,
     cached: &'a mut Cached<'_>,
 ) -> Known<'a, impl FnOnce() -> Vec<KnownRepository>, impl FnOnce() -> Vec<UserIdentity>> {
-    let rows = page.queries.cards().iter().flat_map(|result| result.rows().into_iter().flatten());
+    let rows = page.queries.cards_and_own().flat_map(|result| result.rows().into_iter().flatten());
     Known {
         repositories: move || with_cached(page, cached),
         me,
@@ -55,12 +56,12 @@ pub(super) fn known<'a>(
     }
 }
 
-/// Repositories in the rows loaded so far: (connection id, connection name, repository key).
+/// Repositories in the rows loaded so far, the filtered connection's own card's included:
+/// (connection id, connection name, repository key).
 pub(super) fn known_repositories(page: &PullRequestListPage) -> Vec<KnownRepository> {
     let repositories: Vec<KnownRepository> = page
         .queries
-        .cards()
-        .iter()
+        .cards_and_own()
         .chain(page.favorites.cards())
         .flat_map(|result| {
             result.rows().into_iter().flatten().map(|pull_request| {

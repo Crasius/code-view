@@ -22,7 +22,7 @@ use cv_runtime::lists::{ConnectionStamp, ListKey};
 use cv_services::Services;
 use review_core::{PullRequestScope, PullRequestSummary, StateFilter};
 
-use super::queries::leases::Leasing;
+use super::queries::leases::{Leasing, Names};
 use super::queries::{self, ConnectionResult, Listing, view};
 
 /// What the cards were built for; a change rebuilds the cards whose key changed.
@@ -146,7 +146,7 @@ impl FavoriteQueries {
     pub(crate) fn lease(&mut self, services: &mut Services, is_on_screen: bool) {
         let is_shown = is_on_screen && !services.settings.favorites.is_collapsed;
         let keys = self.results.iter().filter(|_| is_shown).filter_map(|card| card.key().cloned());
-        self.leasing.set(services, HOLDER, keys.collect(), false);
+        self.leasing.set(services, HOLDER, keys.collect(), Names::Nothing);
     }
 
     /// The lane was expanded (a user action): the owner asks for every card without a fresh answer.

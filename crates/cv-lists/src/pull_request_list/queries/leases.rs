@@ -36,6 +36,16 @@ use review_core::WallTime;
 /// The owner's refresh and retry.
 pub(crate) const BY_USER: Want = Want { by_user: true, class: 0 };
 
+/// What the leases of [`Leasing::set`] name besides their lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Names {
+    /// Each lease of a repository's list names that repository, whose units then count as `Named`
+    /// (the overview's repository filter and the repository page).
+    Repository,
+    /// None (the Favorites lane).
+    Nothing,
+}
+
 /// One holder's last lease set and the refreshes it owes (module doc).
 #[derive(Default)]
 pub(crate) struct Leasing {
@@ -54,15 +64,13 @@ pub(crate) struct Leasing {
 impl Leasing {
     /// Sets `holder`'s lease set for this frame to `keys` and the failed cards being retried; an
     /// owed key among them is asked now. An owner's ask that left the set, or whose want the store
-    /// took back meanwhile, is owed again (module doc). `names`: each lease of a repository's list
-    /// names that repository, whose units then count as `Named` (the overview's repository filter
-    /// and the repository page; the Favorites lane names none).
+    /// took back meanwhile, is owed again (module doc). `names` says what each lease names.
     pub(crate) fn set(
         &mut self,
         services: &mut Services,
         holder: &str,
         mut keys: Vec<ListKey>,
-        names: bool,
+        names: Names,
     ) {
         let retrying: Vec<ListKey> =
             self.retrying.iter().filter(|key| !keys.contains(key)).cloned().collect();
@@ -73,7 +81,7 @@ impl Leasing {
         let leases = keys
             .iter()
             .map(|key| {
-                let named = key.repository.clone().filter(|_| names);
+                let named = key.repository.clone().filter(|_| names == Names::Repository);
                 Lease { key: key.clone(), class: SHOWN, repositories: named.into_iter().collect() }
             })
             .collect();
@@ -141,6 +149,19 @@ impl Leasing {
         if !self.leased.is_empty() {
             self.other = std::mem::take(&mut self.leased);
         }
+    }
+
+    /// The overview's repository filter left `repository` of the connection `connection_id`: the
+    /// holder neither keeps its lists in the other state's background nor owes, asks or retries
+    /// them any more, in any state. The next lease set drops it from the shown ones.
+    pub(crate) fn forget_repository(&mut self, (connection_id, repository): &(String, String)) {
+        let is_of = |key: &ListKey| {
+            key.connection.id == *connection_id && key.repository.as_ref() == Some(repository)
+        };
+        self.other.retain(|key| !is_of(key));
+        self.owed.retain(|key| !is_of(key));
+        self.asked.retain(|key, _| !is_of(key));
+        self.retrying.retain(|key| !is_of(key));
     }
 
     /// The keys of the last lease set.

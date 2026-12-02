@@ -21,7 +21,8 @@
 //! list: a repository outside the rows the overview loaded shows its pull requests, cut, empty or
 //! failed as any card says it. The connection's own card waits aside, synced, leased and kept as
 //! before, and comes back with its marks when the filter goes; the filter's list then loses its
-//! lease, and its rows stay in the store's table. A filter set by hand (the picker, between two
+//! lease in every state (also the other state's background one a state switch gave it), and its
+//! rows stay in the store's table. A filter set by hand (the picker, between two
 //! frames after the cards were built) asks its list by the owner: the next load, before what the
 //! schedule has due. A filter the page starts with loads as any card that appears. The card's
 //! lease names the repository, so its units count as `Named` while it holds (`Leasing::set`).
@@ -126,23 +127,34 @@ pub(super) struct Filtered {
 /// The overview's role and state filters the cards were built for.
 pub(super) type Filters = (PullRequestScope, StateFilter);
 
+/// How the filter's list is asked when the filter is followed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asked {
+    /// The owner changed the filter after the cards were built: its list is asked by the owner
+    /// (`Leasing::refresh`: at once once leased).
+    ByOwner,
+    /// The cards were built with it: its list loads as any card that appears.
+    AsItAppears,
+}
+
 impl Filtered {
     /// Follows the filter `wanted` (the settings' repository filter of an overview; `None` on a
     /// repository page): the card of its connection shows its list, or its own again when it went.
-    /// `is_by_hand`: the owner changed it after the cards were built, so its list is asked by the
-    /// owner (`Leasing::refresh`: at once once leased).
+    /// A filter that went leaves the holder's leasing (`Leasing::forget_repository`).
     pub(super) fn follow(
         &mut self,
         services: &mut Services,
         (results, leasing): (&mut [ConnectionResult], &mut Leasing),
         (role, state): Filters,
         wanted: Option<&(String, String)>,
-        is_by_hand: bool,
+        asked: Asked,
     ) {
         if self.filter.as_ref() == wanted {
             return;
         }
-        self.filter = wanted.cloned();
+        if let Some(left) = std::mem::replace(&mut self.filter, wanted.cloned()) {
+            leasing.forget_repository(&left);
+        }
         if let Some(own) = self.own.take()
             && let Some(card) =
                 results.iter_mut().find(|card| card.connection_id == own.connection_id)
@@ -163,10 +175,27 @@ impl Filtered {
             &connection,
             Listing::filtered(role, state, repository),
         );
-        if is_by_hand {
+        if asked == Asked::ByOwner {
             leasing.refresh(services, filtered.key().cloned());
         }
         self.own = Some(std::mem::replace(card, filtered));
+    }
+
+    /// The cards `results` were built anew (another role, state or connection), the filtered
+    /// connection's own card among them: follows `wanted` on them as a card that appears. A filter
+    /// that is gone since leaves the holder's leasing; one that stays keeps its lists.
+    pub(super) fn rebuilt(
+        &mut self,
+        services: &mut Services,
+        (results, leasing): (&mut [ConnectionResult], &mut Leasing),
+        filters: Filters,
+        wanted: Option<&(String, String)>,
+    ) {
+        self.own = None;
+        if let Some(left) = self.filter.take().filter(|left| Some(left) != wanted) {
+            leasing.forget_repository(&left);
+        }
+        self.follow(services, (results, leasing), filters, wanted, Asked::AsItAppears);
     }
 
     /// The filtered connection's own card, while the filter's card takes its place.
