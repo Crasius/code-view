@@ -290,6 +290,7 @@ fn a_network_failure_after_undecodable_answers_starts_at_the_first_step() {
     clock.advance(LIST_INTERVAL);
     let failed_at = 5 * LIST_INTERVAL.as_secs();
     store.fail_unit(&unit_key("repo:a"), at(failed_at), ProviderError::Network("reset".into()));
+    let after_network = store.facts()[0].failures;
 
     let mut case = Case::new(store.facts());
     let waits = case.of(now(failed_at + 1), "repo:a");
@@ -300,12 +301,26 @@ fn a_network_failure_after_undecodable_answers_starts_at_the_first_step() {
     let woken = case.of(now(failed_at + 2), "repo:a");
     // (a new cause starts a new streak, the first step, a neighbour's later answer wakes it)
     assert_eq!(
-        (store.facts()[0].failures, waits, woken),
+        (after_network, waits, woken),
         (
             1,
             Decision::Wait { until: at(failed_at + 5), reason: Reason::RetryAt },
             load(Class::Visible, Cause::Retry)
         )
+    );
+
+    // A server failure continues the network streak; an undecodable answer after them starts its
+    // own streak again (the reverse direction).
+    clock.advance(Duration::from_secs(5));
+    let server = ProviderError::Status { status: 502, path: "/x".into(), body: String::new() };
+    store.fail_unit(&unit_key("repo:a"), at(failed_at + 5), server);
+    let after_server = store.facts()[0].failures;
+    clock.advance(LIST_INTERVAL);
+    store.fail_unit(&unit_key("repo:a"), at(failed_at + 5 + LIST_INTERVAL.as_secs()), shape());
+    assert_eq!(
+        (after_server, store.facts()[0].failures),
+        (2, 1),
+        "network and server failures share a streak; an undecodable answer starts a new one"
     );
 }
 

@@ -95,7 +95,9 @@ pub(super) async fn run(batch: Batch, shared: Shared) {
             continue;
         }
         // It lands with the batch's ask time: the units of the batch come due together and share
-        // a request again, however long the single asks before it took.
+        // a request again, however long the single asks before it took. Its answer, dated no
+        // later than a neighbour's failure in this round, does not wake that neighbour: it waits
+        // its retry step (`policy/retry.rs`).
         let (_, answers, took) =
             ask(&shared, &connection, class, std::slice::from_ref(request)).await;
         let outcome = take(&mut by_unit(answers), request);
