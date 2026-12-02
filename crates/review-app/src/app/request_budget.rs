@@ -823,29 +823,9 @@ fn the_overview_asks_only_for_cards_on_screen() {
     pump(&mut harness, rest.max(0.0));
     wait_background_idle_without_frames(&harness);
 
-    // Behind a merge request page the overview keeps the cards it showed current: leaving asks
-    // nothing (review of prl-schedule, findings 5 and 8: the frame the route changed in ended the
-    // kept leases, and the next one loaded the lane as newly leased), and the lane's next load comes
-    // one interval after its beat, counted from that load on the frames' clock.
     fixture.recorder.enter("kept");
-    harness.state_mut().navigator.go(Route::PullRequest(fixture.key()));
-    let kept = first_frame_with(&mut harness, "the kept lane's beat", |_| hits("kept").0 >= 1);
-    let interval = LIST_INTERVAL.as_secs_f64();
-    let longest = interval * (1.0 + Schedule::unseen().interval_jitter);
-    // Both times are the first frame that saw the request: each is late by the same few frames.
-    let (shortest, latest) = (interval - KEPT_SLACK, longest + KEPT_SLACK);
-    let since = kept - beat;
-    assert!(since >= shortest, "the lane loaded {since} s after its beat, not at its interval");
-    assert!(since <= latest, "the lane loaded {since} s after its beat");
-    wait_until_unsettled(&mut harness, "the merge request", |harness| {
-        has(harness, "Budget scenario")
-    });
-    wait_idle(&mut harness);
-    wait_background_idle_without_frames(&harness);
-    // One more beat per interval while the page took longer to open than one.
-    let kept_for = harness_time(&harness) - kept;
-    let fewest = 1 + (kept_for / longest) as usize;
-    let most = 1 + (kept_for / interval) as usize;
+    let route = Route::PullRequest(fixture.key());
+    let kept_beats = keep_behind_a_page(&mut harness, route, beat, || hits("kept").0);
 
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 2.0);
@@ -881,10 +861,7 @@ fn the_overview_asks_only_for_cards_on_screen() {
     assert_eq!(hits("periodic"), (1, 0), "the card on screen refreshes on its own: {report}");
     let (lane, cards) = hits("kept");
     assert_eq!(cards, 0, "the overview kept behind a page keeps the cards it showed: {report}");
-    assert!(
-        (fewest..=most).contains(&lane),
-        "the lane at its interval ({fewest} to {most}): {report}"
-    );
+    assert!(kept_beats.contains(&lane), "the lane at its interval ({kept_beats:?}): {report}");
     // The scroll passes the cards above the last one: each loads its stale answer as it comes on
     // screen, once.
     let (lane, scrolled) = hits("scrolled");
@@ -899,6 +876,33 @@ fn the_overview_asks_only_for_cards_on_screen() {
 /// How far the first frame that saw a request may lie behind the frame that sent it, on the frames'
 /// clock: a request takes a few frames of real time to reach the mock. Ours.
 const KEPT_SLACK: f64 = 2.0;
+
+/// Behind the merge request page of `route` the overview keeps the cards it showed current: leaving
+/// asks nothing (review of prl-schedule, findings 5 and 8: the frame the route changed in ended the
+/// kept leases, and the next one loaded the lane as newly leased), and the lane's next load
+/// (`lane_hits`) comes one interval after its `beat`, counted from that load on the frames' clock.
+/// How many lane loads the phase may hold: one more per interval the page took to open.
+fn keep_behind_a_page(
+    harness: &mut Harness<'_, ReviewApp>,
+    route: Route,
+    beat: f64,
+    lane_hits: impl Fn() -> usize,
+) -> std::ops::RangeInclusive<usize> {
+    harness.state_mut().navigator.go(route);
+    let kept = first_frame_with(harness, "the kept lane's beat", |_| lane_hits() >= 1);
+    let interval = LIST_INTERVAL.as_secs_f64();
+    let longest = interval * (1.0 + Schedule::unseen().interval_jitter);
+    // Both times are the first frame that saw the request: each is late by the same few frames.
+    let (shortest, latest) = (interval - KEPT_SLACK, longest + KEPT_SLACK);
+    let since = kept - beat;
+    assert!(since >= shortest, "the lane loaded {since} s after its beat, not at its interval");
+    assert!(since <= latest, "the lane loaded {since} s after its beat");
+    wait_until_unsettled(harness, "the merge request", |harness| has(harness, "Budget scenario"));
+    wait_idle(harness);
+    wait_background_idle_without_frames(harness);
+    let kept_for = harness_time(harness) - kept;
+    (1 + (kept_for / longest) as usize)..=(1 + (kept_for / interval) as usize)
+}
 
 /// Steps the app until `is_done` holds; the frames' time of the first frame it held at.
 fn first_frame_with(

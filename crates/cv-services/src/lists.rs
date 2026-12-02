@@ -88,7 +88,7 @@ pub struct Lists {
     read_pass: Option<u64>,
     /// The window's last known visibility and focus, `None` before the system named one.
     window: (Option<bool>, Option<bool>),
-    /// Counts the reads of a list's units ([`Self::units_reads`]).
+    /// Counts the reads of a list's units (`Self::units_reads`).
     #[cfg(any(test, feature = "test-support"))]
     units_reads: std::sync::atomic::AtomicU64,
 }
@@ -297,7 +297,7 @@ impl Lists {
         activity
     }
 
-    /// The units of the list of `key`; counted for the tests ([`Self::units_reads`]).
+    /// The units of the list of `key`; counted for the tests (`Self::units_reads`).
     fn units_of(&self, key: &ListKey) -> Vec<UnitKey> {
         #[cfg(any(test, feature = "test-support"))]
         self.units_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

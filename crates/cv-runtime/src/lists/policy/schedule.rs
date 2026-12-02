@@ -70,7 +70,7 @@ pub struct Schedule {
     /// Hold `Soon` and `Background` loads while a host's quota runs low (D15).
     pub quota_guard: bool,
     /// List requests per connection and hour; `Favorite` and `Rest` units stretch to stay under,
-    /// and the background's units take what is left ([`Schedule::shares`]).
+    /// and the background's units take what is left (`Schedule::shares`).
     pub ceiling: Option<u32>,
     pub interval_jitter: f64,
     pub retry_jitter: f64,

@@ -509,6 +509,14 @@ impl ReviewApp {
         list_pages::catch_up(ctx, route, services, pages);
     }
 
+    /// The pages the route does not show keep their lists and the lists tick, unless `App::logic`
+    /// ticked them in this pass (`list_pages::end_frame`).
+    fn end_lists_frame(&mut self, ctx: &egui::Context) {
+        let is_ended = self.lists_ticked;
+        let (route, services, pages) = self.list_pages();
+        list_pages::end_frame(ctx, route, services, pages, is_ended);
+    }
+
     /// The list pages with the route and the services they act through (`list_pages`).
     fn list_pages(&mut self) -> (&Route, &mut Services, ListPages<'_>) {
         let repository = self.repository_pull_requests.as_mut();
@@ -788,9 +796,7 @@ impl eframe::App for ReviewApp {
             self.services.settings.comment_editors = editors;
             self.services.save_settings();
         }
-        let is_ended = self.lists_ticked;
-        let (route, services, pages) = self.list_pages();
-        list_pages::end_frame(&ctx, route, services, pages, is_ended);
+        self.end_lists_frame(&ctx);
         self.services.image_clipboard.update(&ctx, &mut self.services.toasts);
         self.services.toasts.show(&ctx);
         cv_markdown::show_lightbox(&ctx);

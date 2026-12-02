@@ -87,13 +87,13 @@ impl CliRenewal {
             return;
         }
         let started = services.clock.mono();
-        if let Some(last) = self.last_started {
-            let since = started.saturating_sub(last);
-            if since < RENEW_EVERY {
-                // The pass of the due time, drawn or not (`App::logic` runs for it too).
-                ctx.request_repaint_after(RENEW_EVERY - since);
-                return;
-            }
+        let left = self.last_started.and_then(|last| {
+            RENEW_EVERY.checked_sub(started.saturating_sub(last)).filter(|left| !left.is_zero())
+        });
+        if let Some(left) = left {
+            // The pass of the due time, drawn or not (`App::logic` runs for it too).
+            ctx.request_repaint_after(left);
+            return;
         }
         self.last_started = Some(started);
         ctx.request_repaint_after(RENEW_EVERY);

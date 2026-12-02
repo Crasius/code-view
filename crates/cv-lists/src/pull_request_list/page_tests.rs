@@ -1107,11 +1107,11 @@ fn a_kept_lease_is_soon_and_a_shown_one_visible() {
     scene.clock.advance(left);
     hidden_frames(scene, &ctx);
     assert_eq!(asked(&host, &open), 1, "leaving asks nothing");
-    let before = super::LIST_INTERVAL - Duration::from_secs(1);
-    scene.clock.advance(before - left);
+    let before = super::LIST_INTERVAL.saturating_sub(Duration::from_secs(1));
+    scene.clock.advance(before.saturating_sub(left));
     hidden_frames(scene, &ctx);
     assert_eq!(asked(&host, &open), 1, "nothing before the interval");
-    scene.clock.advance(longest_interval() - before);
+    scene.clock.advance(longest_interval().saturating_sub(before));
     hidden_frames(scene, &ctx);
     assert_eq!(asked(&host, &open), 2, "the kept card loaded at its interval");
     let services = scene.services.as_ref().expect("made in the first frame");
@@ -1933,7 +1933,7 @@ fn kept_frames_do_not_move_the_clock_while_a_load_flies() {
     let services = services.as_mut().expect("made in the first frame");
     clock.advance(longest_interval());
     let release = {
-        let (host, clock, open, hold) = (host.clone(), clock.clone(), open.clone(), hold.clone());
+        let (host, clock, open) = (host.clone(), clock.clone(), open.clone());
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
             let asked_at = loop {
