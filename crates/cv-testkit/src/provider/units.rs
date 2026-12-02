@@ -106,7 +106,7 @@ impl UnitAnswers {
             hold.wait().await;
         }
         match self.answers.iter().find(|(answered, _)| answered == id) {
-            Some((_, Ok(rows))) => Ok(UnitRows::full(rows.clone(), usize::MAX)),
+            Some((_, Ok(rows))) => Ok(UnitRows::full(rows.clone())),
             Some((_, Err(error))) => Err(error.clone()),
             None => Err(ProviderError::Unsupported(format!("Unit {id} is not scripted."))),
         }

@@ -2,12 +2,16 @@
 //! request it took before units existed:
 //!
 //! - `all:{role}:{state}`: the overview's search across the owners' repositories (GraphQL, needs a
-//!   token), cut at [`TOP`] rows by creation.
+//!   token), cut at [`TOP`] rows by creation. Without a token it is still listed and fails with
+//!   the search's refusal, the error the card showed before units.
 //! - `repo:{key}:repository:{state}`: one repository's own list through REST.
 //! - `repo:{key}:{role}:{state}` for any other role: one repository's part of a search that covers
 //!   [`super::repositories_per_search`] repositories (GraphQL, needs a token); the repositories of
-//!   one [`load`] share their searches, and each gets its own rows. A failed search fails each of
-//!   its repositories. Without a token a starred repository lists through REST.
+//!   one [`load`] share their searches, and each gets its own rows. A row under a name no unit of
+//!   its search asked for (a repository renamed or moved since it was starred) goes to the
+//!   search's first unit, so the list keeps it. A failed search fails each of its repositories.
+//!   Without a token a starred repository's whole list goes through REST; the user's part still
+//!   needs the search.
 //!
 //! The ids name role and state, so a unit always goes through the request it names.
 
@@ -81,9 +85,10 @@ fn overview_label(role: PullRequestScope) -> &'static str {
     }
 }
 
-/// The units of `ask`: its repositories (starred, rank [`Rank::Favorite`]) one unit each, else
-/// its repository's list or the user's part of it, else the overview's search.
-pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
+/// The units of `ask` on a connection with or without a token: its repositories (starred, rank
+/// [`Rank::Favorite`]) one unit each, else its repository's list or the user's part of it, else
+/// the overview's search.
+pub(crate) fn list(has_token: bool, ask: &ListAsk) -> Listed {
     let state = ask.state;
     let units = if ask.repositories.is_empty() {
         let spec = match (ask.scope, &ask.repository) {
@@ -94,11 +99,15 @@ pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
             }
             (role, Some(key)) => Some(Spec::Repository { key: key.clone(), role, state }),
         };
-        let rank = if ask.repository.is_some() { Rank::Named } else { Rank::Mine };
-        spec.iter().map(|spec| spec.unit(rank)).collect()
+        // Only a repository unit names a repository: a lease that names one finds it there.
+        let rank = |spec: &Spec| match spec {
+            Spec::Repository { .. } => Rank::Named,
+            Spec::Overview { .. } => Rank::Mine,
+        };
+        spec.iter().map(|spec| spec.unit(rank(spec))).collect()
     } else {
         // The search needs a token; without one each repository lists through REST.
-        let role = if client.has_token() { ask.scope } else { ask.scope.in_repository() };
+        let role = if has_token { ask.scope } else { ask.scope.in_repository() };
         let spec = |key: &String| Spec::Repository { key: key.clone(), role, state };
         ask.repositories.iter().map(|key| spec(key).unit(Rank::Favorite)).collect()
     };
@@ -120,7 +129,7 @@ pub(crate) async fn load(client: &GitHubClient, requests: &[UnitRequest]) -> Vec
             Some(Spec::Overview { role, state }) => overview(client, role, state).await,
             Some(Spec::Repository { key, role: PullRequestScope::Repository, state }) => {
                 let rows = super::list_repository(client, &key, state, TOP).await;
-                rows.map(|rows| UnitRows::full(rows, TOP))
+                rows.map(|rows| UnitRows::full(rows).cut_at(TOP))
             }
             Some(Spec::Repository { key, role, state }) => {
                 match searched.iter_mut().find(|known| (known.0, known.1) == (role, state)) {
@@ -136,9 +145,12 @@ pub(crate) async fn load(client: &GitHubClient, requests: &[UnitRequest]) -> Vec
         for chunk in keys.chunks(super::repositories_per_search(TOP)) {
             let repositories: Vec<String> = chunk.iter().map(|(_, key)| key.clone()).collect();
             let found = super::list_repositories(client, &repositories, role, state, TOP).await;
-            for (index, key) in chunk {
-                answers[*index] = Some(match &found {
-                    Ok(rows) => Ok(UnitRows::full(rows_of(rows, key), TOP)),
+            let mut split = found.map(|rows| split_by_repository(rows, &repositories));
+            for (position, (index, _)) in chunk.iter().enumerate() {
+                answers[*index] = Some(match &mut split {
+                    Ok(parts) => {
+                        Ok(UnitRows::full(std::mem::take(&mut parts[position])).cut_at(TOP))
+                    }
                     Err(error) => Err(error.clone()),
                 });
             }
@@ -168,21 +180,34 @@ async fn overview(
     Ok(UnitRows {
         truncated: found.has_more.then_some(Truncated { shown, total: None }),
         access: sso::problem(client.connection(), &client.partial()),
-        ..UnitRows::full(found.rows, usize::MAX)
+        ..UnitRows::full(found.rows)
     })
 }
 
-/// The rows of `rows` in `repository`, which GitHub matches without regard to case.
-fn rows_of(rows: &[PullRequestSummary], repository: &str) -> Vec<PullRequestSummary> {
-    let of = |row: &&PullRequestSummary| row.repository_key.eq_ignore_ascii_case(repository);
-    rows.iter().filter(of).cloned().collect()
+/// The rows of one search split by `repositories`, in their order, each matched without regard to
+/// case as GitHub matches them. A row of a repository none of them names goes to the first, so
+/// the list keeps it (see the module doc).
+fn split_by_repository(
+    rows: Vec<PullRequestSummary>,
+    repositories: &[String],
+) -> Vec<Vec<PullRequestSummary>> {
+    let mut parts = vec![Vec::new(); repositories.len()];
+    for row in rows {
+        let named = |key: &String| row.repository_key.eq_ignore_ascii_case(key);
+        let position = repositories.iter().position(named).unwrap_or(0);
+        if let Some(part) = parts.get_mut(position) {
+            part.push(row);
+        }
+    }
+    parts
 }
 
 #[cfg(test)]
 mod tests {
+    use review_core::listing::{ListAsk, Rank};
     use review_core::{PullRequestScope, StateFilter};
 
-    use super::Spec;
+    use super::{Spec, list};
 
     #[test]
     fn unit_ids_name_their_request() {
@@ -200,5 +225,16 @@ mod tests {
             assert_eq!(Spec::parse(&spec.id()), Some(spec));
         }
         assert_eq!(Spec::parse(&review_core::listing::UnitId::new("owner:acme")), None);
+        // A repository beside a visible list leaves the overview unit unnamed.
+        let ask = ListAsk {
+            scope: PullRequestScope::Visible,
+            state: StateFilter::Open,
+            repository: Some("acme/site".into()),
+            repositories: Vec::new(),
+            window: None,
+        };
+        let units = list(true, &ask).units;
+        let ranks: Vec<Rank> = units.iter().map(|unit| unit.rank).collect();
+        assert_eq!(ranks, [Rank::Mine]);
     }
 }

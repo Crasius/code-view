@@ -620,7 +620,8 @@ async fn a_missing_pull_request_in_the_status_batch_is_left_out() {
 }
 
 /// Starred repositories with a token list through one search per ten of them (`batch`), and each
-/// repository's rows answer its own unit. A search that fails fails each of its repositories.
+/// repository's rows answer its own unit; a row under another name stays in the list. A search
+/// that fails fails each of its repositories.
 #[tokio::test]
 async fn a_grouped_repository_search_answers_each_repository_unit() {
     let server = MockServer::start().await;
@@ -630,6 +631,8 @@ async fn a_grouped_repository_search_answers_each_repository_unit() {
             node("acme/site", 8, "2026-10-03T10:00:00Z", None),
             node("acme/app", 3, "2026-10-02T10:00:00Z", None),
             node("Acme/App", 2, "2026-10-01T10:00:00Z", None),
+            // Under a name neither unit asked for (moved since it was starred): kept by the first.
+            node("acme/old-site", 1, "2026-09-30T10:00:00Z", None),
         ]))
         .expect(1)
         .mount(&server)
@@ -652,7 +655,7 @@ async fn a_grouped_repository_search_answers_each_repository_unit() {
             rows.iter().map(|row| row.number).collect()
         })
         .collect();
-    assert_eq!(numbers, [vec![3, 2], vec![8]], "each repository's rows, GitHub's case aside");
+    assert_eq!(numbers, [vec![3, 2, 1], vec![8]], "each repository's rows, GitHub's case aside");
 
     server.reset().await;
     graphql(search).respond_with(ResponseTemplate::new(500)).expect(1).mount(&server).await;

@@ -18,7 +18,9 @@ use review_core::{ProviderError, PullRequestScope, Result, StateFilter};
 use crate::client::{Client, RepoKey};
 use crate::identity::CurrentUsers;
 
-/// Rows one unit lists at most: the page size every list asked for before units.
+/// Rows one unit lists at most: the page size every list asked for before units. A unit that
+/// reached it is marked truncated ([`UnitRows::cut_at`]): it may have had more, or exactly this
+/// many.
 const TOP: usize = 100;
 
 /// Where a unit lists.
@@ -126,14 +128,15 @@ async fn answer(client: &Client, users: &CurrentUsers, spec: &Spec) -> Result<Un
             super::listing(client, users, organization, &url, spec.role, spec.state, TOP).await?
         }
     };
-    Ok(UnitRows::full(rows, TOP))
+    Ok(UnitRows::full(rows).cut_at(TOP))
 }
 
 #[cfg(test)]
 mod tests {
+    use review_core::listing::{ListAsk, Rank};
     use review_core::{PullRequestScope, StateFilter};
 
-    use super::{Place, Spec};
+    use super::{Place, Spec, list};
 
     #[test]
     fn unit_ids_name_their_listing() {
@@ -154,5 +157,16 @@ mod tests {
         for spec in specs {
             assert_eq!(Spec::parse(&spec.id()), Some(spec));
         }
+        // A repository beside a visible list leaves the organization units unnamed.
+        let ask = ListAsk {
+            scope: PullRequestScope::Visible,
+            state: StateFilter::Open,
+            repository: Some("north/Shop/web".into()),
+            repositories: Vec::new(),
+            window: None,
+        };
+        let units = list(&["north".into()], &ask).units;
+        let ranks: Vec<Rank> = units.iter().map(|unit| unit.rank).collect();
+        assert_eq!(ranks, [Rank::Mine]);
     }
 }

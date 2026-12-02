@@ -374,8 +374,10 @@ impl Provider for WatchedProvider {
 
 #[cfg(test)]
 mod tests {
+    use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, unit};
     use cv_testkit::samples;
     use provider_github::GitHubProvider;
+    use review_core::listing::{Keep, UnitRows};
     use review_core::{Connection, ProviderKind, RerunKind};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -464,6 +466,67 @@ mod tests {
         assert_eq!(problem.actions.len(), 1);
         assert_eq!(problem.actions[0].label, "Authorize for secure-corp");
         assert_eq!(problem.actions[0].url, format!("{}/settings/tokens", server.uri()));
+    }
+
+    /// Lists two units of its own, answered from [`UnitAnswers`].
+    struct TwoUnits(UnitAnswers);
+
+    #[async_trait]
+    impl Script for TwoUnits {
+        fn list_units(&self, _ask: &ListAsk) -> Listed {
+            Listed { units: vec![unit("group:a"), unit("group:b")], keep: Keep::All }
+        }
+
+        async fn load_unit(&self, request: &UnitRequest) -> Result<UnitRows> {
+            self.0.answer(request).await
+        }
+    }
+
+    /// A provider whose unit group:a is refused (401, held until `hold` is released) and whose
+    /// group:b answers.
+    fn refusing_one_unit(hold: &Hold) -> (Arc<dyn Provider>, Vec<UnitRequest>) {
+        let refused = ProviderError::Status { status: 401, path: "/a".into(), body: String::new() };
+        let answers = UnitAnswers::default()
+            .failing("group:a", refused)
+            .held("group:a", hold)
+            .rows("group:b", vec![samples::summary("acme/app", 1)]);
+        let provider: Arc<dyn Provider> = Arc::new(Scripted(TwoUnits(answers)));
+        let ask = ListAsk {
+            scope: review_core::PullRequestScope::Visible,
+            state: review_core::StateFilter::Open,
+            repository: None,
+            repositories: Vec::new(),
+            window: None,
+        };
+        let requests = provider.list_units(&ask).units.into_iter().map(UnitRequest::full).collect();
+        (provider, requests)
+    }
+
+    /// A unit refused for its token raises the banner while the other units answer; a refusal of
+    /// a provider replaced while its units loaded says nothing about the new token.
+    #[tokio::test]
+    async fn records_a_refused_unit_of_the_current_provider_only() {
+        let hold = Hold::default();
+        hold.release();
+        let (provider, requests) = refusing_one_unit(&hold);
+        let issues = AccessIssues::default();
+        let watched = WatchedProvider::new(provider, "watched".to_owned(), issues.clone());
+        let answers = watched.load_units(&requests).await;
+        let answered: Vec<bool> = answers.iter().map(|answer| answer.outcome.is_ok()).collect();
+        assert_eq!(answered, [false, true], "group:b answers beside the refusal");
+        assert_eq!(issues.get("watched").map(|problem| problem.status), Some(401));
+
+        let hold = Hold::default();
+        let (provider, requests) = refusing_one_unit(&hold);
+        let issues = AccessIssues::default();
+        let watched = WatchedProvider::new(provider, "watched".to_owned(), issues.clone());
+        // The first branch starts the load and parks at the hold before the second replaces it.
+        let (answers, ()) = tokio::join!(biased; watched.load_units(&requests), async {
+            watched.replace(refusing_one_unit(&Hold::default()).0);
+            hold.release();
+        });
+        assert!(answers[0].outcome.is_err(), "the old provider's unit was refused");
+        assert!(issues.get("watched").is_none(), "{:?}", issues.get("watched"));
     }
 
     /// A request sent with the old token that is refused after the connection was saved with a new

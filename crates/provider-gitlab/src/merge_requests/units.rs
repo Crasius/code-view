@@ -18,7 +18,9 @@ use review_core::{ProviderError, PullRequestScope, Result, StateFilter};
 
 use crate::client::{ApiClient, group_path, project_path};
 
-/// Rows one unit lists at most: the page size every list asked for before units.
+/// Rows one unit lists at most: the page size every list asked for before units. A unit that
+/// reached it is marked truncated ([`UnitRows::cut_at`]): it may have had more, or exactly this
+/// many.
 const TOP: usize = 100;
 
 /// Where a listing lists.
@@ -165,12 +167,13 @@ pub(crate) fn list(groups: &[String], ask: &ListAsk) -> Listed {
             (_, None) => vec![spec(Place::Mine, What::of(ask.scope))],
             (role, Some(key)) => vec![spec(Place::Project(key.clone()), What::of(role))],
         };
-        let rank = match (&ask.repository, ask.scope) {
-            (Some(_), _) => Rank::Named,
-            (None, PullRequestScope::Visible) if !groups.is_empty() => Rank::Rest,
-            (None, _) => Rank::Mine,
+        // Only a project unit names a repository: a lease that names one finds it there.
+        let rank = |spec: &Spec| match spec.place {
+            Place::Project(_) => Rank::Named,
+            Place::Group(_) if ask.scope == PullRequestScope::Visible => Rank::Rest,
+            Place::Group(_) | Place::Mine => Rank::Mine,
         };
-        specs.iter().map(|spec| spec.unit(rank)).collect()
+        specs.iter().map(|spec| spec.unit(rank(spec))).collect()
     } else {
         let what = What::of(ask.scope.in_repository());
         let projects = ask.repositories.iter().map(|key| spec(Place::Project(key.clone()), what));
@@ -200,14 +203,15 @@ pub(crate) async fn load(client: &ApiClient, requests: &[UnitRequest]) -> Vec<Un
 async fn answer(client: &ApiClient, spec: &Spec, me: Option<&Result<u64>>) -> Result<UnitRows> {
     let (path, filter) = spec.request(client, me)?;
     let rows = super::listing(client, &path, spec.state, &filter, TOP).await?;
-    Ok(UnitRows::full(rows, TOP))
+    Ok(UnitRows::full(rows).cut_at(TOP))
 }
 
 #[cfg(test)]
 mod tests {
-    use review_core::StateFilter;
+    use review_core::listing::{ListAsk, Rank};
+    use review_core::{PullRequestScope, StateFilter};
 
-    use super::{Place, Spec, What};
+    use super::{Place, Spec, What, list};
 
     #[test]
     fn unit_ids_name_their_listing() {
@@ -225,5 +229,16 @@ mod tests {
         for spec in specs {
             assert_eq!(Spec::parse(&spec.id()), Some(spec));
         }
+        // A repository beside a visible list leaves the group units unnamed.
+        let ask = ListAsk {
+            scope: PullRequestScope::Visible,
+            state: StateFilter::Open,
+            repository: Some("infra/app".into()),
+            repositories: Vec::new(),
+            window: None,
+        };
+        let units = list(&["infra".into()], &ask).units;
+        let ranks: Vec<Rank> = units.iter().map(|unit| unit.rank).collect();
+        assert_eq!(ranks, [Rank::Rest]);
     }
 }

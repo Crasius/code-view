@@ -82,7 +82,7 @@ pub trait Script: Send + Sync {
     /// default answers a unit of [`ask_unit`] with [`Self::rows`] and refuses any other.
     async fn load_unit(&self, request: &UnitRequest) -> Result<UnitRows> {
         match ask_of(&request.unit.id) {
-            Some(ask) => Ok(UnitRows::full(self.rows(&ask).await?, usize::MAX)),
+            Some(ask) => Ok(UnitRows::full(self.rows(&ask).await?)),
             None => refused("load_unit"),
         }
     }
@@ -478,7 +478,6 @@ impl<S: Script> Provider for Scripted<S> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Duration;
 
     use review_core::listing::{AnswerKind, Keep, ListAsk, Listed, UnitRequest, UnitRows};
     use review_core::{
@@ -613,8 +612,12 @@ mod tests {
         runtime().block_on(async {
             let load = provider.load_units(&requests);
             tokio::pin!(load);
-            let early = tokio::time::timeout(Duration::from_millis(50), &mut load).await;
-            assert!(early.is_err(), "group:b waits for its release");
+            // group:a answers without suspending and group:b parks at its hold: one poll shows it.
+            let waits = std::future::poll_fn(|context| {
+                std::task::Poll::Ready(load.as_mut().poll(context).is_pending())
+            })
+            .await;
+            assert!(waits, "group:b waits for its release");
             hold.release();
             let answers = load.await;
             let outcomes: Vec<(&str, bool)> = answers

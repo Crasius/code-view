@@ -85,7 +85,7 @@ impl Provider for GitHubProvider {
     /// With a token one search covers ten repositories; without one, search is closed and each
     /// repository lists through REST.
     fn list_units(&self, ask: &ListAsk) -> Listed {
-        units::list(&self.client, ask)
+        units::list(self.client.has_token(), ask)
     }
 
     async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {

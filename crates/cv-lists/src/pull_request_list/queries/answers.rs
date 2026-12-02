@@ -58,8 +58,7 @@ mod tests {
     }
 
     fn answer(unit: &str, outcome: Result<Vec<PullRequestSummary>, ProviderError>) -> UnitAnswer {
-        let outcome = outcome.map(|rows| UnitRows::full(rows, usize::MAX));
-        UnitAnswer { unit: UnitId::new(unit), outcome }
+        UnitAnswer { unit: UnitId::new(unit), outcome: outcome.map(UnitRows::full) }
     }
 
     fn overview() -> ListAsk {

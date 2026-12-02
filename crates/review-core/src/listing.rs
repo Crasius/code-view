@@ -199,20 +199,27 @@ pub struct UnitRows {
 }
 
 impl UnitRows {
-    /// Every row of a unit, in the host's order, stopped at `limit` rows when it had more: a
-    /// unit whose load ended at `limit` says so ([`Truncated`]).
-    pub fn full(rows: Vec<PullRequestSummary>, limit: usize) -> Self {
-        let truncated =
-            (rows.len() >= limit).then_some(Truncated { shown: rows.len(), total: None });
+    /// Every row of a unit, in the host's order.
+    pub fn full(rows: Vec<PullRequestSummary>) -> Self {
         Self {
             rows,
             kind: AnswerKind::Full,
-            truncated,
+            truncated: None,
             window: None,
             page_size: None,
             found: Vec::new(),
             access: None,
         }
+    }
+
+    /// The answer of a load that asked for at most `limit` rows: when it reached `limit` it says
+    /// so ([`Truncated`]). The unit may have had more; a load that stops at its limit cannot tell
+    /// whether a further row exists.
+    #[must_use]
+    pub fn cut_at(self, limit: usize) -> Self {
+        let shown = self.rows.len();
+        let truncated = (shown >= limit).then_some(Truncated { shown, total: None });
+        Self { truncated, ..self }
     }
 }
 
