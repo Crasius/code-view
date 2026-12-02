@@ -60,6 +60,10 @@ pub(super) struct Waiter {
 /// A pause in force.
 pub(super) struct Hold {
     pub(super) until: Instant,
+    /// The latest end the headers of an answer with a success status named for this pause (a
+    /// spent quota's reset, a `Retry-After`); never after `until`. A body that reports the limit
+    /// of such an answer keeps the pause as it is while this lies ahead (`Gate::report_limit`).
+    pub(super) named: Option<Instant>,
     /// Connections whose requests ran into the limit.
     pub(super) connections: BTreeSet<String>,
     pub(super) probe: Probe,
@@ -68,7 +72,7 @@ pub(super) struct Hold {
 impl Hold {
     /// A pause until `until`, with no probe.
     pub(super) fn new(until: Instant) -> Self {
-        Self { until, connections: BTreeSet::new(), probe: Probe::None }
+        Self { until, named: None, connections: BTreeSet::new(), probe: Probe::None }
     }
 }
 
