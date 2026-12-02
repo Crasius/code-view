@@ -9,7 +9,8 @@
 //! The page a click then opens seeds its detail (and files) from the page cache and finds the
 //! commits in the mirror. A detail still on its way when the click lands is not sent twice: the
 //! page's identical request joins it in the HTTP layer (`review_core::http`, unless a write of
-//! the user's landed meanwhile).
+//! the user's landed meanwhile). Read-ahead asks in [`Class::Background`], so clicks, shown cards
+//! and the rows' checks go first at the host's gate; a click that joins a read raises it.
 //!
 //! Each row read costs its detail (two requests on GitHub, one on Azure DevOps, three on GitLab
 //! plus its project), its images, and at full depth one git fetch and for small pull requests one
@@ -33,6 +34,7 @@ use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use cv_services::diff_stats::{self, StatRow};
 use cv_services::writes::Answer;
+use review_core::http::{self, Class};
 use review_core::{PullRequestDetail, PullRequestState};
 use review_git::ChangedFile;
 
@@ -206,7 +208,9 @@ fn start(services: &mut Services, row: StatRow, depth: Depth) -> Option<Reading>
     let mut load = Load::Idle;
     load.start(
         &services.background,
-        async move { provider.pull_request(&repository, number).await },
+        http::in_class(Class::Background, async move {
+            provider.pull_request(&repository, number).await
+        }),
     );
     Some(Reading { row, depth, asked_at: now, stage: Stage::Detail(Box::new(load)) })
 }
@@ -224,9 +228,12 @@ fn start_git(
     let mirrors = services.mirrors.clone();
     let task_row = row.clone();
     let mut load = Load::Idle;
-    load.start(&services.background, async move {
-        diff_stats::warm(detail, provider.as_ref(), &mirrors, &task_row).await
-    });
+    load.start(
+        &services.background,
+        http::in_class(Class::Background, async move {
+            diff_stats::warm(detail, provider.as_ref(), &mirrors, &task_row).await
+        }),
+    );
     Some(Reading { row, depth, asked_at, stage: Stage::Git(load) })
 }
 

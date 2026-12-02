@@ -1,6 +1,7 @@
 //! Linked item states against a mock GitHub Enterprise (`{base}/api/v3`, `{base}/api/graphql`):
 //! one GraphQL request for every reference with a token, `GET /repos/{o}/{r}/issues/{n}` without.
 
+use review_core::http::{self, Api};
 use review_core::{ItemKind, ItemRef, LinkedState, Provider, ProviderError, RunStatus};
 use serde_json::json;
 use wiremock::matchers::{body_string_contains, method, path};
@@ -52,7 +53,8 @@ async fn one_graphql_request_resolves_every_reference() {
     );
 }
 
-/// The lookup ignored GraphQL errors, so a rate-limited answer listed no linked items at all.
+/// The lookup ignored GraphQL errors, so a rate-limited answer listed no linked items at all. A
+/// spent quota is a limit to wait out: it pauses the host's GraphQL requests, not its REST ones.
 #[tokio::test]
 async fn a_rate_limited_lookup_fails_instead_of_listing_nothing() {
     let server = MockServer::start().await;
@@ -68,9 +70,14 @@ async fn a_rate_limited_lookup_fails_instead_of_listing_nothing() {
     let asked = [reference(ItemKind::PullRequest, "acme/app", 59)];
     let result = provider(&server, Some(TOKEN)).linked_items(&asked).await;
     assert!(
-        matches!(result, Err(ProviderError::Status { status: 429, .. })),
-        "the error surfaces: {result:?}"
+        matches!(result, Err(ProviderError::RateLimited { .. })),
+        "the error surfaces as a limit: {result:?}"
     );
+    let origin = server.uri();
+    assert!(http::pause_of(&origin, Api::GraphQl).is_some(), "GraphQL waits");
+    assert!(http::pause_of(&origin, Api::Rest).is_none(), "REST goes on");
+    // wiremock hands this server to a later test, port and all.
+    http::resume(&origin);
 }
 
 #[tokio::test]

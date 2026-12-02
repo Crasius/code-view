@@ -7,11 +7,10 @@ use cv_pr_session::session::PullRequestSession;
 use cv_runtime::intents;
 use cv_runtime::load::Live;
 use cv_services::Services;
-use cv_shell::rate_limit_banner::until_next_tick;
 use cv_widgets::provider_icon;
 use cv_widgets::skeleton;
 use cv_widgets::states::{self, Action};
-use cv_widgets::time_text::countdown;
+use cv_widgets::time_text::{countdown, countdown_changes_in};
 use egui::Ui;
 use review_core::ProviderKind;
 use review_core::http::{self, Api};
@@ -38,15 +37,20 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
         return false;
     };
     // The countdown wakes the page when its text changes: once a minute while it counts minutes.
-    ui.ctx().request_repaint_after(until_next_tick(limit.resumes_in));
+    ui.ctx().request_repaint_after(countdown_changes_in(limit.resumes_in));
     let platform = session.kind.label();
     let open_label = states::open_on_platform(session.kind);
     let web_url = session.detail.ready().map(|detail| detail.summary.web_url.clone());
+    // "Retry now" armed a probe that is not answered yet: the tab's waiting load goes out as a test.
+    let is_probing = http::pause_of(&limit.origin, Api::Rest).is_some_and(|pause| pause.is_probing);
     let mut choices = Vec::new();
     if !session.has_token {
         choices.push((Action::primary(icons::KEY, "Add a token"), WaitChoice::AddToken));
     }
-    choices.push((Action::secondary(icons::ARROW_CLOCKWISE, "Retry now"), WaitChoice::RetryNow));
+    if !is_probing {
+        choices
+            .push((Action::secondary(icons::ARROW_CLOCKWISE, "Retry now"), WaitChoice::RetryNow));
+    }
     if let Some(url) = web_url.as_deref() {
         choices.push((
             Action::secondary(provider_icon::glyph(session.kind), open_label.as_str()),
@@ -54,7 +58,11 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
         ));
     }
     let resumes_in = countdown(limit.resumes_in);
-    let detail = if session.has_token {
+    let detail = if is_probing {
+        format!(
+            "One request goes out to see whether {platform} accepts requests again. If not, the pipelines load on their own in {resumes_in}."
+        )
+    } else if session.has_token {
         format!(
             "{platform} asked this connection to slow down. The pipelines load on their own in {resumes_in}."
         )
@@ -64,14 +72,19 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
         )
     };
     let actions: Vec<Action<'_>> = choices.iter().map(|(action, _)| *action).collect();
-    let title = format!("Waiting for {platform}");
+    let title =
+        if is_probing { format!("Checking {platform}") } else { format!("Waiting for {platform}") };
     let picked = egui::Frame::new()
         .inner_margin(egui::Margin::same(style::PAGE_MARGIN_X))
         .show(ui, |ui| states::message_with_actions(ui, icons::CLOCK, &title, &detail, &actions))
         .inner;
     match picked.map(|index| &choices[index].1) {
         Some(WaitChoice::AddToken) => intents::request_fix(ui.ctx(), &session.key.connection_id),
-        Some(WaitChoice::RetryNow) => http::resume(&limit.origin),
+        Some(WaitChoice::RetryNow) => {
+            http::probe(&limit.origin);
+            // The next frame says the probe is out; nothing else asks for one.
+            ui.ctx().request_repaint();
+        }
         Some(WaitChoice::Open(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(*url)),
         None => {}
     }
