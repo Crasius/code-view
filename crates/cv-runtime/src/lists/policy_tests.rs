@@ -227,6 +227,108 @@ fn a_refused_token_is_not_retried() {
     assert_eq!(case.of(now(700), "repo:a"), load(Class::User, Cause::Asked));
 }
 
+/// Regression: an answer that could not be decoded (a proxy's sign-in page, a body cut so it
+/// still parsed) waited for the owner like a listing the host does not support. It is asked again
+/// one interval after its ask, never at the retry steps, while an unsupported one still waits.
+#[test]
+fn an_undecodable_answer_is_asked_again_at_the_interval() {
+    let shape = ProviderError::Decode("expected a list".into());
+    let mut case = Case::new(vec![failed("repo:a", shape, 1)]);
+    let until = at(LIST_INTERVAL.as_secs());
+    for early in [now(5), now(60), after_ms(LIST_INTERVAL.as_secs() * 1_000 - 1)] {
+        assert_eq!(case.of(early, "repo:a"), Decision::Wait { until, reason: Reason::RetryAt });
+    }
+    assert_eq!(case.of(now(LIST_INTERVAL.as_secs()), "repo:a"), load(Class::Visible, Cause::Retry));
+    // Review of prl-gate-truth, finding 6: a slow answer fails after its ask; the interval counts
+    // from the ask, not from the failure's arrival.
+    let mut slow = failed("repo:a", ProviderError::Decode("expected a list".into()), 1);
+    if let Some(error) = slow.error.as_mut() {
+        error.at = at(30);
+    }
+    let slow = Case::new(vec![slow]);
+    let last_early = after_ms(LIST_INTERVAL.as_secs() * 1_000 - 1);
+    assert_eq!(slow.of(last_early, "repo:a"), Decision::Wait { until, reason: Reason::RetryAt });
+    assert_eq!(
+        slow.of(now(LIST_INTERVAL.as_secs()), "repo:a"),
+        load(Class::Visible, Cause::Retry),
+        "counted from the ask, not from the answer's arrival"
+    );
+    let mut neighbour = facts("repo:b");
+    (neighbour.asked_at, neighbour.answered_at) = (Some(at(10)), Some(at(10)));
+    case.units.push(neighbour);
+    assert_eq!(
+        case.of(now(11), "repo:a"),
+        Decision::Wait { until, reason: Reason::RetryAt },
+        "a neighbour's answer wakes no undecodable unit"
+    );
+
+    let mut set_back = failed("repo:a", ProviderError::Decode("expected a list".into()), 1);
+    if let Some(error) = set_back.error.as_mut() {
+        (error.asked, error.at) = (at(500), at(500));
+    }
+    assert_eq!(
+        Case::new(vec![set_back]).of(now(10), "repo:a"),
+        load(Class::Visible, Cause::Retry),
+        "a failure dated after now (the clock was set back) is due now"
+    );
+
+    let unsupported = Case::new(vec![failed("repo:a", ProviderError::requires_token("x"), 1)]);
+    assert_eq!(
+        unsupported.of(now(86_400), "repo:a"),
+        Decision::Skip { reason: Reason::NotRetried(Refusal::Unsupported) }
+    );
+}
+
+/// Regression (review of prl-gate-truth, finding 5): undecodable answers, now asked again at the
+/// interval, grew the failure streak, so a network failure after them skipped the retry steps and
+/// the neighbour's wake and waited a whole interval. A streak counts per cause: the network
+/// failure starts at the first step, and undecodable answers count among themselves.
+#[test]
+fn a_network_failure_after_undecodable_answers_starts_at_the_first_step() {
+    let (store, clock) = leased_store();
+    let shape = || ProviderError::Decode("expected a list".into());
+    for round in 1..=4 {
+        clock.advance(LIST_INTERVAL);
+        store.fail_unit(&unit_key("repo:a"), at(round * LIST_INTERVAL.as_secs()), shape());
+    }
+    assert_eq!(store.facts()[0].failures, 4, "undecodable answers count among themselves");
+    clock.advance(LIST_INTERVAL);
+    let failed_at = 5 * LIST_INTERVAL.as_secs();
+    store.fail_unit(&unit_key("repo:a"), at(failed_at), ProviderError::Network("reset".into()));
+    let after_network = store.facts()[0].failures;
+
+    let mut case = Case::new(store.facts());
+    let waits = case.of(now(failed_at + 1), "repo:a");
+    let mut neighbour = facts("repo:b");
+    (neighbour.asked_at, neighbour.answered_at) =
+        (Some(at(failed_at + 1)), Some(at(failed_at + 2)));
+    case.units.push(neighbour);
+    let woken = case.of(now(failed_at + 2), "repo:a");
+    // (a new cause starts a new streak, the first step, a neighbour's later answer wakes it)
+    assert_eq!(
+        (after_network, waits, woken),
+        (
+            1,
+            Decision::Wait { until: at(failed_at + 5), reason: Reason::RetryAt },
+            load(Class::Visible, Cause::Retry)
+        )
+    );
+
+    // A server failure continues the network streak; an undecodable answer after them starts its
+    // own streak again (the reverse direction).
+    clock.advance(Duration::from_secs(5));
+    let server = ProviderError::Status { status: 502, path: "/x".into(), body: String::new() };
+    store.fail_unit(&unit_key("repo:a"), at(failed_at + 5), server);
+    let after_server = store.facts()[0].failures;
+    clock.advance(LIST_INTERVAL);
+    store.fail_unit(&unit_key("repo:a"), at(failed_at + 5 + LIST_INTERVAL.as_secs()), shape());
+    assert_eq!(
+        (after_server, store.facts()[0].failures),
+        (2, 1),
+        "network and server failures share a streak; an undecodable answer starts a new one"
+    );
+}
+
 /// Regression (review of prl-policy-fix, finding 12's gap): a fetch sent with the old token landed
 /// its 401 after the connection was saved again, and the unit waited for the owner after all. A
 /// refusal of a fetch sent before the saved want loads once; the next refusal waits again.

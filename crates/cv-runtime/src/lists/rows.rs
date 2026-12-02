@@ -76,7 +76,8 @@ pub enum Source {
 /// What a row record knows about its observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Observation {
-    /// When the request that carried the copy was sent.
+    /// When the request that carried the copy was sent; for a unit asked again alone, when its
+    /// batch was sent (`engine/task.rs`).
     pub asked: WallTime,
     pub source: Source,
 }

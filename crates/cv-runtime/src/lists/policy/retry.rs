@@ -4,11 +4,16 @@
 //!   streak: only after its first failure, and only by a request sent after that failure (an
 //!   answer of its own batch that landed later proves nothing). A unit that failed again after it
 //!   follows its retry steps, so one bad listing is not asked once per answer of its neighbours.
+//!   A streak counts per cause: a network or server failure after undecodable answers starts at
+//!   the first step and may be woken again; undecodable answers count among themselves.
 //! - A refused sign-in waits for the owner, unless a want was made after the refused fetch was
 //!   sent (its connection was saved again while it flew): one load serves that want.
 //! - Units that failed in one request (one connection, one ask time, as many failures in a row)
 //!   retry together: their retry counts from the last of their failures and draws its jitter per
 //!   request, not per unit, so they come due at one tick and share a request again.
+//! - An answer that could not be decoded is asked again one interval after its ask, never at the
+//!   steps and never woken by a neighbour (`decode_retry`); a listing the host does not support
+//!   waits for the owner.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -112,10 +117,31 @@ pub(super) fn retry(
             }
             _ => Refusal::SignIn,
         },
+        ErrorKind::Decode => return decode_retry(now, error, interval),
         ErrorKind::NotFound => Refusal::NotFound,
-        ErrorKind::Unsupported | ErrorKind::Decode => Refusal::Unsupported,
+        ErrorKind::Unsupported => Refusal::Unsupported,
     };
     Err(Decision::Skip { reason: Reason::NotRetried(refusal) })
+}
+
+/// When a unit whose answer could not be decoded is due again: one interval after its ask, with
+/// no retry steps and no wake by a neighbour. The body came whole but in another shape (a proxy's
+/// sign-in page, a cut answer that still parsed): that heals on its own, without a click, while a
+/// host that keeps sending another shape costs one request per interval, plus one per unit of a
+/// batch, since the engine asks the units of a batch that failed so again one by one. A body that
+/// broke off on its way is no decode failure but a network one (`review_core::ProviderError`'s
+/// `From`), retried at the steps. A failure dated in the future (the wall clock was set back) is
+/// due now (D22).
+fn decode_retry(
+    now: WallTime,
+    error: &UnitError,
+    interval: Duration,
+) -> Result<WallTime, Decision> {
+    let at = error.asked.plus(interval);
+    if error.at > now || at <= now {
+        return Ok(at.min(now));
+    }
+    Err(Decision::Wait { until: at, reason: Reason::RetryAt })
 }
 
 /// Rule 4 of the module doc for a unit whose last fetch met a limit: whether it waits now. It waits

@@ -1,6 +1,6 @@
 //! What one gate keeps behind its lock: the slots held by class, the queue that waits for them, the
-//! pause with its probe, and the last quota reading; with the rooms' numbers and the order in which
-//! freed slots go to the queue (the gate's module doc says why).
+//! pause with its probe, and the last quota reading of each connection; with the rooms' numbers
+//! and the order in which freed slots go to the queue (the gate's module doc says why).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -45,7 +45,9 @@ pub(super) struct State {
     next_probe: u64,
     /// Requests waiting out the pause right now; a probe goes to one of them first.
     pub(super) waiting_open: usize,
-    pub(super) quota: Option<Kept>,
+    /// The last quota reading per connection (`None`: requests outside any connection). A host
+    /// meters each token apart, so one connection's reading says nothing of another's.
+    pub(super) quota: HashMap<Option<String>, Kept>,
 }
 
 pub(super) struct Waiter {

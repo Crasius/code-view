@@ -1,6 +1,8 @@
 //! One load: a batch of units asked in one request, its answers merged into the store from the
 //! task itself, and the failed units of a batch that did not fail as a whole, or that failed as a
 //! whole once the retry steps were used up, asked again unit by unit (module doc of [`super`]).
+//! A unit asked again alone lands with the batch's ask time, not with its own: the units of the
+//! batch come due together and share a request again, whatever the failure was.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -22,7 +24,11 @@ pub(super) struct Batch {
     /// The most urgent class of its units.
     class: Class,
     units: Vec<(UnitKey, UnitRequest)>,
-    /// Every unit used up its retry steps (`policy::is_past_the_steps`): a retry at the interval.
+    /// Every unit holds a network or server failure and used up its retry steps
+    /// (`policy::is_past_the_steps`): a retry at the interval. After undecodable answers, the
+    /// first whole network failure is asked again as one request at the first step. A limit or a
+    /// refusal held between two network failures past the steps costs one shared round before
+    /// the units are asked alone again.
     is_past_the_steps: bool,
 }
 
@@ -51,7 +57,11 @@ pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
         };
         let (connection, kind, api) = (&facts.key.connection, facts.unit.kind, facts.unit.api);
         let room = facts.unit.batch.max(1);
-        let is_past_the_steps = policy::is_past_the_steps(facts.failures);
+        let is_past_the_steps = facts
+            .error
+            .as_ref()
+            .is_some_and(|error| matches!(error.kind, ErrorKind::Network | ErrorKind::Server))
+            && policy::is_past_the_steps(facts.failures);
         let open = batches.iter_mut().find(|batch| {
             batch.connection == *connection
                 && batch.kind == kind
@@ -97,7 +107,11 @@ pub(super) async fn run(batch: Batch, number: u64, shared: Shared) {
             landing.land(key, request, (asked, took), outcome, class);
             continue;
         }
-        let (asked, answers, took) =
+        // It lands with the batch's ask time: the units of the batch come due together and share
+        // a request again, however long the single asks before it took. Its answer, dated no
+        // later than a neighbour's failure in this round, does not wake that neighbour: it waits
+        // its retry step (`policy/retry.rs`).
+        let (_, answers, took) =
             ask(&shared, &connection, class, std::slice::from_ref(request)).await;
         let outcome = take(&mut by_unit(answers), request);
         landing.land(key, request, (asked, took), outcome, class);

@@ -55,7 +55,8 @@ pub struct Pending {
 pub struct UnitError {
     pub kind: ErrorKind,
     pub error: ProviderError,
-    /// When the failed fetch was sent.
+    /// When the failed fetch was sent; for a unit asked again alone, when its batch was sent
+    /// (`engine/task.rs`).
     pub asked: WallTime,
     /// When it failed.
     pub at: WallTime,
@@ -108,7 +109,8 @@ pub(crate) struct UnitRecord {
     pub(crate) unit: ListUnit,
     /// In the host's order.
     pub(crate) ids: Vec<PullRequestKey>,
-    /// When the fetch of the answer held was sent.
+    /// When the fetch of the answer held was sent; for a unit asked again alone, when its batch
+    /// was sent (`engine/task.rs`).
     pub(crate) asked_at: Option<WallTime>,
     /// When the answer held arrived: the age every list shows.
     pub(crate) answered_at: Option<WallTime>,
@@ -208,7 +210,11 @@ impl UnitRecord {
         self.rev = rev;
     }
 
-    /// Takes in the failure of a fetch sent at `asked`: ids, rows and the answer time stay.
+    /// Takes in the failure of a fetch sent at `asked`: ids, rows and the answer time stay. The
+    /// failures in a row count per cause: an undecodable answer after a network or server failure,
+    /// or one of those after an undecodable answer, starts a new streak (`policy/retry.rs`). A
+    /// known limit: a limit between two causes hides the earlier one, so undecodable answers, a
+    /// limit and then a network failure continue the old count.
     pub(crate) fn failed(
         &mut self,
         asked: WallTime,
@@ -218,7 +224,11 @@ impl UnitRecord {
     ) {
         let kind = ErrorKind::of(&error);
         if kind != ErrorKind::RateLimited {
-            self.failures = self.failures.saturating_add(1);
+            let is_new_cause = self.error.as_ref().is_some_and(|held| {
+                held.kind != ErrorKind::RateLimited
+                    && (held.kind == ErrorKind::Decode) != (kind == ErrorKind::Decode)
+            });
+            self.failures = if is_new_cause { 1 } else { self.failures.saturating_add(1) };
         }
         self.error = Some(UnitError { kind, error, asked, at: now });
         self.served(asked, now);

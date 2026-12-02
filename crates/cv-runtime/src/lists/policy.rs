@@ -31,10 +31,11 @@
 //!    first failure in a row wakes it at once, once per streak: a unit that failed again after
 //!    that follows its steps (`policy/retry.rs`). Once the steps are used up, a request whose
 //!    every unit failed (the host down, or one unit failing the shared request) is asked again
-//!    unit by unit once (`engine.rs`). A refused token, a missing listing, an unsupported or
-//!    undecodable one wait for the owner; saving the connection's sign-in again
-//!    (`ListStore::forget_refusals`) drops a refused token's failure and asks for one load, and a
-//!    refusal that a fetch sent before that save lands afterwards is retried once.
+//!    unit by unit once (`engine.rs`). An undecodable answer is asked again at the interval,
+//!    without the steps. A refused token, a missing listing and an unsupported one wait for the
+//!    owner; saving the connection's sign-in again (`ListStore::forget_refusals`) drops a refused
+//!    token's failure and asks for one load, and a refusal that a fetch sent before that save
+//!    lands afterwards is retried once.
 //! 7. A lease that appears loads a unit whose answer arrived more than 20 s ago, and a copy saved
 //!    by an earlier run whatever its age; otherwise a unit is due once its interval passed since
 //!    its answer was asked for (since it arrived when no ask time is known, as in an older saved

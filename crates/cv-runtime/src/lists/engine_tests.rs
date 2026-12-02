@@ -1,7 +1,8 @@
 //! The engine on a scripted fetcher and a manual clock: batches, landings, pauses, the quota,
 //! found units, the in-flight bound, the away steps and the journal.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use cv_testkit::clock::ManualClock;
@@ -146,6 +147,48 @@ fn a_batch_that_fails_in_part_asks_the_failed_unit_alone() {
     assert_eq!(loaded, 3, "{lines:?}");
 }
 
+/// Regression (review of prl-gate-truth, finding 4): the units of a batch asked again alone
+/// landed with their own ask times, so after an undecodable round each came due on its own and a
+/// healed connection sent one request per unit and interval. They land with the batch's ask time
+/// and share a request again.
+#[test]
+fn units_asked_alone_after_a_failed_batch_share_a_request_again() {
+    let clock: Arc<OnceLock<ManualClock>> = Arc::new(OnceLock::new());
+    let healed = Arc::new(AtomicBool::new(false));
+    let fetcher = Scripted::new({
+        let (clock, healed) = (clock.clone(), healed.clone());
+        move |requests| {
+            if healed.load(Ordering::SeqCst) {
+                return rows(requests);
+            }
+            // Each request takes half a second, so the single asks leave at different times.
+            if let Some(clock) = clock.get() {
+                clock.advance(Duration::from_millis(500));
+            }
+            failing(requests, &ProviderError::Decode("a proxy's sign-in page".into()))
+        }
+    });
+    let mut rig = Rig::new(fetcher.clone());
+    assert!(clock.set(rig.clock.clone()).is_ok(), "set once");
+    let ids = ["repo:a", "repo:b", "repo:c"];
+    rig.shown(ids.iter().map(|id| kind(id, UnitKind::Repository, 3)).collect());
+
+    rig.tick();
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 4, "the batch, then each unit alone: {:?}", fetcher.calls());
+    healed.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        let next = rig.engine.tick(SEEN, &rig.ctx).next.expect("a load is due");
+        rig.clock.advance(next);
+        rig.tick();
+        rig.settle();
+    }
+
+    let together = ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let calls = fetcher.calls();
+    assert_eq!(calls.get(4..), Some([together.clone(), together].as_slice()), "{calls:?}");
+}
+
 /// Regression (review of prl-switch, finding 11): a search of ten repositories that failed as a
 /// whole (the host down) was asked again for each repository alone, and the retries came due
 /// apart, so each retry step sent single searches. The ten fail together and retry together: one
@@ -207,6 +250,46 @@ fn a_batch_that_fails_as_a_whole_past_the_steps_asks_each_unit_alone() {
         .map(|facts| facts.key.unit.to_string())
         .collect();
     assert_eq!(failed, ["repo:0"]);
+}
+
+/// Regression (review of prl-gate-truth-fix2, should-fix 1): after four undecodable rounds the
+/// units counted as past their retry steps, so the first whole network failure was asked again
+/// unit by unit at once: one request per unit to a host that is down. Only a network or server
+/// failure counts toward the steps of a whole failure; the batch is asked again as one request.
+#[test]
+fn a_network_failure_after_undecodable_rounds_retries_as_one_request() {
+    let down = Arc::new(AtomicBool::new(false));
+    let fetcher = Scripted::new({
+        let down = down.clone();
+        move |requests| {
+            if down.load(Ordering::SeqCst) {
+                return failing(requests, &ProviderError::Network("reset".into()));
+            }
+            failing(requests, &ProviderError::Decode("a proxy's sign-in page".into()))
+        }
+    });
+    let mut rig = Rig::new(fetcher.clone());
+    let ids = ["repo:a", "repo:b", "repo:c"];
+    rig.shown(ids.iter().map(|id| kind(id, UnitKind::Repository, 3)).collect());
+
+    rig.tick();
+    rig.settle();
+    for _ in 0..3 {
+        let next = rig.engine.tick(SEEN, &rig.ctx).next.expect("a retry is due");
+        rig.clock.advance(next);
+        rig.tick();
+        rig.settle();
+    }
+    assert_eq!(fetcher.calls().len(), 16, "four rounds of the batch and each unit alone");
+    down.store(true, Ordering::SeqCst);
+    let next = rig.engine.tick(SEEN, &rig.ctx).next.expect("a retry is due");
+    rig.clock.advance(next);
+    rig.tick();
+    rig.settle();
+
+    let calls = fetcher.calls();
+    let together = ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    assert_eq!(calls.get(16..), Some([together].as_slice()), "{calls:?}");
 }
 
 /// Regression (review of prl-switch, finding 9): with the wall clock set back, a unit whose held

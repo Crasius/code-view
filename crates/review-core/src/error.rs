@@ -14,12 +14,12 @@ pub enum ProviderError {
     #[error("{} ({status} from {path})", readable_body(.body))]
     Status { status: u16, path: String, body: String },
 
-    /// The request never got an answer (DNS, TLS, timeout, connection reset); the message names
-    /// the cause after reqwest's own text.
+    /// The request never got a whole answer (DNS, TLS, timeout, connection reset, also while the
+    /// body was read); the message names the cause after reqwest's own text.
     #[error("network error: {0}")]
     Network(String),
 
-    /// The answer did not match the expected shape.
+    /// The answer arrived whole and did not match the expected shape.
     #[error("unexpected response: {0}")]
     Decode(String),
 
@@ -125,11 +125,23 @@ fn html_title(body: &str) -> Option<&str> {
     Some(title)
 }
 
+/// Classed by the cause, not by reqwest's kind: reqwest calls every failure to read a body a
+/// decode error, a connection that broke or a timeout that ran out after the headers included.
+/// Only a body that arrived and could not be decoded (a `serde_json::Error` in the source chain)
+/// is [`ProviderError::Decode`]; a body that broke off is a [`ProviderError::Network`] failure,
+/// which the lists retry on their own. A body that could not be decompressed stays a network
+/// failure too: a corrupt compressed body and a broken TLS record both surface as an I/O error
+/// of the kind "invalid data", and classing that as a decode failure would turn a broken
+/// connection into one.
 impl From<reqwest::Error> for ProviderError {
     fn from(error: reqwest::Error) -> Self {
         let message = with_cause(&error);
-        if error.is_decode() {
-            return ProviderError::Decode(message);
+        let mut level = std::error::Error::source(&error);
+        while let Some(current) = level {
+            if current.is::<serde_json::Error>() {
+                return ProviderError::Decode(message);
+            }
+            level = current.source();
         }
         ProviderError::Network(message)
     }
@@ -231,6 +243,7 @@ pub(crate) fn closed_port() -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{MAX_BODY_CHARS, ProviderError, cause, closed_port};
+    use crate::listing::ErrorKind;
 
     /// One level of a source chain, with the levels below it.
     #[derive(Debug)]
@@ -361,6 +374,88 @@ mod tests {
         let error = ProviderError::from(error);
         assert!(matches!(&error, ProviderError::Network(_)), "{error:?}");
         assert!(error.to_string().contains("timed out"), "{error}");
+    }
+
+    /// A loopback host that answers its first request with `answer` (raw HTTP/1.1 bytes), then
+    /// closes the connection, or with `hold` keeps it open and silent until the test ends.
+    async fn answering(answer: &'static [u8], hold: bool) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("bound address");
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let mut head = Vec::new();
+            let mut buffer = [0; 1024];
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut buffer).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => head.extend_from_slice(buffer.get(..read).unwrap_or_default()),
+                }
+            }
+            if stream.write_all(answer).await.is_err() || stream.flush().await.is_err() {
+                return;
+            }
+            if hold {
+                std::future::pending::<()>().await;
+            }
+        });
+        address
+    }
+
+    /// The body of `address`'s answer as the client reads it, which fails.
+    async fn broken_body(address: std::net::SocketAddr, client: &reqwest::Client) -> ProviderError {
+        let response = client.get(format!("http://{address}/x")).send().await.expect("headers");
+        ProviderError::from(response.bytes().await.expect_err("the body breaks off"))
+    }
+
+    /// Regression: reqwest calls every failure to read a body a decode error, so a connection
+    /// that broke after the headers read as an answer of the wrong shape, which a list never
+    /// retries. A body that broke off is a network failure.
+    #[tokio::test]
+    async fn a_body_that_breaks_off_is_a_network_failure() {
+        let cut = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"data\":[";
+        let error = broken_body(answering(cut, false).await, &crate::http::build_client()).await;
+        assert!(matches!(&error, ProviderError::Network(_)), "{error:?}");
+        assert_eq!(ErrorKind::of(&error), ErrorKind::Network);
+    }
+
+    /// Regression, the same for a body that stalls until the client's own timeout runs out. The
+    /// timeout covers the whole request: on a busy machine it may run out before the headers
+    /// arrived, and that timeout is a network failure just the same.
+    #[tokio::test]
+    async fn a_body_that_outlives_the_timeout_is_a_network_failure() {
+        let half = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"data\":[";
+        let client = crate::http::client_builder()
+            .timeout(std::time::Duration::from_millis(200))
+            .build()
+            .expect("client");
+        let address = answering(half, true).await;
+        let error = match client.get(format!("http://{address}/x")).send().await {
+            Ok(response) => {
+                ProviderError::from(response.bytes().await.expect_err("the body stalls"))
+            }
+            Err(error) => ProviderError::from(error),
+        };
+        assert!(matches!(&error, ProviderError::Network(_)), "{error:?}");
+        assert!(error.to_string().contains("timed out"), "{error}");
+    }
+
+    /// A body that arrived whole but in another shape stays a decode failure, decoded by the app
+    /// or by reqwest.
+    #[tokio::test]
+    async fn a_body_of_the_wrong_shape_stays_a_decode_failure() {
+        let shape = serde_json::from_slice::<u32>(b"x").expect_err("no number");
+        assert!(matches!(ProviderError::from(shape), ProviderError::Decode(_)));
+        let page = b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n<html>proxy</html>";
+        let address = answering(page, false).await;
+        let response = crate::http::build_client()
+            .get(format!("http://{address}/x"))
+            .send()
+            .await
+            .expect("answered");
+        let error = ProviderError::from(response.json::<u32>().await.expect_err("not JSON"));
+        assert!(matches!(&error, ProviderError::Decode(_)), "{error:?}");
+        assert_eq!(ErrorKind::of(&error), ErrorKind::Decode);
     }
 
     #[test]

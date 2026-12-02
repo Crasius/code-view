@@ -204,9 +204,12 @@ pub fn pause_of(origin: &str, api: Api) -> Option<Pause> {
     Some(Pause { resumes_in: pause.resumes_in, probe: pause.probe })
 }
 
-/// What the last answer of `origin`'s `api` said about its quota, counted down to now.
-pub fn quota(origin: &str, api: Api) -> Option<QuotaReading> {
-    gate::existing(origin, api)?.quota()
+/// What the last answer of `origin`'s `api` to `connection`'s requests said about its quota,
+/// counted down to now (`None`: requests outside any connection, [`super::for_connection`]). The
+/// reading belongs to the connection that got it: two tokens on one host have two quotas. The
+/// pause stays one per host and API, since a host's limit answer may be per address.
+pub fn quota(origin: &str, api: Api, connection: Option<&str>) -> Option<QuotaReading> {
+    gate::existing(origin, api)?.quota(connection)
 }
 
 /// The slots of a host's [`Api`] right now, for tests that wait on the gate (theirs and other
@@ -321,7 +324,7 @@ pub(crate) async fn execute_with(
         let status = response.status();
         let signal = RateSignal::read(response.headers(), SystemTime::now());
         if let Some(reading) = QuotaReading::of(&signal, api) {
-            gate.keep_quota(reading);
+            gate.keep_quota(connection.as_deref(), reading);
         }
         if is_answer(status) {
             if let Some(wait) = signal.exhausted_wait(api) {
