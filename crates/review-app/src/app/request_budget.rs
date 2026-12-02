@@ -1193,30 +1193,33 @@ fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
         "only rows on screen: {visible:?}"
     );
     set_focus(&mut harness, true);
+    assert_azure_revisit_asks_nothing(&mut harness, &fixture.recorder);
+}
 
-    // "All" is the organization's page and its two role units: one list request each per beat.
-    // The list's beat first, so the revisit below falls well inside its interval; a relist asks
-    // no files of unchanged pull requests.
+/// "All" is the organization's page and its two role units: one list request each per beat. The
+/// list's beat first, so a revisit after the time on Settings falls well inside its interval and
+/// asks nothing of its own; a relist asks no files of unchanged pull requests.
+fn assert_azure_revisit_asks_nothing(harness: &mut Harness<'_, ReviewApp>, recorder: &Recorder) {
     let listing = "GET /north/_apis/git/pullrequests";
-    fixture.recorder.enter("beat");
-    wait_until_unsettled(&mut harness, "the list's beat", |_| {
-        fixture.recorder.endpoints("beat").get(listing).is_some_and(|&listed| listed >= 3)
+    recorder.enter("beat");
+    wait_until_unsettled(harness, "the list's beat", |_| {
+        recorder.endpoints("beat").get(listing).is_some_and(|&listed| listed >= 3)
     });
-    wait_background_idle_without_frames(&harness);
-    let beat = fixture.recorder.endpoints("beat");
+    wait_background_idle_without_frames(harness);
+    let beat = recorder.endpoints("beat");
     assert_eq!(beat.get(listing).copied(), Some(3), "{beat:?}");
-    assert_eq!(fixture.recorder.count("beat"), 3, "unchanged pull requests keep their files");
+    assert_eq!(recorder.count("beat"), 3, "unchanged pull requests keep their files");
     harness.state_mut().navigator.go(Route::Settings);
-    pump(&mut harness, REVISIT_FRESH.as_secs_f64() + 5.0);
-    fixture.recorder.enter("revisit");
+    pump(harness, REVISIT_FRESH.as_secs_f64() + 5.0);
+    recorder.enter("revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
-    pump(&mut harness, REVISIT_STAY);
-    wait_background_idle_without_frames(&harness);
+    pump(harness, REVISIT_STAY);
+    wait_background_idle_without_frames(harness);
     // The list stayed kept behind Settings: the revisit asks nothing of its own.
-    let revisit = fixture.recorder.endpoints("revisit");
+    let revisit = recorder.endpoints("revisit");
     let relisted = revisit.get(listing).copied().unwrap_or(0);
     assert_eq!(relisted, 0, "the kept list is current: {revisit:?}");
-    assert_eq!(fixture.recorder.count("revisit"), 0, "nor any file: {revisit:?}");
+    assert_eq!(recorder.count("revisit"), 0, "nor any file: {revisit:?}");
 }
 
 /// Favorites count their lines whatever their size. The starred repository's pull requests change
