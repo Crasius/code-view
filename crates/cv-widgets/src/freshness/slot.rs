@@ -12,10 +12,17 @@
 //! faces installed under the same names); every other frame reads the kept value, so no text is
 //! laid out for it per frame.
 //!
-//! Texts outside the measured set: an organisation's name ("Needs SSO for {org}"), counts beyond
-//! two digits, ages from 1000 days and countdowns from 1000 minutes. Such a label is cut at its
-//! end, after the action words took their room, so the way out stays whole; the full label is the
-//! chip's accessible name and its tooltip names the organisation.
+//! The measured set holds the texts with at most one action word. A second way out belongs to a
+//! rare state, a starred repository that is gone ("Repository not found · Remove star · Open
+//! repositories"), and it was the widest text by far: measured with it, every card header and the
+//! page header reserved its width in every state, and the page header fell back to the chip's
+//! mark that much sooner. So that state does not set the slot; it is cut like the texts below.
+//!
+//! Texts outside the measured set: the label beside two action words, an organisation's name
+//! ("Needs SSO for {org}"), counts beyond two digits, ages from 1000 days and countdowns from 1000
+//! minutes. Such a label is cut at its end, after the action words took their room, so every way
+//! out stays whole; the full label is the chip's accessible name and its tooltip says the rest
+//! (the repository, the organisation).
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
@@ -30,6 +37,8 @@ use super::{Freshness, Next, SEPARATOR, mark_width};
 const LONGEST_HOST: &str = "Azure DevOps";
 /// Counts of sources and pull requests: two digits each.
 const COUNT: usize = 99;
+/// The most action words a text of the measured set carries (see the module documentation).
+const MEASURED_WORDS: usize = 1;
 
 /// The measured width and what it was measured for, kept under [`memory_id`].
 #[derive(Clone, Copy)]
@@ -80,9 +89,17 @@ pub fn width(ctx: &Context) -> f32 {
     width
 }
 
-/// Every fixed text the slot holds whole, as states: each state's label with its action words,
-/// with the longest host name, the longest age and countdown of each form, and two-digit counts.
+/// The fixed texts the slot holds whole and is measured from: those of [`all_fixed_texts`] with at
+/// most [`MEASURED_WORDS`] action words.
 pub(super) fn fixed_texts() -> Vec<Freshness<'static>> {
+    let mut states = all_fixed_texts();
+    states.retain(|state| parts(state).words.len() <= MEASURED_WORDS);
+    states
+}
+
+/// Every fixed text of the chip, as states: each state's label with its action words, with the
+/// longest host name, the longest age and countdown of each form, and two-digit counts.
+pub(super) fn all_fixed_texts() -> Vec<Freshness<'static>> {
     let host = LONGEST_HOST;
     let ages = [Duration::from_mins(59), Duration::from_hours(23), Duration::from_hours(999 * 24)];
     // The countdown's forms: seconds alone, minutes with seconds, whole minutes.
