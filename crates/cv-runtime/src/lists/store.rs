@@ -444,7 +444,7 @@ impl ListStore {
         }
     }
 
-    /// Lays a write of the user's on its row (the module doc of `rows.rs`), and asks every unit
+    /// Lays a write of the user's on its row (`rows/overlays.rs`), and asks every unit
     /// that lists the row with `want` for a load sent after the write: its answer shows the write
     /// before the overlay expires. At the expiry those units are asked once more, and the overlay
     /// stays until an answer that can carry what it wrote ends it (`rows/overlays.rs`), so the row

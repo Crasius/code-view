@@ -129,9 +129,9 @@ pub struct ListUnit {
 }
 
 /// What the rows of a unit report. The provider sets it per unit from what the unit's mapping
-/// fills; the list store's row merge reads it (`cv_runtime::lists`, `rows.rs`): a value a unit
-/// reports stands as answered, an empty one included, and a value it does not report keeps what
-/// another source brought.
+/// fills; the list store's row merge reads it (`cv_runtime::lists`, `rows/merge.rs`): a value a
+/// unit reports stands as answered, an empty one included, and a value it does not report keeps
+/// what another source brought.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reports {
     /// True: a row carries its head commit's check result, and a row without one has none.
@@ -174,7 +174,7 @@ pub enum ReviewerReport {
     /// empty list means no request is pending, and a reviewer missing from it may still be one by
     /// a review or a comment the rows leave out. The list store keeps the reviewers it held while
     /// the row names the update time a full report named them for, and takes the requests as the
-    /// reviewers once it names another or none (`cv_runtime::lists`, `rows.rs`).
+    /// reviewers once it names another or none (`cv_runtime::lists`, `rows/merge.rs`).
     Requested,
     /// The rows name every reviewer with their vote (GitHub's full search node, Azure DevOps): an
     /// empty list means there is no reviewer.

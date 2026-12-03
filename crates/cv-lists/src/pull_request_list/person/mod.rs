@@ -8,11 +8,11 @@
 //! GitHub's repository listing names only the reviewers still asked for, with or without a token;
 //! everyone whose review is in comes from a search that lists the pull request, and stays on the
 //! row while the repository listing names the update time the search named them for
-//! (`cv_runtime::lists`, `rows.rs`). So on GitHub "Reviewed by" finds the pending requests, the
-//! reviewers of rows a search named for their current update time, and the user's own vote while
-//! its write still shows. The votes of a row's status (the approvals column) are not read here. The
-//! listing reaches as far as the host's page limit, so the filter narrows those rows, not the
-//! repository's whole history.
+//! (`cv_runtime::lists`, `rows/merge.rs`). So on GitHub "Reviewed by" finds the pending requests,
+//! the reviewers of rows a search named for their current update time, and the user's own vote
+//! while its write still shows. The votes of a row's status (the approvals column) are not read
+//! here. The listing reaches as far as the host's page limit, so the filter narrows those rows,
+//! not the repository's whole history.
 //!
 //! The choice lives in the settings (`ListFilters::repository_role` and `repository_person`), the
 //! same in every repository, like the state tab. "Me" is the signed-in user of each repository's
