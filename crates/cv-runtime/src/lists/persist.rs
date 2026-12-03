@@ -5,7 +5,9 @@
 //! compare equal after a round trip), when it was asked for
 //! and answered, its truncation, window, page size, label, rank and what its rows report) and one
 //! per entry (its recipe, the units answers found as (finder, unit) pairs, its keep rule, when it
-//! was last shown). Errors are not saved: a new run asks again.
+//! was last shown). Errors are not saved: a new run asks again. Neither is a row's status (its
+//! checks and votes as the app last read them, `rows/status.rs`): it lives in memory only, and a
+//! new run asks the rows on screen again.
 //!
 //! - Saving takes a snapshot under the store's lock (the rows are shared, not copied) and encodes
 //!   it on the cold tier's writer thread. A unit is written when what it holds changed, or every

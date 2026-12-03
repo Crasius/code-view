@@ -17,7 +17,7 @@ use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
 use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
-use super::rows::{Incoming, Observation, Overlay};
+use super::rows::{AskUnder, HeldStatus, Incoming, Observation, Overlay, StatusPart};
 use super::state::{State, key_of};
 use super::units::{Answered, Origin, Pending, UnitError, Want};
 use crate::cache::cold::ColdTier;
@@ -32,6 +32,14 @@ pub enum Merged {
     Refused,
     /// The store holds no such unit (its connection left, or it was never planned).
     Unknown,
+}
+
+/// The store's change count and the row statuses' own (`rows/status.rs`), read together: what a
+/// list read of the statuses needs reading again only when either moved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub changes: u64,
+    pub statuses: u64,
 }
 
 /// What the policy reads about one unit.
@@ -218,6 +226,44 @@ impl ListStore {
     /// moved.
     pub fn changes(&self) -> u64 {
         self.lock().tick
+    }
+
+    /// The change count and the statuses' count, under one lock, without a clock read.
+    pub fn marks(&self) -> Marks {
+        let state = self.lock();
+        Marks { changes: state.tick, statuses: state.rows.status_rev() }
+    }
+
+    /// Takes in one status answer: the part of each row it asked for (module doc of
+    /// `rows/status.rs`). Weighed before the lock; moves the statuses' count only, never the change
+    /// count, a unit's content or a row's copy, so nothing is saved for it.
+    pub fn learn_status(&self, parts: Vec<(PullRequestKey, StatusPart)>) {
+        let now = self.clock.wall();
+        let weighed: Vec<(PullRequestKey, Arc<StatusPart>, usize)> = parts
+            .into_iter()
+            .map(|(key, part)| {
+                let weight = debug_weight(&part);
+                (key, Arc::new(part), weight)
+            })
+            .collect();
+        let mut state = self.lock();
+        for (key, part, weight) in weighed {
+            state.rows.learn_status(&key, part, weight, now);
+        }
+    }
+
+    /// The statuses of `keys`, in their order, with the marks they were read at; one lock.
+    pub fn statuses(&self, keys: &[PullRequestKey]) -> (Marks, Vec<Option<HeldStatus>>) {
+        let state = self.lock();
+        let marks = Marks { changes: state.tick, statuses: state.rows.status_rev() };
+        (marks, keys.iter().map(|key| state.rows.status(key)).collect())
+    }
+
+    /// What a status request for `keys` would leave under, in their order: per row the held
+    /// status's ask time and the head; `None` for a row the table does not hold.
+    pub fn status_asks(&self, keys: &[PullRequestKey]) -> Vec<Option<AskUnder>> {
+        let state = self.lock();
+        keys.iter().map(|key| state.rows.status_ask(key)).collect()
     }
 
     /// The row of `key` as lists show it.

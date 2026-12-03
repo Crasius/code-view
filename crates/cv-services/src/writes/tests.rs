@@ -184,9 +184,6 @@ fn a_removed_reviewer_stays_removed_from_detail_and_rows() {
     assert!(written.is_for_lists(11.0), "lists take it");
     assert_eq!(written.change.apply_summary(&mut listed), Outcome::Changed);
     assert!(listed.reviewers.is_empty(), "the row is kept, without the reviewer");
-    let mut votes = vec![reviewer(person("3", "bea"), ReviewVote::Approved)];
-    assert!(writes.settle_reviewers(&key(7).storage_key(), &mut votes, 11.0));
-    assert!(votes.is_empty(), "the votes a row's checks brought too");
 }
 
 #[test]
