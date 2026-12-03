@@ -91,9 +91,10 @@ pub(super) fn frames_until(
 
 /// Frames (`walkthrough::frame_and_land`) until one that began with nothing in flight (the lists
 /// quiet, no background task running) sent no request (`requests`: the host's log length) and left
-/// nothing running: every limit on work in flight was free in that frame, so what fell due by its
-/// time went out in it, and what the app owed by then is on the host's record. A load the lists
-/// wait to send (a retry step, a stagger, a host's pause) does not count. The time of that frame.
+/// nothing running: nothing was in flight before or after that frame, and it sent nothing. Work
+/// that only falls due at a later time (a retry step, a stagger, a host's pause, a debounce, a
+/// load due by age, a renewal after a later answer) is not waited for; a caller that needs it on
+/// the record pins its counts. The time of that frame.
 pub(super) fn frames_until_at_rest(
     harness: &mut Harness<'_, ReviewApp>,
     what: &str,

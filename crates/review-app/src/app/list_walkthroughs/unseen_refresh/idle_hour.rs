@@ -82,6 +82,10 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
     // a number of frames that depends on when each answer lands.
     let requests = || log.entries().len();
     frames_until_at_rest(&mut harness, "the first load at rest", requests);
+    // At rest is no proof that nothing of the first load falls due later: its constant reading
+    // (the four lists' searches and a line count per row) is pinned, so a drift fails here.
+    let first_load = (log.count(START, LISTS[0]), log.count(START, ROWS[1]));
+    assert_eq!(first_load, (4, 80), "the first load's searches and line counts: {log}");
 
     log.enter("hour");
     let mut dates = Dates::new(&harness, requests());
