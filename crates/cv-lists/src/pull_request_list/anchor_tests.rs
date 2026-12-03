@@ -46,9 +46,15 @@ fn is_near(a: Rect, b: Rect) -> bool {
     (a.top() - b.top()).abs() <= 0.5 && (a.bottom() - b.bottom()).abs() <= 0.5
 }
 
-/// The wheel turned by `delta` points (negative: down the list) over the list.
+/// The wheel turned by `delta` points (negative: down the list) over the list. kittest hands the
+/// pointer's move to one frame and the turn to the next.
 fn wheel(harness: &mut Harness<'_, Scene>, delta: f32) {
     harness.hover_at(pos2(640.0, 400.0));
+    wheel_here(harness, delta);
+}
+
+/// The wheel turned by `delta` points where the pointer is, in the next frame.
+fn wheel_here(harness: &mut Harness<'_, Scene>, delta: f32) {
     harness.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: vec2(0.0, delta),
@@ -264,14 +270,18 @@ fn a_wheel_turn_as_an_answer_lands_moves_the_rows_by_the_turn() {
 
     hold.release();
     let key = harness.state().card("gl-1").key().cloned().expect("a key");
+    // The store takes the answer on the runtime's thread: no frame passes meanwhile.
     cv_testkit::poll_until("the answer in the lists", || {
-        harness.step();
         let services = harness.state().services.as_ref().expect("made");
         let view = services.lists.view_kept(&key);
         view.is_some_and(|view| view.rows.iter().any(|row| row.number == 7))
     });
-    // The next frame draws the new row; the wheel turns in it.
-    wheel(&mut harness, -150.0);
+    assert!(!shows(&harness, "gl-1", 7), "no frame drew the answer yet");
+    // The next frame draws the new row; the wheel turns in it, the pointer over the list since
+    // the turns above.
+    wheel_here(&mut harness, -150.0);
+    harness.step();
+    assert!(shows(&harness, "gl-1", 7), "the wheel's frame draws the answer");
     rest(&mut harness);
     assert!(shows(&harness, "gl-1", 7));
     let moved = place(&harness, watched).expect("drawn").top() - before.top();
