@@ -62,6 +62,7 @@ pub(crate) async fn load_one(
         kind: UnitKind::Owner,
         repository: None,
         batch: 1,
+        reports: review_core::listing::Reports::NOTHING,
     };
     let answers = review_core::Provider::load_units(provider, &[UnitRequest::full(unit)]).await;
     answers.into_iter().next().expect("one answer")

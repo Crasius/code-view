@@ -31,6 +31,9 @@ pub(crate) fn summary(
             requested_key.rsplit('/').next().unwrap_or(requested_key).to_owned(),
         ),
     };
+    let mut labels: Vec<_> = dto.labels.into_iter().map(identity::label).collect();
+    // By name, as the search mapping does: the two APIs need not name them in one order.
+    labels.sort_by(|one, other| one.name.cmp(&other.name));
     PullRequestSummary {
         repository_key,
         repository_name,
@@ -44,7 +47,7 @@ pub(crate) fn summary(
         created_at: dto.created_at,
         updated_at: dto.updated_at,
         web_url: dto.html_url,
-        labels: dto.labels.into_iter().map(identity::label).collect(),
+        labels,
         reviewers: reviewers::from_rest(dto.requested_reviewers, dto.requested_teams, reviews),
         checks: None,
         // `additions`, `deletions` and `changed_files` come with a single pull request only.

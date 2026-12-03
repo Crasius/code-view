@@ -77,6 +77,10 @@
 //! list pages) moves every row after it up by one, so one row of a later page can be skipped
 //! until the next load; and more than a page of updates during one walk.
 //!
+//! A row names every reviewer without a vote (`ReviewerReport::Asked`) and carries no pipeline
+//! and no line counts ([`Reports`]): the votes and line counts of rows on screen come through the
+//! row statuses.
+//!
 //! A role list does not share the group units ([`Keep::All`]): keeping the user's rows needs the
 //! user's login, which only `/user` gives, and the groups do not hold the user's merge requests
 //! in other places.
@@ -84,8 +88,8 @@
 use futures_util::future::join_all;
 use review_core::http::Api;
 use review_core::listing::{
-    Keep, ListAsk, ListUnit, Listed, Rank, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest,
-    UnitRows,
+    Keep, ListAsk, ListUnit, Listed, Rank, Reports, ReviewerReport, Truncated, UnitAnswer, UnitId,
+    UnitKind, UnitRequest, UnitRows,
 };
 use review_core::{ProviderError, PullRequestScope, PullRequestSummary, Result, StateFilter};
 
@@ -192,7 +196,11 @@ impl Spec {
             Place::Group(name) => (format!("Group {name}"), UnitKind::Group, None),
             Place::Mine { .. } => (mine_label(self.what).to_owned(), UnitKind::Role, None),
         };
-        ListUnit { id: self.id(), label, rank, api: Api::Rest, kind, repository, batch: 1 }
+        // Every listing names its reviewers without a vote and its author by name and carries no
+        // pipeline and no line counts (`to_summary`).
+        let reports =
+            Reports { reviewers: ReviewerReport::Asked, author_name: true, ..Reports::NOTHING };
+        ListUnit { id: self.id(), label, rank, api: Api::Rest, kind, repository, batch: 1, reports }
     }
 
     fn path(&self) -> String {
@@ -379,8 +387,8 @@ fn state_param(state: StateFilter) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use review_core::listing::{ListAsk, Rank};
-    use review_core::{PullRequestScope, StateFilter};
+    use review_core::listing::{ListAsk, Rank, ReviewerReport};
+    use review_core::{PullRequestScope, ReviewVote, StateFilter};
 
     use super::{Place, Spec, What, lies_in, list};
 
@@ -481,6 +489,48 @@ mod tests {
         for state in [StateFilter::Merged, StateFilter::Closed, StateFilter::All] {
             assert_eq!(limit(Place::Mine { in_groups: false }, state), 100, "{state:?}");
         }
+    }
+
+    /// What every kind of unit says its rows report is what the listing's mapping fills: a row the
+    /// host lists with a reviewer and a head commit names the reviewer without a vote and its
+    /// author by name, and carries no pipeline and no line counts. Every kind maps its rows with
+    /// this one function (`rows`), so one merge request is one row whichever kind lists it: the
+    /// kinds report alike.
+    #[test]
+    fn each_unit_says_what_its_rows_report() {
+        let listed = serde_json::json!({
+            "id": 901, "iid": 7, "project_id": 42, "title": "Change", "state": "opened",
+            "author": {"id": 7, "username": "ann", "name": "Ann"},
+            "source_branch": "fix", "target_branch": "main",
+            "created_at": "2026-10-16T01:53:46.784Z", "updated_at": "2026-10-16T02:08:48.051Z",
+            "web_url": "https://gitlab.example.com/acme/cli/-/merge_requests/7",
+            "reviewers": [{"id": 8, "username": "bob", "name": "Bob"}],
+            "sha": "7622f050"
+        });
+        let dto: crate::dto::MergeRequestDto = serde_json::from_value(listed).expect("a row");
+        let row = super::to_summary(dto, "acme/cli".to_owned());
+        // The host's reviewers field lists every reviewer, named without a vote.
+        let named: Vec<_> = row.reviewers.iter().map(|it| it.vote).collect();
+        assert_eq!(named, [ReviewVote::None], "{:?}", row.reviewers);
+        assert_eq!(row.author.display_name, "Ann", "the author by name");
+        let mut claims = Vec::new();
+        let places = [
+            (Place::Project("acme/cli".into()), ReviewerReport::Asked),
+            (Place::Group("acme".into()), ReviewerReport::Asked),
+            (Place::Mine { in_groups: false }, ReviewerReport::Asked),
+            (Place::Mine { in_groups: true }, ReviewerReport::Asked),
+        ];
+        for (place, expected) in places {
+            let unit = Spec { place, what: What::All, state: StateFilter::Open }.unit(Rank::Rest);
+            let reports = unit.reports;
+            assert_eq!(row.checks.is_some(), reports.checks, "{}", unit.id);
+            assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{}", unit.id);
+            assert_eq!(reports.reviewers, expected, "{}", unit.id);
+            assert!(reports.author_name, "{}: the author by name", unit.id);
+            claims.push(reports);
+        }
+        claims.dedup();
+        assert_eq!(claims.len(), 1, "one mapping, one report: {claims:?}");
     }
 
     #[test]

@@ -13,6 +13,12 @@
 //!   further units the answer found (the owners a reach lookup names; a full answer names all of
 //!   them, a delta only adds) and an access problem that hid part of it (an organisation blocked
 //!   by single sign-on).
+//! - A unit says what its rows report ([`Reports`]): checks, line counts, the reviewers with or
+//!   without their votes, and the author's profile name. The list store merges a row by it, so an
+//!   empty value a source reports clears what another source brought, and one it leaves out does
+//!   not. One pull request in one state is one row whichever unit lists it: a field two kinds of
+//!   unit fill in two forms is either mapped alike by the provider or left out of one kind's
+//!   report.
 //! - [`ErrorKind::of`] sorts a failure by what happens next: a limit waits for the host's time, a
 //!   refused token or a missing repository waits for the owner, a network or server failure is
 //!   retried.
@@ -116,6 +122,62 @@ pub struct ListUnit {
     /// How many units of this kind one request may answer together (one search for several
     /// repositories); 1 answers each alone. A failed batch is retried unit by unit.
     pub batch: usize,
+    /// What its rows report, so the list store can tell an empty value that is the host's answer
+    /// from one the source leaves out.
+    pub reports: Reports,
+}
+
+/// What the rows of a unit report. The provider sets it per unit from what the unit's mapping
+/// fills; the list store's row merge reads it (`cv_runtime::lists`, `rows.rs`): a value a unit
+/// reports stands as answered, an empty one included, and a value it does not report keeps what
+/// another source brought.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reports {
+    /// True: a row carries its head commit's check result, and a row without one has none.
+    /// False: a row without one says nothing about the checks.
+    pub checks: bool,
+    /// True: a row carries its line counts, and a row without them has none known to the host.
+    /// False: a row without them says nothing about them.
+    pub line_counts: bool,
+    /// What a row's reviewer list means, an empty one included ([`ReviewerReport`]).
+    pub reviewers: ReviewerReport,
+    /// True: a row names its author by the profile name where the account has one (GitHub's
+    /// searches, GitLab, Azure DevOps). False: a row's author is the account alone, named by its
+    /// id and login, with the login as its display name and the listing's own avatar address
+    /// (GitHub's REST repository listing, whose user objects carry no profile name): the list
+    /// store keeps the author it held while the row names the same account.
+    pub author_name: bool,
+}
+
+impl Reports {
+    /// A unit whose rows report none of it (no rows at all, or a source that leaves all out).
+    pub const NOTHING: Self = Self {
+        checks: false,
+        line_counts: false,
+        reviewers: ReviewerReport::Unreported,
+        author_name: false,
+    };
+}
+
+/// What a unit's rows say about the reviewers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewerReport {
+    /// The rows leave the reviewers out (GitHub's slim search node): an empty list says nothing,
+    /// and the list store keeps the reviewers it held.
+    Unreported,
+    /// The rows name every reviewer, without votes (GitLab's listings): an empty list means there
+    /// is no reviewer. The list store takes the list as it is; votes come with the row statuses.
+    Asked,
+    /// The rows name only the pending review requests (GitHub's REST repository listing): an
+    /// empty list means no request is pending, and a reviewer missing from it may still be one by
+    /// a review or a comment the rows leave out. The list store keeps the reviewers it held while
+    /// the row names the update time a full report named them for, and takes the requests as the
+    /// reviewers once it names another or none (`cv_runtime::lists`, `rows.rs`).
+    Requested,
+    /// The rows name every reviewer with their vote (GitHub's full search node, Azure DevOps): an
+    /// empty list means there is no reviewer.
+    WithVotes,
 }
 
 /// Order of loads inside one request class, the first the most relevant.

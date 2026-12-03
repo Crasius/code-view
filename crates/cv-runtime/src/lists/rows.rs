@@ -15,9 +15,84 @@
 //!
 //! What a copy that wins takes from the held one depends on where it came from:
 //!
-//! - **A listing** keeps what its source does not report: the reviewers when it names none, the
-//!   commits it does not name, and the checks and line counts while the head is the same (a slim
-//!   listing node leaves them out).
+//! - **A listing** takes what its unit says its rows report ([`Reports`]) and keeps from the held
+//!   copy what they do not:
+//!   - Checks and line counts a unit reports stand as answered, a missing value included (a
+//!     GitHub search row without a rollup after a push to a commit that starts no workflow).
+//!     Those it does not report (GitHub's REST listing) stay unless the row proves another
+//!     commit, by the proof a detail uses (below): both name a head, the heads differ, and the
+//!     held copy is older. A GitHub search row names no head, so the held head stays beside the
+//!     search's new checks; a REST row with the new head and the search's update time keeps them.
+//!   - The reviewers (`merge.rs`, `reviewers_over`). Every copy carries, beside its reviewers, the update
+//!     time a full reviewer report named them for (`named_for`): one fact on the record, moved
+//!     together with the reviewers and saved with the row (`persist.rs`). No other unit and no
+//!     lease decide the reviewers, so an answer cannot be shielded by a unit that never answers
+//!     again. A live answer's copy names that time when its unit reports every reviewer, with
+//!     votes (GitHub's full search node and its repository-role search, Azure DevOps) or without
+//!     (GitLab's listings): the row's own update time as answered, whatever the list holds, an
+//!     empty one included; none where the row carries no update time (Azure DevOps). A copy of a
+//!     unit that reports the pending requests only (GitHub's REST repository listing) or no
+//!     reviewers (GitHub's slim owner node, a unit that reports nothing) names none. When such a
+//!     copy takes over:
+//!     - Every reviewer, with or without votes: the answer and its time stand, an empty list
+//!       included; votes come with the row statuses where the list carries none.
+//!     - The pending requests only: when the row names an update time and the held `named_for`
+//!       is that time, the held reviewers and their time stay. A full source named them for this
+//!       very state and may have named more (who voted, who commented, a request this listing
+//!       maps otherwise), so the two sources cannot change the row back and forth. Otherwise the
+//!       requests stand with no time: votes a full source named for another state go, because no
+//!       source at hand can say what they are now, and a kept vote the host withdrew would
+//!       overrule the row status at every relist (`has_other_votes` in `cv-lists`'
+//!       `statuses.rs`). The held row's update time is not read: a detail and a slim answer move
+//!       it and keep the reviewers, and a slim answer can bring a row first, with none.
+//!     - No reviewer report: when the row names none, the held reviewers and their time stay;
+//!       reviewers it does name stand, with no time.
+//!   - The author: a unit that does not report the author's profile name (GitHub's REST
+//!     repository listing names the account by login only) keeps the held author while the row
+//!     names the same account (the same id), so a row both a search and the REST listing list does
+//!     not swap its author's name at every other answer; an author of another id stands. A first
+//!     copy is taken as it is.
+//!   - The head and target commits a row does not name stay.
+//!
+//!   A unit that reports nothing ([`Reports::NOTHING`]) keeps the held reviewers when it names
+//!   none, the held author of the same account, and the held checks and line counts unless the
+//!   row proves another commit, and takes what it does name.
+//!
+//!   Known and not built:
+//!   - A row that only a unit without a reviewer report lists keeps the reviewers it held.
+//!   - GitHub's full node names at most its page of requests and drops a bot's and a mannequin's,
+//!     so a request of the owner's own can be missing from a row with more than that page of
+//!     requests, while the role search still lists the pull request.
+//!   - After a push, a listing that names no head brings the new commit's checks while the held
+//!     head stays the old one, and a later listing that names the new head at a newer update time
+//!     then drops those checks and line counts until the first source answers again; the store
+//!     did so before units said what they report.
+//!   - At one update time a copy asked earlier does not take over from one asked later, whatever
+//!     each reports; the store did so before units said what they report.
+//!   - Between a REST answer at a new update time and the next full answer at that time the row
+//!     names the pending requests only, so one change on the host can change the row twice, and
+//!     who voted or commented returns with the full answer. Where the row status carries
+//!     reviewers (a fetched status), a listing without votes never overrules it; where it carries
+//!     none (the status a full search row brought), the row shows the requests alone until then.
+//!   - The rule for the pending requests rests on both of GitHub's APIs naming one update time
+//!     for one state of a pull request, which the scripted hosts do and nobody observed on the
+//!     host. GitHub writes the update time to the second, so two changes inside one second share
+//!     it, and a full answer read between them is kept by the REST listing until a full source
+//!     answers again or the time moves \[untested on the host\].
+//!   - A GitHub row without an update time (the field is optional, the host sends it) takes each
+//!     full and each REST answer as it comes.
+//!   - GitHub's searches ask a pull request's first 20 labels, its REST listing names all of them
+//!     (both mappings sort them by name, so the order the APIs give decides nothing): a pull
+//!     request with more than 20 labels changes its labels at every other answer of the two kinds.
+//!     An author the search's actor fragment names without a database id (a mannequin) carries
+//!     its login as its id there and the account's number in the REST listing, so the REST
+//!     listing's copy of that author stands.
+//! - **A saved copy** (a unit file's, at adoption) stands whole when it takes over: the row as
+//!   saved and its `named_for`, nothing kept from the held copy, neither reviewers nor checks, line
+//!   counts or commits. A unit file holds the table's merged copy of its time, not the unit's own
+//!   answer, so the copy the guard prefers is the table's later word; merging it once more by its
+//!   unit's report would bring back what the live table had dropped (a withdrawn request under a
+//!   slim unit's empty saved list, checks a commit proof had cleared).
 //! - **A detail** (the pull request page's read) changes only what a detail owns
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
@@ -37,7 +112,9 @@
 //!   A detail changes only rows the table holds, which are the rows a unit names and the rows a
 //!   write of the user's still waits on (`Rows::retain`): the store does not take in a detail of
 //!   any other pull request (`ListStore::learn_row`), since the next answer of any unit would drop
-//!   it again (`state.rs`); the page keeps its own detail.
+//!   it again (`state.rs`); the page keeps its own detail. The reviewers and their `named_for`
+//!   stay, as every field a detail does not own; a detail that is a row's first copy (only a
+//!   direct call of [`Rows::observe`] makes one) names no time.
 //!
 //! An overlay is a write of the user's that succeeded: it is applied to every observation. No
 //! observation inside its window retires it, not even one that shows the write: lists come from
@@ -54,10 +131,15 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::{DiffStat, PullRequestSummary, WallTime};
+use review_core::listing::{Reports, ReviewerReport};
+use review_core::{PullRequestSummary, Timestamp, WallTime};
 
+pub use self::merge::take_shared;
+use self::merge::{detail_over, listing_over, takes_over};
 use super::units::Want;
 use crate::route::PullRequestKey;
+
+mod merge;
 
 /// How long an overlay past its expiry waits at most for an answer asked after it: our number.
 /// Ten minutes leave a focused window several retries of a unit that fails, and keep a unit that
@@ -67,10 +149,77 @@ pub(crate) const OVERLAY_BOUND: Duration = Duration::from_secs(600);
 /// Where an observation of a row came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// A unit's answer.
-    Listing,
+    /// A unit's answer, with what the unit's rows report.
+    Listing(Reports),
     /// The pull request page's own detail.
     Detail,
+    /// A unit file's copy, adopted at a start.
+    Saved,
+}
+
+/// A copy of a row as it reaches the table, with where it came from.
+pub(crate) enum Incoming {
+    /// A unit's live answer, with what the unit's rows report.
+    Listed(PullRequestSummary, Reports),
+    /// The pull request page's own detail.
+    Detail(PullRequestSummary),
+    /// A unit file's copy.
+    Saved(Saved),
+}
+
+impl Incoming {
+    /// The row, the update time a full reviewer report named its reviewers for (module doc) and
+    /// where it came from: a live answer's time follows from its unit's report and its row, a
+    /// saved copy brings its own, a detail names none.
+    fn into_parts(self) -> (PullRequestSummary, Option<Timestamp>, Source) {
+        match self {
+            Incoming::Listed(row, reports) => {
+                let is_every_reviewer =
+                    matches!(reports.reviewers, ReviewerReport::WithVotes | ReviewerReport::Asked);
+                let named_for = if is_every_reviewer { row.updated_at } else { None };
+                (row, named_for, Source::Listing(reports))
+            }
+            Incoming::Detail(row) => (row, None, Source::Detail),
+            Incoming::Saved(Saved { row, named_for }) => {
+                (Arc::unwrap_or_clone(row), named_for, Source::Saved)
+            }
+        }
+    }
+}
+
+/// A row as a unit file holds it: the table's merged copy and the update time a full reviewer
+/// report named its reviewers for, read together under one lock ([`Rows::saved`]) or decoded
+/// together from one entry of the file, so a copy never travels with another copy's time.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Saved {
+    row: Arc<PullRequestSummary>,
+    named_for: Option<Timestamp>,
+}
+
+impl Saved {
+    /// One entry of a unit file, as the disk form decoded it.
+    pub(crate) fn decoded(row: PullRequestSummary, named_for: Option<Timestamp>) -> Self {
+        Self { row: Arc::new(row), named_for }
+    }
+
+    pub(crate) fn row(&self) -> &PullRequestSummary {
+        &self.row
+    }
+
+    pub(crate) fn named_for(&self) -> Option<Timestamp> {
+        self.named_for
+    }
+}
+
+/// What taking a copy in changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Taken {
+    /// The copy lists show.
+    pub(crate) is_shown: bool,
+    /// What a unit file saves of the row ([`Rows::saved`]): the observed copy, a change an overlay
+    /// masks included, or the time its reviewers were named for alone (a full answer that names
+    /// the same reviewers for a moved update time).
+    pub(crate) is_saved: bool,
 }
 
 /// What a row record knows about its observation.
@@ -110,6 +259,9 @@ struct RowRecord {
     observed: Arc<PullRequestSummary>,
     shown: Arc<PullRequestSummary>,
     observation: Observation,
+    /// The update time a full reviewer report named the observed copy's reviewers for (module
+    /// doc); `None` while no such report named them for any.
+    named_for: Option<Timestamp>,
     /// The bytes of the observed copy, weighed by the caller before the lock.
     weight: usize,
 }
@@ -139,43 +291,54 @@ pub(crate) struct Rows {
 }
 
 impl Rows {
-    /// Takes `row`, asked for at `asked` and weighing `weight` bytes, in by the merge guard at
-    /// `now`; true when the copy lists show changed.
+    /// Takes `incoming`, asked for at `asked` and weighing `weight` bytes, in by the merge guard
+    /// at `now`. A copy the guard refuses changes nothing, its reviewers' time included.
     pub(crate) fn observe(
         &mut self,
         key: &PullRequestKey,
-        row: PullRequestSummary,
-        observation: Observation,
+        incoming: Incoming,
+        asked: WallTime,
         weight: usize,
         now: WallTime,
-    ) -> bool {
+    ) -> Taken {
+        let (row, named_for, source) = incoming.into_parts();
+        let observation = Observation { asked, source };
         let Some(held) = self.records.get(key) else {
             let shown = Arc::new(self.overlaid(key, &row));
             let observed = Arc::new(row);
-            let record = RowRecord { observed, shown, observation, weight };
+            let record = RowRecord { observed, shown, observation, named_for, weight };
             self.records.insert(key.clone(), record);
-            return true;
+            return Taken { is_shown: true, is_saved: true };
         };
         let held_asked = held.observation.asked;
-        let row = match observation.source {
-            Source::Listing => with_unreported(row, &held.observed),
-            Source::Detail => detail_over(&row, &held.observed),
+        let (row, named_for) = match source {
+            Source::Listing(reports) => {
+                listing_over(row, named_for, &held.observed, held.named_for, reports)
+            }
+            Source::Detail => (detail_over(&row, &held.observed), held.named_for),
+            // The table's own merged copy of its time stands whole (module doc).
+            Source::Saved => (row, named_for),
         };
-        if !takes_over(&row, observation.asked, &held.observed, held_asked, now) {
-            return false;
+        if !takes_over(&row, asked, &held.observed, held_asked, now) {
+            return Taken::default();
         }
         let shown = self.overlaid(key, &row);
         let Some(held) = self.records.get_mut(key) else {
-            return false;
+            return Taken::default();
         };
+        // The file saves the observed copy: a change an overlay masks is still one to save.
+        let is_observed_moved = *held.observed != row;
         held.observed = Arc::new(row);
+        let is_named_moved = held.named_for != named_for;
+        held.named_for = named_for;
         // A detail's copy is the held one with a few fields changed: it weighs what the held copy
         // weighed, not what the caller weighed of the detail's stripped row.
-        if observation.source == Source::Listing {
+        if source != Source::Detail {
             held.weight = weight;
         }
         held.observation = observation;
-        replace_if_changed(&mut held.shown, shown)
+        let is_shown = replace_if_changed(&mut held.shown, shown);
+        Taken { is_shown, is_saved: is_observed_moved || is_named_moved }
     }
 
     /// Lays `overlay` on its row from now on; `want` asks its units again at its expiry. True when
@@ -234,9 +397,16 @@ impl Rows {
         self.records.get(key).map(|record| &record.shown)
     }
 
-    /// The copy as its last observation had it, without overlays: what is saved to disk.
+    /// The copy as its last observation had it, without overlays.
     pub(crate) fn observed(&self, key: &PullRequestKey) -> Option<&Arc<PullRequestSummary>> {
         self.records.get(key).map(|record| &record.observed)
+    }
+
+    /// What a unit file saves of the row: the observed copy (shared, not copied) with the time its
+    /// reviewers were named for.
+    pub(crate) fn saved(&self, key: &PullRequestKey) -> Option<Saved> {
+        let record = self.records.get(key)?;
+        Some(Saved { row: Arc::clone(&record.observed), named_for: record.named_for })
     }
 
     pub(crate) fn observation(&self, key: &PullRequestKey) -> Option<Observation> {
@@ -278,84 +448,6 @@ impl Rows {
         let shown = self.overlaid(key, &observed);
         self.records.get_mut(key).is_some_and(|held| replace_if_changed(&mut held.shown, shown))
     }
-}
-
-/// Rules 2 to 4 of the module doc: whether `row`, asked for at `asked`, takes over from `held`
-/// at `now`. A held copy asked after `now` was asked before the wall clock was set back: the
-/// incoming one is the newer.
-fn takes_over(
-    row: &PullRequestSummary,
-    asked: WallTime,
-    held: &PullRequestSummary,
-    held_asked: WallTime,
-    now: WallTime,
-) -> bool {
-    match (row.updated_at, held.updated_at) {
-        (Some(incoming), Some(kept)) if incoming != kept => incoming > kept,
-        _ => asked >= held_asked || held_asked > now,
-    }
-}
-
-/// A listing's `row` with what its source does not report kept from `held` (module doc): the
-/// reviewers when it names none, the checks and line counts while the head is the same, the
-/// commits it does not name.
-fn with_unreported(mut row: PullRequestSummary, held: &PullRequestSummary) -> PullRequestSummary {
-    if row.reviewers.is_empty() {
-        row.reviewers.clone_from(&held.reviewers);
-    }
-    let head = row.head_sha.as_ref().or(held.head_sha.as_ref());
-    if head == held.head_sha.as_ref() {
-        row.checks = row.checks.or(held.checks);
-        row.diff_stat = row.diff_stat.or(held.diff_stat);
-    }
-    if row.head_sha.is_none() {
-        row.head_sha.clone_from(&held.head_sha);
-    }
-    if row.target_sha.is_none() {
-        row.target_sha.clone_from(&held.target_sha);
-    }
-    row
-}
-
-/// The held observed copy with what a `detail` owns (module doc): the shared fields
-/// ([`take_shared`]) and the commits it names. The checks and line counts go only when the detail
-/// proves another commit: both name a head, they differ, and the held copy is older than the
-/// detail (its update time is earlier, or one of the two carries none).
-fn detail_over(detail: &PullRequestSummary, held: &PullRequestSummary) -> PullRequestSummary {
-    let is_other_head = matches!(
-        (&detail.head_sha, &held.head_sha),
-        (Some(head), Some(held_head)) if head != held_head
-    );
-    let is_held_older = match (detail.updated_at, held.updated_at) {
-        (Some(incoming), Some(kept)) => kept < incoming,
-        _ => true,
-    };
-    let is_other_commit = is_other_head && is_held_older;
-    let mut row = held.clone();
-    take_shared(&mut row, detail);
-    if detail.head_sha.is_some() {
-        row.head_sha.clone_from(&detail.head_sha);
-    }
-    if detail.target_sha.is_some() {
-        row.target_sha.clone_from(&detail.target_sha);
-    }
-    if is_other_commit {
-        row.checks = None;
-        row.diff_stat = DiffStat::default();
-    }
-    row
-}
-
-/// Copies from `from` the fields a listing and a detail of every host read alike: state, title,
-/// draft flag, update time and target branch. The one list of them: a detail's row takes these
-/// over the held copy (module doc), and a pull request page opened over a cached detail paints a
-/// newer listed row's.
-pub fn take_shared(to: &mut PullRequestSummary, from: &PullRequestSummary) {
-    to.state = from.state;
-    to.title.clone_from(&from.title);
-    to.is_draft = from.is_draft;
-    to.updated_at = from.updated_at;
-    to.target_branch.clone_from(&from.target_branch);
 }
 
 /// Swaps `shown` for `row` when they differ, so a row that did not change keeps its `Arc` and

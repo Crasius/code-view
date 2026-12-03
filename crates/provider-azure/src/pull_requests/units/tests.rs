@@ -1,10 +1,11 @@
 //! The recipes of the module doc, without a request.
 
-use review_core::listing::{Keep, ListAsk, Listed, Rank, UnitId, UnitKind};
-use review_core::{Connection, ProviderKind, PullRequestScope, StateFilter};
+use review_core::listing::{Keep, ListAsk, Listed, Rank, ReviewerReport, UnitId, UnitKind};
+use review_core::{Connection, ProviderKind, PullRequestScope, ReviewVote, StateFilter};
 
 use super::{Spec, list};
 use crate::client::Client;
+use crate::dto::pull_request::PullRequest;
 
 fn client(token: Option<&str>) -> Client {
     let connection = Connection {
@@ -152,4 +153,47 @@ fn unit_ids_name_their_listing() {
     ] {
         assert_eq!(Spec::parse(&UnitId::new(foreign)), None, "{foreign}");
     }
+}
+
+/// What every kind of unit says its rows report is what the listing's mapping fills: a row the
+/// host lists with an approving and an asked reviewer names both with their votes, names its
+/// author by the display name, and carries no checks and no line counts. Every kind maps its rows
+/// with this one function (`walk::read`), so one pull request is one row whichever kind lists it:
+/// the kinds report alike.
+#[test]
+fn each_unit_says_what_its_rows_report() {
+    let listed = serde_json::json!({
+        "pullRequestId": 7, "status": "active", "creationDate": "2026-10-16T01:53:46Z",
+        "title": "Change", "repository": { "name": "site", "project": { "name": "Web" } },
+        "createdBy": { "id": "ann-id", "displayName": "Ann Lee", "uniqueName": "ann@example.com" },
+        "reviewers": [
+            { "id": "ann", "displayName": "Ann", "vote": 10 },
+            { "id": "cy", "displayName": "Cy", "vote": 0 }
+        ]
+    });
+    let dto: PullRequest = serde_json::from_value(listed).expect("a row");
+    let row = dto.to_summary("north", |_, _| String::new());
+    let votes: Vec<ReviewVote> = row.reviewers.iter().map(|reviewer| reviewer.vote).collect();
+    assert_eq!(votes, [ReviewVote::Approved, ReviewVote::None]);
+    assert_eq!(row.author.display_name, "Ann Lee", "the author by name");
+    let mut claims = Vec::new();
+    // The host's reviewers field lists every reviewer with their vote.
+    for (id, expected) in [
+        ("org:north:all:open", ReviewerReport::WithVotes),
+        ("org:north:deep:open", ReviewerReport::WithVotes),
+        ("org:north:review:open", ReviewerReport::WithVotes),
+        ("project:north/Web:all:open", ReviewerReport::WithVotes),
+        ("repo:north/Web/site:repository:open", ReviewerReport::WithVotes),
+        ("repo:north/Web/site:created:open", ReviewerReport::WithVotes),
+    ] {
+        let spec = Spec::parse(&UnitId::new(id)).unwrap_or_else(|| panic!("{id} parses"));
+        let reports = spec.unit(Rank::Mine).reports;
+        assert_eq!(row.checks.is_some(), reports.checks, "{id}");
+        assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{id}");
+        assert_eq!(reports.reviewers, expected, "{id}");
+        assert!(reports.author_name, "{id}: the author by name");
+        claims.push(reports);
+    }
+    claims.dedup();
+    assert_eq!(claims.len(), 1, "one mapping, one report: {claims:?}");
 }

@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use review_core::http::Api;
-use review_core::listing::{AnswerKind, ErrorKind, Keep, ListUnit, Listed, Rank, UnitId, UnitRows};
+use review_core::listing::{
+    AnswerKind, ErrorKind, Keep, ListUnit, Listed, Rank, Reports, ReviewerReport, UnitId, UnitRows,
+};
 use review_core::{
     AccessProblem, Clock, Label, ProviderError, PullRequestScope, PullRequestState,
     PullRequestSummary, ReviewVote, Reviewer, StateFilter, UserIdentity,
@@ -12,7 +14,8 @@ use review_core::{
 
 use crate::cache::cold::ColdTier;
 use crate::lists::fixture::{
-    at, full, key, planned, planned_keeping, pr, row, shown, stamp, store, unit, unit_key, updated,
+    at, full, key, planned, planned_keeping, planned_reporting, pr, row, shown, stamp, store, unit,
+    unit_key, updated,
 };
 use crate::lists::{
     ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Overlay, UnitKey, Want, restore,
@@ -1077,6 +1080,46 @@ fn only_a_shown_lease_counts_as_showing_its_list() {
     store.set_leases("page:other", vec![lease(&kept_list, 3)]);
     assert_eq!(shown_at(&shown_list), Some(at(0)), "another holder's kept lease shows nothing");
     assert_eq!(shown_at(&kept_list), None, "a kept or background lease shows nothing");
+}
+
+/// Regression (final review of prl-row-reports, entry 1): a REST answer kept a row's reviewers
+/// while any unit with votes held the row's id, also one no lease reached any more: such a unit is
+/// never asked again and keeps its ids, so a request taken back stayed and a new one never showed.
+/// The answering unit and the held copy alone decide: the request the REST unit names at a newer
+/// update time shows.
+#[test]
+fn a_unit_no_lease_reaches_does_not_hold_a_rows_reviewers() {
+    let (store, clock) = store();
+    let (overview, site) = (key(StateFilter::All), repository("acme/app"));
+    let votes = Reports {
+        checks: true,
+        line_counts: true,
+        reviewers: ReviewerReport::WithVotes,
+        author_name: true,
+    };
+    let requests = Reports { reviewers: ReviewerReport::Requested, ..Reports::NOTHING };
+    planned_reporting(&store, &overview, &[("mine:review:all", votes)]);
+    planned_reporting(&store, &site, &[("repo:acme/app:open", requests)]);
+    store.set_leases("page", vec![lease(&overview), lease(&site)]);
+    let asking = |login: &str, minutes| {
+        let identity = UserIdentity { id: login.into(), ..UserIdentity::default() };
+        let reviewer =
+            Reviewer { identity, vote: ReviewVote::None, is_required: false, is_group: false };
+        PullRequestSummary { reviewers: vec![reviewer], ..updated(row(1), minutes) }
+    };
+    store.merge_answer(&unit_key("mine:review:all"), at(10), full(vec![asking("me", 1)]));
+    store.merge_answer(&unit_key("repo:acme/app:open"), at(15), full(vec![asking("me", 1)]));
+    store.set_leases("page", vec![lease(&site)]);
+    clock.advance(Duration::from_secs(30));
+
+    store.merge_answer(&unit_key("repo:acme/app:open"), at(20), full(vec![asking("dee", 2)]));
+    let row = store.row(&pr(1)).expect("the REST unit lists it");
+    let reviewers: Vec<&str> = row.reviewers.iter().map(|it| it.identity.id.as_str()).collect();
+    assert_eq!(reviewers, ["dee"], "the request to me was taken back, dee is asked");
+    let unleased = store.lock().units.get(&stamp()).and_then(|units| {
+        units.get(&UnitId::new("mine:review:all")).map(|record| record.ids.contains(&pr(1)))
+    });
+    assert_eq!(unleased, Some(true), "the unleased unit with votes still holds the row");
 }
 
 /// The filtered repository's unit loads first: a `Favorite` or `Rest` unit counts as `Named` in
