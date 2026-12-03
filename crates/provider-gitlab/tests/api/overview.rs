@@ -355,6 +355,34 @@ async fn an_older_host_is_asked_for_reviews_by_the_users_id() {
     }
 }
 
+/// The user an older host's review list read answers the current user too (the repository page's
+/// person filter asks it for "Me"): `/user` once per connection.
+#[tokio::test]
+async fn the_current_user_after_the_review_list_sends_nothing() {
+    let server = MockServer::start().await;
+    mount_user(&server, 1).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("scope", "reviews_for_me"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_json(json!({ "error": "scope does not have a valid value" })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/merge_requests"))
+        .and(query_param("reviewer_id", "1"))
+        .respond_with(listing(Vec::new()))
+        .mount(&server)
+        .await;
+    let provider = provider(&server, &[], Some(TOKEN));
+    list(&provider, &query(PullRequestScope::ReviewRequested)).await.expect("review requested");
+
+    let user = provider.current_user().await.expect("the user");
+    assert_eq!((user.id.as_str(), user.login.as_deref()), ("1", Some("ada")));
+}
+
 /// Only a 400 marks a host as older: a review list that failed otherwise (here 500) asks the
 /// scope again on the next load, and no load asks `/user`.
 #[tokio::test]

@@ -174,14 +174,14 @@ pub(crate) async fn login(client: &GitHubClient) -> Result<String> {
     }
     let user: UserDto = client.get_json("/user").await?;
     client.remember_owner_kind(&user.login, OwnerKind::User);
-    client.remember_login(&user.login);
+    client.remember_user(&user);
     Ok(user.login)
 }
 
 async fn look_up_reach(client: &GitHubClient) -> Result<Reach> {
     let user: UserDto = client.get_json("/user").await?;
     client.remember_owner_kind(&user.login, OwnerKind::User);
-    client.remember_login(&user.login);
+    client.remember_user(&user);
     let (organizations, blocked_ids, unlisted) = match organizations(client).await {
         Ok((found, _)) if found.is_empty() && is_fine_grained(client) => {
             (found, Vec::new(), Some(Unlisted::FineGrained))

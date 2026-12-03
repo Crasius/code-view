@@ -305,9 +305,9 @@ fn a_repository_page_opens_with_known_rows_and_checks_its_own_unit() {
     // The hold is released: once the work ended, a second ask is in the log and the journal.
     settle_background(&mut harness);
     // The page's person filter offers "Me" and asks the signed-in user for it (`PullRequestListPage::
-    // me`, `Identities`), once a run: the provider learned the login from the reach, but
-    // `current_user` reads `GET /user` again. At most that one; not a list request.
-    assert!(log.count("open", "/api/v3/user") <= 1, "the signed-in user at most once: {log}");
+    // me`, `Identities`): the provider kept the user the overview's reach read, so `current_user`
+    // answers from memory without a request.
+    assert_eq!(log.count("open", "/api/v3/user"), 0, "the signed-in user from memory: {log}");
     let lists = log.of_kinds("open", &GITHUB_LISTS);
     let lists = lists.iter().filter(|entry| !entry.is("/api/v3/user"));
     let paths: Vec<&str> = lists.map(|entry| entry.path.as_str()).collect();

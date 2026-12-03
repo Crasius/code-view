@@ -419,3 +419,20 @@ async fn the_current_user_remembers_the_login() {
     assert_eq!(ids(&created.units), ["mine:involved:open"]);
     assert_eq!(created.keep, Keep::AuthoredBy("mona".to_owned()));
 }
+
+/// The reach's `GET /user` also answers the current user (the repository page's person filter
+/// asks it for "Me"): asking afterwards sends nothing, and the whole user comes back.
+#[tokio::test]
+async fn the_current_user_after_the_reach_sends_nothing() {
+    let server = MockServer::start().await;
+    super::mount_reach(&server, ok_json(json!([]))).await;
+    let provider = provider_with_token(&server);
+    let all = query(PullRequestScope::Visible);
+    answer(&provider, UnitRequest::full(unit(&provider, &all, "reach:open"))).await.expect("reach");
+
+    let user = provider.current_user().await.expect("the user");
+    assert_eq!((user.id.as_str(), user.login.as_deref()), ("1", Some("mona")));
+    let requests = server.received_requests().await.expect("recorded");
+    let users = requests.iter().filter(|request| request.url.path() == "/api/v3/user").count();
+    assert_eq!(users, 1, "the reach's alone");
+}

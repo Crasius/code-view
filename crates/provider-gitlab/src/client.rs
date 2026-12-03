@@ -25,7 +25,8 @@ pub(crate) struct ApiClient {
     web_root: String,
     api_root: String,
     token: Option<String>,
-    /// The token's user, read once per connection for listings filtered by user id.
+    /// The token's user, read once per connection for listings filtered by user id and for
+    /// `current_user`.
     me: OnceCell<UserDto>,
     /// The host answered `scope=reviews_for_me` with 400; learned from its answer. The scope is on
     /// the 18.4 page and not on the 18.3 page of the archived docs (\[docs\]
@@ -64,7 +65,8 @@ impl ApiClient {
         self.token.as_deref()
     }
 
-    /// `GET /user` once per connection; listings need the id on every load.
+    /// `GET /user` once per connection; listings need the id on every load, and the current user
+    /// is the same answer.
     pub(crate) async fn me(&self) -> Result<&UserDto> {
         self.require_token("Reading the current user")?;
         self.me.get_or_try_init(|| self.get::<UserDto>("/user", &[])).await
