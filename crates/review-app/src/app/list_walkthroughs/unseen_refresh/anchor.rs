@@ -25,6 +25,8 @@ const FIRST_ROWS: usize = 6;
 const SECOND_ROWS: u64 = 40;
 /// The pull request the refresh brings to the first card.
 const NEW: u64 = 99;
+/// Frames that draw a refresh the store already holds: the page syncs in the first, our bound.
+const LANDING_FRAMES: usize = 3;
 
 /// Row `number` of the repository, while it is drawn.
 fn place(harness: &Harness<'_, ReviewApp>, number: u64) -> Option<Rect> {
@@ -107,11 +109,13 @@ fn a_refresh_that_adds_a_pull_request_above_moves_nothing_on_screen() {
     let (watched, before) = last[1];
 
     held.release();
+    // The store takes the answer on the runtime's threads: no frame, so no list time passes.
+    cv_testkit::poll_until("the refresh in the lists", || harness.state().services.lists.quiet());
     let mut frames = 0;
     while !harness.state().my_pull_requests.rows_for_test().iter().any(|row| row.number == NEW) {
+        assert!(frames < LANDING_FRAMES, "the landed refresh was not drawn");
         step(&mut harness);
         frames += 1;
-        assert!(frames < 2_000, "the refresh did not land");
         assert_eq!(place(&harness, watched), Some(before), "frame {frames} of the landing");
     }
     for frame in 0..8 {
