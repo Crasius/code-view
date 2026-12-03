@@ -266,12 +266,12 @@ impl Warming {
 
 #[cfg(test)]
 impl Warming {
-    /// The revision the git part of the read of `storage_key` counts under, while it runs.
-    pub(super) fn git_revision_for_test(&self, storage_key: &str) -> Option<Option<String>> {
+    /// The row the git part of the read of `storage_key` counts for, while it runs.
+    pub(super) fn git_row_for_test(&self, storage_key: &str) -> Option<&StatRow> {
         self.reading.iter().find_map(|reading| {
             let is_git = matches!(reading.stage, Stage::Git(_));
             let row = &reading.ask.row;
-            (is_git && row.storage_key == storage_key).then(|| row.revision.clone())
+            (is_git && row.storage_key == storage_key).then_some(row)
         })
     }
 

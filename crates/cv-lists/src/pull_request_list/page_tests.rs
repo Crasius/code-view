@@ -3598,10 +3598,11 @@ fn a_neighbour_rested_on_while_its_detail_is_fresh_is_read_to_its_git_part_from_
     rest_on(&mut harness, 2);
     // The git part starts in the frame of the rest and is polled first in the next one.
     step_until(&mut harness, "the git part from the cached detail", |harness| {
-        harness.state().page.warming.git_revision_for_test(&key).is_some()
+        harness.state().page.warming.git_row_for_test(&key).is_some()
     });
-    let revision = harness.state().page.warming.git_revision_for_test(&key);
-    assert_eq!(revision, Some(Some("a".repeat(40))), "under the head the lists took");
+    let row = harness.state().page.warming.git_row_for_test(&key);
+    let revision = row.and_then(|row| row.revision.clone());
+    assert_eq!(revision, Some("a".repeat(40)), "under the head the lists took");
     step_until(&mut harness, "the read at full depth", |harness| {
         let depth = harness.state().page.warming.read_depth_for_test(&key);
         depth == Some(super::interest::Depth::Full)
