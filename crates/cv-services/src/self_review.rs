@@ -180,14 +180,18 @@ pub enum Me {
     Asked,
     Loading,
     Known(UserIdentity),
-    /// The platform did not say (no token, a denial); "Add me as reviewer" asks again.
+    /// The platform did not say (no token, a denial, the host out of reach): asked again once the
+    /// connection is saved ([`Identities::forget`]); "Add me as reviewer" asks on its own.
     Failed,
 }
 
 /// The signed-in user per connection id, shared by every view through [`Services::identities`]
 /// and filled by background tasks. The provider client reads the user once and keeps it as long
-/// as the client lives, with its token: "Add me as reviewer" answers from that copy. A token saved
-/// for another account builds a new client, which reads the user again.
+/// as the client lives, with its token: "Add me as reviewer" answers from that copy. A saved
+/// connection (a fixed token, a token of another account, a renewal) builds a new client, which
+/// reads the user again, and forgets the user known here ([`Identities::forget`]), failed or
+/// known, so the next view that asks reads it from the new client. A read the old client still
+/// runs at the save writes its answer when it lands.
 #[derive(Clone, Default)]
 pub struct Identities {
     by_connection: Arc<Mutex<HashMap<String, Me>>>,
@@ -236,6 +240,12 @@ impl Identities {
 
     pub fn learned(&self, connection_id: &str, me: UserIdentity) {
         self.lock().insert(connection_id.to_owned(), Me::Known(me));
+    }
+
+    /// The connection `connection_id` was saved or removed: what is known of its user goes, so the
+    /// next view that asks reads it again.
+    pub fn forget(&self, connection_id: &str) {
+        self.lock().remove(connection_id);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Me>> {
@@ -360,11 +370,18 @@ fn retry_id(key: &PullRequestKey) -> Id {
 
 #[cfg(test)]
 mod tests {
-    use cv_runtime::route::PullRequestKey;
-    use cv_testkit::{ScratchDir, samples};
-    use review_core::{PullRequestSummary, ReviewVote, Reviewer, UserIdentity};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use super::{Standing, standing};
+    use cv_runtime::route::PullRequestKey;
+    use cv_testkit::provider::{Script, Scripted};
+    use cv_testkit::{ScratchDir, samples};
+    use review_core::{
+        Connection, Provider, ProviderError, ProviderKind, PullRequestSummary, ReviewVote,
+        Reviewer, UserIdentity,
+    };
+
+    use super::{Identities, Me, Standing, standing};
     use crate::writes::{self, Answer, Effect};
     use crate::{Services, person};
 
@@ -417,5 +434,59 @@ mod tests {
         let task_side = services.identities.clone();
         task_side.learned("gh", person("1", "ada"));
         assert!(approval_is_logged(&mut services, &key), "logged with the learned user");
+    }
+
+    /// A host whose user read fails until its token is fixed.
+    #[derive(Clone, Default)]
+    struct Account {
+        is_fixed: Arc<AtomicBool>,
+        reads: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Script for Account {
+        async fn current_user(&self) -> review_core::Result<UserIdentity> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if !self.is_fixed.load(Ordering::SeqCst) {
+                let path = "/user".to_owned();
+                return Err(ProviderError::Status { status: 401, path, body: String::new() });
+            }
+            Ok(person("1", "ada"))
+        }
+    }
+
+    /// Asks for the user of "gh" and waits for the read to land.
+    fn read_user(services: &mut Services) {
+        services.identities.ask("gh");
+        Identities::start_asked(services);
+        cv_testkit::poll_until("the user read", || services.background.running() == 0);
+    }
+
+    /// Regression (review of prl-units-tidy, entry 5): a failed read of the signed-in user stayed
+    /// failed for the run, also after the token was fixed, so a repository page filtered by "Me"
+    /// stayed empty. A saved connection forgets its user, and the next ask reads it again.
+    #[test]
+    fn a_failed_user_is_read_again_once_the_connection_is_saved() {
+        let dir = ScratchDir::new("self-review-forget");
+        let account = Account::default();
+        let host = account.clone();
+        let factory = move |_: Connection, _| {
+            let provider: Arc<dyn Provider> = Arc::new(Scripted(host.clone()));
+            provider
+        };
+        let mut services = Services::new(egui::Context::default(), dir.app_paths(), factory);
+        let connection = samples::connection("gh", ProviderKind::GitHub, "https://api.github.com");
+        let connection = Connection { token: Some("expired".into()), ..connection };
+        services.connections.upsert(connection).expect("the test profile keeps tokens");
+        read_user(&mut services);
+        assert!(matches!(services.identities.state("gh"), Some(Me::Failed)), "the read failed");
+        read_user(&mut services);
+        assert_eq!(account.reads.load(Ordering::SeqCst), 1, "a failed user is not asked again");
+
+        account.is_fixed.store(true, Ordering::SeqCst);
+        services.connection_saved("gh");
+        read_user(&mut services);
+        assert_eq!(account.reads.load(Ordering::SeqCst), 2, "read again after the save");
+        assert_eq!(services.identities.known("gh"), Some(person("1", "ada")), "and known");
     }
 }
