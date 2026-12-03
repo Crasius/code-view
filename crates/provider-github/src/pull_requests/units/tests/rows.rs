@@ -216,17 +216,17 @@ fn differences(
     .collect()
 }
 
-/// Pull request acme/app#7 as the REST listing names it: the author `ann` by login with `avatar`,
-/// the pending request of cy, the labels bug and ui in that order, both commits, no line counts
+/// Pull request acme/app#7 as the REST listing names it: the author as the REST `user` object, the
+/// pending request of cy, the labels ui, api and bug in that order, both commits, no line counts
 /// (the listing has none).
-fn listed_as_rest(avatar: &str) -> Value {
+fn listed_as_rest(user: Value) -> Value {
     let repo = json!({ "full_name": "acme/app", "name": "app" });
     let mut listed = fixture("pull_request");
     for (field, value) in [
         ("number", json!(7)),
         ("title", json!("Change 7")),
         ("draft", json!(false)),
-        ("user", json!({ "id": 1, "login": "ann", "avatar_url": avatar })),
+        ("user", user),
         ("html_url", json!("https://ghe.example/acme/app/pull/7")),
         ("created_at", json!("2026-10-01T10:00:00Z")),
         ("updated_at", json!("2026-10-01T10:00:00Z")),
@@ -235,8 +235,9 @@ fn listed_as_rest(avatar: &str) -> Value {
         (
             "labels",
             json!([
-                { "id": 5, "name": "bug", "color": "d73a4a", "description": "Something is broken" },
-                { "id": 6, "name": "ui", "color": "0e8a16", "description": null }
+                { "id": 6, "name": "ui", "color": "0e8a16", "description": null },
+                { "id": 7, "name": "api", "color": "1d76db", "description": null },
+                { "id": 5, "name": "bug", "color": "d73a4a", "description": "Something is broken" }
             ]),
         ),
         ("head", json!({ "ref": "feature/7", "sha": "h7", "repo": repo })),
@@ -252,24 +253,23 @@ fn listed_as_rest(avatar: &str) -> Value {
     listed
 }
 
-/// Regression (review of the built row reports, entry 5): one pull request in one state, as the
-/// full search node, the repository role search, the slim owner node and the REST repository
-/// listing name it in their APIs' shapes, maps to rows that agree with the full node's in every
-/// field each unit says it reports. The REST listing's user object has no profile name, so its
-/// unit leaves the author's name out of its report; the two APIs name the labels in opposite
-/// orders, and both mappings sort them by name.
-#[tokio::test]
-async fn one_pull_request_maps_alike_through_every_unit_kind() {
+/// Pull request acme/app#7 in one state as the full search node, the repository role search, the
+/// slim owner node and the REST repository listing name it in their APIs' shapes, each with its
+/// unit and mapped row, in that order: the search node names the author as the GraphQL `author`,
+/// the REST listing as the `user` object. The two APIs name the labels in two orders, neither of
+/// them the order of the names.
+async fn mapped_through_every_unit_kind(
+    author: Value,
+    user: Value,
+) -> Vec<(ListUnit, PullRequestSummary)> {
     let server = MockServer::start().await;
     mount_organization(&server, "acme").await;
-    let avatar = "https://avatars.example/u/1?v=4";
     let mut searched = node("acme/app", 7, "2026-10-01T10:00:00Z", Some("SUCCESS"));
-    searched["author"] =
-        json!({ "login": "ann", "databaseId": 1, "name": "Ann Lee", "avatarUrl": avatar });
-    // The two APIs name the labels in opposite orders.
+    searched["author"] = author;
     searched["labels"] = json!({ "nodes": [
+        { "name": "bug", "color": "d73a4a", "description": "Something is broken" },
         { "name": "ui", "color": "0e8a16", "description": null },
-        { "name": "bug", "color": "d73a4a", "description": "Something is broken" } ] });
+        { "name": "api", "color": "1d76db", "description": null } ] });
     searched["reviewRequests"] = json!({ "nodes": [{ "requestedReviewer": {
         "__typename": "User", "login": "cy", "databaseId": 3 } }] });
     searched["latestOpinionatedReviews"] = json!({ "nodes": [
@@ -280,7 +280,7 @@ async fn one_pull_request_maps_alike_through_every_unit_kind() {
     graphql("is:pr").respond_with(results(&[searched])).mount(&server).await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/acme/app/pulls"))
-        .respond_with(ok_json(json!([listed_as_rest(avatar)])))
+        .respond_with(ok_json(json!([listed_as_rest(user)])))
         .mount(&server)
         .await;
     let mine = provider_with_token(&server);
@@ -301,6 +301,21 @@ async fn one_pull_request_maps_alike_through_every_unit_kind() {
         assert_eq!(rows.len(), 1, "{}", unit.id);
         mapped.push((unit, rows[0].clone()));
     }
+    mapped
+}
+
+/// Regression (review of the built row reports, entry 5; closing review, entries 3 and 6): one
+/// pull request in one state maps through every unit kind to rows that agree with the full node's
+/// in every field each unit says it reports. The REST listing's user object has no profile name,
+/// so its unit leaves the author's name out of its report and every search kind reports it,
+/// checked against each row both ways (the profile name is not the login). Both mappings sort the
+/// labels by name, so either sort taken out fails.
+#[tokio::test]
+async fn one_pull_request_maps_alike_through_every_unit_kind() {
+    let avatar = "https://avatars.example/u/1?v=4";
+    let author = json!({ "login": "ann", "databaseId": 1, "name": "Ann Lee", "avatarUrl": avatar });
+    let user = json!({ "id": 1, "login": "ann", "avatar_url": avatar });
+    let mapped = mapped_through_every_unit_kind(author, user).await;
 
     let (full, fullest) = &mapped[0];
     let everything = Reports {
@@ -310,14 +325,33 @@ async fn one_pull_request_maps_alike_through_every_unit_kind() {
         author_name: true,
     };
     assert_eq!(full.reports, everything, "the full node reports every field");
+    let names: Vec<bool> = mapped.iter().map(|(unit, _)| unit.reports.author_name).collect();
+    assert_eq!(names, [true, true, true, false], "the searches name the author, REST does not");
     for (unit, row) in &mapped {
         assert_eq!(differences(row, fullest, unit.reports), Vec::<&str>::new(), "{}", unit.id);
+        let author = &row.author;
+        let is_named = author.login.as_deref() != Some(author.display_name.as_str());
+        assert_eq!(is_named, unit.reports.author_name, "{}: the author's name {author:?}", unit.id);
     }
-    let rest = &mapped[3].1;
-    assert_eq!(
-        (rest.author.display_name.as_str(), fullest.author.display_name.as_str()),
-        ("ann", "Ann Lee")
-    );
+    let labels: Vec<&str> = fullest.labels.iter().map(|label| label.name.as_str()).collect();
+    assert_eq!(labels, ["api", "bug", "ui"], "sorted by name");
+}
+
+/// Regression (closing review of the row reports, entry 1): a pull request of a deleted account
+/// changed its author at every other answer of a search and the REST listing. The search names no
+/// author for it and the REST listing GitHub's reserved `ghost` user object (from memory of
+/// GitHub's API, untested on the host): every unit kind maps one author.
+#[tokio::test]
+async fn a_deleted_accounts_pull_request_has_one_author_in_every_unit_kind() {
+    let avatar = "https://avatars.example/u/10137?v=4";
+    let user = json!({ "id": 10137, "login": "ghost", "avatar_url": avatar });
+    let mapped = mapped_through_every_unit_kind(Value::Null, user).await;
+
+    let fullest = &mapped[0].1;
+    for (unit, row) in &mapped {
+        assert_eq!(differences(row, fullest, unit.reports), Vec::<&str>::new(), "{}", unit.id);
+        assert_eq!(row.author, fullest.author, "{}: the author", unit.id);
+    }
 }
 
 /// Regression (entry 17 of the second review): a row that left a full-node search but stayed in a

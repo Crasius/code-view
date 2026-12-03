@@ -1100,37 +1100,60 @@ fn every_unit_file_that_lists_a_row_holds_the_tables_copy() {
     }
 }
 
-/// Regression (review of the lane's fifth round, should-fix 1): adoption marked every restored unit
-/// saved, also one whose file held an older copy than the table took from another file (a save
-/// that broke off between two files). The stale file was never written again while the row stayed
-/// unchanged. The first save after the restart writes it with the table's copy, in both orders.
+/// Regression (review of the lane's fifth round, should-fix 1; closing review, entry 5): adoption
+/// marked every restored unit saved, also one whose file held another copy than the table took (a
+/// save that broke off between two files). The stale file was never written again while the row
+/// stayed unchanged. The first save after the restart writes it with the table's copy, in each way
+/// adoption meets it: adopted first and replaced by a later file's copy, adopted after the table's
+/// copy and refused by the guard, and differing from the table only in the time its reviewers were
+/// named for.
 #[test]
 fn a_file_of_an_older_age_is_written_again_after_a_restart() {
     let open = key(StateFilter::Open);
-    let [search, _, rest] = github_units();
+    let [search, owner, rest] = github_units();
     let ann_and_cy = [reviewer("ann", ReviewVote::Approved), reviewer("cy", ReviewVote::None)];
-    for (order, units) in both_orders(&[search, rest]).iter().enumerate() {
-        let file = super::unit_file(&open.connection, &unit_key("rest").unit);
-        let steps = [rest_at(1, &[reviewer("cy", ReviewVote::None)])];
-        let run = saved_after(&format!("lists-two-ages-{order}"), units, &steps);
+    let cy = [reviewer("cy", ReviewVote::None)];
+    // The units, the steps up to the stale file's copy, the stale file's unit, the steps after.
+    let cases = [
+        ("replaced", [search, rest], vec![rest_at(1, &cy)], "rest", vec![full_at(2, &ann_and_cy)]),
+        (
+            "refused",
+            [search, rest],
+            vec![full_at(1, &ann_and_cy), rest_at(1, &cy)],
+            "rest",
+            vec![detail_at(2)],
+        ),
+        (
+            "named time",
+            [search, owner],
+            vec![full_at(1, &ann_and_cy), slim_at(2)],
+            "owner",
+            vec![full_at(2, &ann_and_cy)],
+        ),
+    ];
+    for (case, units, before, stale, after) in cases {
+        let file = super::unit_file(&open.connection, &unit_key(stale).unit);
+        let run = saved_after(&format!("lists-two-ages-{case}"), &units, &before);
         let older = run.cold.read(super::UNIT_KIND, super::UNIT_VERSION, &file);
-        assert!(older.is_some(), "order {order}: the REST file of minute 1");
-        play(&run.store, &run.clock, &full_at(2, &ann_and_cy), 20);
-        run.store.save(&run.cold);
-        run.cold.flush();
-        // The save broke off before the REST file: it holds the copy of minute 1.
+        assert!(older.is_some(), "{case}: the file of {stale} before the last steps");
+        for (step, asked) in after.iter().zip(asks().skip(before.len())) {
+            play(&run.store, &run.clock, step, asked);
+            run.store.save(&run.cold);
+            run.cold.flush();
+        }
+        // The save broke off before the stale file: it holds the copy before the last steps.
         run.cold.write(super::UNIT_KIND, super::UNIT_VERSION, file, move || older);
         run.cold.flush();
 
         let restarted = next_run(&run.cold, &run.clock);
         let table = named_row(&restarted);
-        assert_eq!(table.0.updated_at, minute(2), "order {order}: the newer copy stands");
+        assert_eq!(table, named_row(&run.store), "{case}: the live copy stands");
         restarted.save(&run.cold);
         run.cold.flush();
         let copies = saved_copies(&run.cold, &run.clock);
-        assert_eq!(copies.len(), 2, "order {order}: {copies:?}");
+        assert_eq!(copies.len(), 2, "{case}: {copies:?}");
         for (unit, saved, named_for) in copies {
-            assert_eq!((saved, named_for), table.clone(), "order {order}: the file of {unit}");
+            assert_eq!((saved, named_for), table.clone(), "{case}: the file of {unit}");
         }
     }
 }
@@ -1227,5 +1250,79 @@ fn an_idle_list_writes_no_file() {
     for file in &files {
         let held = cold.read(super::UNIT_KIND, super::UNIT_VERSION, file);
         assert_eq!(held.as_deref(), Some(b"{}".as_slice()), "{file}: not written again");
+    }
+}
+
+/// Regression (closing review of the row reports, entry 4): only the half of the save rule that
+/// writes every unit listing a changed row was pinned. An answer that changes a row writes the
+/// files of the units that list it and no other: a fourth unit that lists another pull request
+/// keeps the mark the test put in its file.
+#[test]
+fn an_answer_writes_only_the_units_that_list_the_changed_row() {
+    let dir = ScratchDir::new("lists-marked-units");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    let mut units = github_units().to_vec();
+    units.push(("other", Reports::NOTHING));
+    planned_reporting(&store, &open, &units);
+    assert!(store.view(&open).is_some(), "shown, so its entry is saved");
+    let other = Step::Answer("other", updated(row(2), 1));
+    let answers = [full_at(1, &[]), slim_at(1), rest_at(1, &[]), other];
+    for (step, asked) in answers.iter().zip(asks()) {
+        play(&store, &clock, step, asked);
+        store.save(&cold);
+        cold.flush();
+    }
+    let file = |unit: &str| super::unit_file(&open.connection, &unit_key(unit).unit);
+    for (unit, _) in &units {
+        cold.write(super::UNIT_KIND, super::UNIT_VERSION, file(unit), || Some(b"{}".to_vec()));
+    }
+    cold.flush();
+
+    // Within five minutes of the writes, so no file is due for its answer time alone.
+    let retitled = PullRequestSummary { title: "Retitled".into(), ..naming(1, &[]) };
+    play(&store, &clock, &Step::Answer("search", retitled), 50);
+    store.save(&cold);
+    cold.flush();
+    let held = cold.read(super::UNIT_KIND, super::UNIT_VERSION, &file("other"));
+    assert_eq!(held.as_deref(), Some(b"{}".as_slice()), "the unit of another row: not written");
+    let copies = saved_copies(&cold, &clock);
+    let mut written: Vec<&str> = copies.iter().map(|(unit, ..)| unit.as_str()).collect();
+    written.sort_unstable();
+    assert_eq!(written, ["owner", "rest", "search"], "the units that list the row");
+    for (unit, saved, _) in &copies {
+        assert_eq!(saved.title, "Retitled", "the file of {unit}");
+    }
+}
+
+/// Regression (closing review of the row reports, entry 5): no test saved a restarted store whose
+/// files agree. After each reviewer sequence, the first save after a restart whose unit files all
+/// hold the table's copy writes no unit file: each keeps the mark the test put in its place once
+/// the restore had read it.
+#[test]
+fn a_restart_with_agreeing_files_writes_nothing() {
+    let open = key(StateFilter::Open);
+    for (name, steps) in reviewer_sequences() {
+        let run = saved_after(&format!("lists-agreeing-{name}"), &github_units(), &steps);
+        let restarted = next_run(&run.cold, &run.clock);
+        let files: Vec<String> = github_units()
+            .iter()
+            .map(|(unit, _)| super::unit_file(&open.connection, &unit_key(unit).unit))
+            .filter(|file| run.cold.read(super::UNIT_KIND, super::UNIT_VERSION, file).is_some())
+            .collect();
+        assert!(!files.is_empty(), "{name}: the files of the run");
+        for file in &files {
+            let mark = || Some(b"{}".to_vec());
+            run.cold.write(super::UNIT_KIND, super::UNIT_VERSION, file.clone(), mark);
+        }
+        run.cold.flush();
+
+        restarted.save(&run.cold);
+        run.cold.flush();
+        for file in &files {
+            let held = run.cold.read(super::UNIT_KIND, super::UNIT_VERSION, file);
+            assert_eq!(held.as_deref(), Some(b"{}".as_slice()), "{name}: {file} not written");
+        }
     }
 }

@@ -775,6 +775,31 @@ fn the_rest_listing_keeps_the_searches_author_of_the_same_account() {
     assert_eq!(rows.shown(&pr(1)).expect("the row").author, other);
 }
 
+/// Regression (closing review of the row reports, entry 2): only the REST half of the author keep
+/// was pinned. A unit that reports the author's name replaces a held author of the same account:
+/// after the REST listing brought the row first (its copy taken as it is, the login for the name),
+/// a full or slim search names the profile name, and a renamed profile shows.
+#[test]
+fn a_reporting_listing_replaces_the_held_author_of_the_same_account() {
+    let slim = || PullRequestSummary { reviewers: Vec::new(), ..searched_by_name() };
+    for (name, reports, searched) in [("full", FULL, searched_by_name()), ("slim", SLIM, slim())] {
+        let mut rows = Rows::default();
+        let mut take = |row: PullRequestSummary, by: Reports, asked: u64| {
+            rows.observe(&pr(1), Incoming::Listed(row, by), at(asked), 100, at(1_000));
+            PullRequestSummary::clone(rows.shown(&pr(1)).expect("the row"))
+        };
+        let first = take(listed_by_login(), REST, 10);
+        assert_eq!(first.author, listed_by_login().author, "{name}: the first copy as it is");
+
+        let author = take(searched.clone(), reports, 20).author;
+        assert_eq!(author, searched_by_name().author, "{name}: the profile name stands");
+
+        let renamed = UserIdentity { display_name: "Ann Q. Lee".into(), ..searched.author.clone() };
+        let row = PullRequestSummary { author: renamed.clone(), ..searched };
+        assert_eq!(take(row, reports, 30).author, renamed, "{name}: the rename shows");
+    }
+}
+
 /// The row a GitHub search lists: checks and line counts, the author's name, a label, no commits.
 fn searched() -> PullRequestSummary {
     PullRequestSummary {
