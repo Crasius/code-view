@@ -466,11 +466,15 @@ fn search_keeps_the_newest_up_to_its_limit() {
 /// unit holds; the page keeps its own detail.
 #[test]
 fn a_detail_of_a_pull_request_no_unit_names_is_not_stored() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
     planned(&store, &key(StateFilter::Open), &["search"]);
     store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
 
+    // Asked before now, so the ask time does not refuse it: the unknown row does.
+    clock.advance(Duration::from_secs(60));
+    let changes = store.changes();
     store.learn_row(&pr(2), row(2), DetailBy::Page, at(50));
+    assert_eq!(store.changes(), changes, "nothing changed");
     let found = |store: &ListStore| {
         let numbers: Vec<u64> = store.search("#2", 10).iter().map(|(key, _)| key.number).collect();
         (store.row(&pr(2)).is_some(), numbers)

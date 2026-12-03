@@ -3413,6 +3413,8 @@ fn a_read_ahead_detail_reaches_the_list() {
     rest_on(&mut harness, 1);
     until_read_ahead(&mut harness, 1);
     assert_eq!(numbers(&harness), Some(vec![2]), "the merged row left the open list");
+    // A list load the landing asked for would keep the lists unsettled until the host counted it.
+    settle(&mut harness);
     assert_eq!(asked(&host, &overview_unit(StateFilter::Open)), 1, "without a list request");
 }
 
@@ -3432,11 +3434,18 @@ fn a_read_ahead_detail_marks_the_changed_row() {
     let [above, rested, below] = [painted[0], painted[1], painted[2]];
     rest_on(&mut harness, rested);
     let rested_mark = format!("!{rested} changed since you last looked");
+    let rested_part = format!("pr|gl|acme/app|{rested}|detail");
     let mut was_painted_marked = false;
-    step_until(&mut harness, "both neighbours marked", |harness| {
-        was_painted_marked |= has(harness, &rested_mark);
+    // The rested row's detail lands with the frame that feeds it to the lists: the frame the
+    // rule is about has passed once it is in the page cache.
+    cv_testkit::poll_until("the three reads landed, both neighbours marked", || {
+        harness.step();
+        was_painted_marked |= has(&harness, &rested_mark);
         let card = harness.state().card("gl");
-        card.changes().is_changed("acme/app", above) && card.changes().is_changed("acme/app", below)
+        let is_marked = card.changes().is_changed("acme/app", above)
+            && card.changes().is_changed("acme/app", below);
+        let cache = &mut harness.state_mut().services().cache;
+        is_marked && cache.get::<PullRequestDetail>(&rested_part).is_some()
     });
     for _ in 0..3 {
         harness.step();
@@ -3587,11 +3596,15 @@ fn a_row_read_ahead_is_not_read_again_for_the_time_its_detail_named() {
     let updated = services.lists.row(&pr("gl", 1)).and_then(|row| row.updated_at);
     let named = row("acme/app", 1).created_at + Duration::from_secs(30);
     assert_eq!(updated, Some(named), "the lists took the detail's time");
+    assert!(harness.state().card("gl").changes().is_changed("acme/app", 1), "nobody saw it");
 
-    // A later rest, the detail no longer fresh in the page cache.
+    // A later rest, the detail no longer fresh in the page cache. The rest is seen in its frame
+    // (the mark goes), and the reads it plans start in that frame too.
     harness.state_mut().services().cache.mark_outdated("pr|gl|acme/app|1|");
     rest_on(&mut harness, 1);
-    harness.run_steps(40);
+    step_until(&mut harness, "the rest", |harness| {
+        !harness.state().card("gl").changes().is_changed("acme/app", 1)
+    });
     // A read the rest started is in flight until the host counted it.
     wait_for_background(&mut harness);
     assert_eq!(host.detail_requests_of(1), 1, "read for the time its detail named");
@@ -3635,6 +3648,39 @@ fn a_row_a_detail_moved_out_leaves_eased_after_an_idle_gap() {
     harness.input_mut().time = Some(time + gap);
     harness.step();
     assert!(harness.state().page.leaving_for_test() > 0, "the merged row leaves eased");
+}
+
+/// Regression (review of prl-row-status round b, entry 7): a landed detail the lists refused was
+/// counted under its own head, which the row does not carry, so its count was asked once more.
+/// The git part is counted under the detail's head only when the lists took that head.
+#[test]
+fn a_read_ahead_detail_is_counted_under_its_head_only_once_the_lists_took_it() {
+    use cv_runtime::lists::{DetailBy, detail_row};
+    use cv_services::diff_stats::StatRow;
+
+    let listed = searched_at(ahead_row(1, false), 0);
+    let rows = vec![listed.clone()];
+    let (mut harness, _host) = ahead_page("lists-read-ahead-counted-as", rows, Vec::new());
+    let services = harness.state_mut().services();
+    let key = pr("gl", 1);
+    let row = StatRow::new("gl", ProviderKind::GitLab, true, false, key.storage_key(), &listed);
+    let head = |sha: &str| {
+        detail_of(PullRequestSummary { head_sha: Some(sha.repeat(40)), ..listed.clone() })
+    };
+    let (taken, refused) = (head("a"), head("c"));
+    let counted = super::warm::counted_as(services, &key, row.clone(), &refused);
+    assert_eq!(counted, row, "the lists hold no head: counted as listed");
+
+    // Asked after the listing, so the lists take it.
+    harness.state().clock.advance(Duration::from_secs(5));
+    let services = harness.state_mut().services();
+    let asked = services.wall_now();
+    services.lists.learn_detail(&key, detail_row(&taken), DetailBy::ReadAhead, asked);
+    let counted = super::warm::counted_as(services, &key, row.clone(), &taken);
+    assert_eq!(counted.revision, Some("a".repeat(40)), "the head the lists took");
+    assert_eq!(counted.target_sha, Some("b".repeat(40)));
+    let counted = super::warm::counted_as(services, &key, row.clone(), &refused);
+    assert_eq!(counted, row, "the lists hold another head: counted as listed");
 }
 
 /// A card of two units that both list row 1. A vote moved its update time; the first unit answers

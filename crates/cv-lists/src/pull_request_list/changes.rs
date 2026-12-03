@@ -220,6 +220,31 @@ mod tests {
         assert!(changes.is_changed("group/app", 2), "a vote");
     }
 
+    /// Regression (review of prl-row-status round b, entry 8): on a row without an update time a
+    /// check that finished moves nothing else; it marks nothing.
+    #[test]
+    fn a_finished_check_alone_does_not_mark_a_row_without_an_update_time() {
+        let mut changes = RowChanges::new(Some(&[row(1)]));
+        let failed = PullRequestSummary { checks: Some(review_core::RunStatus::Failed), ..row(1) };
+        changes.answered(&[failed]);
+        assert!(!changes.is_changed("group/app", 1), "a finished check alone");
+    }
+
+    /// Regression (review of prl-row-status round b, entry 8): a reviewer already on a row without
+    /// an update time votes: marked. Another reviewer at the same vote: marked too.
+    #[test]
+    fn a_vote_or_another_reviewer_marks_a_row_without_an_update_time() {
+        let asked = Reviewer { vote: ReviewVote::None, ..approved_by("ada") };
+        let listed = PullRequestSummary { reviewers: vec![asked], ..row(1) };
+        let swapped = PullRequestSummary { reviewers: vec![approved_by("ada")], ..row(2) };
+        let mut changes = RowChanges::new(Some(&[listed.clone(), swapped.clone()]));
+        let voted = PullRequestSummary { reviewers: vec![approved_by("ada")], ..listed };
+        let other = PullRequestSummary { reviewers: vec![approved_by("bob")], ..swapped };
+        changes.answered(&[voted, other]);
+        assert!(changes.is_changed("group/app", 1), "a vote of a reviewer on the row");
+        assert!(changes.is_changed("group/app", 2), "another reviewer at the same vote");
+    }
+
     #[test]
     fn the_first_answer_without_cached_rows_marks_nothing() {
         let mut changes = RowChanges::new(None);

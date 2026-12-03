@@ -210,6 +210,12 @@ fn a_merge_read_ahead_leaves_the_list_and_the_page_opens_over_it() {
         harness.query_by_label(&label).is_none()
     });
     assert_eq!(detail_requests(&host, NUMBER), 1, "the read-ahead asked for the detail");
+    // A list load the landing asked for keeps the lists busy until its answer is in, and the
+    // mock recorded its request before it answered.
+    wait_until(&mut harness, "the lists at rest", |harness| {
+        let services = &harness.state().services;
+        services.lists.quiet() && services.background.running() == 0
+    });
     assert_eq!(searches(&host), listed, "and nothing asked for the list");
 
     harness.key_press_modifiers(Modifiers::COMMAND, Key::K);

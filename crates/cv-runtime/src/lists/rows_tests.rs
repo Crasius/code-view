@@ -663,11 +663,15 @@ fn a_slim_answer_between_a_full_and_a_rest_answer_keeps_the_row() {
 /// keeps the full answer's reviewers, and so does the REST answer after it.
 #[test]
 fn a_detail_between_a_full_and_a_rest_answer_keeps_the_row() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // A detail asked after now is refused: every ask of the test lies before the clock.
+    clock.advance(Duration::from_secs(60));
     planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", REST)]);
     store.merge_answer(&unit_key("search"), at(10), full(vec![full_row()]));
     let detail = PullRequestSummary { reviewers: Vec::new(), ..detail_of(full_row()) };
     store.learn_row(&pr(1), detail, DetailBy::Page, at(20));
+    let source = store.observation(&pr(1)).map(|seen| seen.source);
+    assert_eq!(source, Some(Source::Detail(DetailBy::Page)), "the detail landed");
     assert_eq!(reviewers_of(&store, 1), ann_and_cy_read(), "the detail");
     let read = store.row(&pr(1)).unwrap();
 
