@@ -135,9 +135,11 @@ enum Asker {
 
 /// `row`'s listing answered after an ask at `at` under the listing of `listed_at`. With the wall
 /// clock set back since (the row's `now` before the ask), any other listing than the ask's counts:
-/// it answered since, but the clock stamped it earlier.
+/// it answered since, but the clock stamped it earlier. The ask's own listing never counts: stamped
+/// before the clock was set back, it stands after every ask since.
 fn is_relisted(row: &StatusRow, at: WallTime, listed_at: Option<WallTime>) -> bool {
-    row.listed_at > Some(at) || (row.now < at && row.listed_at != listed_at)
+    let is_other_listing = row.listed_at != listed_at;
+    (row.listed_at > Some(at) || row.now < at) && is_other_listing
 }
 
 impl RowStatuses {

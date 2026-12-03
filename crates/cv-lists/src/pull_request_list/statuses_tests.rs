@@ -550,3 +550,19 @@ fn a_row_whose_listing_reports_no_votes_is_never_settled() {
         assert!(!due(&statuses, &with_votes), "{kind:?}: the votes were listed since");
     }
 }
+
+/// Regression (prl-row-status round b, point 5): a card's listing stamped before the wall clock was
+/// set back stands after every status asked since, so a row asked again after each answer while
+/// the clock stood below that listing's time. A status asked under the card's listing is not due
+/// again by that listing.
+#[test]
+fn a_status_asked_under_a_listing_stamped_later_is_not_asked_again() {
+    let statuses = RowStatuses::default();
+    let listed =
+        StatusRow { listed_at: Some(at(100)), now: at(25), ..row(ProviderKind::GitLab, true) };
+    // Asked at 20 under the listing of 100, after the clock was set back.
+    let held = asked_at(listed, Some(status(CheckState::Passed)), at(20));
+    assert!(!due(&statuses, &held), "the answer landed under the same listing");
+    let relisted = StatusRow { listed_at: Some(at(110)), ..held };
+    assert!(due(&statuses, &relisted), "a later listing still renews it");
+}
