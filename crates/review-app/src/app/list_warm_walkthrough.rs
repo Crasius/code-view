@@ -132,10 +132,10 @@ fn a_resting_pointer_warms_the_page_so_the_click_fetches_nothing_again() {
     harness.hover_at(on_title(row));
     // The detail lands first, the commits and the counted files after it. The detail is fresh
     // only for a while after it landed, longer than the harness's quick clock may leave it here
-    // (the click joining a detail on its way is the next test).
-    wait_until(&mut harness, "the warmed page", |harness| {
-        harness.query_by_label_contains("lines changed in 1 file").is_some()
-    });
+    // (the click joining a detail on its way is the next test). The row shows the search's line
+    // counts all along, so the warm-up is done once its fetches started and the app went idle.
+    wait_until(&mut harness, "the warm-up's fetches", |_| pulls_and_git(&host).1 > 0);
+    wait_idle(&mut harness);
     let (pulls, fetches) = pulls_and_git(&host);
     assert_eq!(pulls, 1, "the warm-up asked for the detail once");
     assert!(fetches > 0, "and fetched the commits, a small pull request counted");
