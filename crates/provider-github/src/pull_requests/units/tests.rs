@@ -856,7 +856,9 @@ async fn a_role_list_is_kept_from_the_shared_units() {
     let before = provider.list_units(&created);
     assert_eq!(ids(&before.units), ["mine:created:open", "login"], "before the login is known");
     assert_eq!(before.keep, Keep::All);
+    assert!(!before.is_final, "the plan waits for the login");
     let all = query(PullRequestScope::Visible);
+    assert!(provider.list_units(&all).is_final, "All needs no login");
     answer(&provider, UnitRequest::full(unit(&provider, &all, "reach:open"))).await.expect("reach");
 
     let shared =
@@ -864,6 +866,7 @@ async fn a_role_list_is_kept_from_the_shared_units() {
     let mine = provider.list_units(&created);
     assert_eq!(ids(&mine.units), ["mine:involved:open"]);
     assert_eq!(mine.keep, Keep::AuthoredBy("mona".to_owned()));
+    assert!(mine.is_final, "the login is known");
     let review = provider.list_units(&query(PullRequestScope::ReviewRequested));
     assert_eq!((ids(&review.units), review.keep), (vec!["mine:review:open"], Keep::All));
     for id in ids(&mine.units).into_iter().chain(ids(&review.units)) {

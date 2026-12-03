@@ -60,7 +60,7 @@ impl Rig {
     /// Plans `units` for the open list and leases it in the store's `class`.
     fn leased(&self, units: Vec<ListUnit>, class: u8) -> ListKey {
         let open = key(StateFilter::Open);
-        self.store.set_recipe(&open, Listed { units, keep: Keep::All });
+        self.store.set_recipe(&open, Listed { units, keep: Keep::All, is_final: true });
         let lease = Lease { key: open.clone(), class, repositories: Vec::new() };
         self.store.set_leases("page", vec![lease]);
         open
@@ -476,7 +476,7 @@ fn a_batch_takes_the_most_urgent_class_of_its_units() {
     let (open, closed) = (key(StateFilter::Open), key(StateFilter::Closed));
     for (list, id) in [(&open, "repo:a"), (&closed, "repo:b")] {
         let units = vec![kind(id, UnitKind::Repository, 2)];
-        rig.store.set_recipe(list, Listed { units, keep: Keep::All });
+        rig.store.set_recipe(list, Listed { units, keep: Keep::All, is_final: true });
     }
     let lease = |key: &ListKey| Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
     rig.store.set_leases("page", vec![lease(&open), lease(&closed)]);

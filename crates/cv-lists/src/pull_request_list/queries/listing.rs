@@ -13,7 +13,10 @@
 //! So two holders of one key never set two recipes: the filter on a starred repository shares the
 //! Favorites lane's key, entry and recipe in every role, and a pick rewrites no unit. The filter
 //! never goes into the `repositories` of the overview's own ask: every provider reads a non-empty
-//! `repositories` as the Favorites recipe and leaves the overview's units out.
+//! `repositories` as the Favorites recipe and leaves the overview's units out. A plan the provider
+//! does not call final yet (GitHub before it knows the login, `Listed::is_final`) sets a recipe
+//! only where none is; the final plan replaces it once, in the frame it comes ([`set_recipes`]
+//! for every list a page keeps), and one key's final plan is one plan, so none comes after it.
 //!
 //! **Two keys that name one unit give it one description**: the repository page's key and the
 //! Favorites lane's key under "All" name one unit id, and every provider plans it alike, field by
@@ -99,13 +102,16 @@ pub(in crate::pull_request_list) fn ask(
     ListAsk { scope, state, repository, repositories: Vec::new() }
 }
 
-/// Sets the recipe of each list of `keys` that has none: a kept slot in a state no card of it
-/// showed yet has none, and loads nothing without it. The store answers, so a list whose
-/// connection changed or that was evicted gets it again, and one a card set is left alone
+/// Plans each list of `keys` without a final recipe of this run (`ListStore::has_final_recipe`),
+/// once per frame for every list a page keeps: a kept slot in a state no card of it showed yet has
+/// none and loads nothing without it; a list whose connection changed or that was evicted gets it
+/// again; a restored one, or one planned while its provider waited (GitHub before the login),
+/// takes the final plan in the frame it comes, also while its card stays. A plan that is not final
+/// sets nothing over a recipe (`ListStore::set_recipe`), and a list planned finally is left alone
 /// (setting a recipe moves the store).
 pub(crate) fn set_recipes<'a>(services: &mut Services, keys: impl Iterator<Item = &'a ListKey>) {
     for key in keys {
-        if services.lists.has_recipe(key) {
+        if services.lists.has_final_recipe(key) {
             continue;
         }
         let ask = Listing::of_key(key).ask;

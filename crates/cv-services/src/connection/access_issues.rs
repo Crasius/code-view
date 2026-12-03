@@ -482,7 +482,11 @@ mod tests {
     #[async_trait]
     impl Script for TwoUnits {
         fn list_units(&self, _ask: &ListAsk) -> Listed {
-            Listed { units: vec![unit("group:a"), unit("group:b")], keep: Keep::All }
+            Listed {
+                units: vec![unit("group:a"), unit("group:b")],
+                keep: Keep::All,
+                is_final: true,
+            }
         }
 
         async fn load_unit(&self, request: &UnitRequest) -> Result<UnitRows> {

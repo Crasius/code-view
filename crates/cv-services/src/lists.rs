@@ -232,6 +232,11 @@ impl Lists {
         self.store.has_recipe(key)
     }
 
+    /// The list of `key` has a recipe from a final plan of this run (`ListStore::has_final_recipe`).
+    pub fn has_final_recipe(&self, key: &ListKey) -> bool {
+        self.store.has_final_recipe(key)
+    }
+
     /// Replaces `holder`'s whole lease set for this frame: a holder that does not set it again
     /// before the next tick loses it there (module doc). An unchanged set costs nothing.
     pub fn set_leases(&mut self, holder: &str, leases: Vec<Lease>) {

@@ -590,10 +590,32 @@ fn a_new_label_reaches_the_views() {
     let version = store.version(&open);
 
     let renamed = ListUnit { label: "acme/app".into(), rank: Rank::Named, ..unit("repo:acme/app") };
-    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All });
+    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All, is_final: true });
     let note = store.view(&open).unwrap().units[0].clone();
     assert_eq!((note.label.as_str(), note.rank), ("acme/app", Rank::Named));
     assert_ne!(store.version(&open), version);
+}
+
+/// A plan that is not final (the provider waits for the login) plans a list without a recipe and
+/// sets nothing over one: the store does not move. A final plan replaces it, and the list counts
+/// as planned finally from then on.
+#[test]
+fn a_plan_that_is_not_final_sets_no_recipe_over_one() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    let waiting = |id: &str| Listed { units: vec![unit(id)], keep: Keep::All, is_final: false };
+    store.set_recipe(&open, waiting("search"));
+    assert!(store.has_recipe(&open) && !store.has_final_recipe(&open), "planned, not finally");
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    let (version, changes) = (store.version(&open), store.changes());
+
+    store.set_recipe(&open, waiting("search:other"));
+    assert_eq!(store.view(&open).unwrap().units[0].id.as_str(), "search", "the recipe stays");
+    assert_eq!((store.version(&open), store.changes()), (version, changes), "nothing moved");
+
+    planned(&store, &open, &["shared"]);
+    assert_eq!(store.view(&open).unwrap().units[0].id.as_str(), "shared", "the final plan");
+    assert!(store.has_final_recipe(&open));
 }
 
 /// A write asks every unit that lists its row for a load sent after it, so an answer that shows
@@ -1203,11 +1225,11 @@ fn a_lease_that_names_a_repository_ranks_its_unit_named() {
         ranked("group:acme", Rank::Rest),
         ranked("repo:acme/own", Rank::Mine),
     ];
-    store.set_recipe(&lane, Listed { units, keep: Keep::All });
+    store.set_recipe(&lane, Listed { units, keep: Keep::All, is_final: true });
     // A list of the same connection that only an unnaming lease holds.
     let side = ListKey { repository: Some("acme/side".into()), ..key(StateFilter::Merged) };
     let side_units = vec![ranked("repo:acme/side", Rank::Favorite)];
-    store.set_recipe(&side, Listed { units: side_units, keep: Keep::All });
+    store.set_recipe(&side, Listed { units: side_units, keep: Keep::All, is_final: true });
     store.set_leases("side", vec![lease(&side)]);
     let rank_of = |id: &str| {
         let facts = store.facts();

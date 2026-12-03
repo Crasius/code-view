@@ -249,10 +249,13 @@ impl PullRequestListPage {
     /// before the lists tick (`list_pages::end_frame`), so no route change leaves a frame in which
     /// the lists a page keeps are leased by nobody. The overview keeps the cards and the lane it
     /// leased last, the lane's only while the settings star them; a repository page notes its own
-    /// list first among the ones used last and keeps those.
+    /// list first among the ones used last and keeps those. Every list it keeps without a final
+    /// recipe is planned again (`queries::set_recipes`), so a card planned before its provider's
+    /// plan was final (GitHub before the login) takes the final one in the frame it comes.
     pub fn keep(&mut self, services: &mut Services) {
         if self.source.is_overview() {
             let cards = self.queries.leasing();
+            queries::set_recipes(services, cards.leased().chain(cards.other()));
             Leasing::keep(&mut services.lists, KEPT_OVERVIEW, cards.leased(), cards.other());
             let favorites = &services.settings.favorites;
             let is_starred = |key: &&ListKey| {
@@ -261,9 +264,10 @@ impl PullRequestListPage {
                     .is_some_and(|repository| favorites.contains(&key.connection.id, repository))
             };
             let lane = self.favorites.leasing();
-            let (kept, other) =
-                (lane.leased().filter(is_starred), lane.other().iter().filter(is_starred));
-            Leasing::keep(&mut services.lists, KEPT_LANE, kept, other);
+            let kept: Vec<ListKey> = lane.leased().filter(is_starred).cloned().collect();
+            let other: Vec<ListKey> = lane.other().iter().filter(is_starred).cloned().collect();
+            queries::set_recipes(services, kept.iter().chain(&other));
+            Leasing::keep(&mut services.lists, KEPT_LANE, &kept, &other);
             return;
         }
         // One slot per repository, in the state in force: the state filter is one setting for

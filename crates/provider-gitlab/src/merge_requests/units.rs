@@ -292,7 +292,11 @@ pub(crate) fn list(groups: &[String], has_token: bool, ask: &ListAsk) -> Listed 
         Place::Group(_) => Rank::Rest,
         Place::Mine { .. } => Rank::Mine,
     };
-    Listed { units: specs.iter().map(|spec| spec.unit(rank(spec))).collect(), keep: Keep::All }
+    Listed {
+        units: specs.iter().map(|spec| spec.unit(rank(spec))).collect(),
+        keep: Keep::All,
+        is_final: true,
+    }
 }
 
 /// Answers every unit of `requests` on a connection to `groups` at the same time, each on its

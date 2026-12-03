@@ -57,6 +57,11 @@ pub struct ListAsk {
 pub struct Listed {
     pub units: Vec<ListUnit>,
     pub keep: Keep,
+    /// The plan holds for the connection as it is configured: `false` while the provider waits
+    /// for something it learns from an answer that changes the plan (GitHub before it knows the
+    /// login). The lists keep a list's recipe until a final plan replaces it, once; a plan that is
+    /// not final sets a recipe only where none is (`cv_runtime::lists::ListStore::set_recipe`).
+    pub is_final: bool,
 }
 
 /// Which rows of its units a list keeps: a role list that shares the units of "All" keeps only

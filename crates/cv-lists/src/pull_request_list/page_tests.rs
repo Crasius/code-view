@@ -55,6 +55,11 @@ struct Host {
     /// Plans a starred repository's ask anew from now on, as GitHub does once it knows the login:
     /// another unit ([`replanned_unit`]) whose rows the list keeps by author.
     replans: Arc<Mutex<bool>>,
+    /// Plans "Created by me" inside a starred repository as GitHub does around the login: `None`
+    /// not at all; `Some(false)` before the host named it, the role's own unit, a plan that is not
+    /// final; `Some(true)` once it is known, the shared recipe ([`shared_recipe_unit`]) kept by
+    /// [`LOGIN`]'s rows, final.
+    login: Arc<Mutex<Option<bool>>>,
     /// The checks and votes the host answers per row number.
     statuses: Arc<Mutex<Vec<(u64, RowStatus)>>>,
     /// The numbers of every row status request, in order.
@@ -79,6 +84,21 @@ fn replanned_unit(unit: &str) -> String {
     format!("{unit}:replanned")
 }
 
+/// The login of the sample rows' author (`samples::author`).
+const LOGIN: &str = "ada";
+
+/// The unit of the starred `repository`'s "Created by me" list in Open once a [`Host`] knows the
+/// login: the unit of its list under "All".
+fn shared_recipe_unit(repository: &str) -> String {
+    favorite_unit_of(repository, PullRequestScope::Visible, StateFilter::Open)
+}
+
+/// The unit of the starred `repository`'s "Created by me" list in Open before a [`Host`] knows the
+/// login: the role's own.
+fn waiting_unit(repository: &str) -> String {
+    favorite_unit_of(repository, PullRequestScope::CreatedByMe, StateFilter::Open)
+}
+
 /// What [`Host`] notes for a listing of the connection's repositories.
 const REPOSITORY_LISTING: &str = "repositories";
 
@@ -95,6 +115,11 @@ impl Host {
 
     fn answer(&self, answers: UnitAnswers) {
         *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = answers;
+    }
+
+    /// From now on the host knows the login (`is_known`) or waits for it.
+    fn knows_login(&self, is_known: bool) {
+        *self.login.lock().unwrap_or_else(PoisonError::into_inner) = Some(is_known);
     }
 
     fn asked(&self) -> Vec<String> {
@@ -166,7 +191,20 @@ impl Script for Host {
             let planned = ask_unit(ask);
             let id = replanned_unit(planned.id.as_str());
             let units = vec![ranked_unit(&id, &ask.repositories[0], planned.rank)];
-            return Listed { units, keep: Keep::AuthoredBy("me".into()) };
+            return Listed { units, keep: Keep::AuthoredBy("me".into()), is_final: true };
+        }
+        let login = *self.login.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(is_known) = login
+            && ask.scope == PullRequestScope::CreatedByMe
+            && ask.repositories.len() == 1
+        {
+            if is_known {
+                // The shared recipe: the repository's unit under "All", kept by the author.
+                let all = ListAsk { scope: PullRequestScope::Visible, ..ask.clone() };
+                let keep = Keep::AuthoredBy(LOGIN.into());
+                return Listed { units: vec![ask_unit(&all)], keep, is_final: true };
+            }
+            return Listed { units: vec![ask_unit(ask)], keep: Keep::All, is_final: false };
         }
         let units = match (ask.repositories.as_slice(), &ask.repository) {
             _ if self.is_split && is_overview => vec![unit("mine:a"), unit("mine:b")],
@@ -174,7 +212,7 @@ impl Script for Host {
             ([], Some(repository)) if self.ranks_stars => shared(repository),
             _ => vec![ask_unit(ask)],
         };
-        Listed { units, keep: Keep::All }
+        Listed { units, keep: Keep::All, is_final: true }
     }
 
     fn list_repositories<'host, 'search, 'async_trait>(
@@ -2725,8 +2763,8 @@ fn a_filter_on_a_loading_starred_repository_names_it_once() {
 
 /// Regression (second review of round a's fix, entry 2): every card built for a list set its
 /// recipe, so the filter's card on a starred repository planned the lane's list again; a provider
-/// whose plan for that ask changed meanwhile (GitHub, once it knows the login) rewrote the shared
-/// entry, and the lane's unit left with its rows. A card plans only a list without a recipe.
+/// whose plan for that ask changed meanwhile rewrote the shared entry, and the lane's unit left
+/// with its rows. A card plans only a list without a final recipe: one key, one final plan.
 #[test]
 fn a_pick_keeps_the_recipe_another_card_planned() {
     let app = favorite_unit_of("acme/app", PullRequestScope::CreatedByMe, StateFilter::Open);
@@ -2753,44 +2791,149 @@ fn a_pick_keeps_the_recipe_another_card_planned() {
     assert_eq!(rows(harness.state().card("gl")), Some(1), "the filter's card shows them");
 }
 
-/// A card plans only a list without a recipe, also when it is the one card of that list: a
-/// rebuilt lane keeps the recipe its starred repository's list was planned with, though the
-/// provider plans the ask anew since (GitHub, once it knows the login). The cost, accepted in
-/// round b's fix (review should-fix 3): such a list keeps its first plan for the life of its
-/// entry; the gain: a recipe restored from disk is not replanned before the login is known,
-/// which would drop its saved rows. A list planned after the change takes the new plan.
+/// The unit ids of the recipe the lists hold for `key`.
+fn recipe(harness: &Harness<'_, Scene>, key: &ListKey) -> Vec<String> {
+    let services = harness.state().services.as_ref().expect("made");
+    let view = services.lists.view(key).expect("planned");
+    view.units.iter().map(|note| note.id.to_string()).collect()
+}
+
+/// The setup of a page in "Created by me" with `acme/app` starred on `host`, whose own list and
+/// the starred repository's units before and after the login answer row 1 of `acme/app`.
+fn created_by_me(host: &Host) -> Setup {
+    let mine =
+        ask_unit(&super::queries::ask(PullRequestScope::CreatedByMe, StateFilter::Open, None));
+    host.answer(
+        UnitAnswers::default()
+            .rows(mine.id.as_str(), Vec::new())
+            .rows(&waiting_unit("acme/app"), vec![row("acme/app", 1)])
+            .rows(&shared_recipe_unit("acme/app"), vec![row("acme/app", 1)]),
+    );
+    let filters = ListFilters { scope: PullRequestScope::CreatedByMe, ..ListFilters::default() };
+    Setup { filters, ..Setup::new(&[("gl", host)]) }.starring("gl", &["acme/app"])
+}
+
+/// A rebuilt card keeps its list's recipe while the provider's plan is not final (GitHub before
+/// it knows the login), takes the final plan once it comes, and keeps that one: a later plan of
+/// the same ask (`replans`) rewrites nothing. Before round c a card planned only a list without
+/// a recipe, so the list kept its first plan for the life of its entry.
 #[test]
-fn a_rebuilt_card_keeps_the_recipe_its_list_was_planned_with() {
-    let open = favorite_unit("acme/app");
-    let merged = favorite_unit_of("acme/app", PullRequestScope::Visible, StateFilter::Merged);
-    let answers = UnitAnswers::default()
-        .rows(&overview_unit(StateFilter::Open), Vec::new())
-        .rows(&overview_unit(StateFilter::Merged), Vec::new())
-        .rows(&open, vec![row("acme/app", 1)])
-        .rows(&replanned_unit(&merged), Vec::new());
-    let host = Host::new(answers);
-    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/app"]);
-    let mut harness = page("lists-rebuilt-keeps-recipe", setup);
+fn a_rebuilt_card_keeps_the_recipe_until_the_plan_is_final() {
+    let host = Host::default();
+    host.knows_login(false);
+    let mut harness = page("lists-rebuilt-final-plan", created_by_me(&host));
     settle(&mut harness);
-    let open_key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    let key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    let rebuild = |harness: &mut Harness<'_, Scene>| {
+        for state in [StateFilter::Merged, StateFilter::Open] {
+            harness.state_mut().services().settings.list_filters.state = state;
+            settle(harness);
+        }
+    };
+    rebuild(&mut harness);
+    assert_eq!(recipe(&harness, &key), [waiting_unit("acme/app")], "no final plan yet");
+
+    host.knows_login(true);
+    rebuild(&mut harness);
+    assert_eq!(recipe(&harness, &key), [shared_recipe_unit("acme/app")], "the final plan");
 
     *host.replans.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    let filters = |harness: &mut Harness<'_, Scene>, state| {
-        harness.state_mut().services().settings.list_filters.state = state;
-    };
-    filters(&mut harness, StateFilter::Merged);
-    settle(&mut harness);
-    let merged_key = harness.state().favorite("acme/app").key().cloned().expect("merged");
-    filters(&mut harness, StateFilter::Open);
-    settle(&mut harness);
-    let services = harness.state().services.as_ref().expect("made");
-    let units = |key: &ListKey| -> Vec<String> {
-        let view = services.lists.view(key).expect("planned");
-        view.units.iter().map(|note| note.id.to_string()).collect()
-    };
-    assert_eq!(units(&open_key), [open], "the rebuilt card keeps its list's recipe");
-    assert_eq!(units(&merged_key), [replanned_unit(&merged)], "a new list takes the new plan");
+    rebuild(&mut harness);
+    assert_eq!(recipe(&harness, &key), [shared_recipe_unit("acme/app")], "planned once");
     assert!(has(&harness, "Change 1"), "the lane's rows stay");
+}
+
+/// A list planned before the login keeps no search of its own once the login is known: its card
+/// stays, the page plans the list again in the frame the final plan comes, and the next loads ask
+/// the shared recipe's unit. Two loads after the login: the role's own unit was asked once, before
+/// it, and the shared unit twice.
+#[test]
+fn a_list_planned_before_the_login_takes_the_shared_recipe_once_it_is_known() {
+    let host = Host::default();
+    host.knows_login(false);
+    let mut harness = page("lists-login-shared-recipe", created_by_me(&host));
+    settle(&mut harness);
+    let (waiting, shared) = (waiting_unit("acme/app"), shared_recipe_unit("acme/app"));
+    assert_eq!((asked(&host, &waiting), asked(&host, &shared)), (1, 0), "planned before the login");
+
+    host.knows_login(true);
+    settle(&mut harness);
+    harness.state_mut().apply(ListAction::RefreshCard(super::list_rows::FAVORITES_KEY.into()));
+    settle(&mut harness);
+    assert_eq!(
+        (asked(&host, &waiting), asked(&host, &shared)),
+        (1, 2),
+        "the shared unit's two loads: {:?}",
+        host.asked()
+    );
+    let key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    assert_eq!(recipe(&harness, &key), [shared]);
+    assert!(has(&harness, "Change 1"), "the author's row");
+}
+
+/// A start before the login is known shows the recipe the last run saved on its first frames and
+/// keeps it: the plan that waits for the login sets nothing over a recipe, so the saved rows stay
+/// and the role's own unit is never asked.
+#[test]
+fn a_restart_before_the_login_keeps_the_restored_recipe() {
+    let host = Host::default();
+    host.knows_login(true);
+    let dir = Arc::new(ScratchDir::new("lists-restart-before-login"));
+    let size = [1280.0, 900.0];
+    let setup = created_by_me(&host);
+    {
+        let mut harness = page_in(dir.clone(), setup.clone(), size);
+        settle(&mut harness);
+        assert!(has(&harness, "Change 1"), "the first run's rows");
+        unit_files(&harness);
+    }
+
+    host.knows_login(false);
+    let hold = Hold::default();
+    let shared = shared_recipe_unit("acme/app");
+    host.answer(
+        UnitAnswers::default().rows(&shared, vec![row("acme/app", 1)]).held(&shared, &hold),
+    );
+    let mut harness = page_in(dir, setup, size);
+    step_until(&mut harness, "the saved rows", |harness| {
+        harness.state().services.is_some() && has(harness, "Change 1")
+    });
+    assert!(harness.state().favorite("acme/app").is_saved(), "the saved copy");
+    harness.run_steps(5);
+    let key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    assert_eq!(recipe(&harness, &key), [shared], "the restored recipe stays");
+    assert_eq!(asked(&host, &waiting_unit("acme/app")), 0, "{:?}", host.asked());
+    hold.release();
+}
+
+/// Two cards on one list, the lane's and the filter's on the starred repository, both built before
+/// the login: once it is known the list takes the final plan once, both cards show its rows, and a
+/// card built on the list afterwards plans nothing, though the provider's plan moved again.
+#[test]
+fn two_cards_on_one_list_take_its_final_plan_once() {
+    let host = Host::default();
+    host.knows_login(false);
+    let mut harness = page("lists-two-cards-final-plan", created_by_me(&host));
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/app"));
+    settle(&mut harness);
+    let key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    assert_eq!(harness.state().card("gl").key(), Some(&key), "the filter shares the lane's list");
+
+    host.knows_login(true);
+    settle(&mut harness);
+    let shared = shared_recipe_unit("acme/app");
+    assert_eq!(recipe(&harness, &key), std::slice::from_ref(&shared), "the final plan");
+    let rows = |card: &ConnectionResult| card.rows().map(<[PullRequestSummary]>::len);
+    assert_eq!(rows(harness.state().favorite("acme/app")), Some(1), "the lane's rows");
+    assert_eq!(rows(harness.state().card("gl")), Some(1), "the filter's rows");
+
+    *host.replans.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    filter(&mut harness, None);
+    settle(&mut harness);
+    filter(&mut harness, Some("acme/app"));
+    settle(&mut harness);
+    assert_eq!(recipe(&harness, &key), [shared], "planned once");
 }
 
 /// Regression (second review of prl-interest-a, entry 14): under "All" the filter on a starred

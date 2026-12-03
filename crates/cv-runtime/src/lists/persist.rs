@@ -65,7 +65,7 @@
 //!   skipped comes back without their records and counts as having no recipe
 //!   (`ListStore::has_recipe`), so the page plans it again and its units load.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, hash_map};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -302,12 +302,23 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
             .collect();
         // A held entry (the page planned it before the restore landed) stays unwritten: its file
         // may hold another recipe, keep or shown time, so the next save writes it once.
+        // A plan that is not final sets nothing over a recipe (`ListStore::set_recipe`), also when
+        // it came first: the saved recipe, whose units bring their rows, replaces it.
         let is_held = state.entries.contains_key(&key);
-        let entry = state.entries.entry(key).or_insert_with(|| {
-            let mut entry = Entry::new(recipe, keep);
-            entry.shown_at = Some(shown_at);
-            entry
-        });
+        let entry = match state.entries.entry(key) {
+            hash_map::Entry::Occupied(held) => {
+                let entry = held.into_mut();
+                if !entry.is_final {
+                    entry.plan(recipe, keep);
+                }
+                entry
+            }
+            hash_map::Entry::Vacant(vacant) => {
+                let mut entry = Entry::new(recipe, keep);
+                entry.shown_at = Some(shown_at);
+                vacant.insert(entry)
+            }
+        };
         entry.adopt_found(&found);
         if !is_held {
             entry.saved = Some((entry.content, entry.shown_at));

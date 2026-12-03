@@ -291,7 +291,7 @@ pub(crate) fn list(client: &Client, ask: &ListAsk) -> Listed {
             .map(|spec| spec.unit(Rank::Mine))
             .collect(),
     };
-    Listed { units, keep: Keep::All }
+    Listed { units, keep: Keep::All, is_final: true }
 }
 
 /// Answers every unit of `requests` at the same time, on the calling task (not spawned, so the

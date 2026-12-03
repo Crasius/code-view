@@ -151,7 +151,7 @@ impl Rig {
             state: StateFilter::Open,
             repository: None,
         };
-        let listed = Listed { units: vec![unit(UNIT)], keep: Keep::All };
+        let listed = Listed { units: vec![unit(UNIT)], keep: Keep::All, is_final: true };
         services.lists.set_recipe(&key, listed);
         let mut rig = Self { services, clock, ctx, key, _dir: dir };
         rig.settle();

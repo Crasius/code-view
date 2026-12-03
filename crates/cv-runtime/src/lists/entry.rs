@@ -162,6 +162,9 @@ pub(crate) struct Entry {
     /// Units answers found, with their finders (module doc).
     pub(crate) found: FoundUnits,
     pub(crate) keep: Keep,
+    /// The recipe is a final plan of this run (`Listed::is_final`); in memory only, so a restored
+    /// recipe waits for the provider's final plan.
+    pub(crate) is_final: bool,
     /// When a page last read the view.
     pub(crate) shown_at: Option<WallTime>,
     /// Moves when the disk form changed, the shown time aside.
@@ -194,6 +197,7 @@ impl Entry {
             recipe,
             found: FoundUnits::default(),
             keep,
+            is_final: false,
             shown_at: None,
             content: 0,
             saved: None,

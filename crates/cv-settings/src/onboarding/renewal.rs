@@ -473,7 +473,8 @@ mod tests {
                 let (scope, state) = (PullRequestScope::Visible, StateFilter::Open);
                 let key = ListKey { connection, scope, state, repository: None };
                 let ask = ListAsk { scope, state, repository: None, repositories: Vec::new() };
-                let listed = Listed { units: vec![ask_unit(&ask)], keep: Keep::All };
+                let listed =
+                    Listed { units: vec![ask_unit(&ask)], keep: Keep::All, is_final: true };
                 rig.services.lists.set_recipe(&key, listed);
                 rig.keys.push((id, key));
             }

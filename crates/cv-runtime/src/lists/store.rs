@@ -79,15 +79,18 @@ impl ListStore {
 
     /// The units `listed` plans for `key`: new units join, known ones take the new label and rank.
     /// The units answers found stay while a unit of the new recipe still reaches them as their
-    /// finder; the others leave with their rows (`Entry::plan`). A recipe of a connection that
-    /// left is dropped.
+    /// finder; the others leave with their rows (`Entry::plan`). A plan that is not final
+    /// (`Listed::is_final`: the provider waits for something, GitHub for the login) sets a recipe
+    /// only where none is ([`Self::has_recipe`]) and never replaces one, so a recipe a start
+    /// restored keeps its rows until the final plan comes. A recipe of a connection that left is
+    /// dropped.
     pub fn set_recipe(&self, key: &ListKey, listed: Listed) {
         let mut state = self.lock();
-        if !state.is_current(&key.connection) {
+        if !state.is_current(&key.connection) || (!listed.is_final && holds_recipe(&state, key)) {
             return;
         }
         let tick = state.touch();
-        let Listed { units, keep } = listed;
+        let Listed { units, keep, is_final } = listed;
         let recipe: Vec<UnitId> = units.iter().map(|unit| unit.id.clone()).collect();
         state.add_units(&key.connection, units, tick);
         let entry = state
@@ -95,6 +98,7 @@ impl ListStore {
             .entry(key.clone())
             .or_insert_with(|| Entry::new(Vec::new(), keep.clone()));
         entry.plan(recipe, keep);
+        entry.is_final = is_final;
         state.prune();
     }
 
@@ -105,11 +109,16 @@ impl ListStore {
     /// until it is planned again: its units would have no record, so nothing would ever load them.
     /// The cost grows with the list's own units only.
     pub fn has_recipe(&self, key: &ListKey) -> bool {
+        holds_recipe(&self.lock(), key)
+    }
+
+    /// The list of `key` has a recipe ([`Self::has_recipe`]) from a final plan of this run. A list
+    /// without one is planned again: a restored recipe, or one planned while the provider waited.
+    /// A key's final plan is one plan (its ask comes from the key alone), so a list planned
+    /// finally is not planned again, also when another holder of the key asks.
+    pub fn has_final_recipe(&self, key: &ListKey) -> bool {
         let state = self.lock();
-        let held = state.units.get(&key.connection);
-        state.entries.get(key).is_some_and(|entry| {
-            entry.units().all(|id| held.is_some_and(|held| held.contains_key(id)))
-        })
+        state.entries.get(key).is_some_and(|entry| entry.is_final) && holds_recipe(&state, key)
     }
 
     /// Replaces `holder`'s whole lease set. The owner's wants of the units only the old set reached
@@ -537,6 +546,15 @@ impl ListStore {
         state.expire(now);
         state
     }
+}
+
+/// [`ListStore::has_recipe`] under the held lock.
+fn holds_recipe(state: &State, key: &ListKey) -> bool {
+    let held = state.units.get(&key.connection);
+    state
+        .entries
+        .get(key)
+        .is_some_and(|entry| entry.units().all(|id| held.is_some_and(|held| held.contains_key(id))))
 }
 
 /// The statuses a listing asked at `asked` brought, weighed before the lock: one slot per row of

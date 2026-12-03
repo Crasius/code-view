@@ -707,7 +707,7 @@ mod tests {
             state: StateFilter::Open,
             repository: None,
         };
-        let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
+        let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true };
         services.lists.set_recipe(&list, listed);
         let jump = JumpBox::default();
         let mut scene =

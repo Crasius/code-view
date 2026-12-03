@@ -77,7 +77,10 @@ fn a_copied_links_detail_reaches_the_lists() {
         state: StateFilter::Open,
         repository: None,
     };
-    services.lists.set_recipe(&list, Listed { units: vec![unit("mine:open")], keep: Keep::All });
+    services.lists.set_recipe(
+        &list,
+        Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true },
+    );
     let keys = [list.clone()];
     poll_until("the open list", || {
         let lease = Lease { key: list.clone(), class: SHOWN, repositories: Vec::new() };

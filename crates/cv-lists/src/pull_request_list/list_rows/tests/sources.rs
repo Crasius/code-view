@@ -82,7 +82,7 @@ impl Script for Host {
             None if self.overview.is_empty() => vec![ask_unit(ask)],
             None => self.overview.iter().map(|id| unit(id)).collect(),
         };
-        Listed { units, keep: Keep::All }
+        Listed { units, keep: Keep::All, is_final: true }
     }
 
     fn load_unit<'host, 'request, 'async_trait>(

@@ -49,10 +49,13 @@
 //! - The login: a keep rule needs it, so until an answer named it in this process "Created by me"
 //!   asks `author:@me` (`mine:created`) and inside repositories searches them
 //!   (`repo:{key}:created_by_me`), and such a recipe also names the `login` unit: one `GET /user`
-//!   with no rows, failing alone, answered from memory once known. A list built after it answered
-//!   is the shared recipe (`repo:{key}` kept by author, which answers 304 while unchanged). Until
-//!   then a "Created by me" list costs one search per load more than "All" shares, and one
-//!   `GET /user` per session. The login lives in memory only: each start learns it again.
+//!   with no rows, failing alone, answered from memory once known. Such a plan is not final
+//!   (`Listed::is_final`): once the login is known the plan of every such list is the shared
+//!   recipe (`repo:{key}` or `mine:involved` kept by author; `repo:{key}` answers 304 while
+//!   unchanged), and the lists replace the list's recipe with it once, a list planned before the
+//!   login included; a recipe a start restored stays until then. Until then a "Created by me" list
+//!   costs one search per load more than "All" shares, and one `GET /user` per session. The login
+//!   lives in memory only: each start learns it again.
 //! - "Review requested" inside repositories always searches: the search drops a request once the
 //!   review is in (\[docs\] "Requested reviewers are no longer listed in the search results after
 //!   they review a pull request") and matches a request through a team (\[docs\] only
@@ -333,57 +336,53 @@ impl Spec {
     }
 }
 
-/// The units of `ask` on `client`'s connection, without a request (see the module doc).
+/// The units of `ask` on `client`'s connection, without a request (see the module doc). A plan
+/// that names the `login` unit is not final: once the login is known the list's plan is the
+/// shared one, and the lists take it once (`Listed::is_final`).
 pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
     let state = ask.state;
     let has_token = client.has_token();
     let login = client.login();
     let needs_login = has_token && ask.scope == PullRequestScope::CreatedByMe && login.is_none();
-    let mut listed = if !ask.repositories.is_empty() || ask.scope == PullRequestScope::Repository {
-        let repositories = if ask.repositories.is_empty() {
-            ask.repository.iter().cloned().collect::<Vec<_>>()
+    let (mut units, keep) =
+        if !ask.repositories.is_empty() || ask.scope == PullRequestScope::Repository {
+            let repositories = if ask.repositories.is_empty() {
+                ask.repository.iter().cloned().collect::<Vec<_>>()
+            } else {
+                ask.repositories.clone()
+            };
+            in_repositories(&repositories, ask.scope, state, has_token, login.as_deref())
+        } else if !has_token {
+            // The search needs a token: the overview's unit fails with its refusal, sending nothing.
+            let mine = Spec::Mine { role: Role::Involved, owners: Vec::new(), state };
+            (vec![mine.unit(Rank::Mine)], Keep::All)
         } else {
-            ask.repositories.clone()
+            overview(client, ask, login)
         };
-        in_repositories(&repositories, ask.scope, state, has_token, login.as_deref())
-    } else if !has_token {
-        // The search needs a token: the overview's unit fails with its refusal, sending nothing.
-        let mine = Spec::Mine { role: Role::Involved, owners: Vec::new(), state };
-        Listed { units: vec![mine.unit(Rank::Mine)], keep: Keep::All }
-    } else {
-        overview(client, ask, login)
-    };
     if needs_login {
-        listed.units.push(Spec::Login.unit(Rank::Mine));
+        units.push(Spec::Login.unit(Rank::Mine));
     }
-    listed
+    Listed { units, keep, is_final: !needs_login }
 }
 
-/// The overview's units with a token.
-fn overview(client: &GitHubClient, ask: &ListAsk, login: Option<String>) -> Listed {
+/// The overview's units with a token, and what the list keeps of their rows.
+fn overview(client: &GitHubClient, ask: &ListAsk, login: Option<String>) -> (Vec<ListUnit>, Keep) {
     let state = ask.state;
     let owners: Vec<String> = chosen_owners(client).collect();
     let mine = |role: Role| Spec::Mine { role, owners: owners.clone(), state }.unit(Rank::Mine);
     match (ask.scope, login) {
         (PullRequestScope::CreatedByMe, Some(login)) => {
-            Listed { units: vec![mine(Role::Involved)], keep: Keep::AuthoredBy(login) }
+            (vec![mine(Role::Involved)], Keep::AuthoredBy(login))
         }
-        (PullRequestScope::CreatedByMe, None) => {
-            Listed { units: vec![mine(Role::Created)], keep: Keep::All }
-        }
-        (PullRequestScope::ReviewRequested, _) => {
-            Listed { units: vec![mine(Role::Review)], keep: Keep::All }
-        }
+        (PullRequestScope::CreatedByMe, None) => (vec![mine(Role::Created)], Keep::All),
+        (PullRequestScope::ReviewRequested, _) => (vec![mine(Role::Review)], Keep::All),
         // "All": the roles, the reach and the chosen owners.
         _ => {
             let roles = [mine(Role::Involved), mine(Role::Review)];
             let reach = Spec::Reach { state }.unit(Rank::Mine);
             let chosen = owners.iter().map(|name| Spec::Owner { name: name.clone(), state });
             let units = roles.into_iter().chain([reach]);
-            Listed {
-                units: units.chain(chosen.map(|spec| spec.unit(Rank::Rest))).collect(),
-                keep: Keep::All,
-            }
+            (units.chain(chosen.map(|spec| spec.unit(Rank::Rest))).collect(), Keep::All)
         }
     }
 }
@@ -399,7 +398,7 @@ fn in_repositories(
     state: StateFilter,
     has_token: bool,
     login: Option<&str>,
-) -> Listed {
+) -> (Vec<ListUnit>, Keep) {
     let keep = match (role, login) {
         (PullRequestScope::CreatedByMe, Some(login)) if has_token => Keep::AuthoredBy(login.into()),
         _ => Keep::All,
@@ -412,7 +411,7 @@ fn in_repositories(
             Spec::Repository { key: key.clone(), state }
         }
     };
-    Listed { units: repositories.iter().map(|key| spec(key).unit(Rank::Favorite)).collect(), keep }
+    (repositories.iter().map(|key| spec(key).unit(Rank::Favorite)).collect(), keep)
 }
 
 /// The owners the connection chose ("Everything this token can see" chooses none).

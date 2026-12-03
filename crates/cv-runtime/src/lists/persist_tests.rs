@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use cv_testkit::ScratchDir;
 use cv_testkit::clock::ManualClock;
-use review_core::listing::{AnswerKind, Keep, Reports, ReviewerReport, UnitRows};
+use review_core::listing::{AnswerKind, Keep, Listed, Reports, ReviewerReport, UnitRows};
 use review_core::{
     Clock, PullRequestScope, PullRequestSummary, ReviewVote, Reviewer, RunStatus, StateFilter,
     Timestamp, UserIdentity,
@@ -185,6 +185,30 @@ fn a_restored_found_unit_joins_another_recipe_that_holds_its_finder() {
         assert_eq!(units_of(&store, &open), ["reach", "other", "owner:a"], "{order}");
         assert_eq!(shown(&store, &open), [4], "{order}");
     }
+}
+
+/// A page that plans a list before the restore lands, with a plan that is not final (GitHub before
+/// it knows the login), keeps the saved recipe and its rows: the restore replaces the plan, as a
+/// plan that is not final never replaces a recipe. A final plan that came first stays (above).
+#[test]
+fn a_plan_that_is_not_final_gives_way_to_the_saved_recipe() {
+    let dir = ScratchDir::new("lists-waiting-plan-before-restore");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["shared"]);
+    store.merge_answer(&unit_key("shared"), at(0), full(vec![row(4)]));
+    assert_eq!(shown(&store, &open), [4], "shown, so its entry is saved");
+    store.save(&cold);
+    cold.flush();
+
+    let second = ListStore::new(std::sync::Arc::new(clock.clone()));
+    let waiting = Listed { units: vec![unit("search")], keep: Keep::All, is_final: false };
+    second.set_recipe(&open, waiting);
+    second.adopt(restore(&cold, clock.wall()));
+    assert_eq!(units_of(&second, &open), ["shared"]);
+    assert_eq!(shown(&second, &open), [4], "the saved rows");
+    assert!(!second.has_final_recipe(&open), "the final plan replaces it once it comes");
 }
 
 /// Regression (review of prl-found-units): a list the page planned and showed before the restore

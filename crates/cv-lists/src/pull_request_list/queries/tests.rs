@@ -218,7 +218,7 @@ impl Script for Host {
             [] => vec![ask_unit(ask)],
             ids => ids.iter().map(|id| unit(id)).collect(),
         };
-        Listed { units, keep: Keep::All }
+        Listed { units, keep: Keep::All, is_final: true }
     }
 
     fn load_unit<'host, 'request, 'async_trait>(
