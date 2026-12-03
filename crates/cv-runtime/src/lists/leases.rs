@@ -5,7 +5,9 @@
 //! separate release. A lease carries a request class (0 the most urgent, the store's [`Want`]
 //! numbering) and may name repositories the holder shows on its own (the overview's repository
 //! filter, a repository page): their `Favorite` and `Rest` units count as `Named` while the lease
-//! holds them (`ListStore::facts`), so they load first within their class. Units no lease reaches are never loaded and are
+//! holds them (`ListStore::facts`), so they load first within their class. This is the only source
+//! of `Named`: no provider plans it, and a kept or background lease names nothing, so a repository
+//! page the owner left ranks its unit `Favorite`. Units no lease reaches are never loaded and are
 //! the first to leave memory. When a set ends or shrinks, the owner's want of a unit no lease
 //! reaches any more is no longer the owner's (`State::release_wants`): a refresh that could not
 //! start while its page showed does not say "Checking" on another page later.

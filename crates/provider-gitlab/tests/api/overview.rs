@@ -468,7 +468,7 @@ async fn the_users_part_of_one_project_is_that_projects_listing() {
     for (role, number) in
         [(PullRequestScope::CreatedByMe, 6), (PullRequestScope::ReviewRequested, 5)]
     {
-        let ask = ListAsk { repository: Some("team/app".to_owned()), ..query(role) };
+        let ask = ListAsk { repositories: vec!["team/app".to_owned()], ..query(role) };
         let rows = list(&provider, &ask).await.expect("the user's part of team/app");
         assert_eq!(rows.iter().map(|row| row.number).collect::<Vec<_>>(), [number], "{role:?}");
     }

@@ -502,7 +502,8 @@ impl ListStore {
     /// asks for included. A `Favorite` or `Rest` unit whose repository a lease that reaches it
     /// names counts as `Named` while that lease holds it (the overview's repository filter, the
     /// repository page): it loads first within its class and at the interval of the owner's own
-    /// lists. Its record keeps the rank its recipe gave.
+    /// lists. Its record keeps the rank its recipe gave; no provider plans `Named`, so this is the
+    /// only place a unit becomes it.
     pub fn facts(&self) -> Vec<UnitFacts> {
         facts::of(&self.expired())
     }

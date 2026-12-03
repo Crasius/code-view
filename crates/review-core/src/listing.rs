@@ -43,10 +43,12 @@ use crate::{
 pub struct ListAsk {
     pub scope: PullRequestScope,
     pub state: StateFilter,
-    /// The repository of a repository list, or the repository a role list is narrowed to.
+    /// The repository of a repository page's list (scope [`PullRequestScope::Repository`]); a
+    /// provider reads it under that scope only.
     pub repository: Option<String>,
-    /// Repositories the page names on its own (favorites, a repository filter): each may become a
-    /// unit of rank [`Rank::Named`] or [`Rank::Favorite`].
+    /// Repositories the page names on its own (favorites, a repository filter): each becomes a
+    /// unit of rank [`Rank::Favorite`], the same unit, field by field, as the repository page's
+    /// of that repository under "All".
     pub repositories: Vec<String>,
     /// Only pull requests active within this window; `None` lists all.
     pub window: Option<Window>,
@@ -182,13 +184,22 @@ pub enum ReviewerReport {
 }
 
 /// Order of loads inside one request class, the first the most relevant.
+///
+/// One unit id has one description: a provider plans a unit id with the same [`ListUnit`],
+/// field by field, whatever ask names it, so two recipes that share a unit never rewrite its
+/// record. No provider plans [`Rank::Named`]: the list store gives it to the unit of a repository
+/// a shown lease names, while that lease holds (`cv_runtime::lists`, `store/facts.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Rank {
     /// The owner's own pull requests and review requests.
     Mine,
-    /// A repository the page names: the repository filter, an expanded section, rows on screen.
+    /// A repository a shown page names (the repository filter, the open repository page): given
+    /// by the list store alone, never planned. A repository page the owner left, held only by a
+    /// kept lease that names nothing, ranks as [`Rank::Favorite`] like any other repository: it
+    /// keeps its request class, and its interval stretches only when the connection's hourly room
+    /// binds.
     Named,
-    /// A starred repository.
+    /// A repository's own unit, starred or the repository page's.
     Favorite,
     Rest,
 }

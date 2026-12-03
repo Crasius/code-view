@@ -258,41 +258,41 @@ fn mine_label(what: What) -> &'static str {
     }
 }
 
-/// The units of `ask` on a connection to `groups` (see the module doc's table).
+/// The units of `ask` on a connection to `groups` (see the module doc's table). A project unit is
+/// `Favorite` for the repository page as for a star: one unit id, one description (`Rank`); the
+/// store counts it `Named` while a shown lease names its project.
 pub(crate) fn list(groups: &[String], has_token: bool, ask: &ListAsk) -> Listed {
     let state = ask.state;
     let spec = |place: Place, what: What| Spec { place, what, state };
     let mine = |what| spec(Place::Mine { in_groups: narrows(groups) }, what);
-    let units = if ask.repositories.is_empty() {
-        let specs = match (ask.scope, &ask.repository) {
-            // A repository's list without a repository lists nothing.
-            (PullRequestScope::Repository, None) => Vec::new(),
-            (PullRequestScope::Visible, _) if groups.is_empty() => {
-                [What::Created, What::Assigned, What::Review].map(mine).to_vec()
-            }
-            (PullRequestScope::Visible, _) => {
-                let own = [What::Created, What::Review].map(mine);
-                let own = own.into_iter().filter(|_| has_token);
-                let groups =
-                    groups.iter().map(|group| spec(Place::Group(group.clone()), What::All));
-                own.chain(groups).collect()
-            }
-            (role, None) => vec![mine(What::of(role))],
-            (role, Some(key)) => vec![spec(Place::Project(key.clone()), What::of(role))],
-        };
-        // Only a project unit names a repository: a lease that names one finds it there.
-        let rank = |spec: &Spec| match spec.place {
-            Place::Project(_) => Rank::Named,
-            Place::Group(_) => Rank::Rest,
-            Place::Mine { .. } => Rank::Mine,
-        };
-        specs.iter().map(|spec| spec.unit(rank(spec))).collect()
-    } else {
-        let what = What::of(ask.scope.in_repository());
-        let projects = ask.repositories.iter().map(|key| spec(Place::Project(key.clone()), what));
-        projects.map(|project| project.unit(Rank::Favorite)).collect()
+    let projects = match ask.scope {
+        _ if !ask.repositories.is_empty() => ask.repositories.as_slice(),
+        PullRequestScope::Repository => ask.repository.as_slice(),
+        _ => &[],
     };
-    Listed { units, keep: Keep::All }
+    let specs = match ask.scope {
+        // A repository's list without a repository lists nothing.
+        _ if !projects.is_empty() || ask.scope == PullRequestScope::Repository => {
+            let what = What::of(ask.scope.in_repository());
+            projects.iter().map(|key| spec(Place::Project(key.clone()), what)).collect()
+        }
+        PullRequestScope::Visible if groups.is_empty() => {
+            [What::Created, What::Assigned, What::Review].map(mine).to_vec()
+        }
+        PullRequestScope::Visible => {
+            let own = [What::Created, What::Review].map(mine);
+            let own = own.into_iter().filter(|_| has_token);
+            let groups = groups.iter().map(|group| spec(Place::Group(group.clone()), What::All));
+            own.chain(groups).collect()
+        }
+        role => vec![mine(What::of(role))],
+    };
+    let rank = |spec: &Spec| match spec.place {
+        Place::Project(_) => Rank::Favorite,
+        Place::Group(_) => Rank::Rest,
+        Place::Mine { .. } => Rank::Mine,
+    };
+    Listed { units: specs.iter().map(|spec| spec.unit(rank(spec))).collect(), keep: Keep::All }
 }
 
 /// Answers every unit of `requests` on a connection to `groups` at the same time, each on its
@@ -470,7 +470,9 @@ mod tests {
         assert_eq!(ids(&["a"], &ask(ReviewRequested, None)), ["mine:groups:review:open"]);
         assert_eq!(ids(&[], &ask(CreatedByMe, None)), ["mine:created:open"]);
         assert_eq!(ids(&[], &ask(ReviewRequested, None)), ["mine:review:open"]);
-        assert_eq!(ids(&["a"], &ask(ReviewRequested, Some("a/x"))), ["repo:a/x:review:open"]);
+        let starred =
+            ListAsk { repositories: vec!["a/x".to_owned()], ..ask(ReviewRequested, None) };
+        assert_eq!(ids(&["a"], &starred), ["repo:a/x:review:open"]);
         assert_eq!(ids(&["a"], &ask(Repository, Some("a/x"))), ["repo:a/x:all:open"]);
         assert_eq!(ids(&["a"], &ask(Repository, None)), Vec::<String>::new());
     }
@@ -531,6 +533,59 @@ mod tests {
         }
         claims.dedup();
         assert_eq!(claims.len(), 1, "one mapping, one report: {claims:?}");
+    }
+
+    const STATES: [StateFilter; 4] =
+        [StateFilter::Open, StateFilter::Merged, StateFilter::Closed, StateFilter::All];
+
+    /// Regression (one description per unit id): the repository page planned its project's unit
+    /// `Named` and a star planned the same id `Favorite`, so the two recipes rewrote each other's
+    /// record. Both plan it alike, field by field, with groups and without, with a token and
+    /// without.
+    #[test]
+    fn the_page_and_a_star_plan_one_project_unit_alike() {
+        for (groups, has_token) in
+            [(&[][..], true), (&["acme".to_owned()][..], true), (&[][..], false)]
+        {
+            for state in STATES {
+                let page = ListAsk { state, ..ask(PullRequestScope::Repository, Some("acme/app")) };
+                let star = ListAsk {
+                    state,
+                    repositories: vec!["acme/app".to_owned()],
+                    ..ask(PullRequestScope::Visible, None)
+                };
+                let (page, star) = (list(groups, has_token, &page), list(groups, has_token, &star));
+                let ([page_unit], [star_unit]) = (page.units.as_slice(), star.units.as_slice())
+                else {
+                    panic!("one unit each: {page:?} {star:?}");
+                };
+                assert_eq!(page_unit, star_unit, "{groups:?} {state:?}");
+                assert_eq!(page.keep, star.keep);
+            }
+        }
+    }
+
+    /// No ask plans `Named`: it comes from the store alone, for the unit of a repository a shown
+    /// lease names. Every ask kind of the recipe table in each state.
+    #[test]
+    fn no_ask_plans_a_named_unit() {
+        use PullRequestScope::{CreatedByMe, Repository, ReviewRequested, Visible};
+        let groups = ["acme".to_owned()];
+        for (groups, has_token) in [(&[][..], true), (&groups[..], true), (&groups[..], false)] {
+            for state in STATES {
+                let mut asks = vec![ListAsk { state, ..ask(Repository, Some("acme/app")) }];
+                for role in [Visible, CreatedByMe, ReviewRequested] {
+                    asks.push(ListAsk { state, ..ask(role, None) });
+                    let starred = vec!["acme/app".to_owned(), "acme/site".to_owned()];
+                    asks.push(ListAsk { state, repositories: starred, ..ask(role, None) });
+                }
+                for ask in asks {
+                    for unit in list(groups, has_token, &ask).units {
+                        assert_ne!(unit.rank, Rank::Named, "{} of {ask:?}", unit.id);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -340,12 +340,12 @@ pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
     let login = client.login();
     let needs_login = has_token && ask.scope == PullRequestScope::CreatedByMe && login.is_none();
     let mut listed = if !ask.repositories.is_empty() || ask.scope == PullRequestScope::Repository {
-        let (repositories, rank) = if ask.repositories.is_empty() {
-            (ask.repository.iter().cloned().collect::<Vec<_>>(), Rank::Named)
+        let repositories = if ask.repositories.is_empty() {
+            ask.repository.iter().cloned().collect::<Vec<_>>()
         } else {
-            (ask.repositories.clone(), Rank::Favorite)
+            ask.repositories.clone()
         };
-        in_repositories(&repositories, rank, ask.scope, state, has_token, login.as_deref())
+        in_repositories(&repositories, ask.scope, state, has_token, login.as_deref())
     } else if !has_token {
         // The search needs a token: the overview's unit fails with its refusal, sending nothing.
         let mine = Spec::Mine { role: Role::Involved, owners: Vec::new(), state };
@@ -359,32 +359,22 @@ pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
     listed
 }
 
-/// The overview's units with a token, also of a role narrowed to one repository.
+/// The overview's units with a token.
 fn overview(client: &GitHubClient, ask: &ListAsk, login: Option<String>) -> Listed {
     let state = ask.state;
     let owners: Vec<String> = chosen_owners(client).collect();
     let mine = |role: Role| Spec::Mine { role, owners: owners.clone(), state }.unit(Rank::Mine);
-    match (ask.scope, &ask.repository, login) {
-        (PullRequestScope::CreatedByMe | PullRequestScope::ReviewRequested, Some(key), login) => {
-            in_repositories(
-                std::slice::from_ref(key),
-                Rank::Named,
-                ask.scope,
-                state,
-                true,
-                login.as_deref(),
-            )
-        }
-        (PullRequestScope::CreatedByMe, None, Some(login)) => {
+    match (ask.scope, login) {
+        (PullRequestScope::CreatedByMe, Some(login)) => {
             Listed { units: vec![mine(Role::Involved)], keep: Keep::AuthoredBy(login) }
         }
-        (PullRequestScope::CreatedByMe, None, None) => {
+        (PullRequestScope::CreatedByMe, None) => {
             Listed { units: vec![mine(Role::Created)], keep: Keep::All }
         }
-        (PullRequestScope::ReviewRequested, None, _) => {
+        (PullRequestScope::ReviewRequested, _) => {
             Listed { units: vec![mine(Role::Review)], keep: Keep::All }
         }
-        // "All", also beside a repository: the roles, the reach and the chosen owners.
+        // "All": the roles, the reach and the chosen owners.
         _ => {
             let roles = [mine(Role::Involved), mine(Role::Review)];
             let reach = Spec::Reach { state }.unit(Rank::Mine);
@@ -401,9 +391,10 @@ fn overview(client: &GitHubClient, ask: &ListAsk, login: Option<String>) -> List
 /// The units of `repositories`: each one's REST list, "Created by me" kept to the login's rows.
 /// "Review requested", and "Created by me" while the login is unknown, search each repository
 /// instead; without a token the role is not applied (the search is closed, REST cannot tell it).
+/// Every one is `Favorite`, for the repository page as for a star: one unit id, one description
+/// (`Rank`); the store counts it `Named` while a shown lease names its repository.
 fn in_repositories(
     repositories: &[String],
-    rank: Rank,
     role: PullRequestScope,
     state: StateFilter,
     has_token: bool,
@@ -421,7 +412,7 @@ fn in_repositories(
             Spec::Repository { key: key.clone(), state }
         }
     };
-    Listed { units: repositories.iter().map(|key| spec(key).unit(rank)).collect(), keep }
+    Listed { units: repositories.iter().map(|key| spec(key).unit(Rank::Favorite)).collect(), keep }
 }
 
 /// The owners the connection chose ("Everything this token can see" chooses none).

@@ -50,8 +50,8 @@
 //! | `org:{o}:all:{s}` | Q1, one | [`PAGE_ROWS`]. Open: a full page finds `org:{o}:deep:open` and says no `Truncated`; other states: a full page says `Truncated` | Mine | Owner |
 //! | `org:{o}:deep:open` | Q1, then Q3 (Walks) | [`WALK_ROWS`] | Rest | Owner |
 //! | `org:{o}:{role}:{s}` | Q7, then Q2: Open walks, other states one page | [`WALK_ROWS`] in Open, [`PAGE_ROWS`] otherwise | Mine | Role |
-//! | `repo:{key}:repository:{s}` | Q6, one | [`PAGE_ROWS`] | Named, Favorite | Repository |
-//! | `repo:{key}:{role}:{s}` | Q7, then Q6 with `creatorId` or `reviewerId`, one | [`PAGE_ROWS`] | Named, Favorite | Repository |
+//! | `repo:{key}:repository:{s}` | Q6, one | [`PAGE_ROWS`] | Favorite | Repository |
+//! | `repo:{key}:{role}:{s}` | Q7, then Q6 with `creatorId` or `reviewerId`, one | [`PAGE_ROWS`] | Favorite | Repository |
 //! | `project:{o}/{p}:{what}:{s}`, behind a 404 only | Q7 for a role, then Q4, one | [`PAGE_ROWS`] | Mine for a role, so the user's own rows come first; Rest for `all` | Project |
 //!
 //! `{role}` is `created` or `review`, `{what}` is `all` or a role, `{s}` the state.
@@ -254,42 +254,43 @@ impl Part {
 }
 
 /// The units of `ask` on `client`'s connection, without a request (the recipes in the module
-/// doc).
+/// doc). A repository unit is `Favorite` for the repository page as for a star: one unit id, one
+/// description (`Rank`); the store counts it `Named` while a shown lease names its repository.
 pub(crate) fn list(client: &Client, ask: &ListAsk) -> Listed {
     let state = ask.state;
     let organizations = client.organizations().unwrap_or_default();
     let spec = |place: Place, part: Part| Spec { place, part, state };
-    let units = if ask.repositories.is_empty() {
-        match (ask.scope, &ask.repository) {
-            // A repository's list without a repository lists nothing.
-            (PullRequestScope::Repository, None) => Vec::new(),
-            (PullRequestScope::Visible, _) => {
-                let roles: &[Part] =
-                    if client.has_token() { &[Part::Created, Part::Review] } else { &[] };
-                organizations
-                    .iter()
-                    .flat_map(|name| {
-                        let place = Place::Organization(name.clone());
-                        let parts = roles.iter().copied().chain([Part::All]);
-                        parts.map(move |part| spec(place.clone(), part).unit(Rank::Mine))
-                    })
-                    .collect()
-            }
-            (role, None) => organizations
+    let repositories = match ask.scope {
+        _ if !ask.repositories.is_empty() => ask.repositories.as_slice(),
+        PullRequestScope::Repository => ask.repository.as_slice(),
+        _ => &[],
+    };
+    let units = match ask.scope {
+        // A repository's list without a repository lists nothing.
+        _ if !repositories.is_empty() || ask.scope == PullRequestScope::Repository => {
+            let part = Part::of_role(ask.scope);
+            repositories
                 .iter()
-                .map(|name| spec(Place::Organization(name.clone()), Part::of_role(role)))
-                .map(|spec| spec.unit(Rank::Mine))
-                .collect(),
-            (role, Some(key)) => {
-                vec![spec(Place::Repository(key.clone()), Part::of_role(role)).unit(Rank::Named)]
-            }
+                .map(|key| spec(Place::Repository(key.clone()), part).unit(Rank::Favorite))
+                .collect()
         }
-    } else {
-        let part = Part::of_role(ask.scope);
-        let repositories = ask.repositories.iter();
-        repositories
-            .map(|key| spec(Place::Repository(key.clone()), part).unit(Rank::Favorite))
-            .collect()
+        PullRequestScope::Visible => {
+            let roles: &[Part] =
+                if client.has_token() { &[Part::Created, Part::Review] } else { &[] };
+            organizations
+                .iter()
+                .flat_map(|name| {
+                    let place = Place::Organization(name.clone());
+                    let parts = roles.iter().copied().chain([Part::All]);
+                    parts.map(move |part| spec(place.clone(), part).unit(Rank::Mine))
+                })
+                .collect()
+        }
+        role => organizations
+            .iter()
+            .map(|name| spec(Place::Organization(name.clone()), Part::of_role(role)))
+            .map(|spec| spec.unit(Rank::Mine))
+            .collect(),
     };
     Listed { units, keep: Keep::All }
 }

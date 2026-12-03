@@ -89,12 +89,15 @@ fn the_recipes_follow_the_ask() {
         repository: Some("north/Web/site".to_owned()),
         ..ask(scope, StateFilter::Open)
     };
-    for (scope, id) in [
-        (PullRequestScope::Repository, "repo:north/Web/site:repository:open Named Repository"),
-        (PullRequestScope::CreatedByMe, "repo:north/Web/site:created:open Named Repository"),
-    ] {
-        assert_eq!(shown(&list(&signed_in, &repository(scope))), (vec![id.to_owned()], &Keep::All));
-    }
+    let page = list(&signed_in, &repository(PullRequestScope::Repository));
+    let id = "repo:north/Web/site:repository:open Favorite Repository";
+    assert_eq!(shown(&page), (vec![id.to_owned()], &Keep::All));
+    let starred = ListAsk {
+        repositories: vec!["north/Web/site".to_owned()],
+        ..ask(PullRequestScope::CreatedByMe, StateFilter::Open)
+    };
+    let id = "repo:north/Web/site:created:open Favorite Repository";
+    assert_eq!(shown(&list(&signed_in, &starred)), (vec![id.to_owned()], &Keep::All));
     let nothing = ListAsk { repository: None, ..repository(PullRequestScope::Repository) };
     assert!(list(&signed_in, &nothing).units.is_empty(), "a repository list without one");
     // A repository beside a visible list leaves the organization units named.
@@ -108,6 +111,58 @@ fn the_recipes_follow_the_ask() {
         ["org:north:all:open Mine Owner", "org:south:all:open Mine Owner"],
         "without a token All asks no role"
     );
+}
+
+const STATES: [StateFilter; 4] =
+    [StateFilter::Open, StateFilter::Merged, StateFilter::Closed, StateFilter::All];
+
+/// Regression (one description per unit id): the repository page planned its repository's unit
+/// `Named` and a star planned the same id `Favorite`, so the two recipes rewrote each other's
+/// record. Both plan it alike, field by field, with a token and without.
+#[test]
+fn the_page_and_a_star_plan_one_repository_unit_alike() {
+    for client in [client(Some("pat")), client(None)] {
+        for state in STATES {
+            let page = ListAsk {
+                repository: Some("north/Web/site".to_owned()),
+                ..ask(PullRequestScope::Repository, state)
+            };
+            let star = ListAsk {
+                repositories: vec!["north/Web/site".to_owned()],
+                ..ask(PullRequestScope::Visible, state)
+            };
+            let (page, star) = (list(&client, &page), list(&client, &star));
+            let ([page_unit], [star_unit]) = (page.units.as_slice(), star.units.as_slice()) else {
+                panic!("one unit each: {page:?} {star:?}");
+            };
+            assert_eq!(page_unit, star_unit, "{state:?}");
+            assert_eq!(page.keep, star.keep);
+        }
+    }
+}
+
+/// No ask plans `Named`: it comes from the store alone, for the unit of a repository a shown lease
+/// names. Every ask kind of the recipe table in each state.
+#[test]
+fn no_ask_plans_a_named_unit() {
+    use PullRequestScope::{CreatedByMe, Repository, ReviewRequested, Visible};
+    for client in [client(Some("pat")), client(None)] {
+        for state in STATES {
+            let page =
+                ListAsk { repository: Some("north/Web/site".to_owned()), ..ask(Repository, state) };
+            let mut asks = vec![page];
+            for role in [Visible, CreatedByMe, ReviewRequested] {
+                asks.push(ask(role, state));
+                let starred = vec!["north/Web/site".to_owned(), "north/Web/app".to_owned()];
+                asks.push(ListAsk { repositories: starred, ..ask(role, state) });
+            }
+            for ask in asks {
+                for unit in list(&client, &ask).units {
+                    assert_ne!(unit.rank, Rank::Named, "{} of {ask:?}", unit.id);
+                }
+            }
+        }
+    }
 }
 
 /// Regression (C7, C14): a starred repository under a role named two units, its listing and its

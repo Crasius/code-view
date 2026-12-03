@@ -1275,3 +1275,66 @@ fn the_first_window_reading_is_no_return() {
     let _output = rig.ctx.run_logic(&egui::RawInput::default(), |_| {});
     assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, started, "unknown again");
 }
+
+/// Regression (one description per unit id): the repository page's recipe planned its
+/// repository's unit `Named` and a star's recipe the same id `Favorite`, and the store let the
+/// later recipe win: the unit's content moved, a save was queued, the rank flipped. With the real
+/// providers' plans the second recipe changes nothing: the view's version and the save queue stay.
+#[test]
+fn two_recipes_that_name_one_unit_rewrite_nothing() {
+    use cv_runtime::cache::cold::ColdTier;
+    use cv_runtime::lists::ListStore;
+    use review_core::listing::ListAsk;
+
+    let cases = [
+        (ProviderKind::GitHub, "acme/app", Vec::new()),
+        (ProviderKind::GitLab, "acme/app", vec!["acme".to_owned()]),
+        (ProviderKind::AzureDevOps, "north/Web/app", vec!["north".to_owned()]),
+    ];
+    for (kind, repository, organizations) in cases {
+        let dir = ScratchDir::new(&format!("lists-one-description-{kind:?}"));
+        let cold = ColdTier::new(&dir.app_paths());
+        let connection = Connection { kind, organizations, ..connection("c") };
+        let provider = cv_providers::create_provider(connection, cv_testkit::http_client());
+        let clock = ManualClock::new(START);
+        let store = ListStore::new(Arc::new(clock.clone()));
+        let stamp = ConnectionStamp::new("c", "00ff");
+        store.set_connections(std::slice::from_ref(&stamp));
+        let ask = |scope, repository: Option<&str>| ListAsk {
+            scope,
+            state: StateFilter::Open,
+            repository: repository.map(str::to_owned),
+            repositories: Vec::new(),
+            window: None,
+        };
+        let page = ask(PullRequestScope::Repository, Some(repository));
+        let star = ListAsk {
+            repositories: vec![repository.to_owned()],
+            ..ask(PullRequestScope::Visible, None)
+        };
+        let key = |scope| ListKey {
+            connection: stamp.clone(),
+            scope,
+            state: StateFilter::Open,
+            repository: Some(repository.to_owned()),
+        };
+        let (page_key, lane_key) =
+            (key(PullRequestScope::Repository), key(PullRequestScope::Visible));
+
+        let planned = provider.list_units(&page);
+        let unit = planned.units[0].id.clone();
+        store.set_recipe(&page_key, planned, None);
+        let unit_key = cv_runtime::lists::UnitKey { connection: stamp.clone(), unit };
+        let rows = UnitRows::full(vec![samples::summary(repository, 1)]);
+        store.merge_answer(&unit_key, START, rows);
+        store.save(&cold);
+        cold.flush();
+        let version = store.version(&page_key);
+
+        store.set_recipe(&lane_key, provider.list_units(&star), None);
+        assert_eq!(store.version(&page_key), version, "{kind:?}: the unit's content moved");
+        store.save(&cold);
+        assert_eq!(store.unwritten(), 0, "{kind:?}: a save was queued");
+        cold.flush();
+    }
+}

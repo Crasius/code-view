@@ -6,21 +6,21 @@
 //! made by [`Listing::repository`] alone, and its ask follows from its key:
 //!
 //! - scope `Repository` (the repository page): the repository's own unit, asked as
-//!   `ListAsk::repository`; every provider ranks it `Named`.
+//!   `ListAsk::repository`.
 //! - a role, "All" among them (the Favorites lane and the overview's repository filter, both in
-//!   every role): the repository among `ListAsk::repositories`, the starred repository's unit;
-//!   every provider ranks it `Favorite`.
+//!   every role): the repository among `ListAsk::repositories`, the starred repository's unit.
 //!
 //! So two holders of one key never set two recipes: the filter on a starred repository shares the
 //! Favorites lane's key, entry and recipe in every role, and a pick rewrites no unit. The filter
 //! never goes into the `repositories` of the overview's own ask: every provider reads a non-empty
 //! `repositories` as the Favorites recipe and leaves the overview's units out.
 //!
-//! **Two keys that name one unit must give it one rank**: the store keeps the rank of the recipe
-//! set last. A unit counts as `Named` only through the lease that names its repository
-//! (`Leasing::set`, `ListStore::facts`), and only while that lease holds. Known and left to a
-//! later lane: the repository page's key still plans the unit it shares with the Favorites lane's
-//! key (every provider gives both one id) as `Named`; the providers will give each unit id one rank.
+//! **Two keys that name one unit give it one description**: the repository page's key and the
+//! Favorites lane's key under "All" name one unit id, and every provider plans it alike, field by
+//! field, as `Favorite` (`review_core::listing::Rank`), so neither recipe rewrites the other's
+//! record. A unit counts as `Named` only through the lease that names its repository
+//! (`Leasing::set`, `ListStore::facts`), and only while that lease holds: the repository page and
+//! the filter's card while shown, never a kept lease.
 //!
 //! **The filter's list.** While the overview's repository filter names a repository of a
 //! connection with a card, that card shows the filter's list instead of the connection's whole

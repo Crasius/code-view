@@ -86,7 +86,8 @@ pub(super) fn of(state: &State) -> Vec<UnitFacts> {
 }
 
 /// `unit` as the policy reads it under leases that name the repositories `named`: a `Favorite` or
-/// `Rest` unit of a named repository counts as `Named` (`ListStore::facts`).
+/// `Rest` unit of a named repository counts as `Named` (`ListStore::facts`). The one source of
+/// `Named`: providers plan a repository's unit `Favorite` whatever ask names it.
 fn as_leased(unit: &ListUnit, named: &[&str]) -> ListUnit {
     let is_named = unit.repository.as_deref().is_some_and(|repository| named.contains(&repository));
     match unit.rank {

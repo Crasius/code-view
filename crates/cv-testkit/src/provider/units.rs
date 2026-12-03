@@ -49,8 +49,8 @@ pub fn unit(id: &str) -> ListUnit {
 }
 
 /// A unit named `id` that lists one `repository`, ranked `rank`: what a provider plans for a
-/// starred repository (`Rank::Favorite`) or a repository's own list (`Rank::Named`), which a lease
-/// that names the repository finds by it.
+/// starred repository and a repository's own list alike (`Rank::Favorite`), which a lease that
+/// names the repository finds by it.
 pub fn repository_unit(id: &str, repository: &str, rank: Rank) -> ListUnit {
     ListUnit {
         rank,

@@ -43,8 +43,9 @@ type Answer<'a> = Pin<Box<dyn Future<Output = review_core::Result<UnitRows>> + S
 /// A scripted host: answers per unit that a test may swap, every unit and every repository listing
 /// it was asked noted. Its overview lists one unit per ask, or two (`mine:a`, `mine:b`) when
 /// `is_split`; with `ranks_stars` a repository's unit is planned as the providers plan it
-/// ([`shared_unit`]): one id per repository, role and state, ranked `Favorite` where the ask names
-/// it among the starred repositories and `Named` where it is the repository page's.
+/// ([`shared_unit`]): one id per repository, role and state, ranked `Favorite` whether the ask
+/// names it among the starred repositories or as the repository page's own (`Named` comes from a
+/// lease alone).
 #[derive(Clone, Default)]
 struct Host {
     answers: Arc<Mutex<UnitAnswers>>,
@@ -156,9 +157,9 @@ impl Host {
 impl Script for Host {
     fn list_units(&self, ask: &ListAsk) -> Listed {
         let is_overview = ask.repository.is_none() && ask.repositories.is_empty();
-        let shared = |repository: &str, rank| {
+        let shared = |repository: &str| {
             let id = shared_unit(repository, ask.scope, ask.state);
-            vec![ranked_unit(&id, repository, rank)]
+            vec![ranked_unit(&id, repository, Rank::Favorite)]
         };
         let replans = *self.replans.lock().unwrap_or_else(PoisonError::into_inner);
         if replans && ask.repositories.len() == 1 {
@@ -169,8 +170,8 @@ impl Script for Host {
         }
         let units = match (ask.repositories.as_slice(), &ask.repository) {
             _ if self.is_split && is_overview => vec![unit("mine:a"), unit("mine:b")],
-            ([starred], _) if self.ranks_stars => shared(starred, Rank::Favorite),
-            ([], Some(repository)) if self.ranks_stars => shared(repository, Rank::Named),
+            ([starred], _) if self.ranks_stars => shared(starred),
+            ([], Some(repository)) if self.ranks_stars => shared(repository),
             _ => vec![ask_unit(ask)],
         };
         Listed { units, keep: Keep::All }
@@ -1394,6 +1395,38 @@ fn kept_frames(
 fn loads<'a>(services: &'a Services, unit: &str) -> Vec<&'a str> {
     let lines = services.lists.journal();
     lines.filter(|line| line.contains(unit) && line.contains(" loaded")).collect()
+}
+
+/// One description per unit id: a provider plans the repository page's unit as a star's,
+/// `Favorite`. While the page shows, its lease names the repository and the store ranks the unit
+/// `Named`; once the owner left the page, its kept lease names nothing and the unit ranks
+/// `Favorite` as any other repository's (the lead's decision).
+#[test]
+fn a_repository_page_ranks_its_unit_named_while_it_shows() {
+    let app = shared_unit("acme/app", PullRequestScope::Repository, StateFilter::Open);
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&app, vec![row("acme/app", 1)]);
+    let host = Host { ranks_stars: true, ..Host::new(answers) };
+    let mut harness = page("lists-page-named-while-shown", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    let Scene { services, navigator, .. } = harness.state_mut();
+    let services = services.as_mut().expect("made in the first frame");
+    let mut shown = PullRequestListPage::after(repository_source("acme/app"), None);
+    show_until_asked(&mut shown, services, navigator, &ctx, (&host, &app));
+    let key = ListKey {
+        connection: services.lists.stamp("gl").expect("a stamp"),
+        scope: PullRequestScope::Repository,
+        state: StateFilter::Open,
+        repository: Some("acme/app".to_owned()),
+    };
+    let stored = services.lists.view(&key).expect("the page's list").units[0].rank;
+    assert_eq!(stored, Rank::Favorite, "the provider's plan");
+    assert_eq!(services.lists.ranks_for_test(&key), [Rank::Named], "while the page shows");
+
+    hidden_frame(&mut shown, services, &ctx);
+    assert_eq!(services.lists.ranks_for_test(&key), [Rank::Favorite], "the page left");
 }
 
 /// D9: the three repository lists used last stay current while another page shows; a fourth

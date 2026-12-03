@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use review_core::listing::{
-    AnswerKind, Keep, ListAsk, ListUnit, Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest,
-    UnitRows, Window,
+    AnswerKind, Keep, ListAsk, ListUnit, Rank, Truncated, UnitAnswer, UnitId, UnitKind,
+    UnitRequest, UnitRows, Window,
 };
 use review_core::{
     CheckState, Connection, DiffStat, Provider, ProviderError, ProviderKind, PullRequestScope,
@@ -114,9 +114,17 @@ fn query(scope: PullRequestScope) -> ListAsk {
     }
 }
 
-/// `role`'s part of the open pull requests of `repository`, as a repository's list asks it.
+/// `role`'s part of the open pull requests of `repository`, as the app asks a repository's list
+/// (`Listing::repository` of `cv-lists`): the repository page's own ask for "All", a starred
+/// repository's ask under a role.
 fn in_repository(repository: &str, role: PullRequestScope) -> ListAsk {
-    ListAsk { repository: Some(repository.to_owned()), ..query(role.in_repository()) }
+    match role.in_repository() {
+        PullRequestScope::Repository => ListAsk {
+            repository: Some(repository.to_owned()),
+            ..query(PullRequestScope::Repository)
+        },
+        role => ListAsk { repositories: vec![repository.to_owned()], ..query(role) },
+    }
 }
 
 /// Every unit of `ask` loaded, as a card loads them: one answer per unit, in their order.
@@ -898,6 +906,77 @@ async fn an_owner_unit_says_which_window_it_applied() {
     assert_eq!((numbers(&recent.rows), recent.window), (vec![7], window));
     let every = answer(&provider, UnitRequest::full(acme)).await.expect("no window");
     assert_eq!((numbers(&every.rows), every.window), (vec![8], None));
+}
+
+/// A provider on a connection nothing answers for, with `owners` chosen: for plans, which send no
+/// request.
+fn offline(token: Option<&str>, owners: &[&str]) -> GitHubProvider {
+    provider_for(Connection {
+        id: "offline".to_owned(),
+        name: "Offline".to_owned(),
+        kind: ProviderKind::GitHub,
+        base_url: "http://127.0.0.1:9".to_owned(),
+        organizations: owners.iter().map(|owner| (*owner).to_owned()).collect(),
+        token: token.map(str::to_owned),
+    })
+}
+
+/// Regression (one description per unit id): the repository page planned its repository's unit
+/// `Named` and a star planned the same id `Favorite`, so the two recipes rewrote each other's
+/// record. Both plan it alike, field by field, with a token and without.
+#[test]
+fn the_page_and_a_star_plan_one_repository_unit_alike() {
+    for token in [Some(TOKEN), None] {
+        let provider = offline(token, &[]);
+        for state in [StateFilter::Open, StateFilter::Merged, StateFilter::Closed, StateFilter::All]
+        {
+            let page = ListAsk { state, ..in_repository("acme/app", PullRequestScope::Repository) };
+            let star = ListAsk {
+                state,
+                repositories: vec!["acme/app".to_owned()],
+                ..query(PullRequestScope::Visible)
+            };
+            let (page, star) = (provider.list_units(&page), provider.list_units(&star));
+            let [page_unit] = page.units.as_slice() else {
+                panic!("one unit: {:?}", ids(&page.units));
+            };
+            let [star_unit] = star.units.as_slice() else {
+                panic!("one unit: {:?}", ids(&star.units));
+            };
+            assert_eq!(page_unit, star_unit, "{token:?} {state:?}");
+            assert_eq!(page.keep, star.keep, "{token:?} {state:?}");
+        }
+    }
+}
+
+/// No ask plans `Named`: it comes from the store alone, for the unit of a repository a shown lease
+/// names. Every ask kind of the recipe table: the overview per role, the starred repositories per
+/// role, the repository page, in each state.
+#[test]
+fn no_ask_plans_a_named_unit() {
+    let roles = [
+        PullRequestScope::Visible,
+        PullRequestScope::CreatedByMe,
+        PullRequestScope::ReviewRequested,
+    ];
+    let states = [StateFilter::Open, StateFilter::Merged, StateFilter::Closed, StateFilter::All];
+    for (token, owners) in [(Some(TOKEN), &[][..]), (Some(TOKEN), &["acme"][..]), (None, &[][..])] {
+        let provider = offline(token, owners);
+        for state in states {
+            let page = ListAsk { state, ..in_repository("acme/app", PullRequestScope::Repository) };
+            let mut asks = vec![page];
+            for role in roles {
+                asks.push(ListAsk { state, ..query(role) });
+                let starred = vec!["acme/app".to_owned(), "acme/site".to_owned()];
+                asks.push(ListAsk { state, repositories: starred, ..query(role) });
+            }
+            for ask in asks {
+                for unit in provider.list_units(&ask).units {
+                    assert_ne!(unit.rank, Rank::Named, "{} of {ask:?}", unit.id);
+                }
+            }
+        }
+    }
 }
 
 /// Without a token search is closed: repositories list through REST alone, and the overview's one

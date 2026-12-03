@@ -421,7 +421,7 @@ async fn the_users_part_of_one_repository_is_that_repositorys_listing() {
     for (role, number) in
         [(PullRequestScope::CreatedByMe, 5), (PullRequestScope::ReviewRequested, 6)]
     {
-        let query = ListAsk { repository: Some("north/Web/site".to_owned()), ..query(role) };
+        let query = ListAsk { repositories: vec!["north/Web/site".to_owned()], ..query(role) };
         let rows = list(&provider, &query).await.expect("the user's part of the repository");
         assert_eq!(numbers(&rows), [number], "{role:?}");
     }
