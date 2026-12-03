@@ -9,11 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use review_core::listing::{ListUnit, Listed, ListedStatus, UnitId, UnitRows};
+use review_core::listing::{Listed, ListedStatus, UnitId, UnitRows};
 use review_core::{CheckState, Clock, ProviderError, PullRequestSummary, WallTime};
 
 pub use self::facts::UnitFacts;
-use super::entry::{ConnectionStamp, Entry, ListKey, ListView, Planned, UnitKey};
+use self::plan::{needs_plan, set_all};
+use super::entry::{ConnectionStamp, ListKey, ListView, Planned, UnitKey};
 use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
@@ -28,6 +29,7 @@ use crate::cache::memory::debug_weight;
 use crate::route::PullRequestKey;
 
 mod facts;
+mod plan;
 mod search;
 
 /// What became of an answer or a failure.
@@ -46,6 +48,14 @@ pub enum Merged {
 pub struct Marks {
     pub changes: u64,
     pub statuses: u64,
+}
+
+/// The lists a frame plans ([`ListStore::unplanned`]) and the change count read with them, under
+/// the same lock: the mark their plans are stored under ([`ListStore::set_recipes`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unplanned {
+    pub keys: Vec<ListKey>,
+    pub asked: u64,
 }
 
 /// The lists' shared state; cheap to clone, every clone the same store.
@@ -77,9 +87,13 @@ impl ListStore {
         state.entries.len() != entries
     }
 
-    /// The units `listed` plans for `key` ([`Self::set_recipes`] with one plan).
+    /// The units `listed` plans for `key` ([`Self::set_recipes`] with one plan), asked of the
+    /// provider against the change count now: for a caller that read nothing of the store before
+    /// it asked. A page asks [`Self::unplanned`] or [`Self::plan_mark`] first and passes its mark.
     pub fn set_recipe(&self, key: &ListKey, listed: Listed) {
-        self.set_recipes(vec![(key.clone(), listed)]);
+        let mut state = self.lock();
+        let asked = state.tick;
+        set_all(&mut state, vec![(key.clone(), listed)], asked);
     }
 
     /// The units each plan names for its key, under one lock, with one prune at the end (a start
@@ -93,22 +107,18 @@ impl ListStore {
     /// the final plan comes, and over a held recipe it adds only the units it awaits
     /// (`await_beside`), so the answer that makes the plan final comes. A final plan ends the wait;
     /// one equal to the held recipe moves no saved form. A recipe of a connection that left is
-    /// dropped.
-    pub fn set_recipes(&self, plans: Vec<(ListKey, Listed)>) {
-        let mut state = self.lock();
-        let mut is_replaced = false;
-        for (key, listed) in plans {
-            is_replaced |= plan(&mut state, &key, listed);
-        }
-        if is_replaced {
-            state.prune();
-        }
+    /// dropped. `asked` is the change count read before the provider was asked
+    /// ([`Unplanned::asked`]): a waiting plan stores it, so a unit it awaits that landed while the
+    /// provider planned (the units land on the engine's tasks, outside this lock) plans the list
+    /// again in the next frame (`needs_plan`).
+    pub fn set_recipes(&self, plans: Vec<(ListKey, Listed)>, asked: u64) {
+        set_all(&mut self.lock(), plans, asked);
     }
 
     /// The list of `key` has a recipe (`holds_recipe`); the cv-runtime tests' view of the rule.
     #[cfg(test)]
     pub(crate) fn has_recipe(&self, key: &ListKey) -> bool {
-        holds_recipe(&self.lock(), key)
+        plan::holds_recipe(&self.lock(), key)
     }
 
     /// What a save now would write (and marks it written, as [`Self::save`] does).
@@ -129,14 +139,22 @@ impl ListStore {
     pub fn has_final_recipe(&self, key: &ListKey) -> bool {
         let state = self.lock();
         let is_final = state.entries.get(key).is_some_and(|entry| entry.planned == Planned::Final);
-        is_final && holds_recipe(&state, key)
+        is_final && plan::holds_recipe(&state, key)
     }
 
-    /// Of `keys`, the lists a page plans now (`needs_plan`), under one lock; a frame whose lists
-    /// need none copies no key.
-    pub fn unplanned<'a>(&self, keys: impl IntoIterator<Item = &'a ListKey>) -> Vec<ListKey> {
+    /// Of `keys`, the lists a page plans now (`needs_plan`), with the change count, under one
+    /// lock; a frame whose lists need none copies no key.
+    pub fn unplanned<'a>(&self, keys: impl IntoIterator<Item = &'a ListKey>) -> Unplanned {
         let state = self.lock();
-        keys.into_iter().filter(|key| needs_plan(&state, key)).cloned().collect()
+        let keys = keys.into_iter().filter(|key| needs_plan(&state, key)).cloned().collect();
+        Unplanned { keys, asked: state.tick }
+    }
+
+    /// The change count when the list of `key` is planned now (`needs_plan`), under one lock: the
+    /// mark its plan is stored under ([`Self::set_recipes`]).
+    pub fn plan_mark(&self, key: &ListKey) -> Option<u64> {
+        let state = self.lock();
+        needs_plan(&state, key).then_some(state.tick)
     }
 
     /// The list of `key` is planned now (`needs_plan`).
@@ -146,12 +164,32 @@ impl ListStore {
 
     /// Every list of `connection` is planned again, once (`Planned::Not`): its connection was
     /// saved, and a new token can belong to another account, whose final plan differs (GitHub's
-    /// "Created by me" keeps rows by the login). A plan equal to the held one moves nothing.
-    pub fn replan(&self, connection: &ConnectionStamp) {
+    /// "Created by me" keeps rows by the login). A plan equal to the held one moves nothing. The
+    /// units a list of it awaits (beside its recipe, or named by its waiting plan) are asked for a
+    /// load with `want`: such a unit can hold a fresh answer of the old account that no refusal
+    /// marks, and the new client's waiting plan, which awaits it, only becomes final once it
+    /// answers again.
+    pub fn replan(&self, connection: &ConnectionStamp, want: Want) {
+        let now = self.clock.wall();
         let mut state = self.lock();
-        let entries = state.entries.iter_mut().filter(|(key, _)| key.connection == *connection);
+        let tick = state.touch();
+        let State { entries, units, .. } = &mut *state;
+        let mut awaited: HashSet<UnitId> = HashSet::new();
+        let entries = entries.iter_mut().filter(|(key, _)| key.connection == *connection);
         for (_, entry) in entries {
+            awaited.extend(entry.awaited().iter().cloned());
+            if let Planned::Waiting { awaits, .. } = &entry.planned {
+                awaited.extend(awaits.iter().cloned());
+            }
             entry.planned = Planned::Not;
+        }
+        let Some(units) = units.get_mut(connection) else {
+            return;
+        };
+        for id in &awaited {
+            if let Some(record) = units.get_mut(id) {
+                record.want(want, now, tick);
+            }
         }
     }
 
@@ -581,102 +619,6 @@ impl ListStore {
         let mut state = self.lock();
         state.expire(now);
         state
-    }
-}
-
-/// The list of `key` has a recipe: [`ListStore::set_recipe`] set one, or the saved units brought
-/// it, no change of its connection and no eviction dropped it since, and every unit it names has a
-/// record. An entry restored without its unit files (skipped as another layout version, or
-/// damaged, or a unit that never answered, since only answered units are saved) has none until it
-/// is planned again: its units would have no record, so nothing would ever load them. The cost
-/// grows with the list's own units only.
-fn holds_recipe(state: &State, key: &ListKey) -> bool {
-    let held = state.units.get(&key.connection);
-    state
-        .entries
-        .get(key)
-        .is_some_and(|entry| entry.units().all(|id| held.is_some_and(|held| held.contains_key(id))))
-}
-
-/// The list of `key` is planned now: its connection is current, and it has no recipe
-/// (`holds_recipe`), or this run has not planned it ([`Planned::Not`]: restored, or its connection
-/// was saved), or its last plan waited and a unit that plan awaits answered or failed since. A
-/// final plan is not planned again, also when another holder of the key asks: a key's final plan
-/// is one plan (its ask comes from the key alone). A waiting one is not planned while nothing it
-/// awaits landed: the provider's plan changes with an answer it awaits (GitHub's `login` unit;
-/// its client may also learn the user from another read, and the unit then answers from memory at
-/// its next load, which plans the list again).
-fn needs_plan(state: &State, key: &ListKey) -> bool {
-    if !state.is_current(&key.connection) {
-        return false;
-    }
-    let Some(entry) = state.entries.get(key) else {
-        return true;
-    };
-    if !holds_recipe(state, key) {
-        return true;
-    }
-    match &entry.planned {
-        Planned::Not => true,
-        Planned::Final => false,
-        Planned::Waiting { awaits, at } => {
-            let units = state.units.get(&key.connection);
-            let landed =
-                |id: &UnitId| units.and_then(|units| units.get(id)).map(|unit| unit.landed);
-            awaits.iter().any(|id| landed(id).is_some_and(|landed| landed > *at))
-        }
-    }
-}
-
-/// Plans `listed` for `key` ([`ListStore::set_recipes`]); true when it set the recipe, so the
-/// caller prunes once its plans are in.
-fn plan(state: &mut State, key: &ListKey, listed: Listed) -> bool {
-    if !state.is_current(&key.connection) {
-        return false;
-    }
-    let is_final = listed.is_final();
-    let Listed { units, keep, awaits } = listed;
-    if !is_final && holds_recipe(state, key) {
-        await_beside(state, key, units, awaits);
-        return false;
-    }
-    let tick = state.touch();
-    let (awaited, recipe): (Vec<UnitId>, Vec<UnitId>) =
-        units.iter().map(|unit| unit.id.clone()).partition(|id| awaits.contains(id));
-    state.add_units(&key.connection, units, tick);
-    let entry =
-        state.entries.entry(key.clone()).or_insert_with(|| Entry::new(Vec::new(), keep.clone()));
-    entry.plan(recipe, keep);
-    entry.await_units(awaited);
-    entry.planned = if is_final { Planned::Final } else { Planned::Waiting { awaits, at: tick } };
-    true
-}
-
-/// A plan that is not final over the held recipe of `key` ([`ListStore::set_recipes`]): the units
-/// it awaits that the list lacks join beside the recipe, so their answer comes and the provider's
-/// next plan is final; the recipe's own units and keep stay, and so does its saved form. GitHub's
-/// `login` unit beside a restored shared recipe: without it nothing would ask the login, and the
-/// list would never have a final plan. A list that names them already moves nothing.
-fn await_beside(state: &mut State, key: &ListKey, units: Vec<ListUnit>, awaits: Vec<UnitId>) {
-    let Some(entry) = state.entries.get(key) else {
-        return;
-    };
-    let missing: Vec<ListUnit> = units
-        .into_iter()
-        .filter(|unit| awaits.contains(&unit.id) && !entry.names(&unit.id))
-        .collect();
-    let mut awaited = entry.awaited().to_vec();
-    let at = if missing.is_empty() {
-        state.tick
-    } else {
-        awaited.extend(missing.iter().map(|unit| unit.id.clone()));
-        let tick = state.touch();
-        state.add_units(&key.connection, missing, tick);
-        tick
-    };
-    if let Some(entry) = state.entries.get_mut(key) {
-        entry.await_units(awaited);
-        entry.planned = Planned::Waiting { awaits, at };
     }
 }
 

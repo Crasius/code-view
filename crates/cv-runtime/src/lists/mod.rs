@@ -67,7 +67,7 @@ pub use rows::{
     Apply, AskUnder, Checks, Columns, DetailBy, HeldStatus, Observation, Overlay, Source,
     StatusPart, Under, Via, WrittenPart, columns, detail_row, take_shared,
 };
-pub use store::{ListStore, Marks, Merged, UnitFacts};
+pub use store::{ListStore, Marks, Merged, UnitFacts, Unplanned};
 pub use units::{Origin, Pending, UnitError, Want};
 
 /// What the store's tests share: a store on a [`ManualClock`], one connection, lists and units

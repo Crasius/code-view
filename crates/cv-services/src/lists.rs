@@ -55,7 +55,8 @@ use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
     Apply, ConnectionStamp, DetailBy, Engine, HeldStatus, Lease, ListKey, ListStore, ListView,
-    Marks, Parts, Presence, Reason, Restored, Schedule, Source, UnitKey, Want, WrittenPart,
+    Marks, Parts, Presence, Reason, Restored, Schedule, Source, UnitKey, Unplanned, Want,
+    WrittenPart,
 };
 use cv_runtime::route::PullRequestKey;
 use egui::Event;
@@ -228,19 +229,21 @@ impl Lists {
         self.store.set_recipe(key, listed);
     }
 
-    /// The plans of one frame, under one lock with one prune (`ListStore::set_recipes`).
-    pub fn set_recipes(&self, plans: Vec<(ListKey, Listed)>) {
-        self.store.set_recipes(plans);
+    /// The plans of one frame, asked of the providers at the change count `asked`, under one lock
+    /// with one prune (`ListStore::set_recipes`).
+    pub fn set_recipes(&self, plans: Vec<(ListKey, Listed)>, asked: u64) {
+        self.store.set_recipes(plans, asked);
     }
 
-    /// Of `keys`, the lists a page plans now, under one lock (`ListStore::unplanned`).
-    pub fn unplanned<'a>(&self, keys: impl IntoIterator<Item = &'a ListKey>) -> Vec<ListKey> {
+    /// Of `keys`, the lists a page plans now, with the change count, under one lock
+    /// (`ListStore::unplanned`).
+    pub fn unplanned<'a>(&self, keys: impl IntoIterator<Item = &'a ListKey>) -> Unplanned {
         self.store.unplanned(keys)
     }
 
-    /// The list of `key` is planned now (`ListStore::needs_plan`).
-    pub fn needs_plan(&self, key: &ListKey) -> bool {
-        self.store.needs_plan(key)
+    /// The change count when the list of `key` is planned now (`ListStore::plan_mark`).
+    pub fn plan_mark(&self, key: &ListKey) -> Option<u64> {
+        self.store.plan_mark(key)
     }
 
     /// The list of `key` has a recipe from a final plan of this run (`ListStore::has_final_recipe`).
@@ -280,7 +283,9 @@ impl Lists {
     /// connection is planned once more with the new client (`ListStore::replan`). On GitHub its
     /// waiting plan awaits the `login` unit beside the held recipe, whose rows stay, and the final
     /// plan replaces keep and recipe where the account differs; a renewal of the same account costs
-    /// one `GET /user` and changes no row.
+    /// one `GET /user` and changes no row. A `login` unit another list of the connection still
+    /// awaits, with a fresh answer of the old account, is asked for a load with the same want, so
+    /// the new client's answer comes and the lists are planned again.
     pub fn connection_saved(&self, connection_id: &str) {
         let Some(stamp) = self.hosts.stamp(connection_id) else {
             return;
@@ -293,8 +298,9 @@ impl Lists {
             .map(|facts| facts.key)
             .filter(|key| key.connection == stamp && self.engine.is_in_flight(key))
             .collect();
-        self.store.forget_refusals(&stamp, &flying, Want { by_user: false, class: KEPT });
-        self.store.replan(&stamp);
+        let want = Want { by_user: false, class: KEPT };
+        self.store.forget_refusals(&stamp, &flying, want);
+        self.store.replan(&stamp, want);
     }
 
     /// What the list of `key` shows now; `None` before its recipe is set.

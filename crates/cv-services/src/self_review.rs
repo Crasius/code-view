@@ -190,37 +190,53 @@ pub enum Me {
 /// as the client lives, with its token: "Add me as reviewer" answers from that copy. A saved
 /// connection (a fixed token, a token of another account, a renewal) builds a new client, which
 /// reads the user again, and forgets the user known here ([`Identities::forget`]), failed or
-/// known, so the next view that asks reads it from the new client. A read the old client still
-/// runs at the save writes its answer when it lands.
+/// known, so the next view that asks reads it from the new client. A read started before the save
+/// (by the old client) writes nothing when it lands: each forget moves the connection's
+/// generation, and a read writes only under the generation it started in.
 #[derive(Clone, Default)]
 pub struct Identities {
-    by_connection: Arc<Mutex<HashMap<String, Me>>>,
+    known: Arc<Mutex<Known>>,
+}
+
+/// What [`Identities`] guards: the users, and per connection how often it was forgotten.
+#[derive(Default)]
+struct Known {
+    by_connection: HashMap<String, Me>,
+    generations: HashMap<String, u64>,
+}
+
+impl Known {
+    fn generation(&self, connection_id: &str) -> u64 {
+        self.generations.get(connection_id).copied().unwrap_or(0)
+    }
 }
 
 impl Identities {
     /// The user of `connection_id` once known.
     pub fn known(&self, connection_id: &str) -> Option<UserIdentity> {
-        match self.lock().get(connection_id) {
+        match self.lock().by_connection.get(connection_id) {
             Some(Me::Known(me)) => Some(me.clone()),
             _ => None,
         }
     }
 
     pub fn state(&self, connection_id: &str) -> Option<Me> {
-        self.lock().get(connection_id).cloned()
+        self.lock().by_connection.get(connection_id).cloned()
     }
 
     /// Marks the user of `connection_id` as wanted; widgets without the services call this.
     pub fn ask(&self, connection_id: &str) {
-        self.lock().entry(connection_id.to_owned()).or_insert(Me::Asked);
+        self.lock().by_connection.entry(connection_id.to_owned()).or_insert(Me::Asked);
     }
 
     /// Loads every asked user of [`Services::identities`] in the background; each wakes the UI
-    /// once when it arrives.
+    /// once when it arrives. A read whose connection was saved since it started writes nothing
+    /// (type doc).
     pub fn start_asked(services: &mut Services) {
         let identities = services.identities.clone();
         let asked: Vec<String> = identities
             .lock()
+            .by_connection
             .iter()
             .filter(|(_, me)| matches!(me, Me::Asked))
             .map(|(id, _)| id.clone())
@@ -229,27 +245,38 @@ impl Identities {
             let Some(provider) = services.provider(&connection_id) else {
                 continue;
             };
-            identities.lock().insert(connection_id.clone(), Me::Loading);
+            let generation = {
+                let mut known = identities.lock();
+                known.by_connection.insert(connection_id.clone(), Me::Loading);
+                known.generation(&connection_id)
+            };
             let identities = identities.clone();
             services.background.spawner().spawn(async move {
                 let me = provider.current_user().await.map_or(Me::Failed, Me::Known);
-                identities.lock().insert(connection_id, me);
+                let mut known = identities.lock();
+                let is_current = known.generation(&connection_id) == generation
+                    && matches!(known.by_connection.get(&connection_id), Some(Me::Loading));
+                if is_current {
+                    known.by_connection.insert(connection_id, me);
+                }
             });
         }
     }
 
     pub fn learned(&self, connection_id: &str, me: UserIdentity) {
-        self.lock().insert(connection_id.to_owned(), Me::Known(me));
+        self.lock().by_connection.insert(connection_id.to_owned(), Me::Known(me));
     }
 
-    /// The connection `connection_id` was saved or removed: what is known of its user goes, so the
-    /// next view that asks reads it again.
+    /// The connection `connection_id` was saved: what is known of its user goes, so the next view
+    /// that asks reads it again, and a read started before writes nothing (type doc).
     pub fn forget(&self, connection_id: &str) {
-        self.lock().remove(connection_id);
+        let mut known = self.lock();
+        known.by_connection.remove(connection_id);
+        *known.generations.entry(connection_id.to_owned()).or_default() += 1;
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Me>> {
-        self.by_connection.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> std::sync::MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -488,5 +515,60 @@ mod tests {
         read_user(&mut services);
         assert_eq!(account.reads.load(Ordering::SeqCst), 2, "read again after the save");
         assert_eq!(services.identities.known("gh"), Some(person("1", "ada")), "and known");
+    }
+
+    /// A host whose first user read, of the old account, waits for `release`; every later read
+    /// answers the new account.
+    #[derive(Clone, Default)]
+    struct Switched {
+        reads: Arc<AtomicUsize>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl Script for Switched {
+        async fn current_user(&self) -> review_core::Result<UserIdentity> {
+            if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.release.notified().await;
+                return Ok(person("1", "ann"));
+            }
+            Ok(person("2", "bob"))
+        }
+    }
+
+    /// Regression (review of prl-units-tidy-fix3): a read the old client still ran when the
+    /// connection was saved wrote its user when it landed, so after a token of another account the
+    /// old account stayed known for the run ("Me" filters, self review). A read started before the
+    /// save writes nothing, and the next ask reads the new account.
+    #[test]
+    fn a_read_started_before_the_save_does_not_write_the_old_user() {
+        let dir = ScratchDir::new("self-review-late-read");
+        let account = Switched::default();
+        let host = account.clone();
+        let factory = move |_: Connection, _| {
+            let provider: Arc<dyn Provider> = Arc::new(Scripted(host.clone()));
+            provider
+        };
+        let mut services = Services::new(egui::Context::default(), dir.app_paths(), factory);
+        let connection = samples::connection("gh", ProviderKind::GitHub, "https://api.github.com");
+        let connection = Connection { token: Some("old account".into()), ..connection };
+        services.connections.upsert(connection).expect("the test profile keeps tokens");
+        services.identities.ask("gh");
+        Identities::start_asked(&mut services);
+        cv_testkit::poll_until("the old read started", || {
+            account.reads.load(Ordering::SeqCst) == 1
+        });
+
+        services.connection_saved("gh");
+        account.release.notify_one();
+        cv_testkit::poll_until("the old read landed", || services.background.running() == 0);
+        assert!(
+            !matches!(services.identities.state("gh"), Some(Me::Known(_))),
+            "the old account's read wrote nothing"
+        );
+
+        read_user(&mut services);
+        assert_eq!(account.reads.load(Ordering::SeqCst), 2, "read again with the new client");
+        assert_eq!(services.identities.known("gh"), Some(person("2", "bob")));
     }
 }

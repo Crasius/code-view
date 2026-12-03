@@ -87,25 +87,25 @@ impl ConnectionResult {
     /// A card for `connection` showing `listing`, whose key and recipe come from one place
     /// (`listing.rs`); a connection the lists hold no stamp of gives no key. The recipe is set
     /// here, as `listing::set_recipes` sets it, only for a list the store says is planned now
-    /// (`ListStore::needs_plan`): one with none, one restored, one whose waiting plan (GitHub
+    /// (`ListStore::plan_mark`): one with none, one restored, one whose waiting plan (GitHub
     /// before it knows the login) can have changed since. The store keeps a recipe against a plan
     /// that is not final, adding only the units that plan awaits beside it, so a restored one
     /// shows its rows until the final plan replaces it once. Another holder of the key (the
     /// Favorites lane under the overview's repository filter) that planned it already is left
-    /// alone. A changed connection is a new key.
+    /// alone. A changed connection is a new key. The mark is read before the provider is asked
+    /// and the plan stored under it, as `listing::set_recipes` does.
     pub(in crate::pull_request_list) fn new(
         services: &mut Services,
         connection: &Connection,
         listing: Listing,
     ) -> Self {
         let Listing { ask, .. } = &listing;
+        let key = services.lists.stamp(&connection.id).map(|stamp| listing.key(stamp));
+        let mark = key.as_ref().and_then(|key| services.lists.plan_mark(key));
         let listed = services.provider(&connection.id).map(|provider| provider.list_units(ask));
         let apis = listed.iter().flat_map(|listed| &listed.units).map(|unit| unit.api).collect();
-        let key = services.lists.stamp(&connection.id).map(|stamp| listing.key(stamp));
-        if let (Some(key), Some(listed)) = (&key, listed)
-            && services.lists.needs_plan(key)
-        {
-            services.lists.set_recipe(key, listed);
+        if let (Some(key), Some(listed), Some(asked)) = (&key, listed, mark) {
+            services.lists.set_recipes(vec![(key.clone(), listed)], asked);
         }
         let mut shown = Shown::of_list(services, key.as_ref());
         let repository = key.as_ref().and_then(|key| key.repository.as_deref());

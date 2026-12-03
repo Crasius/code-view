@@ -164,8 +164,9 @@ pub(crate) enum Planned {
     /// Not in this run, or its connection was saved since (`ListStore::replan`): the next frame
     /// plans it.
     Not,
-    /// Its last plan was not final (`Listed::awaits`), made at the store's change count `at`: it
-    /// is planned again once a unit of `awaits` answered or failed after `at`.
+    /// Its last plan was not final (`Listed::awaits`), asked of the provider at the store's change
+    /// count `at` (read before the ask, not when the plan was stored): it is planned again once a
+    /// unit of `awaits` answered or failed after `at`.
     Waiting { awaits: Vec<UnitId>, at: u64 },
     /// A final plan of this run (`Listed::is_final`): one key's final plan is one plan.
     Final,

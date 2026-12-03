@@ -42,7 +42,7 @@
 //! that appears. The card's lease names the repository, so its units count as `Named` while it
 //! holds.
 
-use cv_runtime::lists::{ConnectionStamp, ListKey};
+use cv_runtime::lists::{ConnectionStamp, ListKey, Unplanned};
 use cv_services::Services;
 use cv_services::lists::Lists;
 use review_core::listing::ListAsk;
@@ -114,19 +114,22 @@ pub(in crate::pull_request_list) fn ask(
 /// answer that makes it final, also while its card stays. A list planned finally, one that waits
 /// with nothing new, and one of a connection stamp the store no longer holds (a hidden page after
 /// the connection changed) are left alone: a frame that has none to plan copies no key and asks no
-/// provider.
+/// provider. The change count read under the same lock goes with the keys: their plans are stored
+/// under it, so a unit a waiting plan awaits that lands while the providers plan (on the engine's
+/// tasks) plans the list again in the next frame.
 pub(crate) fn unplanned<'a>(
     lists: &Lists,
     keys: impl IntoIterator<Item = &'a ListKey>,
-) -> Vec<ListKey> {
+) -> Unplanned {
     lists.unplanned(keys)
 }
 
-/// Plans each list of `keys`, the ones [`unplanned`] names: the providers are asked here, outside
-/// the store's lock, and their plans land in one store call with one prune
+/// Plans each list [`unplanned`] names: the providers are asked here, outside the store's lock,
+/// and their plans land in one store call with one prune, under the change count read before
 /// (`ListStore::set_recipes`). A plan that is not final sets nothing over a recipe but the units
 /// it awaits.
-pub(crate) fn set_recipes(services: &mut Services, keys: Vec<ListKey>) {
+pub(crate) fn set_recipes(services: &mut Services, unplanned: Unplanned) {
+    let Unplanned { keys, asked } = unplanned;
     if keys.is_empty() {
         return;
     }
@@ -137,7 +140,7 @@ pub(crate) fn set_recipes(services: &mut Services, keys: Vec<ListKey>) {
             plans.push((key, provider.list_units(&ask)));
         }
     }
-    services.lists.set_recipes(plans);
+    services.lists.set_recipes(plans, asked);
 }
 
 /// The overview's repository filter as the cards follow it (module doc): the filter in force and
