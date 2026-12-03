@@ -326,9 +326,9 @@ impl Table {
     /// `by` brings `row`, asked at `asked`; true when the shown row changed.
     fn take(&mut self, by: By, row: PullRequestSummary, asked: u64) -> bool {
         let incoming = match by {
-            By::Full => Incoming::Listed(row, FULL),
-            By::Slim => Incoming::Listed(reviewed(row, &[]), SLIM),
-            By::Rest => Incoming::Listed(row, REST),
+            By::Full => Incoming::Listed(row, FULL, None),
+            By::Slim => Incoming::Listed(reviewed(row, &[]), SLIM, None),
+            By::Rest => Incoming::Listed(row, REST, None),
             By::Detail => Incoming::Detail(
                 PullRequestSummary {
                     reviewers: Vec::new(),
@@ -760,7 +760,7 @@ fn listed_by_login() -> PullRequestSummary {
 fn the_rest_listing_keeps_the_searches_author_of_the_same_account() {
     let mut rows = Rows::default();
     let take = |rows: &mut Rows, row: PullRequestSummary, reports: Reports, asked: u64| {
-        rows.observe(&pr(1), Incoming::Listed(row, reports), at(asked), 100, at(1_000))
+        rows.observe(&pr(1), Incoming::Listed(row, reports, None), at(asked), 100, at(1_000))
     };
     take(&mut rows, searched_by_name(), FULL, 10);
     assert!(take(&mut rows, listed_by_login(), REST, 20).is_saved, "the commits come in");
@@ -801,7 +801,7 @@ fn a_reporting_listing_replaces_the_held_author_of_the_same_account() {
     for (name, reports, searched) in [("full", FULL, searched_by_name()), ("slim", SLIM, slim())] {
         let mut rows = Rows::default();
         let mut take = |row: PullRequestSummary, by: Reports, asked: u64| {
-            rows.observe(&pr(1), Incoming::Listed(row, by), at(asked), 100, at(1_000));
+            rows.observe(&pr(1), Incoming::Listed(row, by, None), at(asked), 100, at(1_000));
             PullRequestSummary::clone(rows.shown(&pr(1)).expect("the row"))
         };
         let first = take(listed_by_login(), REST, 10);
@@ -875,7 +875,7 @@ fn a_detail_changes_only_what_a_detail_owns() {
 
     // The record's weight: a detail over a held row keeps the held copy's.
     let mut rows = Rows::default();
-    rows.observe(&pr(1), Incoming::Listed(searched(), FULL), at(10), 500, at(10));
+    rows.observe(&pr(1), Incoming::Listed(searched(), FULL, None), at(10), 500, at(10));
     rows.observe(
         &pr(1),
         Incoming::Detail(detail_of(updated(searched(), 6)), DetailBy::Page),
@@ -892,10 +892,11 @@ fn a_detail_changes_only_what_a_detail_owns() {
 #[test]
 fn an_answer_an_overlay_masks_is_still_saved() {
     let mut rows = Rows::default();
-    rows.observe(&pr(1), Incoming::Listed(row(1), FULL), at(10), 100, at(10));
+    rows.observe(&pr(1), Incoming::Listed(row(1), FULL, None), at(10), 100, at(10));
     rows.add_overlay(merge_written(1, 15), AFTER_WRITE);
 
-    let taken = rows.observe(&pr(1), Incoming::Listed(merged(row(1)), FULL), at(20), 100, at(20));
+    let taken =
+        rows.observe(&pr(1), Incoming::Listed(merged(row(1)), FULL, None), at(20), 100, at(20));
 
     assert!(!taken.is_shown, "the overlay shows the merge already");
     assert!(taken.is_saved, "the observed copy the file saves changed");
@@ -1360,7 +1361,7 @@ fn state(store: &ListStore, number: u64) -> PullRequestState {
 #[test]
 fn a_vote_outlasts_a_listing_that_reports_no_votes() {
     let store = overlay_store();
-    list(&store, "search", 0, vec![row(1)]);
+    search_bringing(&store, 0, vec![row(1)]);
     store.overlay(vote_on(1, 10), AFTER_WRITE);
     assert_eq!(votes(&store, 1), ["ann:Approved"]);
 
@@ -1368,8 +1369,28 @@ fn a_vote_outlasts_a_listing_that_reports_no_votes() {
     assert_eq!(votes(&store, 1), ["ann:Approved"], "a listing without reviewers cannot show it");
     list(&store, "requests", 150, vec![row(1)]);
     assert_eq!(votes(&store, 1), ["ann:Approved"], "the pending requests name no vote");
-    list(&store, "search", 160, vec![row(1)]);
+    search_bringing(&store, 160, vec![row(1)]);
     assert_eq!(votes(&store, 1), Vec::<String>::new(), "a listing with votes: the host's word");
+}
+
+/// `rows` through the full unit `search`, asked at `asked` seconds, each with the status that
+/// names its reviewers (none), as GitHub's full search node brings it.
+fn search_bringing(store: &ListStore, asked: u64, rows: Vec<PullRequestSummary>) {
+    let brought = rows.iter().map(|row| (row.number, passed(Some(Vec::new())))).collect();
+    list_bringing(store, "search", asked, rows, brought);
+}
+
+/// Regression (review of prl-row-status round b, blocking finding): rule 1 read the status the row
+/// held before the answer, asked before the expiry, while the full search answer brought one asked
+/// after it, so the first full answer after the expiry ended no vote.
+#[test]
+fn a_full_answer_that_brings_the_reviewers_ends_a_vote() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+
+    search_bringing(&store, 160, vec![row(1)]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "the answer's own status names the votes");
 }
 
 /// A copy the merge guard refuses shows nothing new and ends no write: neither one asked before
@@ -1377,17 +1398,17 @@ fn a_vote_outlasts_a_listing_that_reports_no_votes() {
 #[test]
 fn a_refused_copy_ends_no_overlay() {
     let store = overlay_store();
-    list(&store, "search", 0, vec![row(1), updated(row(2), 5)]);
+    search_bringing(&store, 0, vec![row(1), updated(row(2), 5)]);
     store.overlay(vote_on(1, 10), AFTER_WRITE);
     store.overlay(vote_on(2, 10), AFTER_WRITE);
     // Taken over by a listing that cannot show a vote, after the expiry.
     list(&store, "rest", 150, vec![row(1), updated(row(2), 8)]);
 
-    list(&store, "search", 145, vec![row(1), updated(row(2), 7)]);
+    search_bringing(&store, 145, vec![row(1), updated(row(2), 7)]);
     assert_eq!(votes(&store, 1), ["ann:Approved"], "asked before the held copy");
     assert_eq!(votes(&store, 2), ["ann:Approved"], "behind the held copy's update time");
 
-    list(&store, "search", 160, vec![row(1), updated(row(2), 8)]);
+    search_bringing(&store, 160, vec![row(1), updated(row(2), 8)]);
     assert_eq!(votes(&store, 1), Vec::<String>::new());
     assert_eq!(votes(&store, 2), Vec::<String>::new());
 }
@@ -1556,7 +1577,7 @@ fn a_requests_listing_does_not_replace_the_reviewers_a_status_names() {
 fn votes_count_as_listed_only_by_a_live_takeover_sent_after_the_status() {
     let mut rows = Rows::default();
     let now = at(1_000);
-    rows.observe(&pr(1), Incoming::Listed(row(1), VOTES), at(10), 100, now);
+    rows.observe(&pr(1), Incoming::Listed(row(1), VOTES, None), at(10), 100, now);
     rows.learn_status(&pr(1), Arc::new(part(passed(None), 20, None, None)), 10, now);
     let since = |rows: &Rows| rows.status(&pr(1)).expect("held").has_votes_listed_since();
     assert!(!since(&rows), "the votes were listed before the status");
@@ -1564,6 +1585,6 @@ fn votes_count_as_listed_only_by_a_live_takeover_sent_after_the_status() {
     let saved = super::Saved::decoded(row(1), None);
     rows.observe(&pr(1), Incoming::Saved(saved), at(30), 100, now);
     assert!(!since(&rows), "a saved copy is no live listing of the votes");
-    rows.observe(&pr(1), Incoming::Listed(row(1), VOTES), at(40), 100, now);
+    rows.observe(&pr(1), Incoming::Listed(row(1), VOTES, None), at(40), 100, now);
     assert!(since(&rows), "a live listing of every vote sent after the status");
 }

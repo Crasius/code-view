@@ -18,8 +18,8 @@ use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
 use super::rows::{
-    AskUnder, DetailBy, Guard, HeldStatus, Incoming, Observation, Overlay, StatusPart, Under, Via,
-    is_shared_moved,
+    AskUnder, Brought, DetailBy, Guard, HeldStatus, Incoming, Observation, Overlay, StatusPart,
+    Under, Via, is_shared_moved,
 };
 use super::state::{State, key_of};
 use super::units::{Answered, Want};
@@ -289,14 +289,17 @@ impl ListStore {
     /// Takes in the answer of `unit` to a fetch sent at `asked`. When it changed what a unit file
     /// saves of a row, every unit that lists the row is saved again with it, as [`Self::learn_row`]
     /// does for a detail; an answer that changes nothing saved marks nothing. The statuses it
-    /// brought are learned beside their rows under `asked` (`rows/status.rs`).
+    /// brought travel with their rows' copies and are learned under `asked` (`rows/status.rs`).
     pub fn merge_answer(&self, unit: &UnitKey, asked: WallTime, answer: UnitRows) -> Merged {
         let now = self.clock.wall();
         let UnitRows { rows, kind, truncated, window, page_size, found, access, statuses } = answer;
-        let mut statuses = listed_parts(statuses, &rows, asked);
-        let weighed: Vec<(PullRequestKey, usize, PullRequestSummary)> = rows
+        let brought = brought_statuses(statuses, &rows, asked);
+        let weighed: Vec<(PullRequestKey, usize, PullRequestSummary, Option<Brought>)> = rows
             .into_iter()
-            .map(|row| (key_of(&unit.connection, &row), debug_weight(&row), row))
+            .zip(brought)
+            .map(|(row, brought)| {
+                (key_of(&unit.connection, &row), debug_weight(&row), row, brought)
+            })
             .collect();
         let mut state = self.lock();
         state.expire(now);
@@ -315,18 +318,10 @@ impl ListStore {
         // A change of the time a row's reviewers were named for alone is a change of the unit's
         // disk form, not of what the lists show (module doc of `rows.rs`).
         let mut saved = HashSet::new();
-        for (key, weight, row) in weighed {
-            let number = row.number;
-            let incoming = Incoming::Listed(row, reports);
-            let taken = rows.observe(&key, incoming, asked, weight, now);
-            if taken.is_saved {
+        for (key, weight, row, brought) in weighed {
+            let incoming = Incoming::Listed(row, reports, brought);
+            if rows.observe(&key, incoming, asked, weight, now).is_saved {
                 saved.insert(key.clone());
-            }
-            // A copy behind the held one brings an older status than the row shows.
-            if taken.guard != Guard::Behind
-                && let Some((part, weight)) = statuses.remove(&(key.repository_key.clone(), number))
-            {
-                rows.learn_listed(&key, part, weight, now);
             }
             ids.push(key);
         }
@@ -549,27 +544,29 @@ impl ListStore {
     }
 }
 
-/// The statuses a listing asked at `asked` brought, as status parts with their weight, by the
-/// repository and number of their rows; a status of no row of the answer is dropped. Each is asked
-/// under its row as the listing answered it (`Via::Listing`).
-fn listed_parts(
+/// The statuses a listing asked at `asked` brought, weighed before the lock: one slot per row of
+/// the answer, in its order, `None` where it brought none; a status of no row of the answer is
+/// dropped. Each is asked under its row as the listing answered it (`Via::Listing`).
+fn brought_statuses(
     statuses: Vec<ListedStatus>,
     rows: &[PullRequestSummary],
     asked: WallTime,
-) -> HashMap<(String, u64), (StatusPart, usize)> {
-    statuses
-        .into_iter()
-        .filter_map(|listed| {
-            let row = rows.iter().find(|row| {
-                row.number == listed.number && row.repository_key == listed.repository_key
-            })?;
-            let rollup = row.checks.map(CheckState::from);
-            let under = Under { head: row.head_sha.clone(), rollup, via: Via::Listing };
-            let part = StatusPart { status: Some(listed.status), asked, under };
-            let weight = debug_weight(&part);
-            Some(((listed.repository_key, listed.number), (part, weight)))
-        })
-        .collect()
+) -> Vec<Option<Brought>> {
+    let mut brought: Vec<Option<Brought>> = rows.iter().map(|_| None).collect();
+    for listed in statuses {
+        let slot = rows.iter().zip(brought.iter_mut()).find(|(row, _)| {
+            row.number == listed.number && row.repository_key == listed.repository_key
+        });
+        let Some((row, slot)) = slot else {
+            continue;
+        };
+        let rollup = row.checks.map(CheckState::from);
+        let under = Under { head: row.head_sha.clone(), rollup, via: Via::Listing };
+        let part = StatusPart { status: Some(listed.status), asked, under };
+        let weight = debug_weight(&part);
+        *slot = Some(Brought { part, weight });
+    }
+    brought
 }
 
 #[cfg(test)]

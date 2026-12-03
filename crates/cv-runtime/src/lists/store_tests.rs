@@ -1552,6 +1552,27 @@ fn an_overlay_ends_when_no_unit_lists_its_row_any_more() {
     assert_eq!(store.row(&pr(1)), None, "no unit lists it: the write ended and the row left");
 }
 
+/// Regression (review of prl-row-status round b, rule 3 at the expiry): a row that left its only
+/// unit inside the write's window is listed by no unit when the expiry passes. The expiry ends the
+/// write without a further answer; only the write had kept the row in the table.
+#[test]
+fn an_overlay_on_a_row_no_unit_lists_ends_at_its_expiry() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["open"]);
+    store.merge_answer(&unit_key("open"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(15));
+    store.overlay(merge_of_row_1(), Want { by_user: false, class: 1 });
+    clock.advance(Duration::from_secs(85));
+    store.merge_answer(&unit_key("open"), at(100), full(vec![row(2)]));
+    let state = store.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Merged), "inside the window");
+
+    clock.advance(Duration::from_secs(40));
+    let state = store.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Open), "the write ended at the expiry");
+}
+
 // A status a listing brought with its row (`rows/status.rs`, `ListStore::merge_answer`).
 
 /// `rows` as a full answer that brings a passed status for each of `numbers`.

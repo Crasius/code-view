@@ -128,10 +128,12 @@
 //! votes. A status asked earlier never replaces one asked later (rule 3's ask rule); a requested
 //! status of another head than the row's goes, at its answer or at the takeover that names the new
 //! head, and a listed one with a copy that proves another commit; a status of a row the table does
-//! not hold is not kept, and a row that leaves takes its status with it. A listing's status is
-//! learned with its row's copy under the unit's ask time ([`Rows::learn_listed`], `status.rs`). The overlays lie on the status's reviewers as they lie on the copy's. A status is held
-//! in memory only, and a unit's bytes take it in at the unit's next own answer, so they can lag
-//! the statuses until then.
+//! not hold is not kept, and a row that leaves takes its status with it. A status a listing
+//! brought travels in its row's copy ([`Incoming::Listed`]) and is learned with it under the
+//! unit's ask time (`status.rs`); the record's status and its listing times are a sub-type of
+//! their own there (`StatusRecord`). The overlays lie on the status's reviewers as they lie on the
+//! copy's. A status is held in memory only, and a unit's bytes take it in at the unit's next own
+//! answer, so they can lag the statuses until then.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -140,13 +142,14 @@ use review_core::listing::{Reports, ReviewerReport};
 use review_core::{PullRequestSummary, Timestamp, WallTime};
 
 pub(crate) use self::merge::is_shared_moved;
-use self::merge::{detail_over, guard, is_newer_ask, is_other_commit, listing_over};
+use self::merge::{detail_over, guard, listing_over};
 pub use self::merge::{detail_row, take_shared};
 pub use self::overlays::{Apply, Overlay, WrittenPart};
 pub(crate) use self::overlays::{AskAgain, OVERLAY_BOUND};
 use self::overlays::{Laid, Overlays, Takeover};
+pub(crate) use self::status::Brought;
 pub use self::status::{AskUnder, Checks, Columns, HeldStatus, StatusPart, Under, Via, columns};
-use self::status::{Status, is_other_head, listed_parts, with_required_flags, with_reviewers};
+use self::status::{ListedOver, StatusRecord, with_reviewers};
 use super::units::Want;
 use crate::route::PullRequestKey;
 
@@ -176,8 +179,9 @@ pub enum DetailBy {
 
 /// A copy of a row as it reaches the table, with where it came from.
 pub(crate) enum Incoming {
-    /// A unit's live answer, with what the unit's rows report.
-    Listed(PullRequestSummary, Reports),
+    /// A unit's live answer, with what the unit's rows report and the status the answer brought
+    /// for the row (`UnitRows::statuses`).
+    Listed(PullRequestSummary, Reports, Option<Brought>),
     /// A detail's row ([`detail_row`]), with who read it.
     Detail(PullRequestSummary, DetailBy),
     /// A unit file's copy.
@@ -185,20 +189,20 @@ pub(crate) enum Incoming {
 }
 
 impl Incoming {
-    /// The row, the update time a full reviewer report named its reviewers for (module doc) and
-    /// where it came from: a live answer's time follows from its unit's report and its row, a
-    /// saved copy brings its own, a detail names none.
-    fn into_parts(self) -> (PullRequestSummary, Option<Timestamp>, Source) {
+    /// The row, the update time a full reviewer report named its reviewers for (module doc),
+    /// where it came from and the status it brought: a live answer's time follows from its unit's
+    /// report and its row, a saved copy brings its own, a detail names none.
+    fn into_parts(self) -> (PullRequestSummary, Option<Timestamp>, Source, Option<Brought>) {
         match self {
-            Incoming::Listed(row, reports) => {
+            Incoming::Listed(row, reports, brought) => {
                 let is_every_reviewer =
                     matches!(reports.reviewers, ReviewerReport::WithVotes | ReviewerReport::Asked);
                 let named_for = if is_every_reviewer { row.updated_at } else { None };
-                (row, named_for, Source::Listing(reports))
+                (row, named_for, Source::Listing(reports), brought)
             }
-            Incoming::Detail(row, by) => (row, None, Source::Detail(by)),
+            Incoming::Detail(row, by) => (row, None, Source::Detail(by), None),
             Incoming::Saved(Saved { row, named_for }) => {
-                (Arc::unwrap_or_clone(row), named_for, Source::Saved)
+                (Arc::unwrap_or_clone(row), named_for, Source::Saved, None)
             }
         }
     }
@@ -278,12 +282,9 @@ struct RowRecord {
     named_for: Option<Timestamp>,
     /// The bytes of the observed copy, weighed by the caller before the lock.
     weight: usize,
-    /// The row's checks and votes as the app last read them (module doc).
-    status: Option<Status>,
-    /// The ask time of the last takeover that reported the checks.
-    checks_listed: Option<WallTime>,
-    /// The ask time of the last takeover that reported votes.
-    votes_listed: Option<WallTime>,
+    /// The row's checks and votes as the app last read them, with the ask times of the takeovers
+    /// that reported them (module doc).
+    status: StatusRecord,
 }
 
 /// Every row the store holds, and the overlays on them.
@@ -297,7 +298,9 @@ pub(crate) struct Rows {
 
 impl Rows {
     /// Takes `incoming`, asked for at `asked` and weighing `weight` bytes, in by the merge guard
-    /// at `now`. A copy the guard refuses changes nothing, its reviewers' time included.
+    /// at `now`, and then the status a listing's copy brought (`rows/status.rs`). A copy the guard
+    /// refuses changes nothing, its reviewers' time included; one it finds behind the held copy
+    /// brings no status, one refused by its ask order alone still does.
     pub(crate) fn observe(
         &mut self,
         key: &PullRequestKey,
@@ -306,23 +309,16 @@ impl Rows {
         weight: usize,
         now: WallTime,
     ) -> Taken {
-        let (row, named_for, source) = incoming.into_parts();
+        let (row, named_for, source, brought) = incoming.into_parts();
         let observation = Observation { asked, source };
-        let (reports_checks, reports_votes) = listed_parts(source);
         let Some(held) = self.records.get(key) else {
             let shown = Arc::new(self.overlaid(key, &row));
             let observed = Arc::new(row);
-            let record = RowRecord {
-                observed,
-                shown,
-                observation,
-                named_for,
-                weight,
-                status: None,
-                checks_listed: reports_checks.then_some(asked),
-                votes_listed: reports_votes.then_some(asked),
-            };
+            let mut status = StatusRecord::default();
+            status.took(source, asked);
+            let record = RowRecord { observed, shown, observation, named_for, weight, status };
             self.records.insert(key.clone(), record);
+            self.learn_listed(key, brought, now);
             return Taken { guard: Guard::Took, is_shown: true, is_saved: true };
         };
         let held_asked = held.observation.asked;
@@ -335,40 +331,31 @@ impl Rows {
             Source::Saved => (row, named_for),
         };
         let verdict = guard(&row, asked, &held.observed, held_asked, now);
-        let mut is_ended = false;
-        // Only a copy that took the record over can show a write (`overlays.rs`, rule 1).
-        if let Source::Listing(reports) = source
-            && verdict == Guard::Took
-        {
-            let reviewers_asked = held
-                .status
-                .as_ref()
-                .filter(|status| status.names_reviewers())
-                .map(|status| status.answered.asked);
-            let updated_at = row.updated_at;
-            let copy = Takeover { asked, reports, updated_at, reviewers_asked };
-            is_ended = self.overlays.end_by_copy(key, &copy);
-        }
         if verdict != Guard::Took {
-            return Taken { is_shown: is_ended && self.reshow(key), ..Taken::refused(verdict) };
+            if verdict == Guard::AskedEarlier {
+                self.learn_listed(key, brought, now);
+            }
+            return Taken::refused(verdict);
         }
+        // Only a copy that took the record over can show a write (`overlays.rs`, rule 1). The
+        // approvals column reads the status that names reviewers after this answer: the one it
+        // brought, where that names them, otherwise the held one.
+        let is_ended = match source {
+            Source::Listing(reports) => {
+                let brought_asked = brought.as_ref().filter(|b| b.names_reviewers()).map(|_| asked);
+                let reviewers_asked = brought_asked.or_else(|| held.status.reviewers_asked());
+                let updated_at = row.updated_at;
+                let copy = Takeover { asked, reports, updated_at, reviewers_asked };
+                self.overlays.end_by_copy(key, &copy)
+            }
+            Source::Detail(_) | Source::Saved => false,
+        };
         let shown = self.overlaid(key, &row);
         let Some(held) = self.records.get_mut(key) else {
             return Taken::refused(verdict);
         };
         // A status leaves with another commit (`rows/status.rs`); read before the copy moves.
-        let is_status_gone = held.status.as_ref().is_some_and(|status| {
-            let under = &status.answered.under;
-            match under.via {
-                Via::Request { .. } => {
-                    is_other_head(under.head.as_deref(), row.head_sha.as_deref())
-                }
-                Via::Listing => is_other_commit(&row, &held.observed),
-            }
-        });
-        if is_status_gone {
-            held.status = None;
-        }
+        held.status.leave_with_commit(&row, &held.observed);
         // The file saves the observed copy: a change an overlay masks is still one to save.
         let is_observed_moved = *held.observed != row;
         held.observed = Arc::new(row);
@@ -380,13 +367,9 @@ impl Rows {
             held.weight = weight;
         }
         held.observation = observation;
-        if reports_checks {
-            held.checks_listed = Some(asked);
-        }
-        if reports_votes {
-            held.votes_listed = Some(asked);
-        }
+        held.status.took(source, asked);
         let is_shown = replace_if_changed(&mut held.shown, shown);
+        self.learn_listed(key, brought, now);
         // An ended write leaves the status's reviewers too.
         let is_shown = (is_ended && self.reshow(key)) | is_shown;
         let is_saved = is_observed_moved || is_named_moved;
@@ -423,12 +406,7 @@ impl Rows {
         let Some(record) = self.records.get(key) else {
             return false;
         };
-        if is_other_head(part.under.head.as_deref(), record.observed.head_sha.as_deref()) {
-            return false;
-        }
-        if let Some(held) = &record.status
-            && !is_newer_ask(part.asked, held.answered.asked, now)
-        {
+        if !record.status.takes_requested(&part, record.observed.head_sha.as_deref(), now) {
             return false;
         }
         let names_reviewers = part.status.as_ref().is_some_and(|status| status.reviewers.is_some());
@@ -440,66 +418,48 @@ impl Rows {
         let Some(record) = self.records.get_mut(key) else {
             return false;
         };
-        record.status = Some(Status { answered: part, shown, weight, landed: None });
+        record.status.store(part, shown, weight, None);
         self.status_rev += 1;
         is_ended && self.reshow(key)
     }
 
-    /// Takes in the status `part` a listing asked at `part.asked` brought for the row of `key`,
-    /// weighing `weight` bytes, at `now` (`rows/status.rs`, the module doc's four cases): stored
-    /// over none or one asked earlier, with the held one's required flags; a held listed status
-    /// asked later is confirmed; a held requested status asked later stays as it is. Called after
-    /// the row's own copy was taken in, unless the guard found that copy behind the held one.
-    pub(crate) fn learn_listed(
-        &mut self,
-        key: &PullRequestKey,
-        part: StatusPart,
-        weight: usize,
-        now: WallTime,
-    ) {
-        let Some(record) = self.records.get_mut(key) else {
+    /// Takes in the status a listing `brought` for the row of `key` at `now` (`rows/status.rs`,
+    /// the module doc's four cases): stored over none or one asked earlier, with the held one's
+    /// required flags; a held listed status asked later is confirmed; a held requested status
+    /// asked later stays as it is. Called by [`Self::observe`] after the row's own copy was taken
+    /// in, unless the guard found that copy behind the held one.
+    fn learn_listed(&mut self, key: &PullRequestKey, brought: Option<Brought>, now: WallTime) {
+        let (Some(Brought { part, weight }), Some(record)) = (brought, self.records.get_mut(key))
+        else {
             return;
         };
-        if let Some(held) = &mut record.status
-            && !is_newer_ask(part.asked, held.answered.asked, now)
-        {
-            if held.answered.under.via == Via::Listing {
-                held.landed = Some(now);
+        let part = match record.status.listed_over(part, now) {
+            ListedOver::Replaces(part) => Arc::new(part),
+            ListedOver::Confirmed => {
                 self.status_rev += 1;
+                return;
             }
-            return;
-        }
-        let held = record.status.as_ref().and_then(|held| held.answered.status.as_ref());
-        let status = part.status.map(|listed| with_required_flags(listed, held));
-        let part = Arc::new(StatusPart { status, ..part });
+            ListedOver::Kept => return,
+        };
         let observed = Arc::clone(&record.observed);
         let shown = self.status_shown(key, &observed, &part);
         let Some(record) = self.records.get_mut(key) else {
             return;
         };
-        record.status = Some(Status { answered: part, shown, weight, landed: Some(now) });
+        record.status.store(part, shown, weight, Some(now));
         self.status_rev += 1;
     }
 
     /// The status of `key` as lists show it, with the ask times of the takeovers that reported the
     /// checks and the votes.
     pub(crate) fn status(&self, key: &PullRequestKey) -> Option<HeldStatus> {
-        let record = self.records.get(key)?;
-        let status = record.status.as_ref()?;
-        Some(HeldStatus {
-            part: Arc::clone(&status.shown),
-            checks_listed: record.checks_listed,
-            votes_listed: record.votes_listed,
-            awaits: self.overlays.awaits(key),
-            landed: status.landed,
-        })
+        self.records.get(key)?.status.held(|| self.overlays.awaits(key))
     }
 
     /// What a status request for `key` leaves under; `None` for a row the table does not hold.
     pub(crate) fn status_ask(&self, key: &PullRequestKey) -> Option<AskUnder> {
         let record = self.records.get(key)?;
-        let held_asked = record.status.as_ref().map(|status| status.answered.asked);
-        Some(AskUnder { held_asked, head: record.observed.head_sha.clone() })
+        Some(AskUnder { held_asked: record.status.asked(), head: record.observed.head_sha.clone() })
     }
 
     /// A count that moves with every status stored.
@@ -580,9 +540,7 @@ impl Rows {
 
     /// The bytes of the copy held for `key`, its status included.
     pub(crate) fn weight(&self, key: &PullRequestKey) -> Option<usize> {
-        self.records
-            .get(key)
-            .map(|record| record.weight + record.status.as_ref().map_or(0, |status| status.weight))
+        self.records.get(key).map(|record| record.weight + record.status.weight())
     }
 
     /// Every row with its key, in no particular order.
@@ -627,19 +585,13 @@ impl Rows {
             return false;
         };
         let observed = Arc::clone(&record.observed);
-        let status = record.status.as_ref().map(|status| Arc::clone(&status.answered));
+        let status = record.status.answered().map(Arc::clone);
         let shown = self.overlaid(key, &observed);
         let status_shown = status.map(|answered| self.status_shown(key, &observed, &answered));
         let Some(held) = self.records.get_mut(key) else {
             return false;
         };
-        let is_status_moved = match (&mut held.status, status_shown) {
-            (Some(status), Some(shown)) if *status.shown != *shown => {
-                status.shown = shown;
-                true
-            }
-            _ => false,
-        };
+        let is_status_moved = status_shown.is_some_and(|shown| held.status.reshow(shown));
         replace_if_changed(&mut held.shown, shown) | is_status_moved
     }
 }

@@ -16,10 +16,11 @@
 //!    unit's report carries the part ([`WrittenPart::is_carried_by`]), and, where the copy and the
 //!    copy held when the write was laid ([`Laid`]'s `before`) both name an update time, the copy's is
 //!    later: a search index that still answers the state before the write can take the record over
-//!    by its ask order at the same update time. For a vote or a reviewer write the row also holds
-//!    no status that names reviewers and was asked before the expiry: the approvals column reads
+//!    by its ask order at the same update time. For a vote or a reviewer write the status that
+//!    names reviewers after the answer was not asked before the expiry: the approvals column reads
 //!    that status (`rows/status.rs`, rule 4), so the write would vanish from it until a new status
-//!    came.
+//!    came. That status is the one the answer brought where it names reviewers (GitHub's full
+//!    search node), asked with the copy, otherwise the one the row holds.
 //! 2. A requested status that names reviewers and was asked at or after the expiry ends the vote
 //!    and reviewer writes of its row (`Rows::learn_status`). A status a listing brought ends
 //!    nothing by itself: its listing's copy does, by rule 1.
@@ -138,7 +139,8 @@ pub(super) struct Takeover {
     /// What its unit's rows report.
     pub(super) reports: Reports,
     pub(super) updated_at: Option<Timestamp>,
-    /// When the status the row holds was asked, where that status names reviewers.
+    /// When the status that names the row's reviewers after this answer was asked (module doc,
+    /// rule 1).
     pub(super) reviewers_asked: Option<WallTime>,
 }
 

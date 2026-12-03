@@ -56,6 +56,7 @@ use review_core::{
 };
 
 use super::Source;
+use super::merge::{is_newer_ask, is_other_commit};
 
 /// A row's checks and votes as one request read them, and the row as the request left under.
 #[derive(Debug, Clone, PartialEq)]
@@ -125,21 +126,176 @@ pub struct AskUnder {
     pub head: Option<String>,
 }
 
-/// The record's status: as answered, and as lists show it (the user's writes on its reviewers).
-pub(super) struct Status {
-    pub(super) answered: Arc<StatusPart>,
-    pub(super) shown: Arc<StatusPart>,
-    /// The bytes of the answer, weighed by the caller before the lock.
-    pub(super) weight: usize,
-    /// When a listing last brought or confirmed it; `None` for a requested one.
-    pub(super) landed: Option<WallTime>,
+/// A status a listing brought for one of its rows, weighed by the caller before the lock.
+pub(crate) struct Brought {
+    pub(crate) part: StatusPart,
+    pub(crate) weight: usize,
 }
 
-impl Status {
-    /// The answer names the row's reviewers (an empty list included).
+impl Brought {
+    /// It names the row's reviewers (an empty list included).
     pub(super) fn names_reviewers(&self) -> bool {
-        self.answered.status.as_ref().is_some_and(|status| status.reviewers.is_some())
+        names_reviewers(&self.part)
     }
+}
+
+/// What a listed status does over the held one (module doc, the first three cases).
+pub(super) enum ListedOver {
+    /// None held, or the held one was asked earlier: the listed one, with the held one's required
+    /// flags, is stored.
+    Replaces(StatusPart),
+    /// The held one is a listed status asked later: its `landed` moved to now.
+    Confirmed,
+    /// The held one is a requested status asked later.
+    Kept,
+}
+
+/// A record's status, with the ask times of the row's last takeovers that reported the checks and
+/// the votes (module doc).
+#[derive(Default)]
+pub(super) struct StatusRecord {
+    status: Option<Status>,
+    /// The ask time of the last takeover that reported the checks.
+    checks_listed: Option<WallTime>,
+    /// The ask time of the last takeover that reported votes.
+    votes_listed: Option<WallTime>,
+}
+
+/// The record's status: as answered, and as lists show it (the user's writes on its reviewers).
+struct Status {
+    answered: Arc<StatusPart>,
+    shown: Arc<StatusPart>,
+    /// The bytes of the answer, weighed by the caller before the lock.
+    weight: usize,
+    /// When a listing last brought or confirmed it; `None` for a requested one.
+    landed: Option<WallTime>,
+}
+
+impl StatusRecord {
+    /// A copy from `source`, asked at `asked`, took the record over: the listing times of what it
+    /// reports move ([`listed_parts`]).
+    pub(super) fn took(&mut self, source: Source, asked: WallTime) {
+        let (reports_checks, reports_votes) = listed_parts(source);
+        if reports_checks {
+            self.checks_listed = Some(asked);
+        }
+        if reports_votes {
+            self.votes_listed = Some(asked);
+        }
+    }
+
+    /// `row` takes over from the `held` copy: a requested status asked under another head than
+    /// the row's leaves, a listed one when the row proves another commit (module doc).
+    pub(super) fn leave_with_commit(
+        &mut self,
+        row: &PullRequestSummary,
+        held: &PullRequestSummary,
+    ) {
+        let is_gone = self.status.as_ref().is_some_and(|status| {
+            let under = &status.answered.under;
+            match under.via {
+                Via::Request { .. } => {
+                    is_other_head(under.head.as_deref(), row.head_sha.as_deref())
+                }
+                Via::Listing => is_other_commit(row, held),
+            }
+        });
+        if is_gone {
+            self.status = None;
+        }
+    }
+
+    /// When the held status was asked, where it names the row's reviewers.
+    pub(super) fn reviewers_asked(&self) -> Option<WallTime> {
+        let status = self.status.as_ref().filter(|status| names_reviewers(&status.answered))?;
+        Some(status.answered.asked)
+    }
+
+    /// When the held status was asked.
+    pub(super) fn asked(&self) -> Option<WallTime> {
+        self.status.as_ref().map(|status| status.answered.asked)
+    }
+
+    /// The held status as the host answered it.
+    pub(super) fn answered(&self) -> Option<&Arc<StatusPart>> {
+        self.status.as_ref().map(|status| &status.answered)
+    }
+
+    /// A requested `part` replaces the held status at `now`: it was not asked under another head
+    /// than the row's `head`, nor before the held one (rule 3's ask rule of `rows.rs`).
+    pub(super) fn takes_requested(
+        &self,
+        part: &StatusPart,
+        head: Option<&str>,
+        now: WallTime,
+    ) -> bool {
+        !is_other_head(part.under.head.as_deref(), head)
+            && self
+                .status
+                .as_ref()
+                .is_none_or(|held| is_newer_ask(part.asked, held.answered.asked, now))
+    }
+
+    /// The listed `part` over the held status at `now` (module doc, the first three cases).
+    pub(super) fn listed_over(&mut self, part: StatusPart, now: WallTime) -> ListedOver {
+        if let Some(held) = &mut self.status
+            && !is_newer_ask(part.asked, held.answered.asked, now)
+        {
+            if held.answered.under.via != Via::Listing {
+                return ListedOver::Kept;
+            }
+            held.landed = Some(now);
+            return ListedOver::Confirmed;
+        }
+        let held = self.status.as_ref().and_then(|held| held.answered.status.as_ref());
+        let status = part.status.map(|listed| with_required_flags(listed, held));
+        ListedOver::Replaces(StatusPart { status, ..part })
+    }
+
+    /// Holds `answered`, shown as `shown`, weighing `weight` bytes; `landed` when a listing brought
+    /// it.
+    pub(super) fn store(
+        &mut self,
+        answered: Arc<StatusPart>,
+        shown: Arc<StatusPart>,
+        weight: usize,
+        landed: Option<WallTime>,
+    ) {
+        self.status = Some(Status { answered, shown, weight, landed });
+    }
+
+    /// Shows the held status as `shown`; true when that changed what lists show.
+    pub(super) fn reshow(&mut self, shown: Arc<StatusPart>) -> bool {
+        match &mut self.status {
+            Some(status) if *status.shown != *shown => {
+                status.shown = shown;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The held status as lists show it; `awaits` is read only where one is held.
+    pub(super) fn held(&self, awaits: impl FnOnce() -> Option<WallTime>) -> Option<HeldStatus> {
+        let status = self.status.as_ref()?;
+        Some(HeldStatus {
+            part: Arc::clone(&status.shown),
+            checks_listed: self.checks_listed,
+            votes_listed: self.votes_listed,
+            awaits: awaits(),
+            landed: status.landed,
+        })
+    }
+
+    /// The bytes of the held status.
+    pub(super) fn weight(&self) -> usize {
+        self.status.as_ref().map_or(0, |status| status.weight)
+    }
+}
+
+/// `part`'s answer names the row's reviewers (an empty list included).
+fn names_reviewers(part: &StatusPart) -> bool {
+    part.status.as_ref().is_some_and(|status| status.reviewers.is_some())
 }
 
 /// What a row's checks column shows, before the page's own rules (no token, a failed request).
@@ -214,7 +370,7 @@ fn has_other_votes(listed: &[Reviewer], answered: &[Reviewer]) -> bool {
 /// but is no live word on the votes: a saved ask after a set-back clock would count as a listing
 /// of the votes since every status of the run. A detail keeps the listings' checks and reviewers
 /// (module doc of `rows.rs`).
-pub(super) fn listed_parts(source: Source) -> (bool, bool) {
+fn listed_parts(source: Source) -> (bool, bool) {
     match source {
         Source::Listing(reports) => {
             (reports.checks, reports.reviewers == ReviewerReport::WithVotes)
@@ -226,7 +382,7 @@ pub(super) fn listed_parts(source: Source) -> (bool, bool) {
 
 /// `listed` with the required flags `held` names for its checks, by check name, and its required
 /// checks first (module doc).
-pub(super) fn with_required_flags(mut listed: RowStatus, held: Option<&RowStatus>) -> RowStatus {
+fn with_required_flags(mut listed: RowStatus, held: Option<&RowStatus>) -> RowStatus {
     let Some(held) = held else {
         return listed;
     };
@@ -239,7 +395,7 @@ pub(super) fn with_required_flags(mut listed: RowStatus, held: Option<&RowStatus
 }
 
 /// Both name a head, and the heads differ.
-pub(super) fn is_other_head(status: Option<&str>, row: Option<&str>) -> bool {
+fn is_other_head(status: Option<&str>, row: Option<&str>) -> bool {
     matches!((status, row), (Some(status), Some(row)) if status != row)
 }
 
