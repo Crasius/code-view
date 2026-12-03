@@ -699,7 +699,7 @@ pub(super) mod tests {
     use crate::pull_request_list::queries::{ConnectionQueries, ConnectionResult, Moment};
     use crate::pull_request_list::statuses::RowStatuses;
 
-    mod anchor_scenes;
+    pub(in crate::pull_request_list) mod anchor_scenes;
     mod sources;
     mod truth;
     mod waits;

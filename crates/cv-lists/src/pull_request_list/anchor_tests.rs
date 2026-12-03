@@ -20,6 +20,7 @@ use super::{
     repository_unit, row, settle, step_until,
 };
 use crate::pull_request_list::ListSource;
+use crate::pull_request_list::list_rows::tests::anchor_scenes::Stillness;
 
 /// A window that shows about seven rows of a card.
 const SIZE: [f32; 2] = [1280.0, 700.0];
@@ -64,22 +65,12 @@ fn wheel_here(harness: &mut Harness<'_, Scene>, delta: f32) {
     });
 }
 
-/// Steps until the rows drawn stood still for [`STILL_FRAMES`] frames: the wheel's smooth scroll
-/// ends in steps of less than a point.
+/// Steps until the rows drawn stood still ([`Stillness`]): the wheel's smooth scroll ends in steps
+/// of less than a point.
 fn rest(harness: &mut Harness<'_, Scene>) {
-    let mut last: Vec<Rect> = Vec::new();
-    let mut still = 0;
-    step_until(harness, "the rows to stand still", |harness| {
-        let drawn: Vec<Rect> =
-            harness.query_all_by_role(Role::Link).map(|node| node.rect()).collect();
-        still = if drawn == last { still + 1 } else { 0 };
-        last = drawn;
-        still == STILL_FRAMES
-    });
+    let mut stillness = Stillness::default();
+    step_until(harness, "the rows to stand still", |harness| stillness.after_frame(harness));
 }
-
-/// Frames without a move that make the rows still: our number, past the wheel's smoothing.
-const STILL_FRAMES: usize = 30;
 
 /// Scrolls the list `by` points down with the wheel and waits until it stands still.
 fn scroll(harness: &mut Harness<'_, Scene>, by: f32) {

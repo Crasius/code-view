@@ -32,10 +32,12 @@
 //! list and the starred repositories; [`Anchor::keep`] walks the cards by their tops and the kept
 //! card's rows from its first down to the viewport's bottom, and keeps at most [`KEPT`] rows of
 //! the screen, one hash per row on screen. A frame without a change finds one kept row: its card at
-//! its old index (one hash) and the rows above it in its card summed. A frame of a plain change
-//! above finds two, any other change at most [`KEPT`]; a kept row that is not at its old place
-//! searches its card's rows by identity. Nothing allocates after the first frame: the buffers live
-//! in egui's memory.
+//! its old index and the row at its old place (one hash each), and the rows above it in its card
+//! summed. A frame of a plain change above finds two, any other change at most [`KEPT`]; a kept
+//! row that is not at its old place searches its card's rows by identity. The anchor's buffers
+//! keep their capacity, and it goes back into the same slot of egui's memory each frame, so after
+//! the first frame it allocates only when the page lists something else (its copy of the rows'
+//! filter).
 
 use egui::scroll_area::State;
 use egui::{Context, Id, Rect, Ui};
@@ -100,7 +102,8 @@ impl Anchor {
     }
 
     pub(in super::super) fn store(self, ctx: &Context, id: Id) {
-        ctx.data_mut(|data| data.insert_temp(id, self));
+        // Into the slot `load` emptied, so egui's memory boxes no new value each frame.
+        ctx.data_mut(|data| *data.get_temp_mut_or_default::<Self>(id) = self);
     }
 
     /// The scroll offset the list ended its last frame with.
