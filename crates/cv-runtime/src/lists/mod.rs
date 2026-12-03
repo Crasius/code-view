@@ -62,8 +62,8 @@ pub use leases::Lease;
 pub use persist::{Restored, restore};
 pub use policy::{Cause, ConnectionFacts, Decision, Presence, Reason, Refusal, Schedule};
 pub use rows::{
-    Apply, AskUnder, Checks, Columns, HeldStatus, Observation, Overlay, Source, StatusPart, Under,
-    columns, take_shared,
+    Apply, AskUnder, Checks, Columns, DetailBy, HeldStatus, Observation, Overlay, Source,
+    StatusPart, Under, columns, detail_row, take_shared,
 };
 pub use store::{ListStore, Marks, Merged, UnitFacts};
 pub use units::{Origin, Pending, UnitError, Want};

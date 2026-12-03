@@ -6,6 +6,7 @@ use std::time::Duration;
 use review_core::listing::{AnswerKind, ErrorKind, Truncated, UnitRows, Window};
 use review_core::{AccessProblem, ProviderError, PullRequestSummary, StateFilter};
 
+use crate::lists::DetailBy;
 use crate::lists::fixture::{at, full, key, planned, pr, row, shown, store, unit_key, updated};
 use crate::lists::{ListState, Merged, Overlay, Want};
 
@@ -30,7 +31,7 @@ fn only_a_units_own_answer_clears_its_error_or_moves_its_time() {
 
     let renamed = PullRequestSummary { title: "Renamed".into(), ..updated(row(1), 1) };
     store.merge_answer(&unit_key("repository"), at(70), full(vec![renamed]));
-    store.learn_row(&pr(1), updated(row(1), 2), at(80));
+    store.learn_row(&pr(1), updated(row(1), 2), DetailBy::Page, at(80));
     let written = Overlay {
         row: pr(1),
         apply: Arc::new(|row: &mut PullRequestSummary| {

@@ -13,13 +13,14 @@ use review_core::{
 };
 
 use crate::cache::cold::ColdTier;
+use crate::lists::DetailBy;
 use crate::lists::fixture::{
     at, full, key, planned, planned_keeping, planned_reporting, pr, row, shown, stamp, store, unit,
     unit_key, updated,
 };
 use crate::lists::{
-    ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Origin, Overlay, UnitKey, Want,
-    restore,
+    ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Observation, Origin, Overlay,
+    Source, UnitKey, Want, restore,
 };
 
 fn repository(name: &str) -> ListKey {
@@ -176,7 +177,7 @@ fn a_saved_sign_in_forgets_only_that_connections_refusals() {
 /// nothing is asked of a host; the list of every state keeps it, merged.
 #[test]
 fn a_merge_seen_elsewhere_leaves_every_open_list() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
     let (overview, site, all) =
         (key(StateFilter::Open), repository("acme/app"), key(StateFilter::All));
     planned(&store, &overview, &["search"]);
@@ -186,7 +187,8 @@ fn a_merge_seen_elsewhere_leaves_every_open_list() {
     store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![row(1)]));
 
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
-    store.learn_row(&pr(1), merged, at(10));
+    clock.advance(Duration::from_secs(10));
+    store.learn_row(&pr(1), merged, DetailBy::Page, at(10));
     assert_eq!(shown(&store, &overview), [2]);
     assert_eq!(shown(&store, &site), Vec::<u64>::new());
     assert_eq!(shown(&store, &all), [1, 2]);
@@ -467,7 +469,7 @@ fn a_detail_of_a_pull_request_no_unit_names_is_not_stored() {
     planned(&store, &key(StateFilter::Open), &["search"]);
     store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
 
-    store.learn_row(&pr(2), row(2), at(50));
+    store.learn_row(&pr(2), row(2), DetailBy::Page, at(50));
     let found = |store: &ListStore| {
         let numbers: Vec<u64> = store.search("#2", 10).iter().map(|(key, _)| key.number).collect();
         (store.row(&pr(2)).is_some(), numbers)
@@ -495,7 +497,7 @@ fn a_row_the_page_read_is_saved_with_the_units_that_list_it() {
 
     clock.advance(Duration::from_secs(10));
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..updated(row(1), 2) };
-    store.learn_row(&pr(1), merged, at(10));
+    store.learn_row(&pr(1), merged, DetailBy::Page, at(10));
     store.save(&cold);
     cold.flush();
 
@@ -723,7 +725,8 @@ fn a_detail_reaches_a_row_only_an_overlay_keeps() {
     // Asked right after the write, before the overlay's expiry: the merged row left the open list.
     store.merge_answer(&unit_key("overview"), at(16), full(Vec::new()));
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
-    store.learn_row(&pr(1), merged, at(17));
+    clock.advance(Duration::from_secs(1));
+    store.learn_row(&pr(1), merged, DetailBy::Page, at(17));
 
     clock.advance(Duration::from_secs(120) + crate::lists::rows::OVERLAY_BOUND);
     let found: Vec<(u64, PullRequestState)> =
@@ -1427,4 +1430,93 @@ fn a_status_weighs_on_its_units_at_their_next_answer() {
     assert_eq!(unit_marks(&store, "search").1, bytes, "no weigh pass per status");
     store.merge_answer(&unit_key("search"), at(20), full(vec![row(1), row(2)]));
     assert!(unit_marks(&store, "search").1 > bytes, "weighed with the unit's answer");
+}
+
+/// The content marks of every unit the store holds, summed: a unit to save again moves its own.
+fn contents(store: &ListStore) -> u64 {
+    let state = store.lock();
+    state.units.values().flat_map(std::collections::HashMap::values).map(|unit| unit.content).sum()
+}
+
+/// A row with both commits, updated on the host a minute after it was created.
+fn committed(number: u64) -> PullRequestSummary {
+    PullRequestSummary {
+        head_sha: Some("a".into()),
+        target_sha: Some("b".into()),
+        ..updated(row(number), 1)
+    }
+}
+
+/// Regression (prl-row-status round b): the list's read-ahead feeds the table like the page, and
+/// the record keeps who read it, so a read nobody saw does not count as seen.
+#[test]
+fn a_detail_read_ahead_is_not_from_the_page() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(20));
+
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
+    store.learn_row(&pr(1), merged, DetailBy::ReadAhead, at(10));
+    let read_ahead = Observation { asked: at(10), source: Source::Detail(DetailBy::ReadAhead) };
+    assert_eq!(store.observation(&pr(1)), Some(read_ahead));
+    assert_eq!(shown(&store, &open), [2], "both readers merge alike");
+}
+
+/// Regression (prl-row-status round b): a read-ahead can land long after its request left, behind
+/// a page visit; when the wall clock was set back meanwhile, its ask lies after now, and the guard
+/// would let it win over every copy asked since.
+#[test]
+fn a_detail_asked_after_now_is_refused() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    let before = store.changes();
+
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
+    store.learn_row(&pr(1), merged, DetailBy::ReadAhead, at(10));
+    assert_eq!(shown(&store, &open), [1], "the row stays as listed");
+    assert_eq!(store.observation(&pr(1)).map(|seen| seen.asked), Some(at(0)));
+    assert_eq!(store.changes(), before, "and nothing moved");
+}
+
+/// Regression (prl-row-status round b): a GitHub search row names no head, so the first detail of
+/// it plants both commits, and every unit file that lists the row was written again for them.
+/// Commits alone save no unit; a field a listing shares with a detail does.
+#[test]
+fn a_detail_that_names_only_commits_saves_no_unit() {
+    let (store, clock) = store();
+    planned(&store, &key(StateFilter::Open), &["search", "owner"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![updated(row(1), 1)]));
+    store.merge_answer(&unit_key("owner"), at(0), full(vec![updated(row(1), 1)]));
+    clock.advance(Duration::from_secs(20));
+    let before = contents(&store);
+
+    store.learn_row(&pr(1), committed(1), DetailBy::ReadAhead, at(10));
+    let held = store.row(&pr(1)).expect("held");
+    assert_eq!(held.head_sha.as_deref(), Some("a"), "the table holds the commits");
+    assert_eq!(contents(&store), before, "no unit is saved for them");
+
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..committed(1) };
+    store.learn_row(&pr(1), merged, DetailBy::ReadAhead, at(15));
+    assert_eq!(contents(&store), before + 2, "a shared field saves every unit that lists it");
+}
+
+/// Regression (prl-row-status round b): every detail moved the change count, so each landed read
+/// rebuilt every view. A read-ahead that shows nothing new moves nothing; the page's read does, so
+/// the lists look whether a marked row was seen there.
+#[test]
+fn a_read_ahead_detail_that_shows_nothing_new_moves_no_count() {
+    let (store, clock) = store();
+    planned(&store, &key(StateFilter::Open), &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![committed(1)]));
+    clock.advance(Duration::from_secs(20));
+
+    let before = store.changes();
+    store.learn_row(&pr(1), committed(1), DetailBy::ReadAhead, at(10));
+    assert_eq!(store.changes(), before, "the read-ahead found nothing new");
+    store.learn_row(&pr(1), committed(1), DetailBy::Page, at(15));
+    assert_ne!(store.changes(), before, "the page's read moves the count");
 }

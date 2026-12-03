@@ -10,6 +10,7 @@ use review_core::{
 };
 
 use super::{Incoming, Rows};
+use crate::lists::DetailBy;
 use crate::lists::fixture::{
     at, full, key, planned, planned_reporting, pr, row, shown, store, unit_key, updated,
 };
@@ -62,20 +63,22 @@ fn merge_written(number: u64, written: u64) -> Overlay {
 /// lists the pull request open with its earlier host time: the open list does not show it again.
 #[test]
 fn a_lagging_answer_does_not_reopen_a_merged_row() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // Every detail below is asked before now: a later one is refused (`ListStore::learn_row`).
+    clock.advance(Duration::from_secs(60));
     let open = key(StateFilter::Open);
     planned(&store, &open, &["search"]);
     store.merge_answer(&unit_key("search"), at(0), full(vec![updated(row(1), 5), row(2)]));
     assert_eq!(shown(&store, &open), [1, 2]);
 
-    store.learn_row(&pr(1), merged(updated(row(1), 10)), at(20));
+    store.learn_row(&pr(1), merged(updated(row(1), 10)), DetailBy::Page, at(20));
     assert_eq!(shown(&store, &open), [2], "the merge leaves the open list without a request");
 
     store.merge_answer(&unit_key("search"), at(30), full(vec![updated(row(1), 5), row(2)]));
     assert_eq!(shown(&store, &open), [2], "the lagging index does not reopen it");
     assert_eq!(
         store.observation(&pr(1)),
-        Some(Observation { asked: at(20), source: Source::Detail }),
+        Some(Observation { asked: at(20), source: Source::Detail(DetailBy::Page) }),
         "the page's copy is held"
     );
 }
@@ -320,12 +323,15 @@ impl Table {
             By::Full => Incoming::Listed(row, FULL),
             By::Slim => Incoming::Listed(reviewed(row, &[]), SLIM),
             By::Rest => Incoming::Listed(row, REST),
-            By::Detail => Incoming::Detail(PullRequestSummary {
-                reviewers: Vec::new(),
-                head_sha: None,
-                target_sha: None,
-                ..detail_of(row)
-            }),
+            By::Detail => Incoming::Detail(
+                PullRequestSummary {
+                    reviewers: Vec::new(),
+                    head_sha: None,
+                    target_sha: None,
+                    ..detail_of(row)
+                },
+                DetailBy::Page,
+            ),
         };
         self.0.observe(&pr(1), incoming, at(asked), 100, at(1_000)).is_shown
     }
@@ -655,7 +661,7 @@ fn a_detail_between_a_full_and_a_rest_answer_keeps_the_row() {
     planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", REST)]);
     store.merge_answer(&unit_key("search"), at(10), full(vec![full_row()]));
     let detail = PullRequestSummary { reviewers: Vec::new(), ..detail_of(full_row()) };
-    store.learn_row(&pr(1), detail, at(20));
+    store.learn_row(&pr(1), detail, DetailBy::Page, at(20));
     assert_eq!(reviewers_of(&store, 1), ann_and_cy_read(), "the detail");
     let read = store.row(&pr(1)).unwrap();
 
@@ -766,7 +772,8 @@ fn the_rest_listing_keeps_the_searches_author_of_the_same_account() {
     ];
     for (asked, (step, row, reports)) in (30..).step_by(10).zip(turns) {
         let taken = take(&mut rows, row, reports, asked);
-        assert_eq!(taken, super::Taken::default(), "{step}: no change shown or saved");
+        let unchanged = super::Taken { took: true, ..super::Taken::default() };
+        assert_eq!(taken, unchanged, "{step}: no change shown or saved");
         let shown = rows.shown(&pr(1)).expect("the row");
         assert!(Arc::ptr_eq(&first, shown), "{step}: the same row: {shown:?}");
     }
@@ -819,7 +826,7 @@ fn searched() -> PullRequestSummary {
 
 /// The row the page learns from GitHub's REST detail of `searched`: the login for the name, its
 /// own reading of the labels (here with a description the search row lacks, so the test tells
-/// the two apart), no checks, no line counts (`learned_row` strips them), both commits.
+/// the two apart), no checks, no line counts (`detail_row` strips them), both commits.
 fn detail_of(row: PullRequestSummary) -> PullRequestSummary {
     let label = Label { name: "Urgent".into(), color: None, description: Some("detail".into()) };
     PullRequestSummary {
@@ -838,12 +845,14 @@ fn detail_of(row: PullRequestSummary) -> PullRequestSummary {
 /// login, and the next listing marked it changed. A detail changes only what a detail owns.
 #[test]
 fn a_detail_changes_only_what_a_detail_owns() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // Every detail below is asked before now: a later one is refused (`ListStore::learn_row`).
+    clock.advance(Duration::from_secs(60));
     planned(&store, &key(StateFilter::Open), &["search"]);
     store.merge_answer(&unit_key("search"), at(10), full(vec![searched()]));
 
     let renamed = PullRequestSummary { title: "Renamed".into(), ..searched() };
-    store.learn_row(&pr(1), detail_of(renamed), at(20));
+    store.learn_row(&pr(1), detail_of(renamed), DetailBy::Page, at(20));
     let held = store.row(&pr(1)).unwrap();
     assert_eq!(held.title, "Renamed", "the detail's title");
     assert_eq!((held.head_sha.as_deref(), held.target_sha.as_deref()), (Some("a"), Some("base")));
@@ -860,7 +869,13 @@ fn a_detail_changes_only_what_a_detail_owns() {
     // The record's weight: a detail over a held row keeps the held copy's.
     let mut rows = Rows::default();
     rows.observe(&pr(1), Incoming::Listed(searched(), FULL), at(10), 500, at(10));
-    rows.observe(&pr(1), Incoming::Detail(detail_of(updated(searched(), 6))), at(20), 100, at(20));
+    rows.observe(
+        &pr(1),
+        Incoming::Detail(detail_of(updated(searched(), 6)), DetailBy::Page),
+        at(20),
+        100,
+        at(20),
+    );
     assert_eq!(rows.weight(&pr(1)), Some(500), "the held copy's, not the stripped detail's");
 }
 
@@ -887,23 +902,25 @@ fn an_answer_an_overlay_masks_is_still_saved() {
 /// Only a detail that names another head than the held one drops them.
 #[test]
 fn only_a_detail_of_another_head_drops_the_checks_and_line_counts() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // Every detail below is asked before now: a later one is refused (`ListStore::learn_row`).
+    clock.advance(Duration::from_secs(60));
     planned(&store, &key(StateFilter::Open), &["search"]);
     let counted = |row: &PullRequestSummary| (row.checks, row.diff_stat);
     let known = (Some(RunStatus::Succeeded), DiffStat::new(3, 1, 2));
 
     store.merge_answer(&unit_key("search"), at(10), full(vec![searched()]));
-    store.learn_row(&pr(1), detail_of(updated(searched(), 6)), at(20));
+    store.learn_row(&pr(1), detail_of(updated(searched(), 6)), DetailBy::Page, at(20));
     let read = store.row(&pr(1)).unwrap();
     assert_eq!(counted(&read), known, "no head held: the detail proves no other commit");
 
     store.merge_answer(&unit_key("search"), at(30), full(vec![updated(searched(), 6)]));
     let after = store.row(&pr(1)).unwrap();
     assert!(Arc::ptr_eq(&read, &after), "the next listing changes nothing: {after:?}");
-    store.learn_row(&pr(1), detail_of(updated(searched(), 6)), at(40));
+    store.learn_row(&pr(1), detail_of(updated(searched(), 6)), DetailBy::Page, at(40));
     assert_eq!(counted(&store.row(&pr(1)).unwrap()), known, "the same head");
     let other = PullRequestSummary { head_sha: Some("b".into()), ..detail_of(searched()) };
-    store.learn_row(&pr(1), updated(other, 7), at(50));
+    store.learn_row(&pr(1), updated(other, 7), DetailBy::Page, at(50));
     let pushed = counted(&store.row(&pr(1)).unwrap());
     assert_eq!(pushed, (None, DiffStat::default()), "another head, newer than the held copy");
 }
@@ -915,7 +932,9 @@ fn only_a_detail_of_another_head_drops_the_checks_and_line_counts() {
 /// listing's values for the detail's state: they stay.
 #[test]
 fn a_detail_keeps_the_checks_a_listing_brought_for_its_update_time() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // Every detail below is asked before now: a later one is refused (`ListStore::learn_row`).
+    clock.advance(Duration::from_secs(60));
     planned(&store, &key(StateFilter::Open), &["search"]);
     let counted = |row: &PullRequestSummary| (row.checks, row.diff_stat);
     let detail = |head: &str, row: PullRequestSummary| PullRequestSummary {
@@ -924,14 +943,14 @@ fn a_detail_keeps_the_checks_a_listing_brought_for_its_update_time() {
     };
 
     store.merge_answer(&unit_key("search"), at(10), full(vec![searched()]));
-    store.learn_row(&pr(1), detail("a", searched()), at(20));
+    store.learn_row(&pr(1), detail("a", searched()), DetailBy::Page, at(20));
     let pushed = PullRequestSummary {
         checks: Some(RunStatus::Failed),
         diff_stat: DiffStat::new(9, 4, 5),
         ..updated(searched(), 6)
     };
     store.merge_answer(&unit_key("search"), at(30), full(vec![pushed.clone()]));
-    store.learn_row(&pr(1), detail("b", updated(searched(), 6)), at(40));
+    store.learn_row(&pr(1), detail("b", updated(searched(), 6)), DetailBy::Page, at(40));
     let read = store.row(&pr(1)).unwrap();
     let current = (Some(RunStatus::Failed), DiffStat::new(9, 4, 5));
     assert_eq!(counted(&read), current, "the listing's values for the detail's update time");
@@ -1175,7 +1194,7 @@ fn a_detail_is_no_newer_listing() {
     let store = status_store();
     list(&store, "search", 0, vec![rolled(row(1), RunStatus::Failed)]);
     store.learn_status(vec![(pr(1), part(passed(None), 10, None, None))]);
-    store.learn_row(&pr(1), row(1), at(20));
+    store.learn_row(&pr(1), row(1), DetailBy::Page, at(20));
     assert_eq!(shown_columns(&store, 1).0, "known Some(Passed)");
 }
 

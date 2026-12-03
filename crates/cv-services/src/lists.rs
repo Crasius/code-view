@@ -52,8 +52,8 @@ use cv_runtime::background::{Background, Task, TaskPoll};
 use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
-    Apply, ConnectionStamp, Engine, HeldStatus, Lease, ListKey, ListStore, ListView, Marks, Parts,
-    Presence, Reason, Restored, Schedule, Source, UnitKey, Want,
+    Apply, ConnectionStamp, DetailBy, Engine, HeldStatus, Lease, ListKey, ListStore, ListView,
+    Marks, Parts, Presence, Reason, Restored, Schedule, Source, UnitKey, Want,
 };
 use cv_runtime::route::PullRequestKey;
 use egui::Event;
@@ -395,20 +395,43 @@ impl Lists {
         self.store.overlay(overlay, overlay::AFTER_A_WRITE);
     }
 
-    /// A row the pull request page read, asked for at `asked`: over a held row it changes only what
-    /// a detail owns, and the units that list the row are saved again (`ListStore::learn_row`).
-    /// Only the page the user has open calls this: a row learned here counts as seen
-    /// ([`Self::is_from_page`]), so a read the user did not see (a warm-up ahead of a click) must
-    /// not come through here.
-    pub fn learn_detail(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
-        self.store.learn_row(key, row, asked);
+    /// The row of a detail `by` read (`cv_runtime::lists::detail_row`), asked for at `asked`: over
+    /// a held row it changes only what a detail owns (`ListStore::learn_row`, which also says when
+    /// the units that list the row are saved again and when the change count moves). The open
+    /// pull request page feeds every detail it reads as [`DetailBy::Page`], the list's read-ahead
+    /// as [`DetailBy::ReadAhead`]: only the page's counts as seen ([`Self::is_from_page`]). A page
+    /// that opens over a fresh read-ahead detail asks none and calls [`Self::seen_on_page`].
+    pub fn learn_detail(
+        &self,
+        key: &PullRequestKey,
+        row: PullRequestSummary,
+        by: DetailBy,
+        asked: WallTime,
+    ) {
+        self.store.learn_row(key, row, by, asked);
+    }
+
+    /// Who read the copy of `key` the lists hold, when its last copy is a detail; `None` when a
+    /// listing or a unit file brought it.
+    pub fn detail_reader(&self, key: &PullRequestKey) -> Option<DetailBy> {
+        match self.store.observation(key)?.source {
+            Source::Detail(by) => Some(by),
+            Source::Listing(_) | Source::Saved => None,
+        }
     }
 
     /// The row of `key` the lists show is the one the pull request page read last: the user saw
-    /// it there, so a list does not mark it changed. It holds because only the open page calls
-    /// [`Self::learn_detail`]; the next listing's copy ends it.
+    /// it there, so a list does not mark it changed. A read-ahead's detail counts once the page
+    /// opened over it ([`Self::seen_on_page`]); the next listing's copy ends it.
     pub fn is_from_page(&self, key: &PullRequestKey) -> bool {
-        self.store.observation(key).is_some_and(|seen| seen.source == Source::Detail)
+        self.detail_reader(key) == Some(DetailBy::Page)
+    }
+
+    /// The pull request page of `key` opened over the read-ahead's fresh detail and asked none of
+    /// its own: the lists' copy, when that detail is it, counts as the page's from now on, so a
+    /// mark on the row goes as after a read of the page's own (`ListStore::seen_on_page`).
+    pub fn seen_on_page(&self, key: &PullRequestKey) {
+        self.store.seen_on_page(key);
     }
 
     /// The owner reloaded by hand: every row takes the host's word.

@@ -35,7 +35,9 @@
 //! - Every unit file that lists a row holds the table's copy of it: an answer or a detail that
 //!   changes what a file saves of a row (the observed copy or its `named_for`) marks every unit
 //!   that lists the row for saving (`ListStore::merge_answer`, `ListStore::learn_row`), and an
-//!   answer that changes nothing saved marks nothing. So the files one save writes agree on every
+//!   answer that changes nothing saved marks nothing. A detail marks them only when a field a
+//!   listing shares with it moved: one that names only the commits saves no unit, and a restart
+//!   learns them again with the next detail. So the files one save writes agree on every
 //!   row, and neither wall times nor the order of adoption decide between them: not a clock set
 //!   back between two answers, not two answers in one millisecond, not a unit that stopped listing
 //!   the row after it brought the newest copy.

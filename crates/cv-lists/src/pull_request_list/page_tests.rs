@@ -1512,7 +1512,12 @@ fn a_detail_read_on_the_open_pull_request_marks_nothing() {
     {
         let services = harness.state_mut().services();
         let asked = services.wall_now();
-        services.lists.learn_detail(&pr("gl", 1), pushed(row("acme/app", 1)), asked);
+        services.lists.learn_detail(
+            &pr("gl", 1),
+            pushed(row("acme/app", 1)),
+            cv_runtime::lists::DetailBy::Page,
+            asked,
+        );
     }
     step_until(&mut harness, "the read on the card", |harness| {
         let rows = harness.state().card("gl").rows().unwrap_or_default();
@@ -1560,7 +1565,12 @@ fn a_detail_read_that_moves_nothing_clears_the_mark() {
         let services = harness.state_mut().services();
         let before = services.lists.row(&pr("gl", 1)).expect("listed");
         let asked = services.wall_now();
-        services.lists.learn_detail(&pr("gl", 1), pushed(row("acme/app", 1)), asked);
+        services.lists.learn_detail(
+            &pr("gl", 1),
+            pushed(row("acme/app", 1)),
+            cv_runtime::lists::DetailBy::Page,
+            asked,
+        );
         let after = services.lists.row(&pr("gl", 1)).expect("listed");
         assert!(Arc::ptr_eq(&before, &after), "the read moved nothing");
     }
@@ -1615,7 +1625,7 @@ fn detail_read_then_listing(name: &str, moved: Duration) {
             ..commented
         };
         let asked = services.wall_now();
-        services.lists.learn_detail(&pr("gl", 1), detail, asked);
+        services.lists.learn_detail(&pr("gl", 1), detail, cv_runtime::lists::DetailBy::Page, asked);
     }
     harness.step();
     next_listing(&mut harness, &host, 2);
@@ -1653,7 +1663,7 @@ fn a_detail_read_after_a_push_leaves_no_mark_for_the_next_listing() {
             ..row.clone()
         };
         let asked = services.wall_now();
-        services.lists.learn_detail(&pr("gl", 1), detail, asked);
+        services.lists.learn_detail(&pr("gl", 1), detail, cv_runtime::lists::DetailBy::Page, asked);
         harness.step();
     };
     read(&mut harness, &searched, "a");
@@ -3109,7 +3119,12 @@ fn a_new_head_read_on_the_page_asks_the_rows_status_at_once() {
     {
         let services = harness.state_mut().services();
         let asked = services.wall_now();
-        services.lists.learn_detail(&pr("gl", 1), pushed(headed.clone()), asked);
+        services.lists.learn_detail(
+            &pr("gl", 1),
+            pushed(headed.clone()),
+            cv_runtime::lists::DetailBy::Page,
+            asked,
+        );
     }
     step_until(&mut harness, "the new head's status", |_| host.status_requests() == 2);
     harness.run_steps(5);

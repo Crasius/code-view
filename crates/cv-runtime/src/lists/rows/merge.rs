@@ -2,7 +2,7 @@
 //! `rows.rs` states the rules and why), and the merge guard that decides whether it takes over.
 
 use review_core::listing::{Reports, ReviewerReport};
-use review_core::{DiffStat, PullRequestSummary, Reviewer, Timestamp, WallTime};
+use review_core::{DiffStat, PullRequestDetail, PullRequestSummary, Reviewer, Timestamp, WallTime};
 
 /// Rules 2 to 4 of the module doc: whether `row`, asked for at `asked`, takes over from `held`
 /// at `now`. A held copy asked after `now` was asked before the wall clock was set back: the
@@ -122,6 +122,31 @@ pub(super) fn detail_over(
         row.diff_stat = DiffStat::default();
     }
     row
+}
+
+/// Whether `after` differs from `before` in a field a listing and a detail share ([`take_shared`]):
+/// the change a unit file saves when a detail made it. The commits alone save nothing (the module
+/// doc of `persist.rs`). One list of the fields: `before` takes `after`'s and is compared.
+pub(crate) fn is_shared_moved(before: &PullRequestSummary, after: &PullRequestSummary) -> bool {
+    let mut moved = before.clone();
+    take_shared(&mut moved, after);
+    moved != *before
+}
+
+/// The row the table learns from `detail`: its summary as the host answered it, with its head and
+/// target commits, without checks, reviewers and line counts. Never the row the lists show (that
+/// one carries the user's overlays, which must not become an observation). The table takes only
+/// what a detail owns of it and keeps the rest from its own observed copy (module doc of
+/// `rows.rs`). The one stripping of a detail, for the page and the read-ahead alike.
+pub fn detail_row(detail: &PullRequestDetail) -> PullRequestSummary {
+    PullRequestSummary {
+        checks: None,
+        reviewers: Vec::new(),
+        diff_stat: DiffStat::default(),
+        head_sha: Some(detail.head_sha.clone()),
+        target_sha: Some(detail.target_sha.clone()),
+        ..detail.summary.clone()
+    }
 }
 
 /// Copies from `from` the fields a listing and a detail of every host read alike: state, title,

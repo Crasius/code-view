@@ -162,7 +162,7 @@ pub(super) fn listed_parts(source: Source) -> (bool, bool) {
             (reports.checks, reports.reviewers == ReviewerReport::WithVotes)
         }
         Source::Saved => (true, true),
-        Source::Detail => (false, false),
+        Source::Detail(_) => (false, false),
     }
 }
 

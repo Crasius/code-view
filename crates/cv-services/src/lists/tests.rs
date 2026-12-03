@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cv_runtime::lists::policy::{KEPT, SHOWN};
-use cv_runtime::lists::{ConnectionStamp, Fetcher, Lease, ListKey, ListState, Want};
+use cv_runtime::lists::{ConnectionStamp, DetailBy, Fetcher, Lease, ListKey, ListState, Want};
 use cv_runtime::route::PullRequestKey;
 use cv_testkit::ScratchDir;
 use cv_testkit::clock::ManualClock;
@@ -485,13 +485,37 @@ fn a_detail_seen_on_the_page_reaches_the_view() {
 
     rig.clock.advance(Duration::from_secs(5));
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
-    rig.services.lists.learn_detail(&pr("gh", 1), merged, rig.clock.wall());
+    rig.services.lists.learn_detail(&pr("gh", 1), merged, DetailBy::Page, rig.clock.wall());
 
     let view = rig.services.lists.view(&key).expect("planned");
     assert_eq!(view.rows.iter().map(|row| row.number).collect::<Vec<_>>(), [2]);
     let row = rig.services.lists.row(&pr("gh", 1)).expect("the row stays known");
     assert_eq!(row.state, PullRequestState::Merged);
     assert_eq!(units.asked(), ["mine:open"], "no request");
+}
+
+/// Regression (prl-row-status round b): a read nobody saw must not count as seen. Only the open
+/// page's detail is from the page; the read-ahead's is a detail too, but not the page's, and the
+/// next listing's copy ends either.
+#[test]
+fn only_the_open_pages_read_counts_as_seen() {
+    let dir = ScratchDir::new("lists-detail-reader");
+    let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1), row(2)]));
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let key = rig.key("gh");
+    rig.show(&key, vec![unit("mine:open")]);
+    rig.frame();
+    rig.settle();
+
+    rig.clock.advance(Duration::from_secs(5));
+    let renamed = |number| PullRequestSummary { title: "Renamed".into(), ..row(number) };
+    let lists = &rig.services.lists;
+    lists.learn_detail(&pr("gh", 1), renamed(1), DetailBy::ReadAhead, rig.clock.wall());
+    lists.learn_detail(&pr("gh", 2), renamed(2), DetailBy::Page, rig.clock.wall());
+    assert_eq!(lists.detail_reader(&pr("gh", 1)), Some(DetailBy::ReadAhead));
+    assert!(!lists.is_from_page(&pr("gh", 1)), "read ahead: nobody saw it");
+    assert!(lists.is_from_page(&pr("gh", 2)), "the open page's read");
+    assert_eq!(lists.row(&pr("gh", 1)).expect("held").title, "Renamed", "both merge alike");
 }
 
 /// A held connection loads nothing while the others load, and its held unit is one journal line;

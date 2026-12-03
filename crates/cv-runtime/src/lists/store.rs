@@ -17,7 +17,9 @@ use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
 use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
-use super::rows::{AskUnder, HeldStatus, Incoming, Observation, Overlay, StatusPart};
+use super::rows::{
+    AskUnder, DetailBy, HeldStatus, Incoming, Observation, Overlay, StatusPart, is_shared_moved,
+};
 use super::state::{State, key_of};
 use super::units::{Answered, Want};
 use crate::cache::cold::ColdTier;
@@ -373,26 +375,62 @@ impl ListStore {
         }
     }
 
-    /// Takes in a row the pull request page read, asked for at `asked`: it changes only what a
-    /// detail owns of a row the table holds (a row a unit names, or one a write of the user's
-    /// still waits on), and stores nothing for any other pull request (module doc of `rows.rs`).
-    /// When it changed the held copy, every unit that lists the row is saved again with it, so a
-    /// restart does not bring back the copy before it; the units' ask and answer times stay.
-    pub fn learn_row(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
+    /// Takes in the row of a detail `by` read, asked for at `asked` ([`super::detail_row`]): it
+    /// changes only what a detail owns of a row the table holds (a row a unit names, or one a
+    /// write of the user's still waits on), and stores nothing for any other pull request (module
+    /// doc of `rows.rs`). In this order:
+    ///
+    /// 1. A detail asked after now is refused: the wall clock was set back since its request (a
+    ///    read-ahead can land long after it left, behind a page visit).
+    /// 2. A row the table does not hold: nothing.
+    /// 3. The merge guard decides; a detail it refuses changes nothing.
+    /// 4. When a field a listing shares with a detail moved, every unit that lists the row is
+    ///    saved again with it, so a restart does not bring back the copy before it; commits alone
+    ///    save no unit (`persist.rs`). The units' ask and answer times stay.
+    /// 5. The change count moves when the copy lists show changed, when a unit is to be saved,
+    ///    or when the page's read took the row over (the lists look whether a marked row was seen
+    ///    there); a read-ahead that showed nothing new moves nothing.
+    pub fn learn_row(
+        &self,
+        key: &PullRequestKey,
+        row: PullRequestSummary,
+        by: DetailBy,
+        asked: WallTime,
+    ) {
         let weight = debug_weight(&row);
         let now = self.clock.wall();
+        if asked > now {
+            return;
+        }
         let mut state = self.lock();
         let Some(before) = state.rows.observed(key).cloned() else {
             return;
         };
-        state.rows.observe(key, Incoming::Detail(row), asked, weight, now);
-        if state.rows.observed(key) != Some(&before) {
+        let taken = state.rows.observe(key, Incoming::Detail(row, by), asked, weight, now);
+        if !taken.took {
+            return;
+        }
+        let is_saved =
+            state.rows.observed(key).is_some_and(|after| is_shared_moved(&before, after));
+        if is_saved {
             let listing = state.units.values_mut().flat_map(HashMap::values_mut);
             for record in listing.filter(|record| record.ids.contains(key)) {
                 record.content += 1;
             }
         }
-        state.touch();
+        if taken.is_shown || is_saved || by == DetailBy::Page {
+            state.touch();
+        }
+    }
+
+    /// The pull request page opened over the read-ahead's fresh detail of `key` without asking its
+    /// own: the row's last copy, when that detail is it, counts as the page's (`Rows::seen_on_page`),
+    /// and the change count moves so the lists look whether a marked row was seen.
+    pub fn seen_on_page(&self, key: &PullRequestKey) {
+        let mut state = self.lock();
+        if state.rows.seen_on_page(key) {
+            state.touch();
+        }
     }
 
     /// Lays a write of the user's on its row (the module doc of `rows.rs`), and asks every unit

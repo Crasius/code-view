@@ -93,14 +93,15 @@
 //!   answer, so the copy the guard prefers is the table's later word; merging it once more by its
 //!   unit's report would bring back what the live table had dropped (a withdrawn request under a
 //!   slim unit's empty saved list, checks a commit proof had cleared).
-//! - **A detail** (the pull request page's read) changes only what a detail owns
+//! - **A detail** (a read of the pull request's page: the page the user has open, or the list's
+//!   read-ahead around a resting pointer, [`DetailBy`]) changes only what a detail owns
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
 //!   a host's detail reads some of them otherwise than its listing, so a detail would swap them
 //!   back and forth with every read, and the next listing would mark the row changed. \[observed\]
 //!   in GitHub's mappings: the REST detail names the author by login where the search names them
 //!   (`identity::optional_user`), and carries no checks; the page strips its line counts before
-//!   it feeds the row (`learned_row` in `cv-pr-session`). The labels and reviewers it does carry
+//!   it feeds the row ([`detail_row`]). The labels and reviewers it does carry
 //!   are kept from the listing by decision: one source per field, so a read never flips them. The
 //!   checks and line counts go only when the detail proves another commit: its head differs from
 //!   the held one and the held copy is older (its update time is earlier, or one of the two
@@ -114,7 +115,10 @@
 //!   any other pull request (`ListStore::learn_row`), since the next answer of any unit would drop
 //!   it again (`state.rs`); the page keeps its own detail. The reviewers and their `named_for`
 //!   stay, as every field a detail does not own; a detail that is a row's first copy (only a
-//!   direct call of [`Rows::observe`] makes one) names no time.
+//!   direct call of [`Rows::observe`] makes one) names no time. Both readers merge alike; the
+//!   record keeps who read it, since only the open page's read counts as seen by the user
+//!   ([`Rows::observation`], `Lists::is_from_page`). A page that opens over a fresh read-ahead
+//!   detail asks none, and tells the table its row was shown there ([`Rows::seen_on_page`]).
 //!
 //! An overlay is a write of the user's that succeeded: it is applied to every observation until it
 //! ends (`overlays.rs`).
@@ -134,8 +138,9 @@ use std::sync::Arc;
 use review_core::listing::{Reports, ReviewerReport};
 use review_core::{PullRequestSummary, Timestamp, WallTime};
 
-pub use self::merge::take_shared;
+pub(crate) use self::merge::is_shared_moved;
 use self::merge::{detail_over, is_newer_ask, listing_over, takes_over};
+pub use self::merge::{detail_row, take_shared};
 pub use self::overlays::{Apply, Overlay};
 pub(crate) use self::overlays::{AskAgain, OVERLAY_BOUND};
 use self::overlays::{Laid, Overlays};
@@ -153,18 +158,27 @@ mod status;
 pub enum Source {
     /// A unit's answer, with what the unit's rows report.
     Listing(Reports),
-    /// The pull request page's own detail.
-    Detail,
+    /// A detail, with who read it.
+    Detail(DetailBy),
     /// A unit file's copy, adopted at a start.
     Saved,
+}
+
+/// Who read a detail (module doc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailBy {
+    /// The pull request page the user has open.
+    Page,
+    /// The list's read-ahead around a resting pointer: nobody saw it.
+    ReadAhead,
 }
 
 /// A copy of a row as it reaches the table, with where it came from.
 pub(crate) enum Incoming {
     /// A unit's live answer, with what the unit's rows report.
     Listed(PullRequestSummary, Reports),
-    /// The pull request page's own detail.
-    Detail(PullRequestSummary),
+    /// A detail's row ([`detail_row`]), with who read it.
+    Detail(PullRequestSummary, DetailBy),
     /// A unit file's copy.
     Saved(Saved),
 }
@@ -181,7 +195,7 @@ impl Incoming {
                 let named_for = if is_every_reviewer { row.updated_at } else { None };
                 (row, named_for, Source::Listing(reports))
             }
-            Incoming::Detail(row) => (row, None, Source::Detail),
+            Incoming::Detail(row, by) => (row, None, Source::Detail(by)),
             Incoming::Saved(Saved { row, named_for }) => {
                 (Arc::unwrap_or_clone(row), named_for, Source::Saved)
             }
@@ -216,6 +230,8 @@ impl Saved {
 /// What taking a copy in changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Taken {
+    /// The copy took the record over (the merge guard let it in), whether or not it changed it.
+    pub(crate) took: bool,
     /// The copy lists show.
     pub(crate) is_shown: bool,
     /// What a unit file saves of the row ([`Rows::saved`]): the observed copy, a change an overlay
@@ -287,14 +303,14 @@ impl Rows {
                 votes_listed: reports_votes.then_some(asked),
             };
             self.records.insert(key.clone(), record);
-            return Taken { is_shown: true, is_saved: true };
+            return Taken { took: true, is_shown: true, is_saved: true };
         };
         let held_asked = held.observation.asked;
         let (row, named_for) = match source {
             Source::Listing(reports) => {
                 listing_over(row, named_for, &held.observed, held.named_for, reports)
             }
-            Source::Detail => (detail_over(&row, &held.observed), held.named_for),
+            Source::Detail(_) => (detail_over(&row, &held.observed), held.named_for),
             // The table's own merged copy of its time stands whole (module doc).
             Source::Saved => (row, named_for),
         };
@@ -312,7 +328,7 @@ impl Rows {
         held.named_for = named_for;
         // A detail's copy is the held one with a few fields changed: it weighs what the held copy
         // weighed, not what the caller weighed of the detail's stripped row.
-        if source != Source::Detail {
+        if !matches!(source, Source::Detail(_)) {
             held.weight = weight;
         }
         held.observation = observation;
@@ -328,7 +344,21 @@ impl Rows {
             held.status = None;
         }
         let is_shown = replace_if_changed(&mut held.shown, shown);
-        Taken { is_shown, is_saved: is_observed_moved || is_named_moved }
+        Taken { took: true, is_shown, is_saved: is_observed_moved || is_named_moved }
+    }
+
+    /// The pull request page opened over the detail the read-ahead read last of `key` and asked
+    /// none of its own (module doc): the row's last copy becomes the page's, so lists count it as
+    /// seen. True when it did; a row whose last copy came from elsewhere stays as it is.
+    pub(crate) fn seen_on_page(&mut self, key: &PullRequestKey) -> bool {
+        let Some(record) = self.records.get_mut(key) else {
+            return false;
+        };
+        if record.observation.source != Source::Detail(DetailBy::ReadAhead) {
+            return false;
+        }
+        record.observation.source = Source::Detail(DetailBy::Page);
+        true
     }
 
     /// Takes in the status `part`, weighing `weight` bytes, for the row of `key` at `now` (module

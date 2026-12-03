@@ -11,8 +11,12 @@
 //!   the page keeps its own detail. The table's merge guard decides whether it wins, never this
 //!   module, so a merge seen on the page leaves
 //!   the open lists without a request, and a listing that lags behind the page does not list the
-//!   pull request open again. The detail goes as the host answered it: the table lays the user's
-//!   own writes over every row itself.
+//!   pull request open again. The detail goes as the host answered it, stripped by the one
+//!   function the list's read-ahead uses too (`cv_runtime::lists::detail_row`): the table lays the
+//!   user's own writes over every row itself. The page's reads count as seen by the user
+//!   (`DetailBy::Page`); the read-ahead's do not. A page that opens over a fresh read-ahead detail
+//!   asks none, and tells the lists the page showed its row (`Lists::seen_on_page`), so a mark on
+//!   it goes on Back as after a read of the page's own.
 //! - **The lists feed the page.** A page opens over the row the table holds. Without a cached
 //!   detail its header paints that row until the detail answers. Over a cached detail the host
 //!   updated since (both carry the host's update time), the fields a listing and a detail share
@@ -21,11 +25,11 @@
 //!   is read from the table, not handed over by the list that opened the page: every list, the
 //!   title bar's search and a link show the same row.
 
-use cv_runtime::lists::take_shared;
+use cv_runtime::lists::{DetailBy, detail_row, take_shared};
 use cv_runtime::load::Live;
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
-use review_core::{DiffStat, PullRequestDetail, PullRequestSummary, WallTime};
+use review_core::{PullRequestDetail, PullRequestSummary, WallTime};
 
 /// When the detail on its way, or the last one, was asked for on the wall clock.
 #[derive(Default)]
@@ -62,7 +66,7 @@ pub(super) fn learn(
     detail: &PullRequestDetail,
     asked: WallTime,
 ) {
-    services.lists.learn_detail(key, learned_row(detail), asked);
+    services.lists.learn_detail(key, detail_row(detail), DetailBy::Page, asked);
 }
 
 /// What a page opens with ([`opened`]).
@@ -94,21 +98,6 @@ pub(super) fn opened(services: &mut Services, key: &PullRequestKey) -> Opened {
 /// The host updated `row` after `than`: both carry an update time, `row`'s is later.
 fn is_newer(row: &PullRequestSummary, than: &PullRequestSummary) -> bool {
     matches!((row.updated_at, than.updated_at), (Some(row), Some(than)) if row > than)
-}
-
-/// The row the lists learn from `detail`: its summary as the host answered it, never the row the
-/// lists show (that one carries the user's overlays, which must not become an observation), with
-/// its head and target commits, without checks, reviewers and line counts. The table takes only
-/// what a detail owns of it and keeps the rest from its own observed copy (module doc).
-fn learned_row(detail: &PullRequestDetail) -> PullRequestSummary {
-    PullRequestSummary {
-        checks: None,
-        reviewers: Vec::new(),
-        diff_stat: DiffStat::default(),
-        head_sha: Some(detail.head_sha.clone()),
-        target_sha: Some(detail.target_sha.clone()),
-        ..detail.summary.clone()
-    }
 }
 
 #[cfg(test)]
