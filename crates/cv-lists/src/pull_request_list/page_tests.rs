@@ -3592,3 +3592,25 @@ fn one_host_change_two_units_answer_in_turn_is_marked_once() {
     let card = harness.state().card("gl");
     assert!(!card.changes().is_changed("acme/app", 1), "the same change, not a second one");
 }
+
+/// The read-ahead marks a neighbour whose detail shows another head. The user opens that pull
+/// request; its page opens over the fresh detail read ahead and asks none of its own, so the lists
+/// count that detail as the page's read: the mark goes, as after a read of the page's own.
+#[test]
+fn a_page_opened_over_a_read_ahead_detail_counts_as_seen() {
+    let rows = vec![ahead_row(1, true), ahead_row(2, true)];
+    let pushed = PullRequestSummary { head_sha: Some("c".repeat(40)), ..ahead_row(2, true) };
+    let details = vec![detail_of(ahead_row(1, true)), detail_of(pushed)];
+    let (mut harness, host) = ahead_page("lists-read-ahead-opened", rows, details);
+    rest_on(&mut harness, 1);
+    until_read_ahead(&mut harness, 2);
+    assert!(harness.state().card("gl").changes().is_changed("acme/app", 2), "nobody saw it");
+
+    let services = harness.state_mut().services();
+    let page = cv_pr_session::session::PullRequestSession::open(pr("gl", 2), services);
+    assert!(page.is_ok(), "the page opens");
+    harness.run_steps(2);
+    cv_testkit::let_threads_run(Duration::from_millis(100));
+    assert_eq!(host.detail_requests_of(2), 1, "the page asked no detail of its own");
+    assert!(!harness.state().card("gl").changes().is_changed("acme/app", 2), "seen on the page");
+}
