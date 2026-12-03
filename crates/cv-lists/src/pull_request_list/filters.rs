@@ -21,6 +21,9 @@ use super::{ListSource, person};
 /// repositories past the first page the picker knows.
 pub(crate) const BROWSE_REPOSITORIES: &str = "Browse repositories";
 
+/// The overview's repository picker, which a cut card's footer opens (`toolbar::open_picker`).
+pub(crate) const REPOSITORY_PICKER: &str = "pull_request_repository";
+
 /// Between a repository's title and its favorite star.
 pub(crate) const STAR_GAP: f32 = style::SPACE_XS;
 
@@ -152,7 +155,7 @@ pub(crate) fn show<R, P>(
             let repository_name = format!("Repository: {selected}");
             let picks = picker(
                 ui,
-                "pull_request_repository",
+                REPOSITORY_PICKER,
                 &selected,
                 &repository_name,
                 repository_width,
@@ -174,7 +177,7 @@ pub(crate) fn show<R, P>(
                     if buttons::menu_item(ui, icons::BOOKS, BROWSE_REPOSITORIES, None, None)
                         .clicked()
                     {
-                        asks.way_out = Some(WayOut::OpenRepositories);
+                        asks.way_out = Some(WayOut::OpenRepositories(None));
                     }
                     changed
                 },

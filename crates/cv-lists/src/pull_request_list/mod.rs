@@ -86,7 +86,7 @@ use self::person::PersonMatch;
 pub(crate) use self::queries::cache_stamp;
 use self::queries::leases::Leasing;
 use self::queries::view::Reader;
-use self::queries::{CardFreshness, ConnectionQueries, Moment, card_freshness};
+use self::queries::{Asked, CardFreshness, ConnectionQueries, Moment, card_freshness};
 use self::statuses::RowStatuses;
 pub use self::toolbar::{FAVORITES_LANE, GROUP_BY_REPOSITORY};
 use self::toolbar::{
@@ -188,7 +188,7 @@ impl PullRequestListPage {
     /// arrives, and their checks and votes are renewed then.
     pub fn warm(&mut self, services: &mut Services) {
         let (scope, state) = self.query(&services.settings.list_filters);
-        self.queries.ensure(services, &self.source, scope, state);
+        self.queries.ensure(services, &self.source, scope, state, Asked::AsItAppears);
         if self.has_lane(services) {
             self.favorites.ensure(services, scope, state);
         }
@@ -309,7 +309,7 @@ impl PullRequestListPage {
     /// search and the pickers.
     fn follow(&mut self, services: &mut Services) -> PullRequestScope {
         let (scope, state) = self.query(&services.settings.list_filters);
-        self.queries.ensure(services, &self.source, scope, state);
+        self.queries.ensure(services, &self.source, scope, state, Asked::ByOwner);
         // A write that landed meanwhile, also one of a page the user left: before the cards sync.
         writes::land(services);
         self.queries.sync(services, Reader::Shown);
@@ -331,7 +331,7 @@ impl PullRequestListPage {
         // One read of the pauses for the bar and the chips alike.
         let moment = Moment::of(services);
         let pauses = moment.pauses();
-        let cards = self.queries.cards().iter().chain(self.favorites.cards());
+        let cards = card_freshness::one_per_list(self.queries.cards(), self.favorites.cards());
         let slot = card_freshness::page_slot(cards, &moment);
         let me = self.me(services);
         let mut asks = self.header(ui, services, slot.as_ref(), me.as_ref());
@@ -613,7 +613,7 @@ impl PullRequestListPage {
     pub fn poll_for_test(&mut self, services: &mut Services) -> bool {
         writes::land(services);
         let (scope, state) = self.query(&services.settings.list_filters);
-        self.queries.ensure(services, &self.source, scope, state);
+        self.queries.ensure(services, &self.source, scope, state, Asked::AsItAppears);
         if self.has_lane(services) {
             self.favorites.ensure(services, scope, state);
         }

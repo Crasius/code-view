@@ -1,5 +1,6 @@
 //! Repository sections: with the option on, the overview's cards group their rows by repository,
-//! each group under a header that names the repository, counts its rows, says when the newest one
+//! each group under a header that names the repository, counts its rows (those of its card's own
+//! answers: none while the card shows only rows other lists brought), says when the newest one
 //! changed on the host ("Last activity", or "Newest created" where the host's rows carry no update
 //! time, as Azure DevOps') and opens the repository's own list. That is the pull requests' age,
 //! not the list's: how current the list is says the card's chip, and the time's tooltip. Groups
@@ -39,8 +40,9 @@ pub(crate) struct Section<'a> {
     /// The connection the repository is reached through: its platform mark in the Favorites card.
     result: &'a ConnectionResult,
     repository_key: &'a str,
-    /// Its matching rows, without those on their way out.
-    count: usize,
+    /// What its header counts: its matching rows of its card's own answers, without those on
+    /// their way out; none before its card's own list answered (`ConnectionResult::has_own_answer`).
+    counted: Option<usize>,
     /// Its most recently updated row; `None` while only leaving rows are left in it.
     newest: Option<&'a PullRequestSummary>,
     /// A row of it carries the host's update time; else its rows' times are creation times.
@@ -73,11 +75,14 @@ impl Section<'_> {
         }
     }
 
-    /// "team/app, 3 pull requests, expanded": what the header says to a screen reader.
+    /// "team/app, 3 pull requests, expanded": what the header says to a screen reader; without a
+    /// count while its card's own list has not answered.
     fn accessible_name(&self) -> String {
-        let rows = counted(self.count, "pull request", "pull requests");
+        let rows = self.counted.map_or_else(String::new, |count| {
+            format!(", {}", counted(count, "pull request", "pull requests"))
+        });
         let state = if self.is_open { "expanded" } else { "collapsed" };
-        format!("{}, {rows}, {state}", self.place())
+        format!("{}{rows}, {state}", self.place())
     }
 }
 
@@ -133,6 +138,7 @@ fn section<'a>(
     sections: &RepositorySections,
 ) -> Section<'a> {
     let mut count = 0;
+    let mut own = 0;
     let mut newest: Option<&'a PullRequestSummary> = None;
     let mut leaving_left: f32 = 0.0;
     let mut has_update_time = false;
@@ -140,6 +146,7 @@ fn section<'a>(
         match row {
             Row::Item(_, pull_request) => {
                 count += 1;
+                own += usize::from(result.counts(pull_request));
                 has_update_time |= pull_request.updated_at.is_some();
                 let pull_request: &'a PullRequestSummary = pull_request;
                 if newest.is_none_or(|known| known.last_activity() < pull_request.last_activity()) {
@@ -154,7 +161,7 @@ fn section<'a>(
         card,
         result,
         repository_key,
-        count,
+        counted: result.has_own_answer().then_some(own),
         newest,
         has_update_time,
         is_open: !sections.is_collapsed(card, &result.connection_id, repository_key),
@@ -277,7 +284,8 @@ impl Activity {
     }
 }
 
-/// The repository's key (its namespace quiet, its name strong), the row count in a chip and, at
+/// The repository's key (its namespace quiet, its name strong), the row count in a chip (none
+/// before the card's own list answered) and, at
 /// the right end, when the newest row changed (`activity`), between `room`'s ends: a narrow card
 /// drops the time first, then cuts the key. Returns whether the key was cut and where the time
 /// went.
@@ -290,28 +298,31 @@ fn paint_text(
     center_y: f32,
 ) -> (bool, Option<Rect>) {
     let chip_font = FontId::proportional(style::SMALL_SIZE - 1.0);
-    let count =
-        painter.layout_no_wrap(section.count.to_string(), chip_font, palette.text_secondary);
-    let chip_width = chip_width(&count);
+    let count = section
+        .counted
+        .map(|count| painter.layout_no_wrap(count.to_string(), chip_font, palette.text_secondary));
+    let chip_width = count.as_ref().map_or(0.0, |count| chip_width(count) + style::SPACE_S);
     let updated = activity.map(|activity| {
         let small = FontId::proportional(style::SMALL_SIZE);
         painter.layout_no_wrap(activity.text.clone(), small, palette.text_secondary)
     });
     let job = key_job(section.repository_key, palette);
     let key_width = painter.layout_job(job.clone()).size().x;
-    let needed = key_width + style::SPACE_S + chip_width;
+    let needed = key_width + chip_width;
     let updated = updated.filter(|time| left + needed + style::SPACE_L + time.size().x <= right);
     let key_right = updated.as_ref().map_or(right, |time| right - time.size().x - style::SPACE_L);
-    let key = elide::job(painter, job, key_right - left - style::SPACE_S - chip_width);
+    let key = elide::job(painter, job, key_right - left - chip_width);
     let is_cut = key.elided;
     let key_end = left + key.size().x;
     painter.galley(pos2(left, center_y - key.size().y / 2.0), key, palette.text);
-    let chip = Rect::from_min_size(
-        pos2(key_end + style::SPACE_S, center_y - CHIP_HEIGHT / 2.0),
-        vec2(chip_width, CHIP_HEIGHT),
-    );
-    let border = Stroke::new(1.0, palette.border);
-    paint_chip(painter, chip, count, (palette.surface, palette.text_secondary), Some(border));
+    if let Some(count) = count {
+        let chip = Rect::from_min_size(
+            pos2(key_end + style::SPACE_S, center_y - CHIP_HEIGHT / 2.0),
+            vec2(chip_width - style::SPACE_S, CHIP_HEIGHT),
+        );
+        let border = Stroke::new(1.0, palette.border);
+        paint_chip(painter, chip, count, (palette.surface, palette.text_secondary), Some(border));
+    }
     let time = updated.map(|time| {
         let at = pos2(right - time.size().x, center_y - time.size().y / 2.0);
         let rect = Rect::from_min_size(at, time.size());

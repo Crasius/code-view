@@ -155,15 +155,22 @@ impl PageCache {
     /// A copy of the remembered answer for `key`, marked as recently used; an answer saved by an
     /// earlier run is decoded now and counts as stale.
     pub fn get<T: PageValue>(&mut self, key: &str) -> Option<T> {
+        self.read(key, T::clone)
+    }
+
+    /// What `read` makes of the remembered answer for `key`, which it borrows: no copy of the
+    /// answer. Marks it as recently used and decodes one saved by an earlier run, as [`Self::get`].
+    pub fn read<T: PageValue, R>(&mut self, key: &str, read: impl FnOnce(&T) -> R) -> Option<R> {
         if let Some(bytes) = self.saved.remove(key) {
             let (answered, bytes) = open_envelope(&bytes)?;
-            let value = T::from_cold(bytes)?;
-            let weight = memory::debug_weight(&value);
-            let entry = Entry { value: Arc::new(value.clone()), stamps: Stamps::saved(answered) };
+            let value = Arc::new(T::from_cold(bytes)?);
+            let weight = memory::debug_weight(&*value);
+            let made = read(&value);
+            let entry = Entry { value, stamps: Stamps::saved(answered) };
             self.entries.insert(key.to_owned(), entry, weight);
-            return Some(value);
+            return Some(made);
         }
-        self.entries.get(key)?.value.downcast_ref::<T>().cloned()
+        self.entries.get(key)?.value.downcast_ref::<T>().map(read)
     }
 
     /// The stamps of the answer held for `key`, also of one saved by an earlier run that the

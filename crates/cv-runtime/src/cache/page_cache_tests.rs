@@ -57,6 +57,30 @@ fn saved_answers_come_back_stale_and_memory_only_ones_stay_out() {
     assert_eq!(restarted.get::<Arc<[PipelineRun]>>("runs"), None);
 }
 
+/// A read borrows the answer held in memory and one saved by an earlier run alike, and leaves the
+/// answer there for the next read: what a picker open on every frame reads without a copy.
+#[test]
+fn a_read_borrows_the_answer_held_and_the_one_saved() {
+    let dir = cv_testkit::ScratchDir::new("page-cache-read");
+    let cold = ColdTier::new(&dir.app_paths());
+    let mut cache = PageCache::with_cold(cold.clone());
+    cache.put("repositories", vec![repository()], 10.0);
+    let keys = |cache: &mut PageCache| {
+        cache.read("repositories", |held: &Vec<RepositoryInfo>| {
+            held.iter().map(|info| info.key.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(keys(&mut cache), Some(vec!["group/app".to_owned()]));
+    assert_eq!(cache.read("missing", |held: &Vec<RepositoryInfo>| held.len()), None);
+    assert_eq!(cache.read("repositories", |held: &u32| *held), None, "another type is a miss");
+    cold.flush();
+
+    let mut restarted = PageCache::with_cold(cold);
+    assert_eq!(keys(&mut restarted), Some(vec!["group/app".to_owned()]), "decoded from the disk");
+    assert_eq!(keys(&mut restarted), Some(vec!["group/app".to_owned()]), "and held after that");
+    assert!(restarted.is_stale("repositories", 0.0), "a saved answer still refreshes at once");
+}
+
 /// Regression (second review of the list switch, finding 16): the list answers an earlier version
 /// saved under the page kind stayed on the disk and were read into memory at every start, though
 /// nothing asks for them since the lists have a store of their own. The format version moved on:

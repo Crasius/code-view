@@ -12,18 +12,23 @@ use cv_services::Services;
 use cv_testkit::clock::ManualClock;
 use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, ask_unit, unit};
 use cv_testkit::{Clicks, ScratchDir, samples};
+use cv_widgets::freshness::action;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::listing::{Keep, ListAsk, Listed, Truncated, UnitRequest, UnitRows};
 use review_core::{
     AccessProblem, Clock, Connection, ProblemAction, ProviderError, ProviderKind, PullRequestScope,
-    StateFilter, WallTime,
+    RepositoryInfo, StateFilter, WallTime,
 };
 use review_store::ListFilters;
 
+use crate::pull_request_list::filters::BROWSE_REPOSITORIES;
 use crate::pull_request_list::queries::{CardFreshness, Moment, card_freshness};
 use crate::pull_request_list::{ListSource, PullRequestListPage};
+
+mod known;
+mod opening;
 
 const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
 
@@ -39,6 +44,9 @@ struct Host {
     whole: Arc<Mutex<HashMap<String, UnitRows>>>,
     asked: Arc<Mutex<Vec<String>>>,
     overview: Vec<&'static str>,
+    /// The repository page and the Favorites lane list a repository through one unit
+    /// ([`shared_unit`]), as every provider plans it.
+    shares_units: bool,
 }
 
 impl Host {
@@ -65,6 +73,11 @@ impl Script for Host {
     fn list_units(&self, ask: &ListAsk) -> Listed {
         let named = ask.repository.clone().or_else(|| ask.repositories.first().cloned());
         let units = match named {
+            Some(label) if self.shares_units => {
+                let id = format!("repo:{label}:{}", ask.state.name());
+                let id = review_core::listing::UnitId::new(&id);
+                vec![review_core::listing::ListUnit { id, label, ..ask_unit(ask) }]
+            }
             Some(label) => vec![review_core::listing::ListUnit { label, ..ask_unit(ask) }],
             None if self.overview.is_empty() => vec![ask_unit(ask)],
             None => self.overview.iter().map(|id| unit(id)).collect(),
@@ -114,6 +127,11 @@ fn favorite_unit(repository: &str) -> String {
     ask_unit(&ask).id.to_string()
 }
 
+/// The one unit of `repository` in state Open of a host that [`Host::shares_units`].
+fn shared_unit(repository: &str) -> String {
+    format!("repo:{repository}:{}", StateFilter::Open.name())
+}
+
 /// The repository page's unit of `repository` in its default filters.
 fn repository_unit(repository: &str) -> String {
     let source =
@@ -138,6 +156,13 @@ struct Scene {
     navigator: Navigator,
     host: Host,
     stars: Vec<&'static str>,
+    /// What the Repositories page cached of the connection's repositories.
+    repositories: Vec<RepositoryInfo>,
+    /// Settings the test sets before the first frame.
+    prepare: fn(&mut Services),
+    /// Another page shows: each frame reads the page ahead (`PullRequestListPage::warm`) instead
+    /// of showing it.
+    is_hidden: bool,
     clock: ManualClock,
     dir: Arc<ScratchDir>,
 }
@@ -158,10 +183,13 @@ impl Scene {
             token: Some("scripted".into()),
             ..samples::connection("gl", ProviderKind::GitLab, "https://gitlab.example.com")
         };
+        let cached = crate::repositories::unsearched_key(&connection);
+        services.cache.put(&cached, self.repositories.clone(), 0.0);
         services.connections.upsert(connection).expect("the test profile keeps tokens");
         for repository in &self.stars {
             services.settings.favorites.toggle("gl", repository);
         }
+        (self.prepare)(&mut services);
         services.set_clock(Arc::new(self.clock.clone()));
         services
     }
@@ -173,14 +201,48 @@ fn page(
     host: &Host,
     stars: &[&'static str],
 ) -> Harness<'static, Scene> {
+    page_with(name, (source, Vec::new()), host, stars)
+}
+
+/// [`page`], with the connection's `repositories` cached as the Repositories page caches them.
+fn page_with(
+    name: &str,
+    (source, repositories): (ListSource, Vec<RepositoryInfo>),
+    host: &Host,
+    stars: &[&'static str],
+) -> Harness<'static, Scene> {
+    prepared(name, (source, repositories), host, (stars, |_| {}))
+}
+
+/// [`page_with`], with settings `prepare` sets before the first frame.
+fn prepared(
+    name: &str,
+    (source, repositories): (ListSource, Vec<RepositoryInfo>),
+    host: &Host,
+    (stars, prepare): (&[&'static str], fn(&mut Services)),
+) -> Harness<'static, Scene> {
+    let dir = Arc::new(ScratchDir::new(name));
+    prepared_in(dir, (source, repositories), host, (stars, prepare))
+}
+
+/// [`prepared`] in the data folder `dir`: a second harness on the same folder is the next run.
+fn prepared_in(
+    dir: Arc<ScratchDir>,
+    (source, repositories): (ListSource, Vec<RepositoryInfo>),
+    host: &Host,
+    (stars, prepare): (&[&'static str], fn(&mut Services)),
+) -> Harness<'static, Scene> {
     let state = Scene {
         services: None,
         page: PullRequestListPage::new(source),
         navigator: Navigator::default(),
         host: host.clone(),
         stars: stars.to_vec(),
+        repositories,
+        prepare,
+        is_hidden: false,
         clock: ManualClock::new(START),
-        dir: Arc::new(ScratchDir::new(name)),
+        dir,
     };
     Harness::builder().with_size([1280.0, 900.0]).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, scene: &mut Scene| {
@@ -188,9 +250,13 @@ fn page(
                 cv_base::theme::fonts::install(ui.ctx());
                 scene.services = Some(scene.make(ui.ctx().clone()));
             }
-            let Scene { services, page, navigator, .. } = scene;
+            let Scene { services, page, navigator, is_hidden, .. } = scene;
             let services = services.as_mut().expect("made above");
-            page.show(ui, services, navigator);
+            if *is_hidden {
+                page.warm(services);
+            } else {
+                page.show(ui, services, navigator);
+            }
             services.end_frame(ui.ctx());
         },
         state,
@@ -325,7 +391,8 @@ fn a_starred_repository_that_is_gone_offers_remove_star() {
     assert!(!favorites.contains("gl", "acme/gone"), "the star is gone");
 }
 
-/// The same on the repository's own page: no star to remove, only the way to the repositories.
+/// The same on the repository's own page: no star to remove, only the way to the repositories of
+/// its connection (review of round b's last round, entry 10).
 #[test]
 fn a_gone_repository_page_offers_the_repositories() {
     let host =
@@ -338,7 +405,8 @@ fn a_gone_repository_page_offers_the_repositories() {
     assert!(harness.query_by_label_contains("Remove star").is_none());
     harness.click_at(button(&harness, "Open repositories acme/gone"));
     harness.step();
-    assert_eq!(routed(&mut harness), Some(Route::Repositories));
+    let connection = Route::Connection { connection_id: "gl".into() };
+    assert_eq!(routed(&mut harness), Some(connection), "its connection's repositories");
 }
 
 /// Regression: one failing unit failed the whole header with the first failure's text. Two of
@@ -439,21 +507,91 @@ fn a_planned_retry_names_its_time() {
     assert!(harness.query_by_label_contains(" Next try in ").is_some(), "{text}");
 }
 
-/// Regression: a unit cut at its row limit listed its newest rows as if they were all. The card
-/// ends with a footer that says so and offers the repositories.
+/// The repository page of `repository` on `gl`.
+fn repository_page(repository: &str) -> ListSource {
+    ListSource::Repository { connection_id: "gl".into(), repository_key: repository.into() }
+}
+
+/// An answer of `rows` cut at its row limit, of `total` rows on the host.
+fn cut(rows: Vec<review_core::PullRequestSummary>, total: Option<u64>) -> UnitRows {
+    let truncated = Truncated { shown: rows.len(), total };
+    UnitRows { truncated: Some(truncated), ..UnitRows::full(rows) }
+}
+
+/// Regression: a connection's card cut at its row limit offered "Open repositories" and told the
+/// user to star one, though the overview's repository filter lists a repository's own newest rows.
+/// The footer says how many show and "Choose repository" opens the repository picker.
 #[test]
-fn a_truncated_card_says_so_and_offers_the_repositories() {
+fn a_cut_overview_card_offers_the_repository_filter() {
     let rows = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
-    let truncated = Truncated { shown: 2, total: Some(250) };
-    let host = Host::default()
-        .whole(&overview_unit(), UnitRows { truncated: Some(truncated), ..UnitRows::full(rows) });
-    let mut harness = overview("sources-truncated", &host);
+    let host = Host::default().whole(&overview_unit(), cut(rows, Some(250)));
+    let mut harness = overview("sources-cut-overview", &host);
     settle(&mut harness);
-    assert!(has(
-        &harness,
-        "Showing the newest 2 pull requests. Star a repository to list all of its pull requests."
-    ));
-    harness.click_at(button(&harness, "Open repositories"));
+    assert!(has(&harness, "Showing the newest 2 pull requests."));
+    assert!(!has(&harness, "Star a repository to list all of its pull requests"), "the old text");
+    let browse = |harness: &Harness<'_, Scene>| {
+        harness.query_by_role_and_label(Role::MenuItem, BROWSE_REPOSITORIES).is_some()
+    };
+    assert!(!browse(&harness), "the picker is closed");
+    harness.click_at(button(&harness, action::CHOOSE_REPOSITORY));
+    // The click's frame asks, the next opens the picker, its first frame measures the list.
+    harness.run_steps(5);
+    assert!(browse(&harness), "the repository picker opened");
+    assert_eq!(routed(&mut harness), None, "the page stays");
+}
+
+/// A card of one repository cut at its row limit says how many of the most recently updated pull
+/// requests show and of how many, and opens the repository on its host where its web address is
+/// at hand; without one it only says so.
+#[test]
+fn a_cut_repository_card_names_its_count_and_total() {
+    let unit = repository_unit("acme/app");
+    let rows = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
+    let host = Host::default().whole(&unit, cut(rows, Some(250)));
+    let info = RepositoryInfo {
+        key: "acme/app".into(),
+        name: "app".into(),
+        description: None,
+        web_url: "https://gitlab.example.com/acme/app".into(),
+        default_branch: Some("main".into()),
+    };
+    let source = (repository_page("acme/app"), vec![info]);
+    let mut harness = page_with("sources-cut-repository", source, &host, &[]);
+    settle(&mut harness);
+    assert!(has(&harness, "Showing the 2 most recently updated pull requests of 250."));
+    harness.click_at(button(&harness, "Open acme/app in browser"));
     harness.step();
-    assert_eq!(routed(&mut harness), Some(Route::Repositories));
+    assert_eq!(opened(&harness), ["https://gitlab.example.com/acme/app"]);
+
+    let host = Host::default().whole(&unit, cut(vec![samples::summary("acme/app", 1)], None));
+    let mut harness =
+        page("sources-cut-repository-unknown", repository_page("acme/app"), &host, &[]);
+    settle(&mut harness);
+    assert!(has(&harness, "Showing the 1 most recently updated pull request."));
+    let action = harness.query_by_role_and_label(Role::Button, "Open acme/app in browser");
+    assert!(action.is_none(), "no web address at hand: no action");
+}
+
+/// Regression: one failed source of a card marked every row of it "was not updated", also the rows
+/// of the source that answered. Only a row every source that names it failed says so, naming the
+/// source; the card's header still names the failed one.
+#[test]
+fn a_row_of_a_healthy_source_carries_no_failure() {
+    let healthy = || UnitAnswers::default().rows("mine:a", vec![samples::summary("acme/app", 1)]);
+    let answers = healthy().rows("mine:b", vec![samples::summary("acme/app", 2)]);
+    let host = Host { overview: vec!["mine:a", "mine:b"], ..Host::new(answers) };
+    let mut harness = overview("sources-row-failure", &host);
+    settle(&mut harness);
+    host.answer(healthy().failing("mine:b", network()));
+    harness.click_at(button(&harness, "Refresh gl"));
+    settle(&mut harness);
+    let state = card_state(&harness);
+    let names = matches!(&state, Some(CardFreshness::Failed { message, .. }) if message.starts_with("mine:b: "));
+    assert!(names, "the header names the failed source: {state:?}");
+    let failed: Vec<String> = harness
+        .query_all_by_label_contains("was not updated")
+        .filter_map(|node| node.accesskit_node().label())
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].starts_with("!2 was not updated: mine:b: "), "{failed:?}");
 }

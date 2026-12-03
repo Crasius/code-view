@@ -111,8 +111,9 @@ impl ListStore {
     /// The list of `key` has a recipe: [`Self::set_recipe`] set one, or the saved units brought
     /// it, no change of its connection and no eviction dropped it since, and every unit it names
     /// has a record. An entry restored without its unit files (skipped as another layout version,
-    /// or damaged) has none until it is planned again: its units would have no record, so nothing
-    /// would ever load them. The cost grows with the list's own units only.
+    /// or damaged, or a unit that never answered, since only answered units are saved) has none
+    /// until it is planned again: its units would have no record, so nothing would ever load them.
+    /// The cost grows with the list's own units only.
     pub fn has_recipe(&self, key: &ListKey) -> bool {
         let state = self.lock();
         let held = state.units.get(&key.connection);
@@ -160,11 +161,15 @@ impl ListStore {
         let mut state = self.lock();
         state.expire(now);
         let State { tick, rows, units, entries, .. } = &mut *state;
+        let entry = entries.get(key)?;
+        // Built from borrows of the store: the other entries bring a role list's known rows.
+        let fresh = (!entry.is_built_at(*tick))
+            .then(|| entry.build(key, units.get(&key.connection), rows, entries));
         let entry = entries.get_mut(key)?;
         if is_shown {
             entry.shown_at = Some(now);
         }
-        Some(entry.view(key, *tick, units.get(&key.connection), rows).clone())
+        Some(entry.view(*tick, fresh).clone())
     }
 
     /// The units the list of `key` names now, the found ones included; none before its recipe is

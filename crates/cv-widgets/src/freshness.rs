@@ -108,6 +108,8 @@ pub enum SourceAction {
     Retry,
     Authorize,
     RemoveStar,
+    /// A repository that is gone, not starred: the Repositories page, where it can be found again.
+    OpenRepositories,
     None,
 }
 
@@ -124,6 +126,7 @@ pub enum ChipAction {
     RetrySource(usize),
     AuthorizeSource(usize),
     RemoveStarOf(usize),
+    OpenRepositoriesOf(usize),
     RetryAll,
 }
 

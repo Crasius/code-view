@@ -48,6 +48,8 @@ pub mod action {
     pub const RETRY: &str = "Retry";
     pub const REMOVE_STAR: &str = "Remove star";
     pub const OPEN_REPOSITORIES: &str = "Open repositories";
+    pub const CHOOSE_REPOSITORY: &str = "Choose repository";
+    pub const OPEN_IN_BROWSER: &str = "Open in browser";
 }
 
 const FIX: &[Word] = &[Word { text: action::FIX, press: Press::Act(ChipAction::Fix) }];

@@ -21,6 +21,18 @@
 //!   back, or the store took the want back), the ask is owed again and asked at once. A load that
 //!   still flies while its card is off the set serves the ask when it lands: the card that comes
 //!   back is not asked a second time.
+//! - **A repository page the owner opened**: its lists without an answer of their own in this run
+//!   are owed as by the owner's refresh, so the first frame that leases them asks them by the owner;
+//!   one whose load flies (the Favorites lane's, or the page's own before the owner left and came
+//!   back) is not asked again, its load answers it. The rows other lists brought show meanwhile
+//!   (`Lists::view`, known rows). Opened by hand means
+//!   the shown page built its cards for the first time (a navigation: the menu, a row's or a
+//!   section's arrow, a footer, back and forward) or for a state the owner switched to on it
+//!   (`listing::Asked::ByOwner`). A first build without a list (no stamp of the connection yet)
+//!   opens nothing; the owner's first build that has one does. A rebuild the app makes asks in the
+//!   class its lease gives: a connection or token change, the lists' epoch, a read-ahead (`warm`,
+//!   also of a state switched elsewhere), a page kept or caught up while another shows. A page is
+//!   shown before a read-ahead builds it: a read-ahead warms the pages the owner left.
 //! - **The page's Retry of failed cards**: a failed card collapsed or below the fold is what the
 //!   header's "Not updated" speaks of. The page's Retry leases it with the shown ones until its
 //!   load landed, answered or failed, and asks it by the owner; a healthy card off screen is still
@@ -29,10 +41,12 @@
 use std::collections::{HashMap, HashSet};
 
 use cv_runtime::lists::policy::{BACKGROUND, KEPT, SHOWN};
-use cv_runtime::lists::{ConnectionStamp, Lease, ListKey, Want};
+use cv_runtime::lists::{ConnectionStamp, Lease, ListKey, Origin, UnitNote, Want};
 use cv_services::Services;
 use cv_services::lists::Lists;
 use review_core::WallTime;
+
+use super::listing::Asked;
 
 /// The owner's refresh and retry.
 pub(crate) const BY_USER: Want = Want { by_user: true, class: 0 };
@@ -60,6 +74,15 @@ pub(crate) struct Leasing {
     retrying: HashSet<ListKey>,
     /// The cards of the last-used other state filter, kept current in the background.
     other: Vec<ListKey>,
+    /// The cards were built by the owner's hand with a list (`Asked::ByOwner`, a key): a later
+    /// rebuild is no opening of the page. A build by the app or one without a key (no stamp of
+    /// the connection yet) leaves it, so the owner's first build that has a list opens the page.
+    is_built: bool,
+    /// The state filter switched: set by [`Self::switch_state`] and consumed by the
+    /// [`Self::rebuilt`] of the same rebuild, which opens the page only when the shown page
+    /// follows the owner (`Asked::ByOwner`); a switch a read-ahead follows opens nothing, and the
+    /// page shown later has its cards already.
+    is_switched: bool,
 }
 
 impl Leasing {
@@ -172,6 +195,7 @@ impl Leasing {
     /// The page switched to another state filter: the cards leased last become the other state's,
     /// kept current in the background, unless none was leased.
     pub(crate) fn switch_state(&mut self) {
+        self.is_switched = true;
         if !self.leased.is_empty() {
             self.other = std::mem::take(&mut self.leased);
         }
@@ -200,6 +224,29 @@ impl Leasing {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn relist_for_test(&self, services: &Services) {
         services.lists.refresh(&self.leased, Want { by_user: false, class: SHOWN });
+    }
+
+    /// The cards were rebuilt for `keys`: only the debts to cards that are still there stay. A
+    /// repository page the owner opened (`Asked::ByOwner`: the shown page, on its first build with
+    /// a list or the owner's state switch) owes its lists without an answer of their own in this
+    /// run the owner's refresh, unless a load of theirs flies: that load answers them, and a second
+    /// request would ask the host the same again. A rebuild the app makes (a connection changed, a
+    /// read-ahead, the overview's, whose groups ask when expanded) asks nothing (module doc).
+    pub(super) fn rebuilt(&mut self, services: &Services, keys: &HashSet<&ListKey>, asked: Asked) {
+        let is_switch = std::mem::take(&mut self.is_switched);
+        let by_hand = asked == Asked::ByOwner && !keys.is_empty();
+        let is_first = by_hand && !self.is_built;
+        self.is_built |= by_hand;
+        self.keep_owed(keys);
+        if by_hand && (is_first || is_switch) {
+            let is_answered = |key: &ListKey| {
+                let answered = |note: &UnitNote| note.origin == Some(Origin::Answered);
+                services.lists.view(key).is_some_and(|view| view.units.iter().any(answered))
+            };
+            let is_waiting = |key: &&&ListKey| !is_answered(key) && !services.lists.is_loading(key);
+            let unanswered = keys.iter().filter(is_waiting).map(|key| (*key).clone());
+            self.refresh(services, unanswered.collect::<Vec<_>>());
+        }
     }
 
     /// The cards were rebuilt: only the debts to cards that are still there stay.
