@@ -1809,9 +1809,8 @@ fn wait_background_idle_without_frames(harness: &Harness<'_, ReviewApp>) {
 /// pause or fails at the gate. So the next request of this `api` that the host sees is "Retry
 /// now"'s probe, for as long as the pause lasts; requests of the host's other API are not covered.
 /// A hold or a phase of this `api` armed after this one meets no request of an earlier phase still
-/// on its way. Not
-/// [`wait_background_idle_without_frames`]: a request that waits out the pause keeps its work
-/// running until the pause ends.
+/// on its way. Not [`wait_background_idle_without_frames`]: a request that waits out the pause
+/// keeps its work running until the pause ends.
 fn wait_for_the_paused_gate_to_drain(origin: &str, api: review_core::http::Api) {
     let _step = cv_testkit::step(format!("waiting without a frame for {origin}'s {api:?} gate"));
     assert!(
