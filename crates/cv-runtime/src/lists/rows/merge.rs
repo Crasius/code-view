@@ -16,8 +16,15 @@ pub(super) fn takes_over(
 ) -> bool {
     match (row.updated_at, held.updated_at) {
         (Some(incoming), Some(kept)) if incoming != kept => incoming > kept,
-        _ => asked >= held_asked || held_asked > now,
+        _ => is_newer_ask(asked, held_asked, now),
     }
+}
+
+/// A copy asked at `asked` is the newer one over one asked at `held_asked`, at `now`: asked as late
+/// or later, or the held one was asked after now, before the wall clock was set back. The rule of
+/// rule 3 of the module doc, and of a row's status (`Rows::learn_status`).
+pub(super) fn is_newer_ask(asked: WallTime, held_asked: WallTime, now: WallTime) -> bool {
+    asked >= held_asked || held_asked > now
 }
 
 /// A live listing's `row`, whose reviewers were named for `named_for`, over the `held` copy, whose

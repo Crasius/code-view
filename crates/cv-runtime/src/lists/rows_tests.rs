@@ -5,15 +5,17 @@ use std::time::Duration;
 
 use review_core::listing::{Reports, ReviewerReport};
 use review_core::{
-    DiffStat, Label, PullRequestState, PullRequestSummary, ReviewVote, Reviewer, RunStatus,
-    StateFilter, Timestamp, UserIdentity,
+    Check, CheckState, DiffStat, Label, PullRequestState, PullRequestSummary, ReviewVote, Reviewer,
+    RowStatus, RunStatus, StateFilter, Timestamp, UserIdentity,
 };
 
 use super::{Incoming, Rows};
 use crate::lists::fixture::{
     at, full, key, planned, planned_reporting, pr, row, shown, store, unit_key, updated,
 };
-use crate::lists::{Observation, Overlay, Source, Want};
+use crate::lists::{
+    Checks, HeldStatus, ListStore, Observation, Overlay, Source, StatusPart, Under, Want, columns,
+};
 
 /// What a write asks of the units that list its row.
 const AFTER_WRITE: Want = Want { by_user: false, class: 1 };
@@ -986,4 +988,288 @@ fn rows_without_an_update_time_follow_the_later_ask() {
     store.merge_answer(&unit_key("repository"), at(15), full(answer));
     assert_eq!(store.row(&pr(1)).unwrap().title, "by the overview", "asked later");
     assert_eq!(store.row(&pr(2)).unwrap().title, "renamed on the host");
+}
+
+// The row status beside the row (`rows/status.rs`): what a list shows of it and of the listing.
+
+/// A status that passed its one check, with `reviewers` where it names them.
+fn passed(reviewers: Option<Vec<Reviewer>>) -> RowStatus {
+    let checks = vec![Check::new("build", CheckState::Passed)];
+    RowStatus { checks, reviewers, ..RowStatus::default() }
+}
+
+/// A status that failed its one check, without reviewers.
+fn failed() -> RowStatus {
+    RowStatus { checks: vec![Check::new("build", CheckState::Failed)], ..RowStatus::default() }
+}
+
+/// `status` asked at `asked` seconds under the row's `head` and the listed `rollup`.
+fn part(
+    status: RowStatus,
+    asked: u64,
+    head: Option<&str>,
+    rollup: Option<CheckState>,
+) -> StatusPart {
+    let under = Under { head: head.map(str::to_owned), rollup, listed_at: None, mark: 0 };
+    StatusPart { status: Some(status), asked: at(asked), under }
+}
+
+/// The status the store holds for pull request `number`.
+fn held(store: &ListStore, number: u64) -> Option<HeldStatus> {
+    store.statuses(&[pr(number)]).1.remove(0)
+}
+
+/// What the row of pull request `number` shows: its checks column in words, its reviewers with
+/// their votes, and whether the listing overrules the status.
+fn shown_columns(store: &ListStore, number: u64) -> (String, Vec<String>, bool) {
+    let row = store.row(&pr(number)).expect("a held row");
+    let held = held(store, number);
+    let columns = columns(&row, held.as_ref());
+    let checks = match columns.checks {
+        Checks::Listed(rollup) => format!("listed {rollup:?}"),
+        Checks::Unreported => "unreported".to_owned(),
+        Checks::Known(status) => format!("known {:?}", status.verdict()),
+    };
+    let vote = |reviewer: &Reviewer| format!("{}:{:?}", reviewer.identity.id, reviewer.vote);
+    (checks, columns.reviewers.iter().map(vote).collect(), columns.is_overruled)
+}
+
+fn ann(vote: ReviewVote) -> Reviewer {
+    let identity = UserIdentity {
+        id: "ann".into(),
+        display_name: "Ann".into(),
+        login: None,
+        avatar_url: None,
+    };
+    Reviewer { identity, vote, is_required: false, is_group: false }
+}
+
+/// `row` with the listing's combined checks `checks`.
+fn rolled(row: PullRequestSummary, checks: RunStatus) -> PullRequestSummary {
+    PullRequestSummary { checks: Some(checks), ..row }
+}
+
+/// A store at 100 s, past every ask of the tests below, with a unit `search` that reports
+/// everything, `rest` that reports nothing and `slim` that reports no reviewers.
+fn status_store() -> ListStore {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    let units = [("search", FULL), ("rest", Reports::NOTHING), ("slim", SLIM)];
+    planned_reporting(&store, &key(StateFilter::Open), &units);
+    store
+}
+
+/// Lists `rows` through the unit `unit`, asked at `asked` seconds.
+fn list(store: &ListStore, unit: &str, asked: u64, rows: Vec<PullRequestSummary>) {
+    store.merge_answer(&unit_key(unit), at(asked), full(rows));
+}
+
+#[test]
+fn a_row_status_newer_than_a_listing_wins() {
+    let store = status_store();
+    list(&store, "search", 0, vec![rolled(row(1), RunStatus::Failed)]);
+    store.learn_status(vec![(pr(1), part(passed(None), 10, None, None))]);
+    let (checks, _, is_overruled) = shown_columns(&store, 1);
+    assert_eq!(checks, "known Some(Passed)", "the listing was sent before the status");
+    assert!(!is_overruled);
+}
+
+/// A listing sent after the status's request wins where its rollup differs from the verdict and
+/// from the rollup the request went out under, and where its votes differ; a newer status wins
+/// again.
+#[test]
+fn a_listing_newer_than_a_row_status_wins() {
+    let store = status_store();
+    let listed = PullRequestSummary { reviewers: vec![ann(ReviewVote::None)], ..row(1) };
+    list(&store, "search", 0, vec![rolled(listed.clone(), RunStatus::Failed)]);
+    let answered = RowStatus { reviewers: Some(vec![ann(ReviewVote::None)]), ..failed() };
+    let failed_rollup = Some(CheckState::Failed);
+    store.learn_status(vec![(pr(1), part(answered.clone(), 10, None, failed_rollup))]);
+    assert_eq!(shown_columns(&store, 1).0, "known Some(Failed)");
+
+    let approved = PullRequestSummary { reviewers: vec![ann(ReviewVote::Approved)], ..listed };
+    list(&store, "search", 20, vec![rolled(approved.clone(), RunStatus::Succeeded)]);
+    let (checks, votes, is_overruled) = shown_columns(&store, 1);
+    assert_eq!(checks, "listed Some(Passed)");
+    assert_eq!(votes, ["ann:Approved"], "the newer listing's votes");
+    assert!(is_overruled);
+
+    list(&store, "search", 30, vec![rolled(approved.clone(), RunStatus::Failed)]);
+    let (checks, ..) = shown_columns(&store, 1);
+    assert_eq!(checks, "known Some(Failed)", "the rollup the request went out under");
+    list(&store, "search", 40, vec![approved]);
+    assert_eq!(shown_columns(&store, 1).0, "known Some(Failed)", "no rollup");
+
+    store.learn_status(vec![(pr(1), part(answered, 50, None, None))]);
+    let (checks, votes, is_overruled) = shown_columns(&store, 1);
+    assert_eq!(checks, "known Some(Failed)", "a newer status lifts the overrule");
+    assert_eq!(votes, ["ann:None"]);
+    assert!(!is_overruled);
+}
+
+/// GitHub's rollup counts optional checks, the verdict only required ones: a failed optional check
+/// shows in the rollup the request went out under and in every listing after it, and leaves the
+/// status standing.
+#[test]
+fn a_rollup_that_did_not_change_since_the_request_leaves_the_answer() {
+    let store = status_store();
+    list(&store, "search", 0, vec![rolled(row(1), RunStatus::Failed)]);
+    let failed_rollup = Some(CheckState::Failed);
+    store.learn_status(vec![(pr(1), part(passed(None), 10, None, failed_rollup))]);
+    list(&store, "search", 20, vec![rolled(row(1), RunStatus::Failed)]);
+    assert_eq!(shown_columns(&store, 1).0, "known Some(Passed)");
+    list(&store, "search", 30, vec![rolled(row(1), RunStatus::Running)]);
+    let (checks, ..) = shown_columns(&store, 1);
+    assert_eq!(checks, "listed Some(Pending)", "a rollup that changed since wins");
+}
+
+/// A unit that does not report the checks keeps the held rollup: it is no newer word on them.
+#[test]
+fn a_listing_that_reports_no_checks_is_no_newer_listing() {
+    let store = status_store();
+    list(&store, "search", 0, vec![rolled(row(1), RunStatus::Failed)]);
+    store.learn_status(vec![(pr(1), part(passed(None), 10, None, None))]);
+    list(&store, "rest", 20, vec![row(1)]);
+    let rollup = store.row(&pr(1)).and_then(|row| row.checks);
+    assert_eq!(rollup, Some(RunStatus::Failed), "kept");
+    assert_eq!(shown_columns(&store, 1).0, "known Some(Passed)");
+}
+
+/// A unit that does not report the reviewers keeps the held votes: a vote the status dropped does
+/// not come back over it.
+#[test]
+fn kept_votes_do_not_overrule_a_newer_status() {
+    let store = status_store();
+    let voted = PullRequestSummary { reviewers: vec![ann(ReviewVote::Approved)], ..row(1) };
+    list(&store, "search", 0, vec![voted]);
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 10, None, None))]);
+    list(&store, "slim", 20, vec![row(1)]);
+    let (_, votes, is_overruled) = shown_columns(&store, 1);
+    assert_eq!(votes, Vec::<String>::new(), "the status's word on the votes");
+    assert!(!is_overruled);
+}
+
+/// A copy the merge guard refuses moves no listing time.
+#[test]
+fn a_refused_listing_is_no_newer_listing() {
+    let store = status_store();
+    list(&store, "search", 0, vec![rolled(updated(row(1), 10), RunStatus::Failed)]);
+    store.learn_status(vec![(pr(1), part(passed(None), 10, None, None))]);
+    list(&store, "search", 20, vec![rolled(updated(row(1), 5), RunStatus::Running)]);
+    let (checks, ..) = shown_columns(&store, 1);
+    assert_eq!(checks, "known Some(Passed)", "the lagging copy was refused");
+}
+
+/// A detail keeps the listings' checks and reviewers: it is no newer listing of them.
+#[test]
+fn a_detail_is_no_newer_listing() {
+    let store = status_store();
+    list(&store, "search", 0, vec![rolled(row(1), RunStatus::Failed)]);
+    store.learn_status(vec![(pr(1), part(passed(None), 10, None, None))]);
+    store.learn_row(&pr(1), row(1), at(20));
+    assert_eq!(shown_columns(&store, 1).0, "known Some(Passed)");
+}
+
+/// A status that names its reviewers shows them, none included; one that names none shows the
+/// listing's.
+#[test]
+fn a_status_with_an_empty_reviewer_list_shows_no_reviewers() {
+    let store = status_store();
+    let asked = PullRequestSummary { reviewers: vec![ann(ReviewVote::None)], ..row(1) };
+    let second = PullRequestSummary { number: 2, ..asked.clone() };
+    list(&store, "search", 0, vec![asked, second]);
+    store.learn_status(vec![
+        (pr(1), part(passed(Some(Vec::new())), 10, None, None)),
+        (pr(2), part(passed(None), 10, None, None)),
+    ]);
+    assert_eq!(shown_columns(&store, 1).1, Vec::<String>::new(), "the status's empty list");
+    assert_eq!(shown_columns(&store, 2).1, ["ann:None"], "the listing's");
+}
+
+/// The host answered and left the pull request out: the row says so, with the listing's
+/// reviewers.
+#[test]
+fn a_status_the_host_left_out_says_unreported() {
+    let store = status_store();
+    list(&store, "search", 0, vec![rolled(row(1), RunStatus::Failed)]);
+    let under = Under { head: None, rollup: None, listed_at: None, mark: 0 };
+    store.learn_status(vec![(pr(1), StatusPart { status: None, asked: at(10), under })]);
+    assert_eq!(shown_columns(&store, 1).0, "unreported");
+}
+
+/// An answer asked earlier never replaces one asked later; with the clock set back before the
+/// held ask, the incoming one wins, as a listing's does.
+#[test]
+fn an_older_status_never_replaces_a_newer_one() {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL)]);
+    list(&store, "search", 0, vec![row(1)]);
+    store.learn_status(vec![(pr(1), part(passed(None), 20, None, None))]);
+    store.learn_status(vec![(pr(1), part(failed(), 10, None, None))]);
+    assert_eq!(shown_columns(&store, 1).0, "known Some(Passed)", "the later ask stays");
+
+    clock.jump_wall(-95_000);
+    store.learn_status(vec![(pr(1), part(failed(), 6, None, None))]);
+    let (checks, ..) = shown_columns(&store, 1);
+    assert_eq!(checks, "known Some(Failed)", "the held ask lies after now");
+}
+
+/// A status of another head than its row's is not kept, and a takeover that names another head
+/// drops the held one; a row that names no head keeps it.
+#[test]
+fn a_status_for_another_head_is_dropped() {
+    let store = status_store();
+    let headed = |head: &str| PullRequestSummary { head_sha: Some(head.into()), ..row(1) };
+    list(&store, "search", 0, vec![headed("a"), row(2)]);
+    store.learn_status(vec![
+        (pr(1), part(passed(None), 10, Some("b"), None)),
+        (pr(2), part(passed(None), 10, Some("x"), None)),
+    ]);
+    assert_eq!(held(&store, 1), None, "asked under another head");
+    assert!(held(&store, 2).is_some(), "the row names no head");
+
+    store.learn_status(vec![(pr(1), part(passed(None), 20, Some("a"), None))]);
+    assert!(held(&store, 1).is_some());
+    list(&store, "search", 30, vec![headed("a"), row(2)]);
+    assert!(held(&store, 1).is_some(), "the same head");
+    list(&store, "search", 40, vec![headed("c"), row(2)]);
+    assert_eq!(held(&store, 1), None, "a push");
+    assert!(held(&store, 2).is_some(), "the other row keeps its own");
+}
+
+/// "Add me as reviewer" for Ann, as `writes.rs` lays it, written at `written` seconds.
+fn add_ann(written: u64) -> Overlay {
+    Overlay {
+        row: pr(1),
+        apply: Arc::new(|row: &mut PullRequestSummary| {
+            let is_new = row.reviewers.iter().all(|reviewer| reviewer.identity.id != "ann");
+            if is_new {
+                row.reviewers.push(ann(ReviewVote::None));
+            }
+            is_new
+        }),
+        written: at(written),
+        expires: at(written + 120),
+    }
+}
+
+#[test]
+fn a_write_shows_on_a_status_learned_before_it() {
+    let store = status_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 10, None, None))]);
+    store.overlay(add_ann(20), AFTER_WRITE);
+    assert_eq!(shown_columns(&store, 1).1, ["ann:None"]);
+    store.retire_overlays();
+    assert_eq!(shown_columns(&store, 1).1, Vec::<String>::new(), "a reload by hand");
+}
+
+#[test]
+fn a_write_shows_on_a_status_learned_after_it() {
+    let store = status_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.overlay(add_ann(5), AFTER_WRITE);
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 10, None, None))]);
+    assert_eq!(shown_columns(&store, 1).1, ["ann:None"]);
 }

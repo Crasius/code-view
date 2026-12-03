@@ -323,10 +323,11 @@ impl PullRequestListPage {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, services: &mut Services, navigator: &mut Navigator) {
+        let cards = || self.queries.cards().iter().chain(self.favorites.cards());
+        self.statuses.poll(|key| cards().any(|card| card.lists(key)));
         let mut scope = self.follow(services);
         diff_stats::poll(services);
         self.warming.poll(services);
-        self.statuses.poll(&services.writes, services.now());
         self.poll_requests(services);
         // One read of the pauses for the bar and the chips alike.
         let moment = Moment::of(services);
@@ -586,7 +587,6 @@ impl PullRequestListPage {
             writes::record(services, &key, Effect::ReviewerAdded(Added::Me), Some(me));
         }
         self.sync(services, Reader::Shown);
-        self.statuses.poll(&services.writes, services.now());
     }
 
     /// The rows the page's cards show, each pull request once: the Favorites card's first.

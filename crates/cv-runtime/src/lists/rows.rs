@@ -42,8 +42,8 @@
 //!       maps otherwise), so the two sources cannot change the row back and forth. Otherwise the
 //!       requests stand with no time: votes a full source named for another state go, because no
 //!       source at hand can say what they are now, and a kept vote the host withdrew would
-//!       overrule the row status at every relist (`has_other_votes` in `cv-lists`'
-//!       `statuses.rs`). The held row's update time is not read: a detail and a slim answer move
+//!       overrule the row status at every relist (`has_other_votes` in `rows/status.rs`). The
+//!       held row's update time is not read: a detail and a slim answer move
 //!       it and keep the reviewers, and a slim answer can bring a row first, with none.
 //!     - No reviewer report: when the row names none, the held reviewers and their time stay;
 //!       reviewers it does name stand, with no time.
@@ -125,6 +125,15 @@
 //! the units that list its row are asked once more, and the overlay ends when one of them takes an
 //! answer asked at or after the expiry, at a reload by hand, or at [`OVERLAY_BOUND`] past the
 //! expiry.
+//!
+//! Beside its copies a record holds the row's status, its checks and votes as the app last read
+//! them (`status.rs`), with the ask times of the last takeovers that reported the checks and the
+//! votes. A status asked earlier never replaces one asked later (rule 3's ask rule); a status of
+//! another head than the row's goes, at its answer or at the takeover that names the new head; a
+//! status of a row the table does not hold is not kept, and a row that leaves takes its status
+//! with it. The overlays lie on the status's reviewers as they lie on the copy's. A status is held
+//! in memory only, and a unit's bytes take it in at the unit's next own answer, so they can lag
+//! the statuses until then.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -135,11 +144,14 @@ use review_core::listing::{Reports, ReviewerReport};
 use review_core::{PullRequestSummary, Timestamp, WallTime};
 
 pub use self::merge::take_shared;
-use self::merge::{detail_over, listing_over, takes_over};
+use self::merge::{detail_over, is_newer_ask, listing_over, takes_over};
+pub use self::status::{AskUnder, Checks, Columns, HeldStatus, StatusPart, Under, columns};
+use self::status::{Status, is_other_head, listed_parts, with_reviewers};
 use super::units::Want;
 use crate::route::PullRequestKey;
 
 mod merge;
+mod status;
 
 /// How long an overlay past its expiry waits at most for an answer asked after it: our number.
 /// Ten minutes leave a focused window several retries of a unit that fails, and keep a unit that
@@ -264,6 +276,12 @@ struct RowRecord {
     named_for: Option<Timestamp>,
     /// The bytes of the observed copy, weighed by the caller before the lock.
     weight: usize,
+    /// The row's checks and votes as the app last read them (module doc).
+    status: Option<Status>,
+    /// The ask time of the last takeover that reported the checks.
+    checks_listed: Option<WallTime>,
+    /// The ask time of the last takeover that reported votes.
+    votes_listed: Option<WallTime>,
 }
 
 /// An overlay as the row table holds it.
@@ -288,6 +306,8 @@ pub(crate) struct AskAgain {
 pub(crate) struct Rows {
     records: HashMap<PullRequestKey, RowRecord>,
     overlays: Vec<Laid>,
+    /// Moves with every status stored ([`Self::learn_status`]).
+    status_rev: u64,
 }
 
 impl Rows {
@@ -303,10 +323,20 @@ impl Rows {
     ) -> Taken {
         let (row, named_for, source) = incoming.into_parts();
         let observation = Observation { asked, source };
+        let (reports_checks, reports_votes) = listed_parts(source);
         let Some(held) = self.records.get(key) else {
             let shown = Arc::new(self.overlaid(key, &row));
             let observed = Arc::new(row);
-            let record = RowRecord { observed, shown, observation, named_for, weight };
+            let record = RowRecord {
+                observed,
+                shown,
+                observation,
+                named_for,
+                weight,
+                status: None,
+                checks_listed: reports_checks.then_some(asked),
+                votes_listed: reports_votes.then_some(asked),
+            };
             self.records.insert(key.clone(), record);
             return Taken { is_shown: true, is_saved: true };
         };
@@ -337,8 +367,74 @@ impl Rows {
             held.weight = weight;
         }
         held.observation = observation;
+        if reports_checks {
+            held.checks_listed = Some(asked);
+        }
+        if reports_votes {
+            held.votes_listed = Some(asked);
+        }
+        let status_head =
+            held.status.as_ref().and_then(|status| status.answered.under.head.as_deref());
+        if is_other_head(status_head, held.observed.head_sha.as_deref()) {
+            held.status = None;
+        }
         let is_shown = replace_if_changed(&mut held.shown, shown);
         Taken { is_shown, is_saved: is_observed_moved || is_named_moved }
+    }
+
+    /// Takes in the status `part`, weighing `weight` bytes, for the row of `key` at `now` (module
+    /// doc): nothing for a row the table does not hold, for a status asked under another head than
+    /// the row's, or over a held status asked later. Touches neither copy nor the observation. True
+    /// when it was stored.
+    pub(crate) fn learn_status(
+        &mut self,
+        key: &PullRequestKey,
+        part: Arc<StatusPart>,
+        weight: usize,
+        now: WallTime,
+    ) -> bool {
+        let Some(record) = self.records.get(key) else {
+            return false;
+        };
+        if is_other_head(part.under.head.as_deref(), record.observed.head_sha.as_deref()) {
+            return false;
+        }
+        if let Some(held) = &record.status
+            && !is_newer_ask(part.asked, held.answered.asked, now)
+        {
+            return false;
+        }
+        let shown = self.status_shown(key, &record.observed, &part);
+        let Some(record) = self.records.get_mut(key) else {
+            return false;
+        };
+        record.status = Some(Status { answered: part, shown, weight });
+        self.status_rev += 1;
+        true
+    }
+
+    /// The status of `key` as lists show it, with the ask times of the takeovers that reported the
+    /// checks and the votes.
+    pub(crate) fn status(&self, key: &PullRequestKey) -> Option<HeldStatus> {
+        let record = self.records.get(key)?;
+        let status = record.status.as_ref()?;
+        Some(HeldStatus {
+            part: Arc::clone(&status.shown),
+            checks_listed: record.checks_listed,
+            votes_listed: record.votes_listed,
+        })
+    }
+
+    /// What a status request for `key` leaves under; `None` for a row the table does not hold.
+    pub(crate) fn status_ask(&self, key: &PullRequestKey) -> Option<AskUnder> {
+        let record = self.records.get(key)?;
+        let held_asked = record.status.as_ref().map(|status| status.answered.asked);
+        Some(AskUnder { held_asked, head: record.observed.head_sha.clone() })
+    }
+
+    /// A count that moves with every status stored.
+    pub(crate) fn status_rev(&self) -> u64 {
+        self.status_rev
     }
 
     /// Lays `overlay` on its row from now on; `want` asks its units again at its expiry. True when
@@ -413,9 +509,11 @@ impl Rows {
         self.records.get(key).map(|record| record.observation)
     }
 
-    /// The bytes of the copy held for `key`.
+    /// The bytes of the copy held for `key`, its status included.
     pub(crate) fn weight(&self, key: &PullRequestKey) -> Option<usize> {
-        self.records.get(key).map(|record| record.weight)
+        self.records
+            .get(key)
+            .map(|record| record.weight + record.status.as_ref().map_or(0, |status| status.weight))
     }
 
     /// Every row with its key, in no particular order.
@@ -441,12 +539,45 @@ impl Rows {
         row
     }
 
+    /// `answered`'s reviewers with the overlays of `key` on them, `observed` the row's copy they
+    /// apply to: the same `Arc` when the row has no overlay, the status names no reviewers, or the
+    /// overlays change nothing.
+    fn status_shown(
+        &self,
+        key: &PullRequestKey,
+        observed: &PullRequestSummary,
+        answered: &Arc<StatusPart>,
+    ) -> Arc<StatusPart> {
+        let reviewers = answered.status.as_ref().and_then(|status| status.reviewers.as_ref());
+        let is_overlaid = self.overlays.iter().any(|laid| laid.overlay.row == *key);
+        let Some(reviewers) = reviewers.filter(|_| is_overlaid) else {
+            return Arc::clone(answered);
+        };
+        let row = PullRequestSummary { reviewers: reviewers.clone(), ..observed.clone() };
+        with_reviewers(answered, self.overlaid(key, &row).reviewers)
+    }
+
+    /// Lays the overlays of `key` on its copy and its status again; true when what lists show
+    /// changed.
     fn reshow(&mut self, key: &PullRequestKey) -> bool {
-        let Some(observed) = self.records.get(key).map(|record| record.observed.clone()) else {
+        let Some(record) = self.records.get(key) else {
             return false;
         };
+        let observed = Arc::clone(&record.observed);
+        let status = record.status.as_ref().map(|status| Arc::clone(&status.answered));
         let shown = self.overlaid(key, &observed);
-        self.records.get_mut(key).is_some_and(|held| replace_if_changed(&mut held.shown, shown))
+        let status_shown = status.map(|answered| self.status_shown(key, &observed, &answered));
+        let Some(held) = self.records.get_mut(key) else {
+            return false;
+        };
+        let is_status_moved = match (&mut held.status, status_shown) {
+            (Some(status), Some(shown)) if *status.shown != *shown => {
+                status.shown = shown;
+                true
+            }
+            _ => false,
+        };
+        replace_if_changed(&mut held.shown, shown) | is_status_moved
     }
 }
 

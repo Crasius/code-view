@@ -33,6 +33,12 @@
 //! page syncs its cards every frame, also while it is hidden (`PullRequestListPage::catch_up`, a
 //! read that does not count as showing the lists: [`Reader::Kept`]), so a write is followed in its
 //! own frame; a card not synced for longer than a row takes to leave lets no row leave.
+//!
+//! Row statuses ([`HeldStatuses`]): the card keeps the statuses the lists hold for its rows and its
+//! leaving rows, read in one call when the lists' marks moved (`Lists::marks`: the change count or
+//! the statuses' own), so a frame in which nothing changed reads none and a row's paint looks its
+//! status up without a lock. The keys are rebuilt only when the view's version moved. A page kept
+//! while another one shows ([`Reader::Kept`]) neither reads nor drops them.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -46,7 +52,7 @@ use review_core::{PullRequestState, PullRequestSummary, WallTime};
 use super::super::changes::RowChanges;
 use super::sources::Source;
 use super::{ConnectionResult, LEAVE_SECONDS, Leaving, key_of};
-use cv_runtime::lists::{ListKey, ListView, Origin};
+use cv_runtime::lists::{HeldStatus, ListKey, ListView, Marks, Origin};
 
 /// Who syncs the cards: the shown page, whose read counts as showing its lists, or a page kept while
 /// another one shows (`PullRequestListPage::catch_up`), whose read does not
@@ -96,6 +102,60 @@ pub(crate) struct Shown {
     version: u64,
     /// When the card was synced last ([`Services::now`]).
     synced_at: Option<f64>,
+    /// The statuses the lists hold for the card's rows (module doc).
+    pub(super) statuses: HeldStatuses,
+}
+
+/// A card's copy of the statuses of its rows and its leaving rows (module doc).
+#[derive(Debug, Default)]
+pub(crate) struct HeldStatuses {
+    /// The card's rows, then its leaving rows.
+    keys: Vec<PullRequestKey>,
+    /// Storage key to place in `keys` and `held`.
+    places: HashMap<String, usize>,
+    /// As last read.
+    held: Vec<Option<HeldStatus>>,
+    /// The marks the last read was taken at; `None` before one, or since the keys changed.
+    read_at: Option<Marks>,
+}
+
+impl HeldStatuses {
+    /// Keys for `rows` of connection `connection_id`, read anew at the next sync.
+    fn rebuild<'a>(
+        &mut self,
+        connection_id: &str,
+        rows: impl Iterator<Item = &'a PullRequestSummary>,
+    ) {
+        self.keys = rows.map(|row| key_of(connection_id, row)).collect();
+        self.places =
+            self.keys.iter().enumerate().map(|(at, key)| (key.storage_key(), at)).collect();
+        self.held.clear();
+        self.read_at = None;
+    }
+
+    /// Reads the statuses of the keys again when the lists' `marks` moved since the last read.
+    fn read(&mut self, services: &Services, marks: Marks) {
+        if self.read_at == Some(marks) {
+            return;
+        }
+        if self.keys.is_empty() {
+            self.read_at = Some(marks);
+            return;
+        }
+        let (at, held) = services.lists.statuses(&self.keys);
+        self.held = held;
+        self.read_at = Some(at);
+    }
+
+    /// The status of the row stored under `storage_key`, as last read.
+    pub(super) fn get(&self, storage_key: &str) -> Option<&HeldStatus> {
+        self.held.get(*self.places.get(storage_key)?)?.as_ref()
+    }
+
+    /// The card lists the row stored under `storage_key`, or it leaves the card.
+    pub(super) fn lists(&self, storage_key: &str) -> bool {
+        self.places.contains_key(storage_key)
+    }
 }
 
 /// What a card's unit notes say ([`take_notes`]).
@@ -189,12 +249,43 @@ pub(in crate::pull_request_list) fn sync(
     let Some(view) = view else {
         return;
     };
+    // After the view's read, which can end an overlay: one read of the marks for the whole sync.
+    let marks = services.lists.marks();
     // Every sync too: a read on the page that left the row as the lists held it moves no view.
-    seen_on_page(card, services);
-    if view.version == card.shown.version {
-        return;
+    seen_on_page(card, services, marks.changes);
+    if view.version != card.shown.version {
+        let before = Before { now, was_shown, is_own_write, written, slowed: activity.slowed };
+        take_view(card, services, &view, before, marks.changes);
     }
-    let answers = answers(&view);
+    if reader == Reader::Shown {
+        card.shown.statuses.read(services, marks);
+    }
+}
+
+/// What a sync knows before it takes a moved view in.
+struct Before {
+    /// [`Services::now`].
+    now: f64,
+    /// The card was synced within the time a row takes to leave.
+    was_shown: bool,
+    /// A write of the user's was logged since the card last looked.
+    is_own_write: bool,
+    /// The rows written since then, of the card's connection.
+    written: Vec<(String, u64)>,
+    /// Until when our quota guard holds a unit of the list.
+    slowed: Option<WallTime>,
+}
+
+/// Takes in `view`, whose version moved (module doc); `changes` is the lists' change count.
+fn take_view(
+    card: &mut ConnectionResult,
+    services: &Services,
+    view: &ListView,
+    before: Before,
+    changes: u64,
+) {
+    let Before { now, was_shown, is_own_write, written, slowed } = before;
+    let answers = answers(view);
     let is_answered = answers != card.shown.answers;
     let is_reload = card.shown.reloads(&answers);
     card.shown.has_own_answer = view.units.iter().any(|note| note.origin.is_some());
@@ -212,29 +303,32 @@ pub(in crate::pull_request_list) fn sync(
             for (repository, number) in &written {
                 card.changes.seen(repository, *number);
             }
-            seen_on_page(card, services);
+            seen_on_page(card, services, changes);
         }
         if is_own_write && was_shown {
             leave(card, services, rows, now);
         }
     }
     if is_answered {
-        finish(card, services, &view);
-        card.shown.slowed = activity.slowed;
+        finish(card, services, view);
+        card.shown.slowed = slowed;
     }
-    take_notes(card, &view, rows.is_some());
-    card.shown.row_failures = row_failures(&card.connection_id, &view);
+    take_notes(card, view, rows.is_some());
+    card.shown.row_failures = row_failures(&card.connection_id, view);
     card.shown.rows = rows;
     card.shown.answers = answers;
     card.shown.version = view.version;
+    let leaving = card.leaving.iter().map(|leaving| &leaving.row);
+    let shown = card.shown.rows.iter().flatten().chain(leaving);
+    card.shown.statuses.rebuild(&card.connection_id, shown);
 }
 
 /// The marked rows of `card` whose last copy the pull request page read were seen there (module
-/// doc). Looked up only when the card has marks and the lists changed since its last look
-/// (`RowChanges::seen_on_page`); then one look per marked row.
-fn seen_on_page(card: &mut ConnectionResult, services: &Services) {
+/// doc). Looked up only when the card has marks and the lists' change count `changes` moved since
+/// its last look (`RowChanges::seen_on_page`); then one look per marked row.
+fn seen_on_page(card: &mut ConnectionResult, services: &Services, changes: u64) {
     let connection = &card.connection_id;
-    card.changes.seen_on_page(services.lists.changes(), |repository, number| {
+    card.changes.seen_on_page(changes, |repository, number| {
         let key = PullRequestKey {
             connection_id: connection.clone(),
             repository_key: repository.to_owned(),

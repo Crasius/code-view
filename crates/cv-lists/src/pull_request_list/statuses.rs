@@ -1,32 +1,37 @@
-//! Checks, branch policies and votes of the list rows: what their checks and approvals indicators
-//! show ([`review_core::Provider::row_statuses`]).
+//! Checks, branch policies and votes of the list rows: when a page asks for them
+//! ([`review_core::Provider::row_statuses`]) and what their checks indicator shows.
+//!
+//! The answers are one state for every list: the lists' store holds each row's status beside the
+//! row (`cv_runtime::lists`, `rows/status.rs`, where one function decides what a row shows of the
+//! status and the listing), a card reads its rows' statuses when the store's marks moved
+//! (`queries/view.rs`), and a request's own task writes its answer there (`cv_services::lists`,
+//! `status.rs`), whatever became of the page that asked. A page keeps only what to ask and what
+//! failed ([`RowStatuses`]): its requests in flight, the requests of another page it waits for, and
+//! its failures.
 //!
 //! Asked for the rows on screen only, while the window is visible, at most [`MAX_RUNNING`] requests
-//! at a time, and kept per pull request:
-//! - GitHub: search rows came with theirs, and a repository's REST listing asks for its rows'
-//!   together while it lists them, so the provider answers from the listing without a request;
-//!   where that did not answer, the rows are asked together, one GraphQL request per repository
-//!   (with a token; GraphQL is closed without one).
+//! of a page at a time, and one request per row across pages:
+//! - GitHub: the rows of a repository together, one GraphQL request (with a token; GraphQL is
+//!   closed without one).
 //! - GitLab: one GraphQL request for the rows on screen of a project (with a token: without one
 //!   GitLab allows few GraphQL requests an hour, which the line counts already spend).
 //! - Azure DevOps: one request per pull request for its policy evaluations (with a token: policies
 //!   need sign-in even on public projects).
 //!
 //! One rule renews the answers, whatever relisted the row (Refresh, a revisit, the beat, a warm, a
-//! catch-up with another page's answer): a row whose listing answered after its last request
-//! ([`StatusRow::listed_at`]) asks again ([`RowStatuses::is_due`]), never while one runs. GitHub
-//! and GitLab rows ask on every relist: a vote need not change their listing. Azure DevOps lists
-//! votes but no update time, so its rows ask while not settled: the last attempt failed, the
-//! verdict is not passed (a failed row may have a check running; no checks counts as settled), or
-//! the listing changed (head, state, votes, rollup). The answer stays on screen meanwhile; a newer
-//! listing wins until the next answer is in where its votes differ, or its rollup differs from the
-//! verdict and changed since the answer's request: a check the rollup counts and the verdict does
-//! not (an optional one) leaves the answer standing.
+//! catch-up with another page's answer): a row whose card's listing answered after the held
+//! status's request ([`StatusRow::listed_at`]) asks again ([`RowStatuses::is_due`]), and so does a
+//! row whose listing overrules its status (a unit that is not the card's oldest brought a new
+//! rollup or votes); never while a request for it runs. A list that opens over rows with a status
+//! asked after its listing asks nothing for them. GitHub and GitLab rows ask on every relist: a
+//! vote need not change their listing. Azure DevOps lists votes but no update time, so its rows ask
+//! while not settled: the last attempt failed, the verdict is not passed (a failed row may have a
+//! check running; no checks counts as settled), or the listing changed (head, state, votes,
+//! rollup) since the status's request.
 //!
 //! Listing and request times are wall-clock times. While the clock stands before a request's time
 //! (it was set back), any listing other than the one the request saw counts as a relist, though
-//! the clock stamped it earlier (`Ask::is_relisted`). Such a listing does not overrule the answer
-//! on screen; the answer it asks for replaces it.
+//! the clock stamped it earlier (`is_relisted`).
 //!
 //! Rows of a card that shows a saved copy of an earlier run wait for the card's own listing
 //! ([`StatusRow::waits_for_listing`]), unless it failed: asked before it lands, GitHub and GitLab
@@ -34,31 +39,31 @@
 //!
 //! Status requests per relist of a card with n rows on screen (`[observed]` in `request_budget`,
 //! `pr_list_status_walkthrough`): GitHub none for search rows, GitLab one per project, Azure DevOps
-//! one per unsettled row, at most n; GitHub rows its listing did not answer, one per repository
-//! (`[untested]`). A card seeded from the page cache whose listing is due asks its rows once
-//! before that listing lands and once after (`[untested]`).
+//! one per unsettled row, at most n.
 //!
-//! A request the host's rate-limit pause holds back ([`RowStatuses::is_held`]) waits at the
-//! budget until the pause ends and stays running meanwhile; the row shows it as waiting.
+//! A failure is the page's own and shows until a status asked after it is in the store. A request
+//! the host's rate-limit pause holds back ([`RowStatuses::is_held`]) waits at the budget until the
+//! pause ends and stays running meanwhile; the row shows it as waiting, also on a page that waits
+//! for it.
 
+mod ask;
 mod plan;
 mod row;
 
 use std::collections::HashMap;
 
-use cv_base::platform::is_window_visible;
+use cv_runtime::lists::{Checks, StatusPart};
 use cv_runtime::load::Load;
-use cv_services::Services;
-use cv_services::writes::Writes;
-use review_core::http::{self, Class};
-use review_core::{Check, CheckState, ReviewVote, Reviewer, RowStatus, WallTime};
+use cv_services::lists::Flight;
+use review_core::{CheckState, RowStatus, WallTime};
 
 use super::pauses::Pauses;
+pub(crate) use ask::want;
 use plan::{Plan, lists_votes, plan};
 pub(crate) use row::StatusRow;
 pub(super) use row::fingerprint;
 
-/// Requests in flight at once; further rows wait their turn.
+/// Requests of a page in flight at once; further rows wait their turn.
 const MAX_RUNNING: usize = 4;
 
 /// What a row's checks indicator shows.
@@ -73,132 +78,76 @@ pub(crate) enum ChecksShown<'a> {
     Unknown(&'a str),
 }
 
-/// The listed reviewers carry a vote (GitLab's name only who is asked) that `answered` lacks.
-fn has_other_votes(listed: &[Reviewer], answered: &[Reviewer]) -> bool {
-    let vote = |reviewer: &Reviewer| (reviewer.identity.id.clone(), reviewer.vote);
-    listed.iter().any(|reviewer| reviewer.vote != ReviewVote::None)
-        && listed.iter().map(vote).ne(answered.iter().map(vote))
-}
-
+/// What a page asked and what failed (module doc), by storage key: only rows in flight or failed.
 #[derive(Default)]
 pub(crate) struct RowStatuses {
-    /// By storage key.
-    entries: HashMap<String, Entry>,
+    asked: HashMap<String, Asked>,
     running: Vec<Running>,
-    /// The last write of the user's the answers' reviewers show ([`Writes::last`]).
-    writes_seen: u64,
+    joined: Vec<Joined>,
 }
 
-struct Entry {
-    /// The latest request for the row.
-    requested: Ask,
-    /// The request `latest` answered: a listing since may know better.
-    answered: Ask,
-    /// The row's [`StatusRow::fingerprint`] at the latest request.
-    fingerprint: u64,
-    phase: Phase,
-    /// The latest answer, shown while a newer one loads.
-    latest: Option<RowStatus>,
-}
-
-/// A status request, and the row's listing it went out under.
-#[derive(Clone, Copy)]
-struct Ask {
+/// The page's last ask of a row: when, under which listing, and how it stands.
+struct Asked {
     at: WallTime,
     listed_at: Option<WallTime>,
-    rollup: Option<CheckState>,
-}
-
-impl Ask {
-    fn of(row: &StatusRow, at: WallTime) -> Self {
-        Self { at, listed_at: row.listed_at, rollup: row.rollup }
-    }
-
-    /// The row's listing answered after this request. With the wall clock set back since (`now`
-    /// before the request), any other listing than the request's counts: it answered since, but
-    /// the clock stamped it earlier.
-    fn is_relisted(self, row: &StatusRow, now: WallTime) -> bool {
-        row.listed_at > Some(self.at) || (now < self.at && row.listed_at != self.listed_at)
-    }
-}
-
-impl Entry {
-    /// The row's listing answered after the request `latest` answered: where it shows otherwise,
-    /// it wins. (With the clock set back it waits for the next answer, which the relist asks for.)
-    fn is_behind(&self, row: &StatusRow) -> bool {
-        row.listed_at > Some(self.answered.at)
-    }
+    phase: Phase,
 }
 
 enum Phase {
+    /// The page's own request, or another page's it waits for.
     Running,
-    Done,
     Failed(String),
 }
 
-/// One request and the rows it asks for: (storage key, number).
+/// The page's own request and the rows it asks for (storage keys).
 struct Running {
-    rows: Vec<(String, u64)>,
-    load: Load<Vec<(u64, RowStatus)>>,
+    rows: Vec<String>,
+    load: Load<()>,
+}
+
+/// Rows another page's request holds: they wait until its flight ends.
+struct Joined {
+    rows: Vec<String>,
+    flight: Flight,
+}
+
+/// Who asks for rows the page notes as running.
+enum Asker {
+    /// The page's own request.
+    Own(Load<()>),
+    /// Another page's request, which they wait for.
+    Other(Flight),
+}
+
+/// `row`'s listing answered after an ask at `at` under the listing of `listed_at`. With the wall
+/// clock set back since (`now` before the ask), any other listing than the ask's counts: it
+/// answered since, but the clock stamped it earlier.
+fn is_relisted(row: &StatusRow, at: WallTime, listed_at: Option<WallTime>, now: WallTime) -> bool {
+    row.listed_at > Some(at) || (now < at && row.listed_at != listed_at)
 }
 
 impl RowStatuses {
-    /// What `row`'s checks indicator shows. A rollup listed after the answer's request wins where
-    /// it differs from the answer's verdict and from the rollup the answer was asked under.
-    pub(crate) fn checks(&self, row: &StatusRow) -> ChecksShown<'_> {
-        let rollup = row.rollup;
+    /// What `row`'s checks indicator shows, `listed` what the lists' rules say of its status
+    /// (`cv_runtime::lists::columns`): no token and a current failure of this page's come first.
+    pub(crate) fn checks<'a>(&'a self, row: &StatusRow, listed: Checks<'a>) -> ChecksShown<'a> {
         if let Plan::NotOffered(reason) = plan(row) {
-            return rollup.map_or(ChecksShown::Unknown(reason), ChecksShown::Rollup);
+            return row.rollup.map_or(ChecksShown::Unknown(reason), ChecksShown::Rollup);
         }
-        let entry = self.entries.get(&row.storage_key);
-        let is_overruled = |entry: &Entry, status: &RowStatus| {
-            entry.is_behind(row)
-                && rollup != entry.answered.rollup
-                && rollup.is_some_and(|state| status.verdict() != Some(state))
-        };
-        match entry.map(|entry| (entry, &entry.phase, entry.latest.as_ref())) {
-            Some((_, Phase::Failed(message), _)) => ChecksShown::Unknown(message),
-            Some((entry, _, Some(status))) if !is_overruled(entry, status) => {
-                ChecksShown::Known(status)
-            }
-            Some((_, Phase::Done, None)) => {
+        if let Some(message) = self.failure(row) {
+            return ChecksShown::Unknown(message);
+        }
+        match listed {
+            Checks::Known(status) => ChecksShown::Known(status),
+            Checks::Unreported => {
                 ChecksShown::Unknown("The platform did not report checks for this pull request.")
             }
-            Some(_) | None => rollup.map_or(ChecksShown::Loading, ChecksShown::Rollup),
+            Checks::Listed(rollup) => rollup.map_or(ChecksShown::Loading, ChecksShown::Rollup),
         }
     }
 
-    /// The reviewers to show: the answer's where it brought votes the listing lacks, else `listed`;
-    /// `listed` also where the listing answered after the answer's request with other votes.
-    pub(crate) fn reviewers<'a>(
-        &'a self,
-        row: &StatusRow,
-        listed: &'a [Reviewer],
-    ) -> &'a [Reviewer] {
-        let Some(entry) = self.entries.get(&row.storage_key) else {
-            return listed;
-        };
-        match entry.latest.as_ref().and_then(|status| status.reviewers.as_deref()) {
-            Some(answered) if !(entry.is_behind(row) && has_other_votes(listed, answered)) => {
-                answered
-            }
-            Some(_) | None => listed,
-        }
-    }
-
-    /// The approvals the platform requires of the row, once its answer is in.
-    pub(crate) fn required_approvals(&self, row: &StatusRow) -> Option<&Check> {
-        self.entries
-            .get(&row.storage_key)
-            .and_then(|entry| entry.latest.as_ref())
-            .and_then(|status| status.required_approvals.as_ref())
-    }
-
-    /// A request for `row`'s checks and votes is on its way.
+    /// A request for `row`'s checks and votes is on its way, this page's or one it waits for.
     pub(crate) fn is_running(&self, row: &StatusRow) -> bool {
-        self.entries
-            .get(&row.storage_key)
-            .is_some_and(|entry| matches!(entry.phase, Phase::Running))
+        self.asked.get(&row.storage_key).is_some_and(|asked| matches!(asked.phase, Phase::Running))
     }
 
     /// A request for `row`'s checks and votes is on its way, but a rate-limit pause on its kind of
@@ -208,56 +157,60 @@ impl RowStatuses {
             && plan(row).api().is_some_and(|api| pauses.holds(&row.connection_id, api))
     }
 
-    /// Why the last request for `row`'s checks and votes failed.
+    /// Why this page's last request for `row`'s checks and votes failed, while no status asked
+    /// after the failure is in the lists.
     pub(crate) fn failure(&self, row: &StatusRow) -> Option<&str> {
-        match &self.entries.get(&row.storage_key)?.phase {
-            Phase::Failed(message) => Some(message),
-            Phase::Running | Phase::Done => None,
+        let asked = self.asked.get(&row.storage_key)?;
+        match &asked.phase {
+            Phase::Failed(message) if is_current(asked, row) => Some(message),
+            Phase::Failed(_) | Phase::Running => None,
         }
     }
 
-    /// Nothing asked for yet, or the listing answered since the last request and the row is not
-    /// settled (module doc); never while a request for it runs or while it waits for its card's
-    /// listing. `now` is the wall clock.
+    /// No status held, or the listing answered since the held status's request or overrules it,
+    /// and the row is not settled (module doc); a current failure asks again with the next listing.
+    /// Never while a request for it runs or while it waits for its card's listing. `now` is the
+    /// wall clock.
     fn is_due(&self, row: &StatusRow, now: WallTime) -> bool {
         if row.waits_for_listing {
             return false;
         }
-        let Some(entry) = self.entries.get(&row.storage_key) else {
+        if let Some(asked) = self.asked.get(&row.storage_key) {
+            match asked.phase {
+                Phase::Running => return false,
+                Phase::Failed(_) if is_current(asked, row) => {
+                    return is_relisted(row, asked.at, asked.listed_at, now);
+                }
+                Phase::Failed(_) => {}
+            }
+        }
+        let Some(held) = &row.held else {
             return true;
         };
-        let is_settled = match &entry.phase {
-            Phase::Running => return false,
-            Phase::Failed(_) => false,
-            Phase::Done => {
-                let verdict = entry.latest.as_ref().and_then(RowStatus::verdict);
-                lists_votes(row.kind)
-                    && entry.fingerprint == row.fingerprint
-                    && verdict.is_none_or(|verdict| verdict == CheckState::Passed)
-            }
-        };
-        entry.requested.is_relisted(row, now) && !is_settled
+        let is_renewed =
+            is_relisted(row, held.asked, held.under.listed_at, now) || row.is_overruled;
+        is_renewed && !is_settled(row, held)
     }
 
-    fn start(&mut self, rows: &[&StatusRow], now: WallTime, load: Load<Vec<(u64, RowStatus)>>) {
+    /// Notes `rows` as asked at `now` by `asker`.
+    fn start(&mut self, rows: &[&StatusRow], now: WallTime, asker: Asker) {
         for row in rows {
-            let earlier = self.entries.remove(&row.storage_key);
-            let requested = Ask::of(row, now);
-            let answered = earlier.as_ref().map_or(requested, |entry| entry.answered);
-            let latest = earlier.and_then(|entry| entry.latest);
-            let fingerprint = row.fingerprint;
-            let entry = Entry { requested, answered, fingerprint, phase: Phase::Running, latest };
-            self.entries.insert(row.storage_key.clone(), entry);
+            let asked = Asked { at: now, listed_at: row.listed_at, phase: Phase::Running };
+            self.asked.insert(row.storage_key.clone(), asked);
         }
-        let rows = rows.iter().map(|row| (row.storage_key.clone(), row.number)).collect();
-        self.running.push(Running { rows, load });
+        let rows = rows.iter().map(|row| row.storage_key.clone()).collect();
+        match asker {
+            Asker::Own(load) => self.running.push(Running { rows, load }),
+            Asker::Other(flight) => self.joined.push(Joined { rows, flight }),
+        }
     }
 
-    /// Moves finished answers in. Where an answer brought the reviewers (shown instead of the
-    /// listing's, see [`Self::reviewers`]), the user's writes on them apply as they do to the
-    /// listing's rows: to every answer that arrives, and to all once a write was logged since.
-    pub(crate) fn poll(&mut self, writes: &Writes, now: f64) {
-        let mut answered = Vec::new();
+    /// Takes in the requests that ended: an answer is in the lists' store by then, so the rows are
+    /// no longer this page's; a failure stays the page's. Once an own request ended, failures of
+    /// rows no card of the page lists (`is_listed`, by storage key) go. Called before the cards
+    /// sync, so a row whose request ended shows its answer in the same frame.
+    pub(crate) fn poll(&mut self, is_listed: impl Fn(&str) -> bool) {
+        let mut is_own_done = false;
         let mut index = 0;
         while index < self.running.len() {
             if !self.running[index].load.poll() {
@@ -265,110 +218,61 @@ impl RowStatuses {
                 continue;
             }
             let Running { rows, load } = self.running.swap_remove(index);
-            for (storage_key, number) in rows {
-                let Some(entry) = self.entries.get_mut(&storage_key) else {
-                    continue;
-                };
+            is_own_done = true;
+            for key in rows {
                 match &load {
-                    Load::Ready(answers) => {
-                        entry.phase = Phase::Done;
-                        entry.answered = entry.requested;
-                        entry.latest = answers
-                            .iter()
-                            .find(|(answered, _)| *answered == number)
-                            .map(|(_, status)| status.clone());
-                        answered.push(storage_key);
+                    Load::Failed(message) => {
+                        if let Some(asked) = self.asked.get_mut(&key) {
+                            asked.phase = Phase::Failed(message.clone());
+                        }
                     }
-                    Load::Failed(message) => entry.phase = Phase::Failed(message.clone()),
-                    Load::Idle | Load::Loading(_) => {}
+                    Load::Ready(()) | Load::Idle | Load::Loading(_) => {
+                        self.asked.remove(&key);
+                    }
                 }
             }
         }
-        let is_behind = self.writes_seen != writes.last();
-        self.writes_seen = writes.last();
-        for (storage_key, entry) in &mut self.entries {
-            if !is_behind && !answered.contains(storage_key) {
-                continue;
-            }
-            let reviewers = entry.latest.as_mut().and_then(|status| status.reviewers.as_mut());
-            if let Some(reviewers) = reviewers {
-                writes.settle_reviewers(storage_key, reviewers, now);
-            }
+        let (ended, waiting) = std::mem::take(&mut self.joined)
+            .into_iter()
+            .partition::<Vec<_>, _>(|joined| joined.flight.has_ended());
+        self.joined = waiting;
+        for key in ended.into_iter().flat_map(|joined| joined.rows) {
+            self.asked.remove(&key);
         }
-    }
-
-    /// `row`'s answer as if it had arrived.
-    #[cfg(test)]
-    pub(super) fn answered_for_test(&mut self, row: &StatusRow, status: RowStatus) {
-        self.insert_for_test(row, Phase::Done, Some(status));
+        if is_own_done {
+            self.asked.retain(|key, asked| matches!(asked.phase, Phase::Running) || is_listed(key));
+        }
     }
 
     /// `row`'s request as if it had just left.
     #[cfg(test)]
     pub(super) fn running_for_test(&mut self, row: &StatusRow) {
-        self.insert_for_test(row, Phase::Running, None);
+        let at = row.listed_at.unwrap_or(WallTime::from_unix_millis(0));
+        let asked = Asked { at, listed_at: row.listed_at, phase: Phase::Running };
+        self.asked.insert(row.storage_key.clone(), asked);
     }
 
-    /// `row`'s request as if it had failed with `message`.
+    /// `row`'s request, asked when its listing answered, as if it had failed with `message`.
     #[cfg(test)]
     pub(super) fn failed_for_test(&mut self, row: &StatusRow, message: &str) {
-        self.insert_for_test(row, Phase::Failed(message.to_owned()), None);
-    }
-
-    /// `row`'s entry in `phase` with the answer `latest`, asked for when its listing answered.
-    #[cfg(test)]
-    fn insert_for_test(&mut self, row: &StatusRow, phase: Phase, latest: Option<RowStatus>) {
-        let asked = Ask::of(row, row.listed_at.unwrap_or(WallTime::from_unix_millis(0)));
-        let fingerprint = row.fingerprint;
-        let entry = Entry { requested: asked, answered: asked, fingerprint, phase, latest };
-        self.entries.insert(row.storage_key.clone(), entry);
+        let at = row.listed_at.unwrap_or(WallTime::from_unix_millis(0));
+        let phase = Phase::Failed(message.to_owned());
+        self.asked.insert(row.storage_key.clone(), Asked { at, listed_at: row.listed_at, phase });
     }
 }
 
-/// Asks for the checks of the rows on screen that need them, unless the window is not visible (then
-/// they wait). Rows of one repository that a platform batches go out in one request.
-pub(crate) fn want(statuses: &mut RowStatuses, services: &mut Services, visible: &[StatusRow]) {
-    let is_visible = services.background.ctx().input(|input| is_window_visible(input.viewport()));
-    if !is_visible {
-        return;
-    }
-    let now = services.wall_now();
-    for row in visible {
-        if statuses.running.len() >= MAX_RUNNING || !statuses.is_due(row, now) {
-            continue;
-        }
-        let rows: Vec<&StatusRow> = match plan(row) {
-            Plan::NotOffered(_) => continue,
-            Plan::Single => vec![row],
-            Plan::Batch => visible
-                .iter()
-                .filter(|other| {
-                    other.connection_id == row.connection_id
-                        && other.repository_key == row.repository_key
-                        && (other.storage_key == row.storage_key || statuses.is_due(other, now))
-                })
-                .fold(Vec::new(), |mut rows, other| {
-                    if rows.iter().all(|known: &&StatusRow| known.number != other.number) {
-                        rows.push(other);
-                    }
-                    rows
-                }),
-        };
-        let Some(provider) = services.provider(&row.connection_id) else {
-            continue;
-        };
-        let repository = row.repository_key.clone();
-        let numbers: Vec<u64> = rows.iter().map(|row| row.number).collect();
-        let mut load = Load::Idle;
-        // The rows are on screen: they go before read-ahead and line counts at the host's gate.
-        load.start(
-            &services.background,
-            http::in_class(Class::Visible, async move {
-                provider.row_statuses(&repository, &numbers).await
-            }),
-        );
-        statuses.start(&rows, now, load);
-    }
+/// A failure is current while the lists hold no status asked at or after it.
+fn is_current(asked: &Asked, row: &StatusRow) -> bool {
+    row.held.as_ref().is_none_or(|held| held.asked < asked.at)
+}
+
+/// An Azure DevOps row whose listing did not change since the status's request and whose verdict
+/// is passed or none: a relist asks nothing for it.
+fn is_settled(row: &StatusRow, held: &StatusPart) -> bool {
+    let verdict = || held.status.as_ref().and_then(RowStatus::verdict);
+    lists_votes(row.kind)
+        && held.under.mark == row.fingerprint
+        && verdict().is_none_or(|verdict| verdict == CheckState::Passed)
 }
 
 #[cfg(test)]

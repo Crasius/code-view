@@ -18,7 +18,7 @@ use review_core::{
     Capabilities, GitRemote, ItemRef, Label, LinkedItem, MergeOptions, MergePolicy, MergeStrategy,
     NewThread, PipelineJob, PipelineRun, Provider, ProviderError, PullRequestDetail,
     PullRequestRevision, PullRequestSummary, RepositoryInfo, RerunAction, Result, ReviewThread,
-    ReviewVote, RunningLogs, ThreadComment, ThreadStatus, Unreported, UserIdentity,
+    ReviewVote, RowStatus, RunningLogs, ThreadComment, ThreadStatus, Unreported, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -89,6 +89,12 @@ pub trait Script: Send + Sync {
 
     async fn pull_request(&self, _repo: &str, _number: u64) -> Result<PullRequestDetail> {
         refused("pull_request")
+    }
+
+    /// The checks and votes of the rows `numbers` of `repo`; the default answers none, as
+    /// `Provider`'s default does.
+    async fn row_statuses(&self, _repo: &str, _numbers: &[u64]) -> Result<Vec<(u64, RowStatus)>> {
+        Ok(Vec::new())
     }
 
     async fn merge_policy(&self, _repo: &str, _target_branch: &str) -> Result<MergePolicy> {
@@ -303,6 +309,10 @@ impl<S: Script> Provider for Scripted<S> {
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
         self.0.pull_request(repo, number).await
+    }
+
+    async fn row_statuses(&self, repo: &str, numbers: &[u64]) -> Result<Vec<(u64, RowStatus)>> {
+        self.0.row_statuses(repo, numbers).await
     }
 
     async fn merge_policy(&self, repo: &str, target_branch: &str) -> Result<MergePolicy> {

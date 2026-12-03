@@ -24,6 +24,9 @@ use super::journal::JournalFile;
 use crate::Services;
 use crate::writes::SETTLE_WINDOW;
 
+#[path = "status_tests.rs"]
+mod status;
+
 const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
 const TOKEN: &str = "tok-secret-123";
 

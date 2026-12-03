@@ -1,8 +1,13 @@
-//! Tests of the row statuses: when a row asks again, and what its indicators show meanwhile.
+//! Tests of the row statuses a page keeps: when a row asks again, and what its checks indicator
+//! shows meanwhile. What a row shows of a status and its listing is `cv_runtime::lists::columns`'
+//! (tested there), the user's writes on a status's reviewers the lists service's.
+
+use std::sync::Arc;
 
 use cv_runtime::background::Task;
+use cv_runtime::lists::Under;
 use review_core::http::Api;
-use review_core::{Check, ProviderKind, RunStatus};
+use review_core::{Check, ProviderError, ProviderKind, RunStatus};
 
 use super::super::queries::ConnectionResult;
 use super::*;
@@ -19,6 +24,8 @@ fn row(kind: ProviderKind, has_token: bool) -> StatusRow {
         rollup: None,
         waits_for_listing: false,
         fingerprint: 1,
+        held: None,
+        is_overruled: false,
     }
 }
 
@@ -36,14 +43,19 @@ fn status(state: CheckState) -> RowStatus {
     RowStatus { checks: vec![Check::new("build", state)], ..RowStatus::default() }
 }
 
-fn reviewer(id: &str, vote: ReviewVote) -> Reviewer {
-    let identity = review_core::UserIdentity {
-        id: id.into(),
-        display_name: id.into(),
-        login: None,
-        avatar_url: None,
-    };
-    Reviewer { identity, vote, is_required: false, is_group: false }
+/// `row` with the lists holding `status` for it (`None`: the host left it out), asked when its
+/// listing answered, under that listing.
+fn answered(row: StatusRow, status: Option<RowStatus>) -> StatusRow {
+    let asked = row.listed_at.unwrap_or(at(0));
+    asked_at(row, status, asked)
+}
+
+/// `row` with the lists holding `status` for it, asked at `asked`, under the row's listing.
+fn asked_at(row: StatusRow, status: Option<RowStatus>, asked: WallTime) -> StatusRow {
+    let under =
+        Under { head: None, rollup: row.rollup, listed_at: row.listed_at, mark: row.fingerprint };
+    let held = Some(Arc::new(StatusPart { status, asked, under }));
+    StatusRow { held, ..row }
 }
 
 /// A card of `kind` showing pull request 7, answered `seconds` after the epoch; `is_saved`: in an
@@ -53,17 +65,18 @@ fn card(kind: ProviderKind, seconds: i64, is_saved: bool) -> ConnectionResult {
     ConnectionResult::loaded_for_test("c", kind, rows).answered_at_for_test(at(seconds), is_saved)
 }
 
-/// The row of pull request 7 as `card` shows it.
+/// The row of pull request 7 as `card` shows it, without a status.
 fn row_of(card: &ConnectionResult) -> StatusRow {
-    StatusRow::new(card, "c|group/app|7".into(), &cv_testkit::samples::summary("group/app", 7))
+    let summary = cv_testkit::samples::summary("group/app", 7);
+    StatusRow::new(card, "c|group/app|7".into(), &summary, None, false)
 }
 
 #[test]
 fn a_settled_row_asks_again_only_when_the_listing_shows_it_changed() {
-    let mut statuses = RowStatuses::default();
+    let statuses = RowStatuses::default();
     let listed = row(ProviderKind::AzureDevOps, true);
     assert!(due(&statuses, &listed), "never asked");
-    statuses.answered_for_test(&listed, status(CheckState::Passed));
+    let listed = answered(listed, Some(status(CheckState::Passed)));
     assert!(!due(&statuses, &listed));
     let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
     assert!(!due(&statuses, &relisted), "listed again, unchanged and passed");
@@ -73,8 +86,8 @@ fn a_settled_row_asks_again_only_when_the_listing_shows_it_changed() {
         !due(&statuses, &StatusRow { listed_at: Some(at(10)), ..pushed }),
         "the listing has not answered since the request"
     );
-    let no_checks = StatusRow { storage_key: "c|group/app|8".into(), number: 8, ..listed };
-    statuses.answered_for_test(&no_checks, RowStatus::default());
+    let other = StatusRow { storage_key: "c|group/app|8".into(), number: 8, held: None, ..listed };
+    let no_checks = answered(other, Some(RowStatus::default()));
     let relisted = StatusRow { listed_at: Some(at(30)), ..no_checks };
     assert!(!due(&statuses, &relisted), "no checks, no verdict to follow");
 }
@@ -88,11 +101,10 @@ fn a_relist_renews_the_votes_the_listing_cannot_show() {
         (ProviderKind::GitHub, true),
         (ProviderKind::AzureDevOps, false),
     ] {
-        let mut statuses = RowStatuses::default();
-        let listed = row(kind, true);
-        statuses.answered_for_test(&listed, status(CheckState::Passed));
+        let statuses = RowStatuses::default();
+        let listed = answered(row(kind, true), Some(status(CheckState::Passed)));
         assert!(!due(&statuses, &listed), "{kind:?}: the listing has not answered since");
-        let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
+        let relisted = StatusRow { listed_at: Some(at(30)), ..listed };
         assert_eq!(due(&statuses, &relisted), asks_again, "{kind:?}");
     }
 }
@@ -102,12 +114,15 @@ fn a_relist_renews_the_votes_the_listing_cannot_show() {
 #[test]
 fn a_revisit_renews_row_statuses() {
     for kind in [ProviderKind::GitLab, ProviderKind::GitHub] {
-        let mut statuses = RowStatuses::default();
+        let statuses = RowStatuses::default();
         let listed = row_of(&card(kind, 10, false));
         assert!(due(&statuses, &listed), "{kind:?}: never asked");
-        statuses.answered_for_test(&listed, status(CheckState::Passed));
-        assert!(!due(&statuses, &listed), "{kind:?}: the card has not answered since");
-        let revisited = row_of(&card(kind, 30, false));
+        let held = answered(listed, Some(status(CheckState::Passed))).held;
+        assert!(!due(
+            &statuses,
+            &StatusRow { held: held.clone(), ..row_of(&card(kind, 10, false)) }
+        ));
+        let revisited = StatusRow { held, ..row_of(&card(kind, 30, false)) };
         assert!(due(&statuses, &revisited), "{kind:?}: settled, unchanged, answered again");
     }
 }
@@ -130,9 +145,9 @@ fn rows_of_a_saved_card_wait_for_its_listing() {
 /// still renews the row.
 #[test]
 fn a_relist_after_the_clock_was_set_back_renews_the_row() {
-    let mut statuses = RowStatuses::default();
+    let statuses = RowStatuses::default();
     let listed = StatusRow { listed_at: Some(at(100)), ..row(ProviderKind::GitLab, true) };
-    statuses.answered_for_test(&listed, status(CheckState::Passed));
+    let listed = answered(listed, Some(status(CheckState::Passed)));
     assert!(!statuses.is_due(&listed, at(20)), "no listing since the request");
     let relisted = StatusRow { listed_at: Some(at(15)), ..listed };
     assert!(statuses.is_due(&relisted, at(20)), "listed since, stamped before the request");
@@ -141,13 +156,12 @@ fn a_relist_after_the_clock_was_set_back_renews_the_row() {
 #[test]
 fn a_failed_row_with_a_running_check_is_asked_again() {
     for kind in [ProviderKind::AzureDevOps, ProviderKind::GitLab, ProviderKind::GitHub] {
-        let mut statuses = RowStatuses::default();
-        let listed = row(kind, true);
+        let statuses = RowStatuses::default();
         let checks =
             vec![Check::new("lint", CheckState::Failed), Check::new("build", CheckState::Pending)];
         let failed = RowStatus { checks, ..RowStatus::default() };
         assert_eq!(failed.verdict(), Some(CheckState::Failed), "failed outranks running");
-        statuses.answered_for_test(&listed, failed);
+        let listed = answered(row(kind, true), Some(failed));
         let relisted = StatusRow { listed_at: Some(at(30)), ..listed };
         assert!(due(&statuses, &relisted), "{kind:?}: the running check may still pass");
     }
@@ -156,9 +170,8 @@ fn a_failed_row_with_a_running_check_is_asked_again() {
 #[test]
 fn an_azure_row_not_passed_is_asked_again_on_relist() {
     for state in [CheckState::Failed, CheckState::Pending, CheckState::Neutral] {
-        let mut statuses = RowStatuses::default();
-        let listed = row(ProviderKind::AzureDevOps, true);
-        statuses.answered_for_test(&listed, status(state));
+        let statuses = RowStatuses::default();
+        let listed = answered(row(ProviderKind::AzureDevOps, true), Some(status(state)));
         assert!(!due(&statuses, &listed), "{state:?}: not relisted");
         let relisted = StatusRow { listed_at: Some(at(30)), ..listed };
         assert!(due(&statuses, &relisted), "{state:?}: a re-queued policy may pass now");
@@ -180,120 +193,122 @@ fn a_row_with_a_request_in_flight_is_not_asked_twice() {
     }
 }
 
-/// The listing answered after the answer's request: its rollup and its votes win where they
-/// differ, also while the next request runs; the answer wins again once it is newer.
+/// A row whose listing overrules its status shows the listing's rollup, and a held status shows
+/// its checks, while this page's next request runs: a running request changes neither.
 #[test]
-fn a_listing_newer_than_a_row_status_wins() {
+fn an_overruled_answer_stays_overruled_while_the_next_request_runs() {
     let mut statuses = RowStatuses::default();
-    let failed = Some(CheckState::Failed);
-    let listed = StatusRow { rollup: failed, ..row(ProviderKind::GitHub, true) };
-    let ann_pending = vec![reviewer("ann", ReviewVote::None)];
-    let answer = RowStatus { reviewers: Some(ann_pending.clone()), ..status(CheckState::Failed) };
-    statuses.answered_for_test(&listed, answer.clone());
     let passed = Some(CheckState::Passed);
-    let ann_approved = vec![reviewer("ann", ReviewVote::Approved)];
-    let unlisted = StatusRow { rollup: passed, ..listed.clone() };
-    assert_eq!(statuses.checks(&unlisted), ChecksShown::Known(&answer), "not newer");
-    assert_eq!(statuses.reviewers(&listed, &ann_approved), ann_pending.as_slice());
-
-    let relisted = StatusRow { listed_at: Some(at(30)), rollup: passed, ..listed.clone() };
-    assert_eq!(statuses.checks(&relisted), ChecksShown::Rollup(CheckState::Passed));
-    let same = StatusRow { rollup: failed, ..relisted.clone() };
-    assert_eq!(statuses.checks(&same), ChecksShown::Known(&answer), "the same");
-    let without = StatusRow { rollup: None, ..relisted.clone() };
-    assert_eq!(statuses.checks(&without), ChecksShown::Known(&answer), "no rollup");
-    assert_eq!(statuses.reviewers(&relisted, &ann_approved), ann_approved.as_slice());
-    let asked_only = [reviewer("ann", ReviewVote::None), reviewer("bo", ReviewVote::None)];
-    assert_eq!(
-        statuses.reviewers(&relisted, &asked_only),
-        ann_pending.as_slice(),
-        "a listing without votes keeps the answer's"
-    );
-
-    // The next answer, through the request a relist sends and the poll that lands it.
-    let next = Load::Loading(Task::ready(Ok(vec![(7, answer.clone())])));
-    statuses.start(&[&relisted], at(40), next);
-    assert_eq!(
-        statuses.checks(&relisted),
-        ChecksShown::Rollup(CheckState::Passed),
-        "the old answer stays overruled while the next one loads"
-    );
-    statuses.poll(&Writes::default(), 1.0);
-    assert!(!statuses.is_running(&relisted), "landed");
-    assert_eq!(statuses.checks(&relisted), ChecksShown::Known(&answer), "newer now");
+    let listed = StatusRow { rollup: passed, ..row(ProviderKind::GitHub, true) };
+    let answer = status(CheckState::Failed);
+    statuses.running_for_test(&listed);
+    assert!(statuses.is_running(&listed));
+    let shown = statuses.checks(&listed, Checks::Listed(passed));
+    assert_eq!(shown, ChecksShown::Rollup(CheckState::Passed), "overruled, still");
+    let shown = statuses.checks(&listed, Checks::Known(&answer));
+    assert_eq!(shown, ChecksShown::Known(&answer), "the held answer, still");
 }
 
-/// GitHub's rollup counts optional checks, the verdict only required ones: a failed optional check
-/// shows in the rollup listed with the answer's request and in every relist after it, and leaves
-/// the answer standing.
+/// A list that opens over rows with a status asked after its listing asks nothing for them: the
+/// lists hold one state for every list.
 #[test]
-fn a_rollup_that_did_not_change_since_the_request_leaves_the_answer() {
+fn a_current_status_in_the_store_is_not_asked_again() {
+    let statuses = RowStatuses::default();
+    for kind in [ProviderKind::GitLab, ProviderKind::GitHub, ProviderKind::AzureDevOps] {
+        let listed = row(kind, true);
+        assert!(due(&statuses, &listed), "{kind:?}: no status held");
+        let held = asked_at(listed, Some(status(CheckState::Failed)), at(20));
+        assert!(!due(&statuses, &held), "{kind:?}: asked after the listing by another list");
+    }
+}
+
+/// A unit that is not the card's oldest brought a rollup that overrules the status, while the
+/// card's age stood: the row asks once. A settled Azure DevOps row does not.
+#[test]
+fn a_row_the_listing_overrules_asks_once() {
     let mut statuses = RowStatuses::default();
-    let failed = Some(CheckState::Failed);
-    let listed = StatusRow { rollup: failed, ..row(ProviderKind::GitHub, true) };
-    let required_passed = status(CheckState::Passed);
-    statuses.answered_for_test(&listed, required_passed.clone());
-    let relisted = StatusRow { listed_at: Some(at(30)), ..listed };
-    assert_eq!(statuses.checks(&relisted), ChecksShown::Known(&required_passed));
-    let pending = StatusRow { rollup: Some(CheckState::Pending), ..relisted };
-    assert_eq!(
-        statuses.checks(&pending),
-        ChecksShown::Rollup(CheckState::Pending),
-        "a rollup that changed since wins"
-    );
+    let held = answered(row(ProviderKind::GitHub, true), Some(status(CheckState::Failed)));
+    assert!(!due(&statuses, &held), "not relisted");
+    let overruled = StatusRow { is_overruled: true, ..held };
+    assert!(due(&statuses, &overruled));
+    statuses.running_for_test(&overruled);
+    assert!(!due(&statuses, &overruled), "asked");
+
+    let azure = answered(row(ProviderKind::AzureDevOps, true), Some(status(CheckState::Passed)));
+    let overruled = StatusRow { is_overruled: true, ..azure };
+    assert!(!due(&RowStatuses::default(), &overruled), "settled");
+}
+
+/// The host answered and left the pull request out: the row says so and asks again only with the
+/// next listing.
+#[test]
+fn a_row_the_host_left_out_says_so_and_is_not_asked_again() {
+    let statuses = RowStatuses::default();
+    let left_out = answered(row(ProviderKind::GitLab, true), None);
+    let shown = statuses.checks(&left_out, Checks::Unreported);
+    assert!(matches!(shown, ChecksShown::Unknown(why) if why.contains("did not report")));
+    assert!(!due(&statuses, &left_out), "answered");
+    assert!(due(&statuses, &StatusRow { listed_at: Some(at(30)), ..left_out }), "relisted");
+}
+
+/// A failure of this page's shows until a status asked after it is in the lists; then it shows
+/// nothing and makes nothing due.
+#[test]
+fn a_failure_older_than_the_held_status_is_forgotten() {
+    let mut statuses = RowStatuses::default();
+    let listed = row(ProviderKind::GitLab, true);
+    statuses.failed_for_test(&listed, "403 Forbidden");
+    assert_eq!(statuses.failure(&listed), Some("403 Forbidden"));
+    let answer = status(CheckState::Passed);
+    let newer = asked_at(listed, Some(answer.clone()), at(20));
+    assert_eq!(statuses.failure(&newer), None, "another list's answer is newer");
+    assert_eq!(statuses.checks(&newer, Checks::Known(&answer)), ChecksShown::Known(&answer));
+    assert!(!due(&statuses, &newer), "the newer status is current");
+}
+
+/// Rows another page's request holds wait for it: they run, ask nothing, and are free once its
+/// flight ended.
+#[test]
+fn a_row_another_request_holds_waits_for_it() {
+    let mut statuses = RowStatuses::default();
+    let listed = row(ProviderKind::GitLab, true);
+    let flight = Flight::default();
+    statuses.start(&[&listed], at(10), Asker::Other(flight.clone()));
+    assert!(statuses.is_running(&listed));
+    assert!(!due(&statuses, &StatusRow { listed_at: Some(at(30)), ..listed.clone() }));
+    statuses.poll(|_| true);
+    assert!(statuses.is_running(&listed), "the flight runs");
+    flight.end_for_test();
+    statuses.poll(|_| true);
+    assert!(!statuses.is_running(&listed), "free");
+    assert!(due(&statuses, &listed), "it asks itself where the other request brought nothing");
+}
+
+/// A failure is kept only for rows a card of the page still lists.
+#[test]
+fn failures_of_rows_no_card_lists_leave() {
+    let mut statuses = RowStatuses::default();
+    let seven = row(ProviderKind::GitLab, true);
+    let eight = StatusRow { storage_key: "c|group/app|8".into(), number: 8, ..seven.clone() };
+    let failed = Load::Loading(Task::ready(Err(ProviderError::Network("offline".into()))));
+    statuses.start(&[&seven, &eight], at(10), Asker::Own(failed));
+    statuses.poll(|key| key == seven.storage_key);
+    assert!(statuses.failure(&seven).is_some_and(|why| why.contains("offline")));
+    assert_eq!(statuses.failure(&eight), None, "no card lists it");
 }
 
 #[test]
 fn running_checks_and_failures_ask_again_with_the_next_listing() {
     let mut statuses = RowStatuses::default();
-    let listed = row(ProviderKind::GitLab, true);
-    statuses.answered_for_test(&listed, status(CheckState::Pending));
+    let listed = answered(row(ProviderKind::GitLab, true), Some(status(CheckState::Pending)));
     assert!(!due(&statuses, &listed));
     let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
     assert!(due(&statuses, &relisted), "a running check shows its outcome after a refresh");
-    statuses.failed_for_test(&listed, "403 Forbidden");
-    assert_eq!(statuses.checks(&listed), ChecksShown::Unknown("403 Forbidden"));
+    statuses.failed_for_test(&StatusRow { listed_at: Some(at(20)), ..listed.clone() }, "403");
+    let shown = statuses.checks(&listed, Checks::Listed(None));
+    assert_eq!(shown, ChecksShown::Unknown("403"), "the failure is newer than the status");
     assert!(due(&statuses, &relisted), "a failure is tried again with the next listing");
-}
-
-#[test]
-fn adding_me_as_reviewer_shows_me_where_the_answer_brought_the_reviewers() {
-    use review_core::UserIdentity;
-
-    use cv_runtime::route::PullRequestKey;
-    use cv_services::writes::{Added, Effect};
-
-    let me = UserIdentity {
-        id: "1".into(),
-        display_name: "Ada".into(),
-        login: Some("ada".into()),
-        avatar_url: None,
-    };
-    let key = |number| PullRequestKey {
-        connection_id: "c".into(),
-        repository_key: "group/app".into(),
-        number,
-    };
-    let mut statuses = RowStatuses::default();
-    let mut writes = Writes::default();
-    let listed = row(ProviderKind::GitLab, true);
-    let with_votes = RowStatus { reviewers: Some(Vec::new()), ..status(CheckState::Passed) };
-    statuses.answered_for_test(&listed, with_votes);
-    let added = Effect::ReviewerAdded(Added::Me);
-    assert!(writes.logged_for_test(&key(7), added.clone(), Some(me.clone()), 1.0));
-    statuses.poll(&writes, 1.0);
-    statuses.poll(&writes, 1.0);
-    let shown = statuses.reviewers(&listed, &[]);
-    assert_eq!(shown.len(), 1, "listed once: {shown:?}");
-    assert_eq!(shown[0].identity, me);
-    assert_eq!(shown[0].vote, ReviewVote::None, "pending, no vote");
-
-    // An answer without reviewers keeps showing the listing's, which the page updates itself.
-    let other = StatusRow { storage_key: "c|group/app|8".into(), number: 8, ..listed };
-    statuses.answered_for_test(&other, status(CheckState::Passed));
-    assert!(writes.logged_for_test(&key(8), added, Some(me), 2.0));
-    statuses.poll(&writes, 2.0);
-    assert_eq!(statuses.reviewers(&other, &[]), []);
+    assert!(!due(&statuses, &StatusRow { listed_at: Some(at(20)), ..listed }), "not before");
 }
 
 /// A pause holds a row's request back only where it pauses the kind the request goes out with:
@@ -325,20 +340,21 @@ fn rows_without_a_token_show_why_and_keep_the_listings_rollup() {
         let anonymous = row(kind, false);
         assert!(matches!(plan(&anonymous), Plan::NotOffered(_)), "{kind:?}");
         assert!(
-            matches!(statuses.checks(&anonymous), ChecksShown::Unknown(why) if why.contains("token")),
+            matches!(statuses.checks(&anonymous, Checks::Listed(None)), ChecksShown::Unknown(why) if why.contains("token")),
             "{kind:?}"
         );
     }
     let failed = Some(CheckState::Failed);
-    let with_rollup =
-        statuses.checks(&StatusRow { rollup: failed, ..row(ProviderKind::GitHub, false) });
+    let anonymous = StatusRow { rollup: failed, ..row(ProviderKind::GitHub, false) };
+    let with_rollup = statuses.checks(&anonymous, Checks::Listed(failed));
     assert_eq!(with_rollup, ChecksShown::Rollup(CheckState::Failed));
-    let running =
-        StatusRow { rollup: Some(CheckState::Pending), ..row(ProviderKind::GitHub, true) };
+    let pending = Some(CheckState::Pending);
+    let running = StatusRow { rollup: pending, ..row(ProviderKind::GitHub, true) };
     assert_eq!(
-        statuses.checks(&running),
+        statuses.checks(&running, Checks::Listed(pending)),
         ChecksShown::Rollup(CheckState::Pending),
         "the listing's state shows until the checks arrive"
     );
-    assert_eq!(statuses.checks(&row(ProviderKind::GitLab, true)), ChecksShown::Loading);
+    let shown = statuses.checks(&row(ProviderKind::GitLab, true), Checks::Listed(None));
+    assert_eq!(shown, ChecksShown::Loading);
 }
