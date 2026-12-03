@@ -4,7 +4,9 @@
 //! ([`super::statuses::fingerprint`]). The first rows a listing shows (from the page cache or its
 //! first answer) are the baseline and mark nothing, and the user's own writes move the baseline
 //! with them, so a vote of theirs never marks its row. A row stays marked until the pointer rests
-//! on it or it is opened, or until the host stops listing it.
+//! on it or it is opened, or until the host stops listing it. The row the pointer rested on in the
+//! last frame is followed, not marked: a change that lands under it (a read-ahead of its own
+//! detail, a listing) is never painted as a mark ([`RowChanges::take_rest`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +15,7 @@ use review_core::PullRequestSummary;
 use super::statuses::fingerprint;
 
 /// A row of one listing: its repository and number.
-type RowKey = (String, u64);
+pub(crate) type RowKey = (String, u64);
 
 #[derive(Default)]
 pub(crate) struct RowChanges {
@@ -23,12 +25,14 @@ pub(crate) struct RowChanges {
     /// The lists' change count at the last look for the page's reads ([`Self::seen_on_page`]);
     /// `None` when a mark came since.
     looked_at: Option<u64>,
+    /// The row the user saw last ([`Self::seen`]), until the next sync takes it.
+    rest: Option<RowKey>,
 }
 
 impl RowChanges {
     /// `rows`, if any, are the baseline.
     pub(crate) fn new(rows: Option<&[PullRequestSummary]>) -> Self {
-        Self { shown: rows.map(fingerprints), changed: HashSet::new(), looked_at: None }
+        Self { shown: rows.map(fingerprints), changed: HashSet::new(), looked_at: None, rest: None }
     }
 
     /// The rows on screen changed by the user's own writes: the new baseline, nothing marked.
@@ -58,10 +62,22 @@ impl RowChanges {
             .any(|(repository, marked)| *marked == number && repository == repository_key)
     }
 
-    /// The user saw the row: it is no longer marked.
+    /// The user saw the row (the pointer rests on it, or it was opened): it is no longer marked,
+    /// and the next sync follows a change of it ([`Self::take_rest`]).
     pub(crate) fn seen(&mut self, repository_key: &str, number: u64) {
+        self.unmark(repository_key, number);
+        self.rest = Some((repository_key.to_owned(), number));
+    }
+
+    /// The row is no longer marked.
+    pub(crate) fn unmark(&mut self, repository_key: &str, number: u64) {
         self.changed
             .retain(|(repository, marked)| *marked != number || repository != repository_key);
+    }
+
+    /// The row the user saw since the last sync, taken once: the sync follows it (module doc).
+    pub(crate) fn take_rest(&mut self) -> Option<RowKey> {
+        self.rest.take()
     }
 
     /// The user saw the marked rows `is_seen` names (repository, number) on the pull request page:

@@ -59,6 +59,12 @@ struct Host {
     status_hold: Arc<Mutex<Option<Hold>>>,
     /// The repositories whose row status requests the host refuses.
     refused_statuses: Arc<Mutex<Vec<String>>>,
+    /// The details the host answers; a pull request without one is refused.
+    details: Arc<Mutex<Vec<PullRequestDetail>>>,
+    /// The number of every detail request, in order.
+    detail_asks: Arc<Mutex<Vec<u64>>>,
+    /// Holds every detail answer until released.
+    detail_hold: Arc<Mutex<Option<Hold>>>,
 }
 
 /// The unit a [`Host`] that `replans` gives the ask that planned `unit` before.
@@ -115,6 +121,22 @@ impl Host {
     fn status_requests_of(&self, number: u64) -> usize {
         let asks = self.status_asks.lock().unwrap_or_else(PoisonError::into_inner);
         asks.iter().filter(|numbers| numbers.contains(&number)).count()
+    }
+
+    /// From now on the host answers `details` to a detail request.
+    fn answer_details(&self, details: Vec<PullRequestDetail>) {
+        *self.details.lock().unwrap_or_else(PoisonError::into_inner) = details;
+    }
+
+    /// From now on every detail answer waits for `hold`.
+    fn hold_details(&self, hold: &Hold) {
+        *self.detail_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold.clone());
+    }
+
+    /// How many detail requests of pull request `number` the host was sent.
+    fn detail_requests_of(&self, number: u64) -> usize {
+        let asks = self.detail_asks.lock().unwrap_or_else(PoisonError::into_inner);
+        asks.iter().filter(|asked| **asked == number).count()
     }
 }
 
@@ -183,6 +205,28 @@ impl Script for Host {
                 return Err(ProviderError::Status { status: 403, path, body: String::new() });
             }
             Ok(answers)
+        })
+    }
+
+    fn pull_request<'host, 'repository, 'async_trait>(
+        &'host self,
+        _repository: &'repository str,
+        number: u64,
+    ) -> Pin<Box<dyn Future<Output = review_core::Result<PullRequestDetail>> + Send + 'async_trait>>
+    where
+        'host: 'async_trait,
+        'repository: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.detail_asks.lock().unwrap_or_else(PoisonError::into_inner).push(number);
+        let details = self.details.lock().unwrap_or_else(PoisonError::into_inner);
+        let detail = details.iter().find(|detail| detail.summary.number == number).cloned();
+        let hold = self.detail_hold.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.wait().await;
+            }
+            detail.ok_or_else(|| ProviderError::Unsupported("no detail is scripted".into()))
         })
     }
 
@@ -3256,4 +3300,249 @@ fn a_frame_without_a_change_reads_no_status() {
         .and_then(|services| services.lists.view(&key))
         .map(|view| view.version);
     assert_eq!(after, version, "no view rebuilt");
+}
+
+/// Someone other than the signed-in user ([`samples::author`]): a draft of theirs is read ahead to
+/// its detail only, and one ready for review beside the pointer too, so no git work starts.
+fn someone_else() -> UserIdentity {
+    UserIdentity {
+        id: "2".into(),
+        display_name: "Grace Hopper".into(),
+        login: Some("grace".into()),
+        avatar_url: None,
+    }
+}
+
+/// Row `number` as the read-ahead tests list it: by [`someone_else`], with the head and target
+/// [`detail_of`] names, a draft when `is_draft`.
+fn ahead_row(number: u64, is_draft: bool) -> PullRequestSummary {
+    PullRequestSummary {
+        author: someone_else(),
+        is_draft,
+        head_sha: Some("a".repeat(40)),
+        target_sha: Some("b".repeat(40)),
+        ..row("acme/app", number)
+    }
+}
+
+/// `row` with the update time `seconds` after its creation and no head, as a search lists it.
+fn searched_at(row: PullRequestSummary, seconds: u64) -> PullRequestSummary {
+    let updated_at = Some(row.created_at + Duration::from_secs(seconds));
+    PullRequestSummary { updated_at, head_sha: None, ..row }
+}
+
+/// The detail the host answers for `summary`: its head, else "a" x 40, and target "b" x 40.
+fn detail_of(summary: PullRequestSummary) -> PullRequestDetail {
+    let head_sha = summary.head_sha.clone().unwrap_or_else(|| "a".repeat(40));
+    PullRequestDetail { head_sha, summary, ..samples::detail("acme/app", 0) }
+}
+
+/// The page over host `gl`, whose open list lists `rows` and whose details are `details`,
+/// settled.
+fn ahead_page(
+    name: &str,
+    rows: Vec<PullRequestSummary>,
+    details: Vec<PullRequestDetail>,
+) -> (Harness<'static, Scene>, Host) {
+    let host = Host::new(UnitAnswers::default().rows(&overview_unit(StateFilter::Open), rows));
+    host.answer_details(details);
+    let mut harness = page(name, Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    (harness, host)
+}
+
+/// Where row `number` is painted.
+fn row_rect(harness: &Harness<'_, Scene>, number: u64) -> egui::Rect {
+    let label = format!("{number} Change {number}");
+    harness.query_all_by_label_contains(&label).next().expect("the row").rect()
+}
+
+/// Moves the pointer onto row `number`; it rests there once the frames that follow pass the dwell.
+fn rest_on(harness: &mut Harness<'_, Scene>, number: u64) {
+    harness.hover_at(row_rect(harness, number).center());
+}
+
+/// Frames until the read-ahead put row `number`'s detail into the page cache, and two more.
+fn until_read_ahead(harness: &mut Harness<'_, Scene>, number: u64) {
+    let part = format!("pr|gl|acme/app|{number}|detail");
+    cv_testkit::poll_until("the read-ahead's detail", || {
+        harness.step();
+        harness.state_mut().services().cache.get::<PullRequestDetail>(&part).is_some()
+    });
+    harness.run_steps(2);
+}
+
+/// A merge the read-ahead read reaches the lists: the row leaves the open list without a list
+/// request.
+#[test]
+fn a_read_ahead_detail_reaches_the_list() {
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..ahead_row(1, true) };
+    let rows = vec![ahead_row(1, true), ahead_row(2, true)];
+    let (mut harness, host) = ahead_page("lists-read-ahead-reaches", rows, vec![detail_of(merged)]);
+    rest_on(&mut harness, 1);
+    until_read_ahead(&mut harness, 1);
+    assert_eq!(numbers(&harness), Some(vec![2]), "the merged row left the open list");
+    assert_eq!(asked(&host, &overview_unit(StateFilter::Open)), 1, "without a list request");
+}
+
+/// The read-ahead reads the rested row and its neighbours, each now at another head. Nobody saw
+/// the neighbours' change, so both are marked; the rested row is followed, never painted marked.
+#[test]
+fn a_read_ahead_detail_marks_the_changed_row() {
+    let rows: Vec<PullRequestSummary> = (1..=3).map(|number| ahead_row(number, true)).collect();
+    let pushed = |row: &PullRequestSummary| {
+        detail_of(PullRequestSummary { head_sha: Some("c".repeat(40)), ..row.clone() })
+    };
+    let details = rows.iter().map(pushed).collect();
+    let (mut harness, _host) = ahead_page("lists-read-ahead-marks", rows, details);
+    // Top to bottom, as painted.
+    let mut painted: Vec<u64> = vec![1, 2, 3];
+    painted.sort_by(|a, b| row_rect(&harness, *a).top().total_cmp(&row_rect(&harness, *b).top()));
+    let [above, rested, below] = [painted[0], painted[1], painted[2]];
+    rest_on(&mut harness, rested);
+    let rested_mark = format!("!{rested} changed since you last looked");
+    let mut was_painted_marked = false;
+    step_until(&mut harness, "both neighbours marked", |harness| {
+        was_painted_marked |= has(harness, &rested_mark);
+        let card = harness.state().card("gl");
+        card.changes().is_changed("acme/app", above) && card.changes().is_changed("acme/app", below)
+    });
+    for _ in 0..3 {
+        harness.step();
+        was_painted_marked |= has(&harness, &rested_mark);
+    }
+    assert!(!was_painted_marked, "the rested row is never painted marked");
+    assert!(!harness.state().card("gl").changes().is_changed("acme/app", rested));
+}
+
+/// The user marks a ready pull request as a draft; the host's detail, read ahead beside the
+/// pointer, does not show it yet. The lists learn the host's word, not the write: once the
+/// overlay is gone, the row is not a draft.
+#[test]
+fn a_read_ahead_detail_does_not_turn_a_write_into_an_observation() {
+    let rows = vec![ahead_row(1, true), ahead_row(2, false)];
+    let details = rows.iter().cloned().map(detail_of).collect();
+    let (mut harness, _host) = ahead_page("lists-read-ahead-write", rows, details);
+    let services = harness.state_mut().services();
+    assert!(writes::record(services, &pr("gl", 2), Effect::Draft(true), None));
+    rest_on(&mut harness, 1);
+    until_read_ahead(&mut harness, 2);
+    let services = harness.state_mut().services();
+    let reader = services.lists.detail_reader(&pr("gl", 2));
+    assert_eq!(reader, Some(cv_runtime::lists::DetailBy::ReadAhead), "the detail landed");
+    assert!(services.lists.row(&pr("gl", 2)).is_some_and(|row| row.is_draft), "the write shows");
+    services.lists.retire_overlays();
+    let row = services.lists.row(&pr("gl", 2)).expect("listed");
+    assert!(!row.is_draft, "the host's word");
+}
+
+/// The files of the list units saved in `harness`'s folder: each path with a hash of its bytes.
+fn unit_files(harness: &Harness<'_, Scene>) -> Vec<(std::path::PathBuf, u64)> {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let services = harness.state().services.as_ref().expect("made in the first frame");
+    assert!(services.cold.flush_within(Duration::from_secs(10)), "the writes finished");
+    let dir = harness.state().dir.app_paths().cold_cache_dir().join("list-unit");
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .expect("the saved units")
+        .map(|entry| {
+            let path = entry.expect("a file").path();
+            let bytes = std::fs::read(&path).expect("readable");
+            (path, BuildHasherDefault::<DefaultHasher>::default().hash_one(bytes))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Two details read ahead: the rested row's shows nothing new, the neighbour's only another head.
+/// The lists' change count moves once, for the head the neighbour's row now shows, and no unit
+/// is saved again: a head is no part of a unit's file.
+#[test]
+fn a_read_ahead_detail_counts_one_change_and_writes_no_file() {
+    let rows = vec![ahead_row(1, true), ahead_row(2, true)];
+    let pushed = PullRequestSummary { head_sha: Some("c".repeat(40)), ..ahead_row(2, true) };
+    let details = vec![detail_of(ahead_row(1, true)), detail_of(pushed)];
+    let (mut harness, _host) = ahead_page("lists-read-ahead-counts", rows, details);
+    harness.run_steps(3);
+    let files = unit_files(&harness);
+    assert!(!files.is_empty(), "the listing was saved");
+    let changes = |harness: &mut Harness<'_, Scene>| harness.state_mut().services().lists.changes();
+    let before = changes(&mut harness);
+    rest_on(&mut harness, 1);
+    until_read_ahead(&mut harness, 1);
+    until_read_ahead(&mut harness, 2);
+    assert_eq!(changes(&mut harness) - before, 1, "one change: the neighbour's head");
+    let services = harness.state().services.as_ref().expect("made in the first frame");
+    let head = services.lists.row(&pr("gl", 2)).and_then(|row| row.head_sha.clone());
+    assert_eq!(head, Some("c".repeat(40)));
+    assert_eq!(unit_files(&harness), files, "no unit saved again");
+}
+
+/// A search row (an update time, no head) read ahead is read again once a listing moves its update
+/// time, although the head its detail planted stays.
+#[test]
+fn a_row_read_ahead_is_read_again_once_its_update_time_moved() {
+    let listed = searched_at(ahead_row(1, true), 0);
+    let details = vec![detail_of(listed.clone())];
+    let (mut harness, host) = ahead_page("lists-read-ahead-again", vec![listed], details);
+    rest_on(&mut harness, 1);
+    until_read_ahead(&mut harness, 1);
+    harness.run_steps(5);
+    assert_eq!(host.detail_requests_of(1), 1, "read once for its update time");
+
+    let commented = searched_at(ahead_row(1, true), 60);
+    let open = overview_unit(StateFilter::Open);
+    host.answer(UnitAnswers::default().rows(&open, vec![commented.clone()]));
+    host.answer_details(vec![detail_of(commented)]);
+    // The page cache keeps a detail fresh for seconds of frames; the listing comes minutes later.
+    harness.state_mut().services().cache.mark_outdated("pr|gl|acme/app|1|");
+    next_listing(&mut harness, &host, 2);
+    step_until(&mut harness, "the read of the new update time", |_| {
+        host.detail_requests_of(1) == 2
+    });
+}
+
+/// The detail read ahead names a later update time than the listing did; the lists take it, and
+/// the row, now listed at the detail's time, is not read again, also once the page cache let the
+/// detail go stale.
+#[test]
+fn a_row_read_ahead_is_not_read_again_for_the_time_its_detail_named() {
+    let listed = searched_at(ahead_row(1, true), 0);
+    let details = vec![detail_of(searched_at(ahead_row(1, true), 30))];
+    let (mut harness, host) = ahead_page("lists-read-ahead-named", vec![listed], details);
+    let hold = Hold::default();
+    host.hold_details(&hold);
+    rest_on(&mut harness, 1);
+    step_until(&mut harness, "the read-ahead's request", |_| host.detail_requests_of(1) == 1);
+    // The detail lands while the pointer is off the list: no rest plans the row in that frame.
+    let away = row_rect(&harness, 1).center() + egui::vec2(0.0, 400.0);
+    harness.hover_at(away);
+    harness.step();
+    hold.release();
+    until_read_ahead(&mut harness, 1);
+    let services = harness.state().services.as_ref().expect("made in the first frame");
+    let updated = services.lists.row(&pr("gl", 1)).and_then(|row| row.updated_at);
+    let named = row("acme/app", 1).created_at + Duration::from_secs(30);
+    assert_eq!(updated, Some(named), "the lists took the detail's time");
+
+    // A later rest, the detail no longer fresh in the page cache.
+    harness.state_mut().services().cache.mark_outdated("pr|gl|acme/app|1|");
+    rest_on(&mut harness, 1);
+    harness.run_steps(40);
+    cv_testkit::let_threads_run(Duration::from_millis(200));
+    assert_eq!(host.detail_requests_of(1), 1, "read for the time its detail named");
+}
+
+/// A merge read ahead beside the pointer moves a shown row out of the open list: it leaves eased,
+/// as after the user's own merge.
+#[test]
+fn a_row_a_detail_moved_out_of_the_filter_leaves_eased() {
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..ahead_row(2, false) };
+    let rows = vec![ahead_row(1, true), ahead_row(2, false)];
+    let (mut harness, _host) = ahead_page("lists-read-ahead-leaves", rows, vec![detail_of(merged)]);
+    rest_on(&mut harness, 1);
+    step_until(&mut harness, "the merged row leaving", |harness| {
+        harness.state().page.leaving_for_test() > 0
+    });
+    assert_eq!(numbers(&harness), Some(vec![1]));
 }

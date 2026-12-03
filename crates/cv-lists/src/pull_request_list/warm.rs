@@ -16,12 +16,21 @@
 //! plus its project), its images, and at full depth one git fetch and for small pull requests one
 //! of their blobs, all spent on rows that may never be opened. So only rows of connections with a
 //! token are read, while the window is visible, at most [`READING`] at once: the rows of a rest
-//! that find no free place wait, replaced by those of the next rest. A row is read once per head
-//! commit and depth (a deeper read later adds the git part), and its detail not while it is fresh
-//! in the page cache. Answers go in stamped with the time their request left, so they never
-//! replace the newer detail the page put there itself (one after a merge, say; see
-//! [`cv_runtime::cache::page_cache`]), and the user's writes the host may not show yet apply
-//! to the detail first.
+//! that find no free place wait, replaced by those of the next rest. A row is read once per state
+//! and depth ([`ReadAt`]: its update time where it carries one, else its head commit; a deeper
+//! read later adds the git part), and its detail not while it is fresh in the page cache. Answers
+//! go in stamped with the time their request left, so they never replace the newer detail the
+//! page put there itself (one after a merge, say; see [`cv_runtime::cache::page_cache`]), and the
+//! user's writes the host may not show yet apply to the detail first.
+//!
+//! A detail that lands also reaches the lists (`Lists::learn_detail`, as [`DetailBy::ReadAhead`],
+//! with the wall time its request left), before the user's writes settle on it: a merge read here
+//! leaves the open lists without a list request, and a page opened over it shows what the lists
+//! show. Nobody saw it, so a row it changed is marked like a listing's change, unless the pointer
+//! rests on it (the card follows the rested row, `queries/view.rs`). The page polls the reads
+//! before its cards sync, so a landed detail shows in the same frame. A detail read from the page
+//! cache feeds nothing: it was fed when it landed. A page that opens over a fresh read-ahead
+//! detail asks none, and tells the lists the page showed its row (`Lists::seen_on_page`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,13 +38,14 @@ use std::sync::Arc;
 use cv_base::platform::is_window_visible;
 use cv_pr_session::images::description_targets;
 use cv_runtime::cache::page_cache::pull_request_part;
+use cv_runtime::lists::{DetailBy, detail_row};
 use cv_runtime::load::Load;
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use cv_services::diff_stats::{self, StatRow};
 use cv_services::writes::Answer;
 use review_core::http::{self, Class};
-use review_core::{PullRequestDetail, PullRequestState};
+use review_core::{PullRequestDetail, PullRequestState, Timestamp, WallTime};
 use review_git::ChangedFile;
 
 use super::interest::{Depth, Interest};
@@ -47,7 +57,40 @@ pub(crate) const READING: usize = 3;
 #[derive(Debug, Clone)]
 pub(crate) struct AheadRow {
     pub row: StatRow,
+    /// The host's update time of the row as listed, where it carries one.
+    pub updated_at: Option<Timestamp>,
     pub interest: Interest,
+}
+
+/// What a read of a row holds for: the host's update time where the row carries one (a push
+/// moves it, and a GitHub search row names no head), else its head commit (Azure DevOps rows carry
+/// no update time). Not the row's revision: a head a detail planted on a search row stays through
+/// later search answers, so a pushed row would never be read again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReadAt {
+    Updated(Timestamp),
+    Head(Option<String>),
+}
+
+impl ReadAt {
+    /// What `ahead` is listed at.
+    fn of(ahead: &AheadRow) -> Self {
+        ahead.updated_at.map_or_else(|| Self::Head(ahead.row.revision.clone()), Self::Updated)
+    }
+
+    /// What a landed `detail` names.
+    fn of_detail(detail: &PullRequestDetail) -> Self {
+        let updated_at = detail.summary.updated_at;
+        updated_at.map_or_else(|| Self::Head(Some(detail.head_sha.clone())), Self::Updated)
+    }
+}
+
+/// How far a row was read: what its read was planned under, what its landed detail named, and
+/// the depth. A row listed at either is read.
+struct Read {
+    planned: ReadAt,
+    landed: Option<ReadAt>,
+    depth: Depth,
 }
 
 /// What a read is waiting for.
@@ -57,11 +100,16 @@ enum Stage {
     Git(Load<Option<Arc<Vec<ChangedFile>>>>),
 }
 
-/// One pull request being read ahead, and when its detail was asked for ([`Services::now`]).
+/// One pull request being read ahead, what it was planned under, and when its detail was asked
+/// for: [`Services::now`] for the page cache, the wall clock for the lists.
 struct Reading {
     row: StatRow,
+    at: ReadAt,
+    /// What the landed detail named, once it landed.
+    landed: Option<ReadAt>,
     depth: Depth,
     asked_at: f64,
+    asked: WallTime,
     stage: Stage,
 }
 
@@ -69,9 +117,9 @@ struct Reading {
 pub(crate) struct Warming {
     reading: Vec<Reading>,
     /// Rows of the last rest that found no free place, likeliest first.
-    waiting: Vec<(StatRow, Depth)>,
-    /// The revision and depth each row was read to, by storage key.
-    read: HashMap<String, (Option<String>, Depth)>,
+    waiting: Vec<(StatRow, ReadAt, Depth)>,
+    /// How far each row was read, by storage key.
+    read: HashMap<String, Read>,
 }
 
 impl Warming {
@@ -94,12 +142,14 @@ impl Warming {
             services.identities.ask(&ahead.row.connection_id);
         }
         let around = [Some(rested), rested.checked_sub(1), rested.checked_add(1)];
-        let planned: Vec<(StatRow, Depth)> = around
+        let planned: Vec<(StatRow, ReadAt, Depth)> = around
             .into_iter()
             .flatten()
             .filter_map(|place| rows.get(place).map(|ahead| (place, ahead)))
-            .map(|(place, ahead)| (ahead.row.clone(), ahead.interest.depth(place == rested)))
-            .filter(|(row, depth)| self.is_wanted(services, row, *depth))
+            .map(|(place, ahead)| {
+                (ahead.row.clone(), ReadAt::of(ahead), ahead.interest.depth(place == rested))
+            })
+            .filter(|(row, at, depth)| self.is_wanted(services, row, at, *depth))
             .collect();
         self.waiting = planned;
         self.start_waiting(services);
@@ -127,13 +177,13 @@ impl Warming {
         self.start_waiting(services);
     }
 
-    /// Whether `row` is to be read to `depth`: not read that deep for its head yet, not read now,
-    /// and not prepared by a count of its lines.
-    fn is_wanted(&self, services: &Services, row: &StatRow, depth: Depth) -> bool {
-        let is_read = self
-            .read
-            .get(&row.storage_key)
-            .is_some_and(|(revision, read)| *revision == row.revision && *read >= depth);
+    /// Whether `row`, listed `at`, is to be read to `depth`: not read that deep for that state yet
+    /// (the one its read was planned under or the one its detail named), not read now, and not
+    /// prepared by a count of its lines.
+    fn is_wanted(&self, services: &Services, row: &StatRow, at: &ReadAt, depth: Depth) -> bool {
+        let is_read = self.read.get(&row.storage_key).is_some_and(|read| {
+            (read.planned == *at || read.landed.as_ref() == Some(at)) && read.depth >= depth
+        });
         let is_reading =
             self.reading.iter().any(|reading| reading.row.storage_key == row.storage_key);
         depth > Depth::Nothing
@@ -146,13 +196,13 @@ impl Warming {
 
     fn start_waiting(&mut self, services: &mut Services) {
         while self.reading.len() < READING && !self.waiting.is_empty() {
-            let (row, depth) = self.waiting.remove(0);
-            let revision = (row.storage_key.clone(), row.revision.clone());
-            match start(services, row, depth) {
+            let (row, at, depth) = self.waiting.remove(0);
+            let storage_key = row.storage_key.clone();
+            match start(services, row, at.clone(), depth) {
                 Some(reading) => self.reading.push(reading),
                 // Read from the page cache at once (or its connection is gone).
                 None => {
-                    self.read.insert(revision.0, (revision.1, depth));
+                    self.read.insert(storage_key, Read { planned: at, landed: None, depth });
                 }
             }
         }
@@ -162,19 +212,32 @@ impl Warming {
     /// goes that deep and its detail just came. A failure is not retried by resting again: the
     /// page the click opens shows it, with Retry.
     fn land(&mut self, services: &mut Services, reading: Reading) -> Option<Reading> {
-        let Reading { row, depth, asked_at, stage } = reading;
+        let Reading { row, at, mut landed, depth, asked_at, asked, stage } = reading;
         let key = key_of(&row);
         let now = services.now();
         match stage {
             Stage::Detail(load) => {
                 if let Load::Ready(mut detail) = *load {
+                    // As the host answered it, before the user's writes settle on it.
+                    let learned = detail_row(&detail);
+                    services.lists.learn_detail(&key, learned, DetailBy::ReadAhead, asked);
+                    landed = Some(ReadAt::of_detail(&detail));
                     let answer = Answer::Host { asked_at };
                     services.writes.settle_detail(&key, &mut detail, answer, now);
                     let part = pull_request_part(&row.storage_key, "detail");
                     services.cache.put_answer(&part, detail.clone(), asked_at, now);
                     read_images(services, &row, &detail);
                     if depth == Depth::Full && detail.summary.state == PullRequestState::Open {
-                        return start_git(services, row, depth, asked_at, detail);
+                        // Counted for the head the detail names: the row's once the lists took it.
+                        let row = StatRow {
+                            revision: Some(detail.head_sha.clone()),
+                            head_sha: Some(detail.head_sha.clone()),
+                            target_sha: Some(detail.target_sha.clone()),
+                            ..row
+                        };
+                        let stage = Stage::Detail(Box::new(Load::Idle));
+                        let reading = Reading { row, at, landed, depth, asked_at, asked, stage };
+                        return start_git(services, reading, detail);
                     }
                 }
             }
@@ -185,23 +248,26 @@ impl Warming {
             }
             Stage::Git(_) => {}
         }
-        self.read.insert(row.storage_key.clone(), (row.revision.clone(), depth));
+        self.read.insert(row.storage_key.clone(), Read { planned: at, landed, depth });
         None
     }
 }
 
-/// Starts reading `row` to `depth`: its detail, or, while the page cache has it fresh, its images
-/// and the git part straight away. `None` when nothing is left to wait for.
-fn start(services: &mut Services, row: StatRow, depth: Depth) -> Option<Reading> {
+/// Starts reading `row`, listed `at`, to `depth`: its detail, or, while the page cache has it
+/// fresh, its images and the git part straight away. `None` when nothing is left to wait for.
+fn start(services: &mut Services, row: StatRow, at: ReadAt, depth: Depth) -> Option<Reading> {
     let now = services.now();
+    let asked = services.wall_now();
     let part = pull_request_part(&row.storage_key, "detail");
     let cached: Option<PullRequestDetail> =
         if services.cache.is_stale(&part, now) { None } else { services.cache.get(&part) };
     if let Some(detail) = cached {
         read_images(services, &row, &detail);
         let is_open = detail.summary.state == PullRequestState::Open;
+        let stage = Stage::Detail(Box::new(Load::Idle));
+        let reading = Reading { row, at, landed: None, depth, asked_at: now, asked, stage };
         return (depth == Depth::Full && is_open)
-            .then(|| start_git(services, row, depth, now, detail))
+            .then(|| start_git(services, reading, detail))
             .flatten();
     }
     let provider = services.provider(&row.connection_id)?;
@@ -213,21 +279,20 @@ fn start(services: &mut Services, row: StatRow, depth: Depth) -> Option<Reading>
             provider.pull_request(&repository, number).await
         }),
     );
-    Some(Reading { row, depth, asked_at: now, stage: Stage::Detail(Box::new(load)) })
+    let stage = Stage::Detail(Box::new(load));
+    Some(Reading { row, at, landed: None, depth, asked_at: now, asked, stage })
 }
 
-/// The git part of a read: the commits of `detail` in the mirror, and a small pull request's
+/// The git part of `reading`: the commits of `detail` in the mirror, and a small pull request's
 /// counted files.
 fn start_git(
     services: &mut Services,
-    row: StatRow,
-    depth: Depth,
-    asked_at: f64,
+    reading: Reading,
     detail: PullRequestDetail,
 ) -> Option<Reading> {
-    let provider = services.provider(&row.connection_id)?;
+    let provider = services.provider(&reading.row.connection_id)?;
     let mirrors = services.mirrors.clone();
-    let task_row = row.clone();
+    let task_row = reading.row.clone();
     let mut load = Load::Idle;
     load.start(
         &services.background,
@@ -235,7 +300,7 @@ fn start_git(
             diff_stats::warm(detail, provider.as_ref(), &mirrors, &task_row).await
         }),
     );
-    Some(Reading { row, depth, asked_at, stage: Stage::Git(load) })
+    Some(Reading { stage: Stage::Git(load), ..reading })
 }
 
 /// Reads the web images of `detail`'s description ahead.
