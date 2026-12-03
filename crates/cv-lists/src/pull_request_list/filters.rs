@@ -177,7 +177,7 @@ pub(crate) fn show<R, P>(
                     if buttons::menu_item(ui, icons::BOOKS, BROWSE_REPOSITORIES, None, None)
                         .clicked()
                     {
-                        asks.way_out = Some(WayOut::OpenRepositories);
+                        asks.way_out = Some(WayOut::OpenRepositories(None));
                     }
                     changed
                 },

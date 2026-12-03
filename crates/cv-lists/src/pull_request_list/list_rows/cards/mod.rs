@@ -56,9 +56,10 @@ pub(crate) fn connection<'a>(
         if hosts.lifts_favorites {
             filter::favorites_first(&mut matching, &result.connection_id, hosts.favorites);
         }
-        let own = matching.iter().filter(|pull_request| !result.is_known_row(pull_request));
-        count = result.is_counted().then(|| own.count());
-        let is_complete = !result.is_unanswered();
+        let own = matching.iter().filter(|pull_request| result.counts(pull_request));
+        count = result.has_own_answer().then(|| own.count());
+        // A preview says no empty result: its own list may still bring rows.
+        let is_complete = !result.is_unanswered() && !result.is_previewing();
         if matching.is_empty() && is_complete {
             // The overview filter's own list is the repository's: its note names it.
             let repository = result.repository().filter(|_| queries.is_collapsible());
@@ -138,12 +139,9 @@ pub(crate) fn favorites<'a>(
         // Counted as before rows other lists brought could show: the rows of its cards' own
         // answers, once one answered, failed or waits.
         let has_own = |result: &ConnectionResult| {
-            result.is_counted() || result.error().is_some() || is_waiting(result)
+            result.has_own_answer() || result.error().is_some() || is_waiting(result)
         };
-        let own = matching
-            .iter()
-            .filter(|(result, row)| result.is_counted() && !result.is_known_row(row))
-            .count();
+        let own = matching.iter().filter(|(result, row)| result.counts(row)).count();
         count = (cards.is_empty() || cards.iter().any(has_own)).then_some(own);
         let unanswered: Vec<Row<'a>> = cards
             .iter()
@@ -156,7 +154,9 @@ pub(crate) fn favorites<'a>(
                 }
             })
             .collect();
-        let is_complete = !cards.iter().any(ConnectionResult::is_unanswered);
+        // A preview is no list's answer yet: the lane says no empty result over it.
+        let is_pending = |card: &&ConnectionResult| card.is_unanswered() || card.is_previewing();
+        let is_complete = !cards.iter().any(|card| is_pending(&card));
         let has_all_answered = is_complete && cards.iter().all(is_answered);
         if matching.is_empty() && unanswered.is_empty() && has_all_answered {
             body.push(Row::Empty { is_filtered: loaded > 0, repository: None });
@@ -173,7 +173,7 @@ pub(crate) fn favorites<'a>(
         body.extend(cards.iter().filter_map(Footer::in_lane).map(Row::Footer));
         if !is_complete {
             // Only paused repositories left: their notes say why, and nothing shimmers on.
-            let is_held = cards.iter().filter(|card| card.is_unanswered()).all(is_waiting);
+            let is_held = cards.iter().filter(is_pending).all(is_waiting);
             keep_skeleton_height(&mut body, is_held);
         }
     }

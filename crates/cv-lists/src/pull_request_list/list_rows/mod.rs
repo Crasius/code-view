@@ -187,7 +187,7 @@ enum Header<'a> {
 struct Group<'a> {
     header: Header<'a>,
     /// Matching rows of the list's own answers; `None` before the first one. Rows other lists
-    /// brought show without a count (`ConnectionResult::is_counted`).
+    /// brought show without a count (`ConnectionResult::has_own_answer`).
     count: Option<usize>,
     body: Vec<Row<'a>>,
     /// 1 expanded, 0 collapsed, in between while the card opens or closes.
@@ -474,7 +474,7 @@ fn paint_body(
             }
             Row::Empty { is_filtered, repository } => {
                 let filtered = is_filtered.then_some(input.filter);
-                let note = notes::paint_empty(ui, rect, (filtered, *repository), input.offer);
+                let note = notes::paint_empty(ui, rect, filtered, *repository, input.offer);
                 action = action.take().or(note);
             }
             Row::Waiting(kind) => notes::paint_waiting(ui, rect, *kind),

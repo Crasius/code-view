@@ -102,7 +102,10 @@ pub(super) fn way_out(
     match way {
         WayOut::Fix(connection_id) => intents::request_fix(ctx, &connection_id),
         WayOut::Authorize(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
-        WayOut::OpenRepositories => navigator.go(Route::Repositories),
+        WayOut::OpenRepositories(Some(connection_id)) => {
+            navigator.go(Route::Connection { connection_id });
+        }
+        WayOut::OpenRepositories(None) => navigator.go(Route::Repositories),
         WayOut::RemoveStar(star) => {
             let (connection_id, repository_key) = (star.connection_id, star.repository_key);
             return Some(ListAction::ToggleStar { connection_id, repository_key });

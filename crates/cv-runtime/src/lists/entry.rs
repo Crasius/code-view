@@ -15,27 +15,29 @@
 //!   the rebuilt view differs; an unchanged rebuild keeps the old `Arc`, so a page compares one
 //!   number per frame.
 //! - A repository's list whose own units have not answered in this run shows the rows the store
-//!   already knows of that repository from other lists' units (`known`), with their age and
-//!   origin; the own answer is the list from then on. Each such row says so
-//!   (`ListView::is_known`): a preview, which a page counts in no header.
-//! - The list's age is the oldest answer among its units: every row is at least that fresh. Its
-//!   state names what the owner can act on first: sign-in needed, needs SSO, not found, failed,
-//!   partly failed, waiting, loading, checking, saved, checked.
-//! - A row failed when every unit of the list that names it failed (a host's rate limit aside); a
-//!   known row, when every unit of the list did.
+//!   already knows of that repository from other lists' units (`known`), with their origin; the
+//!   own answer is the list from then on. Each such row says so (`ListView::is_known`): a preview,
+//!   which a page counts in no header and its cut in no count.
+//! - The list's age is the oldest answer among its own units: every own row is at least that
+//!   fresh. A preview names none. Its state names what the owner can act on first: sign-in needed,
+//!   needs SSO, not found, failed, partly failed, waiting, loading, checking, saved, checked.
+//! - A row failed when every unit that names or brings it failed (`failures`).
 
+mod failures;
 mod found;
 mod known;
+mod notes;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use review_core::http::Api;
-use review_core::listing::{ErrorKind, Keep, Rank, Truncated, UnitId, Window};
+use review_core::listing::{Keep, Rank, Truncated, UnitId, Window};
 use review_core::{AccessProblem, PullRequestScope, PullRequestSummary, StateFilter, WallTime};
 
+use self::failures::Marks;
 use self::found::FoundUnits;
-pub(crate) use self::known::Peers;
+use self::notes::{note, state_of, truncated};
 use super::rows::Rows;
 use super::units::{Origin, UnitError, UnitRecord};
 use crate::route::PullRequestKey;
@@ -77,13 +79,14 @@ pub struct ListView {
     pub rows: Arc<[Arc<PullRequestSummary>]>,
     /// Moves when anything below changed.
     pub version: u64,
-    /// The oldest answer among the units that answered; `None` while none did.
+    /// The oldest answer among the list's own units that answered; `None` while none did, known
+    /// rows or not.
     pub age: Option<WallTime>,
     pub state: ListState,
     /// One note per unit of the recipe, in recipe order.
     pub units: Vec<UnitNote>,
-    /// Set when a unit stopped at its row limit (`truncated` below): one such unit speaks for the
-    /// list as it said; several report the rows the view shows, without a total.
+    /// Set when a unit stopped at its row limit (`notes::truncated`): one such unit speaks for the
+    /// list as it said; several report the list's own rows, without a total.
     pub truncated: Option<Truncated>,
     /// The narrowest activity window an answer applied.
     pub window: Option<Window>,
@@ -92,7 +95,10 @@ pub struct ListView {
     pub known: Option<Origin>,
     /// The rows other lists brought ([`Self::is_known`]).
     known_rows: HashSet<PullRequestKey>,
-    /// The failed rows, each with the index of the note of the first unit that failed it.
+    /// The notes of the other lists' units that failed a known row (`failures`).
+    peer_notes: Vec<UnitNote>,
+    /// The failed rows, each with the index of the note that marks it, in `units` then
+    /// `peer_notes`.
     failures: HashMap<PullRequestKey, usize>,
 }
 
@@ -177,6 +183,7 @@ impl Entry {
             window: None,
             known: None,
             known_rows: HashSet::new(),
+            peer_notes: Vec::new(),
             failures: HashMap::new(),
         };
         Self {
@@ -253,48 +260,46 @@ impl Entry {
         self.keys = None;
     }
 
-    /// The view, rebuilt when the store changed (`tick`) since it was built; `peers` may bring its
-    /// known rows (`known`).
-    pub(crate) fn view(
-        &mut self,
-        key: &ListKey,
-        tick: u64,
-        units: Option<&HashMap<UnitId, UnitRecord>>,
-        rows: &Rows,
-        peers: &Peers,
-    ) -> &Arc<ListView> {
-        if self.built == Some(tick) {
-            return &self.view;
-        }
-        self.built = Some(tick);
-        let fresh = self.build(key, units, rows, peers);
-        if !fresh.is_same_as(&self.view) {
-            let version = self.view.version + 1;
-            self.view = Arc::new(ListView { version, ..fresh });
+    /// The view was built at the store's change count `tick`.
+    pub(crate) fn is_built_at(&self, tick: u64) -> bool {
+        self.built == Some(tick)
+    }
+
+    /// The view as of `tick`: `fresh`, built for it ([`Self::build`]), replaces the old one when it
+    /// says something else; `None` keeps the view built at `tick`.
+    pub(crate) fn view(&mut self, tick: u64, fresh: Option<ListView>) -> &Arc<ListView> {
+        if let Some(fresh) = fresh {
+            self.built = Some(tick);
+            if !fresh.is_same_as(&self.view) {
+                let version = self.view.version + 1;
+                self.view = Arc::new(ListView { version, ..fresh });
+            }
         }
         &self.view
     }
 
-    fn build(
+    /// The view of the list of `key` from the connection's `units`, the row table `rows` and the
+    /// store's `entries`, of which other lists may bring its known rows (`known`).
+    pub(crate) fn build(
         &self,
         key: &ListKey,
         units: Option<&HashMap<UnitId, UnitRecord>>,
         rows: &Rows,
-        peers: &Peers,
+        entries: &HashMap<ListKey, Entry>,
     ) -> ListView {
-        let records: Vec<(&UnitId, Option<&UnitRecord>)> =
-            self.units().map(|id| (id, units.and_then(|units| units.get(id)))).collect();
-        let notes: Vec<UnitNote> = records.iter().map(|(id, record)| note(id, *record)).collect();
-        let failed = |index: &usize| notes[*index].is_failed();
-        // Per row: the first unit that names it, kept while every unit that names it failed.
-        let mut failures: HashMap<PullRequestKey, Option<usize>> = HashMap::new();
+        let records: Vec<Option<&UnitRecord>> =
+            self.units().map(|id| units.and_then(|units| units.get(id))).collect();
+        let notes: Vec<UnitNote> =
+            self.units().zip(&records).map(|(id, record)| note(id, *record)).collect();
+        let mut marks = Marks::default();
         let mut shown: Vec<Arc<PullRequestSummary>> = Vec::new();
-        for (index, (_, record)) in records.iter().enumerate() {
+        for (index, record) in records.iter().enumerate() {
+            let is_failed = notes[index].is_failed();
             for id in record.iter().flat_map(|record| &record.ids) {
-                let is_new = !failures.contains_key(id);
-                let failure = failures.entry(id.clone()).or_insert(Some(index));
-                *failure = failure.filter(|_| failed(&index));
-                let Some(row) = rows.shown(id).filter(|_| is_new) else {
+                if !marks.name(id, index, is_failed) {
+                    continue;
+                }
+                let Some(row) = rows.shown(id) else {
                     continue;
                 };
                 if key.state.lists(row.state) && self.keep.keeps(row) {
@@ -302,42 +307,48 @@ impl Entry {
                 }
             }
         }
-        let own: Vec<&UnitId> = records.iter().map(|(id, _)| *id).collect();
-        let known = known::of((key, &self.keep, &own), &notes, units, (rows, peers));
-        let every = (0..notes.len()).find(failed).filter(|_| (0..notes.len()).all(|i| failed(&i)));
+        let own_rows = shown.len();
+        let known = known::of(key, &self.keep, &notes, units, rows, entries);
         let mut known_rows = HashSet::new();
-        for (id, row) in known.rows {
-            if let std::collections::hash_map::Entry::Vacant(failure) = failures.entry(id.clone()) {
-                failure.insert(every);
-                shown.push(row);
-                known_rows.insert(id);
+        let mut peer_notes: Vec<UnitNote> = Vec::new();
+        for known in known.rows {
+            let mark = known.failed.map(|(id, record)| {
+                let at = peer_notes.iter().position(|note| note.id == *id).unwrap_or_else(|| {
+                    peer_notes.push(note(id, Some(record)));
+                    peer_notes.len() - 1
+                });
+                notes.len() + at
+            });
+            if marks.add_known(known.key, mark) {
+                shown.push(known.row.clone());
+                known_rows.insert(known.key.clone());
             }
         }
         let known_origin = known.origin.filter(|_| !known_rows.is_empty());
-        // Newest created first; rows created at once keep the order their hosts answered in.
+        // Newest created first; rows created at once keep the order their hosts answered in, and
+        // known rows theirs (`known`).
         shown.sort_by_key(|row| std::cmp::Reverse(row.created_at));
-        let truncated = truncated(&notes, shown.len());
-        let answers = notes.iter().filter_map(|note| note.answered_at);
         ListView {
             rows: shown.into(),
             version: self.view.version,
-            age: answers.chain(known_origin.and(known.age)).min(),
+            age: notes.iter().filter_map(|note| note.answered_at).min(),
             state: state_of(&notes),
-            truncated,
+            truncated: truncated(&notes, own_rows),
             window: notes.iter().filter_map(|note| note.window).min(),
             units: notes,
             known: known_origin,
             known_rows,
-            failures: failures.into_iter().filter_map(|(id, at)| Some((id, at?))).collect(),
+            peer_notes,
+            failures: marks.into_failures(),
         }
     }
 }
 
 impl ListView {
-    /// The note of the unit that failed the row of `key`, while every unit of the list that names
-    /// it failed (module doc).
+    /// The note of the unit that failed the row of `key` (module doc of `failures`): one of the
+    /// list's own units, or for a known row a unit of another list.
     pub fn failure(&self, key: &PullRequestKey) -> Option<&UnitNote> {
-        self.units.get(*self.failures.get(key)?)
+        self.units.iter().chain(&self.peer_notes).nth(*self.failures.get(key)?)
     }
 
     /// The row of `key` is one other lists brought (`known`), not one of the list's own answers.
@@ -349,10 +360,13 @@ impl ListView {
     fn is_same_as(&self, other: &ListView) -> bool {
         let is_same_rows = self.rows.len() == other.rows.len()
             && self.rows.iter().zip(other.rows.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
-        let is_same_units = self.units.len() == other.units.len()
-            && self.units.iter().zip(&other.units).all(|(a, b)| a.id == b.id && a.rev == b.rev);
+        let is_same_notes = |mine: &[UnitNote], theirs: &[UnitNote]| {
+            mine.len() == theirs.len()
+                && mine.iter().zip(theirs).all(|(a, b)| a.id == b.id && a.rev == b.rev)
+        };
         is_same_rows
-            && is_same_units
+            && is_same_notes(&self.units, &other.units)
+            && is_same_notes(&self.peer_notes, &other.peer_notes)
             && self.age == other.age
             && self.state == other.state
             && self.truncated == other.truncated
@@ -361,104 +375,6 @@ impl ListView {
             && self.known_rows == other.known_rows
             && self.failures == other.failures
     }
-}
-
-impl UnitNote {
-    /// The unit's last load failed for a reason other than a host's rate limit.
-    fn is_failed(&self) -> bool {
-        self.error.as_ref().is_some_and(|error| error.kind != ErrorKind::RateLimited)
-    }
-}
-
-/// The note of unit `id`; a unit the store does not hold (evicted, not planned yet) is loading.
-fn note(id: &UnitId, record: Option<&UnitRecord>) -> UnitNote {
-    let Some(record) = record else {
-        return UnitNote {
-            id: id.clone(),
-            label: id.to_string(),
-            rank: Rank::Rest,
-            api: None,
-            answered_at: None,
-            origin: None,
-            error: None,
-            access: None,
-            truncated: None,
-            window: None,
-            is_checking: false,
-            rev: 0,
-        };
-    };
-    UnitNote {
-        id: id.clone(),
-        label: record.unit.label.clone(),
-        rank: record.unit.rank,
-        api: Some(record.unit.api),
-        answered_at: record.answered_at,
-        origin: record.origin,
-        error: record.error.clone(),
-        access: record.access.clone(),
-        truncated: record.truncated,
-        window: record.window,
-        is_checking: record.pending.is_some_and(|pending| pending.want.by_user),
-        rev: record.rev,
-    }
-}
-
-/// The list state of a list with these units (module doc).
-fn state_of(notes: &[UnitNote]) -> ListState {
-    let kind = |kind: ErrorKind| {
-        notes.iter().any(|note| note.error.as_ref().is_some_and(|error| error.kind == kind))
-    };
-    let of = notes.len();
-    let failed = notes
-        .iter()
-        .filter(|note| {
-            note.error.as_ref().is_some_and(|error| {
-                matches!(
-                    error.kind,
-                    ErrorKind::Network
-                        | ErrorKind::Server
-                        | ErrorKind::Unsupported
-                        | ErrorKind::Decode
-                )
-            })
-        })
-        .count();
-    let until = notes.iter().filter_map(|note| note.error.as_ref()?.until()).max();
-    let loading = notes.iter().filter(|note| note.origin.is_none() && note.error.is_none()).count();
-    if kind(ErrorKind::Access) {
-        ListState::SignIn
-    } else if notes.iter().any(|note| note.access.is_some()) {
-        ListState::NeedsSso
-    } else if kind(ErrorKind::NotFound) {
-        ListState::NotFound
-    } else if failed > 0 && failed == of {
-        ListState::Failed
-    } else if failed > 0 {
-        ListState::PartlyFailed { failed, of }
-    } else if let Some(until) = until {
-        ListState::Waiting { until }
-    } else if loading > 0 {
-        ListState::Loading { answered: of - loading, of }
-    } else if notes.iter().any(|note| note.is_checking) {
-        ListState::Checking
-    } else if notes.iter().any(|note| note.origin == Some(Origin::Restored)) {
-        ListState::Saved
-    } else {
-        ListState::Checked
-    }
-}
-
-/// The cut of a view that shows `shown` rows: the count is always the rows the view shows. A
-/// unit's own count can differ from them: uncut units beside it add other rows, and a cut delta
-/// keeps the unit's earlier rows. Several cut units may list the same rows (a role unit beside the
-/// page unit that lists everyone's), so neither their counts nor their totals add up. The host's
-/// total stays only when exactly one unit is cut and names one.
-fn truncated(notes: &[UnitNote], shown: usize) -> Option<Truncated> {
-    let mut cut = notes.iter().filter_map(|note| note.truncated);
-    let first = cut.next()?;
-    let total = if cut.next().is_none() { first.total } else { None };
-    Some(Truncated { shown, total })
 }
 
 #[cfg(test)]

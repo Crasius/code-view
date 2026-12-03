@@ -1186,7 +1186,7 @@ fn a_restored_entry_without_its_unit_is_planned_again() {
 }
 
 /// A repository's list whose own unit has not answered in this run shows the rows the store
-/// already holds for that repository, with the age and origin of the units that brought them. A
+/// already holds for that repository, with the origin of the units that brought them and no age. A
 /// role list takes only rows that prove the role: those a list of the same role kept, never rows
 /// only the overview brought.
 #[test]
@@ -1200,7 +1200,7 @@ fn a_repositorys_list_without_an_answer_shows_the_rows_already_known() {
 
     assert_eq!(sorted(&store, &site), [1, 2], "the rows of its repository, none of acme/lib");
     let view = store.view(&site).expect("planned");
-    assert_eq!((view.known, view.age), (Some(Origin::Answered), Some(at(0))));
+    assert_eq!((view.known, view.age), (Some(Origin::Answered), None), "a preview has no age");
     assert_eq!(view.state, ListState::Loading { answered: 0, of: 1 }, "its own unit still loads");
 
     let role = |scope| ListKey { scope, ..site.clone() };
@@ -1253,8 +1253,8 @@ fn an_answer_replaces_the_known_rows() {
 }
 
 /// A row says it was not updated only when every unit of the list that names it failed, and it
-/// names the first of them; a host's rate limit fails no row. A known row fails when every unit of
-/// the list failed.
+/// names the first of them; a host's rate limit fails no row. A known row fails when every unit that
+/// brings it failed, and names the first of those by id.
 #[test]
 fn a_row_fails_only_when_every_unit_that_names_it_failed() {
     let (store, _clock) = store();
@@ -1278,7 +1278,9 @@ fn a_row_fails_only_when_every_unit_that_names_it_failed() {
 
     let site = repository("acme/app");
     planned(&store, &site, &["repo:acme/app"]);
-    assert_eq!(failed(&store, &site, 1), None, "its own unit loads");
+    let bringer = "every unit that brings the known row failed, whatever its own unit does";
+    assert_eq!(failed(&store, &site, 1).as_deref(), Some("a"), "{bringer}");
+    assert_eq!(failed(&store, &site, 2).as_deref(), Some("a"), "the first of them by id");
     store.fail_unit(&unit_key("repo:acme/app"), at(3), ProviderError::Network("reset".into()));
-    assert_eq!(failed(&store, &site, 1).as_deref(), Some("repo:acme/app"));
+    assert_eq!(failed(&store, &site, 1).as_deref(), Some("a"), "the same mark as the overview's");
 }

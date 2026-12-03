@@ -2,6 +2,8 @@
 //! counts them, the chip says the list's own state, and the page asks by the owner (class
 //! `User`) only when opened by hand.
 
+use std::time::Duration;
+
 use super::*;
 
 /// The classes the loads (answered or failed) of the units labelled `label` ran in, as the lists'
@@ -149,6 +151,10 @@ fn a_collapsed_lane_over_saved_known_rows_names_no_state() {
     let name = harness.query_by_role_and_label(Role::Button, "Favorites (1 repository), collapsed");
     assert!(name.is_some(), "no count of other lists");
     assert_eq!(host.asked(&favorite_unit("acme/app")), 0, "a collapsed lane asks nothing");
+    // Review of round b's last round, entry 17 (part 4): the rows are a copy of an earlier run, so
+    // the row statuses wait for the list's own answer (`StatusRow::waits_for_listing`).
+    let lane = &harness.state().page.favorites.cards()[0];
+    assert!(lane.is_saved(), "saved known rows are a saved copy");
     hold.release();
 }
 
@@ -247,4 +253,254 @@ fn a_failed_own_list_under_known_rows_says_not_updated() {
     assert!(has(&harness, "Change 1"), "the row the overview brought stays");
     assert!(has(&harness, "acme/app: Not updated"));
     assert!(!has(&harness, "acme/app: Checked"));
+    // Regression (review of round b's last round, entries 5 and 15): its tooltip said "Rows were
+    // checked {age}" with the age of the overview's answer.
+    let state = card_state(&harness);
+    let has_no_age = matches!(state, Some(CardFreshness::Failed { has_rows: true, age: None, .. }));
+    assert!(has_no_age, "{state:?}");
+}
+
+/// The repository page over rows the overview brought, opened with its own unit held, then
+/// answered with `own`: the harness after the overview settled and the page opened.
+fn opened_over_known_rows(
+    name: &str,
+    own: UnitAnswers,
+    prepare: fn(&mut Services),
+) -> (Harness<'static, Scene>, Host) {
+    let answers = own.rows(&overview_unit(), vec![samples::summary("acme/app", 1)]);
+    let host = Host::new(answers);
+    let mut harness = prepared(name, (ListSource::Overview, Vec::new()), &host, (&[], prepare));
+    settle(&mut harness);
+    harness.state_mut().page = PullRequestListPage::after(repository_page("acme/app"), None);
+    (harness, host)
+}
+
+/// Review of round b's last round, entry 17 (part 5): the chip over known rows, through the page,
+/// when the list's own unit is refused: "Sign-in needed", without the age of the rows other lists
+/// brought.
+#[test]
+fn a_refused_own_list_under_known_rows_says_sign_in_needed_without_an_age() {
+    let site = repository_unit("acme/app");
+    let own = UnitAnswers::default().failing(&site, status(401));
+    let (mut harness, _host) = opened_over_known_rows("sources-known-refused", own, |_| {});
+    settle(&mut harness);
+    assert!(has(&harness, "Change 1"));
+    assert!(has(&harness, "acme/app: Sign-in needed"));
+    let state = card_state(&harness);
+    assert!(matches!(state, Some(CardFreshness::SignInNeeded { age: None, .. })), "{state:?}");
+}
+
+/// Review of round b's last round, entry 17 (part 5) and entry 15: the chip over known rows while
+/// the host's pause holds the list's own unit says "Waiting" without an age, and while the owner's
+/// ask waits behind a hold of the connection, "Checking".
+#[test]
+fn known_rows_under_a_pause_or_a_waiting_ask_name_no_age() {
+    let hold = Hold::default();
+    let site = repository_unit("acme/app");
+    let own = UnitAnswers::default().rows(&site, Vec::new()).held(&site, &hold);
+    let (mut harness, host) = opened_over_known_rows("sources-known-paused", own, |_| {});
+    cv_testkit::poll_until("the page's own unit asked", || {
+        harness.step();
+        host.asked(&site) == 1
+    });
+    harness.run_steps(2);
+    let now = harness.state().clock.wall();
+    let card = &harness.state().page.queries.cards()[0];
+    let paused =
+        Moment::at(now).holding("gl", review_core::http::Api::Rest, Duration::from_secs(60));
+    let state = card_freshness::of(card, &paused);
+    assert!(matches!(state, Some(CardFreshness::Waiting { age: None, .. })), "{state:?}");
+    hold.release();
+
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(), vec![samples::summary("acme/app", 1)])
+        .rows(&site, Vec::new());
+    let host = Host::new(answers);
+    let mut harness = overview("sources-known-checking", &host);
+    settle(&mut harness);
+    harness.state_mut().services().lists.hold("gl");
+    harness.state_mut().page = PullRequestListPage::after(repository_page("acme/app"), None);
+    harness.run_steps(4);
+    assert_eq!(host.asked(&site), 0, "the hold keeps the ask waiting");
+    assert!(has(&harness, "Change 1"));
+    assert!(has(&harness, "acme/app: Checking"), "the owner's ask waits behind the hold");
+    assert!(!has(&harness, "acme/app: Checked"));
+}
+
+/// Regression (review of round b's last round, entry 4): a repository page under a saved person
+/// filter, over rows of other people the overview brought, said "No pull requests created by
+/// Alice here." while its own list still loaded. It keeps its skeleton until its own answer; then
+/// the note is the list's.
+#[test]
+fn a_preview_says_no_empty_result_until_its_own_list_answers() {
+    let hold = Hold::default();
+    let site = repository_unit("acme/app");
+    let own = UnitAnswers::default()
+        .rows(&site, vec![samples::summary("acme/app", 2)])
+        .held(&site, &hold);
+    let alice = |services: &mut Services| {
+        services.settings.list_filters.repository_person =
+            Some(review_store::ListPerson::Someone {
+                id: "7".into(),
+                login: Some("alice".into()),
+                display_name: "Alice".into(),
+            });
+    };
+    let (mut harness, host) = opened_over_known_rows("sources-known-empty", own, alice);
+    cv_testkit::poll_until("the page's own unit asked", || {
+        harness.step();
+        host.asked(&site) == 1
+    });
+    harness.run_steps(2);
+    let note = "No pull requests created by Alice here.";
+    assert!(!has(&harness, note), "the list has not answered");
+
+    hold.release();
+    settle(&mut harness);
+    assert!(has(&harness, note), "its own answer has none of hers");
+}
+
+/// The same in the Favorites lane: the overview's repository filter on another repository hides
+/// the rows the overview brought of the starred one; the lane says nothing empty until the starred
+/// repository's own list answered.
+#[test]
+fn a_lane_of_previews_says_no_empty_result_until_its_lists_answer() {
+    let hold = Hold::default();
+    let starred = favorite_unit("acme/app");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(), vec![samples::summary("acme/app", 1)])
+        .rows(&favorite_unit("acme/lib"), vec![samples::summary("acme/lib", 5)])
+        .rows(&starred, vec![samples::summary("acme/app", 1)])
+        .held(&starred, &hold);
+    let host = Host::new(answers);
+    let filter = |services: &mut Services| {
+        services.settings.list_filters.repository = Some(("gl".into(), "acme/lib".into()));
+    };
+    let source = (ListSource::Overview, Vec::new());
+    let mut harness = prepared("sources-known-lane-empty", source, &host, (&["acme/app"], filter));
+    cv_testkit::poll_until("the filter's rows and the lane's ask", || {
+        harness.step();
+        has(&harness, "Change 5") && host.asked(&starred) == 1
+    });
+    harness.run_steps(2);
+    let note = "No pull requests in the chosen repository.";
+    assert!(!has(&harness, note), "the starred list has not answered");
+
+    hold.release();
+    settle(&mut harness);
+    assert!(has(&harness, note), "its own answer lies outside the filter");
+}
+
+/// Regression (review of round b's last round, entry 13): no test held a card with its own
+/// restored unit beside known rows, where only the own rows count. The lane, the filter's card on
+/// the starred repository and its section count the two saved rows, not the overview's third.
+#[test]
+fn a_restored_list_counts_only_its_own_rows_beside_known_ones() {
+    let dir = Arc::new(ScratchDir::new("sources-known-restored-count"));
+    let starred = favorite_unit("acme/app");
+    let own = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
+    let first = UnitAnswers::default().rows(&overview_unit(), Vec::new()).rows(&starred, own);
+    let host = Host::new(first);
+    let source = || (ListSource::Overview, Vec::new());
+    {
+        let mut harness = prepared_in(dir.clone(), source(), &host, (&["acme/app"], |_| {}));
+        settle(&mut harness);
+        assert!(has(&harness, "Favorites (1 repository), 2 pull requests, expanded"));
+    }
+
+    let hold = Hold::default();
+    let overview_rows = (1..=3).map(|number| samples::summary("acme/app", number)).collect();
+    let second = UnitAnswers::default()
+        .rows(&overview_unit(), overview_rows)
+        .rows(&starred, Vec::new())
+        .held(&starred, &hold);
+    host.answer(second);
+    let filter = |services: &mut Services| {
+        services.settings.list_filters.repository = Some(("gl".into(), "acme/app".into()));
+    };
+    let mut harness = prepared_in(dir, source(), &host, (&["acme/app"], filter));
+    cv_testkit::poll_until("the overview's first answer", || {
+        harness.step();
+        host.asked(&overview_unit()) == 2
+    });
+    harness.run_steps(2);
+    // The overview answers again, later than the saved copy of the starred repository's list.
+    harness.state().clock.advance(Duration::from_secs(60));
+    let Scene { page, services, .. } = harness.state_mut();
+    page.relist_for_test(services.as_ref().expect("made"));
+    cv_testkit::poll_until("the overview's third row beside the saved two", || {
+        harness.step();
+        shows(&harness, "Change 3")
+    });
+    harness.run_steps(2);
+    assert!(has(&harness, "Favorites (1 repository), 2 pull requests, expanded"), "the lane");
+    // The filter's card label shows on two nodes; either says the count.
+    assert!(shows(&harness, "gl, 2 pull requests, expanded"), "the filter's card");
+    assert!(shows(&harness, "acme/app, 2 pull requests, expanded"), "the section");
+    assert!(!shows(&harness, "3 pull requests"), "no count takes the known row");
+    assert!(has(&harness, "Favorites: Saved"), "the lane's own saved copy");
+    hold.release();
+}
+
+/// Regression (review of round b's last round, entry 14): nothing pinned that expanding a lane
+/// over rows other lists brought asks its list by the owner: those rows' age is not the list's,
+/// so the card is due however fresh they are.
+#[test]
+fn expanding_a_lane_over_known_rows_asks_its_list_as_the_owner() {
+    let site = favorite_unit("acme/app");
+    let own = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(), vec![samples::summary("acme/app", 1)])
+        .rows(&site, own);
+    let host = Host::new(answers);
+    let collapse = |services: &mut Services| services.settings.favorites.is_collapsed = true;
+    let source = (ListSource::Overview, Vec::new());
+    let mut harness =
+        prepared("sources-known-lane-expand", source, &host, (&["acme/app"], collapse));
+    settle(&mut harness);
+    assert_eq!(host.asked(&site), 0, "a collapsed lane asks nothing");
+
+    harness.click_at(button(&harness, "Favorites (1 repository), collapsed"));
+    cv_testkit::poll_until("the lane's own unit asked", || {
+        harness.step();
+        host.asked(&site) == 1
+    });
+    settle(&mut harness);
+    assert_eq!(load_classes(&mut harness, "acme/app"), ["user"], "the owner's expand asks");
+    assert!(has(&harness, "Favorites (1 repository), 2 pull requests, expanded"));
+}
+
+/// Review of round b's last round, entry 17 (part 3): a cut starred repository's footer in the
+/// lane names the repository, and the overview filter's own cut list says how many of the most
+/// recently updated show, with the way to the repository on its host.
+#[test]
+fn a_cut_favorite_and_the_filters_cut_list_say_their_count() {
+    let starred = favorite_unit("acme/app");
+    let rows = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
+    let host = Host::new(UnitAnswers::default().rows(&overview_unit(), Vec::new()))
+        .whole(&starred, cut(rows, Some(250)));
+    let info = RepositoryInfo {
+        key: "acme/app".into(),
+        name: "app".into(),
+        description: None,
+        web_url: "https://gitlab.example.com/acme/app".into(),
+        default_branch: Some("main".into()),
+    };
+    let filter = |services: &mut Services| {
+        services.settings.list_filters.repository = Some(("gl".into(), "acme/app".into()));
+    };
+    let source = (ListSource::Overview, vec![info]);
+    let mut harness = prepared("sources-cut-favorite", source, &host, (&["acme/app"], filter));
+    settle(&mut harness);
+    let text = "Showing the 2 most recently updated pull requests of 250.";
+    assert!(has(&harness, &format!("acme/app: {text}")), "the lane names the repository");
+    assert_eq!(harness.query_all_by_label(text).count(), 1, "the filter's card does not");
+    let opens = harness.query_all_by_role_and_label(Role::Button, "Open acme/app in browser");
+    assert_eq!(opens.count(), 2, "each footer opens the repository");
+}
+
+/// Some node's label holds `text`: a row or header that shows on several nodes (the lane and the
+/// filter's card list the same row) counts once.
+fn shows(harness: &Harness<'_, Scene>, text: &str) -> bool {
+    harness.query_all_by_label_contains(text).next().is_some()
 }

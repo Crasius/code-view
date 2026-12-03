@@ -2449,7 +2449,7 @@ fn a_gone_filtered_repository_beside_another_failure_offers_no_retry() {
     let gone_line = line(&gone);
     let way = SourceAction::OpenRepositories;
     assert_eq!(gone_line.action, way, "no Retry for a gone repository");
-    assert_eq!(gone_line.way, Some(WayOut::OpenRepositories));
+    assert_eq!(gone_line.way, Some(WayOut::OpenRepositories(Some("gl".into()))), "its connection");
     let opens = format!("Open repositories {}", gone_line.name);
     assert_eq!(line(&open).action, SourceAction::Retry, "the other connection's");
     let state = state.as_ref().expect("a state");
@@ -2464,24 +2464,20 @@ fn a_gone_filtered_repository_beside_another_failure_offers_no_retry() {
     harness.click_at(harness.get_by_role_and_label(Role::Button, &opens).rect());
     harness.run_steps(2);
     let route = harness.state_mut().navigator.take().0.map(|request| request.route);
-    assert_eq!(route, Some(cv_runtime::route::Route::Repositories), "the line's button");
-}
-
-/// The page's slot over the cards the page builds it from: the connections' and the lane's, each
-/// list once.
-fn page_slot(harness: &Harness<'_, Scene>) -> Option<card_freshness::CardFreshness> {
-    let page = &harness.state().page;
-    let cards = card_freshness::one_per_list(page.queries.cards(), page.favorites.cards());
-    card_freshness::page_slot(cards, &Moment::at(START))
+    let connection = cv_runtime::route::Route::Connection { connection_id: "gl".into() };
+    assert_eq!(route, Some(connection), "the line's button opens its connection's repositories");
 }
 
 /// Regression (second review of round a's fix, entries 1 and 5): with the lane shown and the filter
 /// on a starred repository, the filter's card and the lane's card hold one list, and the header
 /// counted and named its one unit twice: "3 of 3 not updated" where two sources failed. It counts
-/// the unit once, and the gone repository's line keeps the lane's "Remove star".
+/// the unit once, and the gone repository's line keeps the lane's "Remove star". Read from what
+/// the page drew (review of round b's last round, entry 12): a copy of the page's line proved
+/// nothing about the page.
 #[test]
 fn a_filter_on_a_starred_repository_counts_its_unit_once_in_the_header() {
-    use cv_widgets::freshness::SourceAction;
+    use cv_testkit::Clicks;
+    use egui::accesskit::Role;
 
     let open = overview_unit(StateFilter::Open);
     let app = favorite_unit("acme/app");
@@ -2498,14 +2494,12 @@ fn a_filter_on_a_starred_repository_counts_its_unit_once_in_the_header() {
     settle(&mut harness);
     assert_eq!(harness.state().card("gl").key(), harness.state().favorite("acme/app").key());
 
-    let state = page_slot(&harness);
-    let Some(card_freshness::CardFreshness::PartlyFailed { of, lines }) = &state else {
-        panic!("partly failed: {state:?}");
-    };
-    let named: Vec<&str> = lines.iter().map(|line| line.name.as_str()).collect();
-    assert_eq!((*of, named.len()), (2, 2), "one unit each: {named:?}");
-    let gone = lines.iter().find(|line| line.name == app).expect("the gone repository's line");
-    assert_eq!(gone.action, SourceAction::RemoveStar, "the lane's way out");
+    assert!(has(&harness, "Pull requests: 2 of 2 not updated"), "one unit each");
+    harness.click_at(harness.get_by_role_and_label(Role::Button, "Show Pull requests").rect());
+    harness.run_steps(2);
+    let lines = |label: &str| harness.query_all_by_role_and_label(Role::Button, label).count();
+    assert_eq!(lines(&format!("Remove star {app}")), 1, "the lane's way out, once");
+    assert_eq!(lines(&format!("Retry {app}")), 0, "no retry of a gone repository");
 }
 
 /// The loading half of entries 1 and 5: while the starred repository under the filter loads its
@@ -2530,11 +2524,7 @@ fn a_filter_on_a_loading_starred_repository_names_it_once() {
     });
     harness.step();
 
-    let state = page_slot(&harness);
-    let Some(card_freshness::CardFreshness::Loading { done, of, pending }) = &state else {
-        panic!("loading: {state:?}");
-    };
-    assert_eq!((*done, *of, pending.clone()), (1, 2, vec![app.clone()]));
+    assert!(has(&harness, "Pull requests: Loading 1 of 2"), "the header names it once");
     hold.release();
 }
 

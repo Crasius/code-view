@@ -30,7 +30,7 @@ pub(in crate::pull_request_list) fn failed_keys(results: &[ConnectionResult]) ->
 /// older than a lease that appears loads: the owner expanding it asks for a load.
 pub(in crate::pull_request_list) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
     let on_lease = Schedule::unseen().on_lease;
-    !card.is_counted()
+    !card.has_own_answer()
         || card.is_saved()
         || card.answered_wall().is_none_or(|at| services.wall_now().since(at) > on_lease)
 }
@@ -77,10 +77,12 @@ impl ConnectionResult {
 
     /// A card for `connection` showing `listing`, whose key and recipe come from one place
     /// (`listing.rs`); a connection the lists hold no stamp of gives no key. The recipe is set
-    /// here, only for a list that has none, as `listing::set_recipes` does: another holder of the
-    /// key (the Favorites lane under the overview's repository filter) planned it already, and a
-    /// provider whose plan for one ask changed since (GitHub learns the login) would rewrite the
-    /// shared entry and drop its units with their rows. A changed connection is a new key.
+    /// here, only for a list that has none or one whose units the store does not hold (a list
+    /// restored without them, `ListStore::has_recipe`), as `listing::set_recipes` does: another
+    /// holder of the key (the Favorites lane under the overview's repository filter) planned it
+    /// already, and a provider whose plan for one ask changed since (GitHub learns the login) would
+    /// rewrite the shared entry and drop its units with their rows. A changed connection is a new
+    /// key.
     pub(in crate::pull_request_list) fn new(
         services: &mut Services,
         connection: &Connection,
@@ -177,10 +179,11 @@ impl ConnectionResult {
         self.shown.rows.as_deref()
     }
 
-    /// A header counts the card's rows: a unit of its list answered in this run or came from
-    /// disk. Until then its rows (those other lists brought) are a preview without a count.
-    pub(crate) fn is_counted(&self) -> bool {
-        self.shown.is_counted
+    /// A unit of the card's own list answered in this run or came from disk: a header counts the
+    /// card's own rows. Until then its rows (those other lists brought) are a preview without a
+    /// count.
+    pub(crate) fn has_own_answer(&self) -> bool {
+        self.shown.has_own_answer
     }
 
     /// `row` is one other lists brought (`cv_runtime::lists::ListView::known`): a header never
@@ -188,6 +191,17 @@ impl ConnectionResult {
     pub(crate) fn is_known_row(&self, row: &PullRequestSummary) -> bool {
         let known = self.shown.known_rows.get(row.repository_key.as_str());
         known.is_some_and(|numbers| numbers.contains(&row.number))
+    }
+
+    /// A header counts `row`: one of the card's own answer, not a known one.
+    pub(crate) fn counts(&self, row: &PullRequestSummary) -> bool {
+        self.has_own_answer() && !self.is_known_row(row)
+    }
+
+    /// The card shows rows other lists brought while its own list has neither answered nor
+    /// failed: it says no empty result yet, it waits for its own.
+    pub(crate) fn is_previewing(&self) -> bool {
+        self.rows().is_some() && !self.has_own_answer() && self.shown.notes.failure.is_none()
     }
 
     /// Why the row `number` of `repository` was not updated: every unit of the list that names
@@ -212,8 +226,8 @@ impl ConnectionResult {
         &self.shown.notes.sources
     }
 
-    /// Set when a unit stopped at its row limit: the rows the view shows, and the host's total
-    /// only when exactly one unit is cut.
+    /// Set when a unit stopped at its row limit: the list's own rows, known ones aside, and the
+    /// host's total only when exactly one unit is cut.
     pub(crate) fn truncated(&self) -> Option<Truncated> {
         self.shown.truncated
     }
@@ -334,7 +348,7 @@ impl ConnectionResult {
     /// The card's rows are rows other lists brought: no unit of its own has an origin.
     #[cfg(test)]
     pub(crate) fn known_for_test(mut self) -> Self {
-        self.shown.is_counted = false;
+        self.shown.has_own_answer = false;
         for row in self.shown.rows.iter().flatten() {
             let numbers = self.shown.known_rows.entry(row.repository_key.clone()).or_default();
             numbers.insert(row.number);

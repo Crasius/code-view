@@ -7,10 +7,12 @@
 //!   reached), the rows every unit that names them failed, the changed marks and the leaving
 //!   rows, and the retention of the merged and closed rows a new answer lists. A repository's list
 //!   whose own units have not answered in this run shows the rows other lists brought
-//!   (`ListView::known`): a preview in the card's body, as old and as saved as the answers that
-//!   brought them, and the card is no longer on its first load. A header counts only the rows of
-//!   the list's own answers, in this run or restored from disk (`ConnectionResult::is_counted`),
-//!   never a known row: the list that brought them may be cut or filtered otherwise.
+//!   (`ListView::known`): a preview in the card's body. It names no age, since the view's age is
+//!   that of the list's own answers; it says it is a saved copy when one of the answers that
+//!   brought it is; and the card is no longer on its first load. A header counts only the rows of
+//!   the list's own answers, in this run or restored from disk
+//!   (`ConnectionResult::has_own_answer`), never a known row: the list that brought them may be
+//!   cut or filtered otherwise.
 //! - **Every frame, outside that check**: whether a load of the list runs, whether the page's last
 //!   lease set holds the card, when the engine retries a failed unit, whether our quota guard holds
 //!   one, and which marked rows the pull request page read. None of them moves a view's version: a
@@ -67,7 +69,7 @@ pub(crate) struct Shown {
     pub(super) known_rows: HashMap<String, HashSet<u64>>,
     /// A unit of the list has an origin of its own (answered in this run or restored from disk):
     /// the headers count the card's own rows.
-    pub(super) is_counted: bool,
+    pub(super) has_own_answer: bool,
     /// Per repository and row number, where every unit that names the row failed:
     /// "{source}: {failure}".
     pub(super) row_failures: HashMap<String, HashMap<u64, String>>,
@@ -83,8 +85,8 @@ pub(crate) struct Shown {
     pub(super) next_try: Option<WallTime>,
     /// Until when our quota guard held a unit of the list, kept until the next answer (module doc).
     pub(super) slowed: Option<WallTime>,
-    /// Set when a unit stopped at its row limit: the rows the view shows, and the host's total
-    /// only when exactly one unit is cut.
+    /// Set when a unit stopped at its row limit: the list's own rows, known ones aside, and the
+    /// host's total only when exactly one unit is cut.
     pub(super) truncated: Option<Truncated>,
     /// Each unit's answer time, in recipe order: a new answer moves one.
     answers: Vec<(UnitId, Option<WallTime>)>,
@@ -101,7 +103,7 @@ pub(crate) struct Shown {
 pub(crate) struct Notes {
     /// The text of the first unit that failed for a reason other than a host's limit.
     pub(super) failure: Option<String>,
-    /// The oldest answer among the units that answered.
+    /// The oldest answer among the list's own units that answered; none for a preview.
     pub(super) age: Option<WallTime>,
     /// A unit's rows are this computer's copy of an earlier run.
     pub(super) is_saved: bool,
@@ -141,7 +143,7 @@ impl Shown {
     /// A copy holding `rows` of its own, for a card of no list.
     #[cfg(test)]
     pub(super) fn of_rows_for_test(rows: Vec<PullRequestSummary>) -> Self {
-        Self { rows: Some(rows), is_counted: true, ..Self::default() }
+        Self { rows: Some(rows), has_own_answer: true, ..Self::default() }
     }
 }
 
@@ -195,8 +197,8 @@ pub(in crate::pull_request_list) fn sync(
     let answers = answers(&view);
     let is_answered = answers != card.shown.answers;
     let is_reload = card.shown.reloads(&answers);
-    card.shown.is_counted = view.units.iter().any(|note| note.origin.is_some());
-    let has_origin = card.shown.is_counted || view.known.is_some();
+    card.shown.has_own_answer = view.units.iter().any(|note| note.origin.is_some());
+    let has_origin = card.shown.has_own_answer || view.known.is_some();
     let rows: Option<Vec<PullRequestSummary>> =
         has_origin.then(|| view.rows.iter().map(|row| (**row).clone()).collect());
     if let Some(rows) = &rows {

@@ -97,7 +97,8 @@ pub(crate) enum WayOut {
     /// The page that authorizes the token for an organisation's single sign-on.
     Authorize(String),
     RemoveStar(Star),
-    OpenRepositories,
+    /// The repositories of this connection, or all of them for a way out of no connection's.
+    OpenRepositories(Option<String>),
     /// The owner's load of these units alone.
     Retry(Vec<UnitKey>),
 }
@@ -198,6 +199,7 @@ fn state(alike: &[Failure<'_>], named: bool, moment: &Moment) -> CardFreshness {
             repository: card.repositories_label().unwrap_or_else(|| source.label.clone()),
             host,
             star: card.star(),
+            connection_id: card.connection_id.clone(),
         },
         Trouble::Failed => CardFreshness::Failed {
             has_rows: alike.iter().any(|failure| failure.card.rows().is_some()),
@@ -234,7 +236,10 @@ fn line(failure: &Failure<'_>, moment: &Moment) -> Line {
         // it out.
         Trouble::NotFound => match card.star() {
             Some(star) => (SourceAction::RemoveStar, Some(WayOut::RemoveStar(star))),
-            None => (SourceAction::OpenRepositories, Some(WayOut::OpenRepositories)),
+            None => (
+                SourceAction::OpenRepositories,
+                Some(WayOut::OpenRepositories(Some(card.connection_id.clone()))),
+            ),
         },
         // `SourceAction` has no "Fix": the owner's retry overrides the refusal.
         Trouble::SignIn | Trouble::Failed => retry(),
@@ -281,7 +286,20 @@ pub(super) fn way_out(state: &CardFreshness, action: ChipAction) -> Option<WayOu
         (CardFreshness::NotFound { star: Some(star), .. }, ChipAction::RemoveStar) => {
             Some(WayOut::RemoveStar(star.clone()))
         }
-        (_, ChipAction::OpenRepositories) => Some(WayOut::OpenRepositories),
+        (CardFreshness::NotFound { connection_id, .. }, ChipAction::OpenRepositories) => {
+            Some(WayOut::OpenRepositories(Some(connection_id.clone())))
+        }
+        // A line's button names no line: the gone repositories' connection, when they share one.
+        (CardFreshness::PartlyFailed { lines, .. }, ChipAction::OpenRepositories) => {
+            let mut gone = lines.iter().filter_map(|line| match &line.way {
+                Some(WayOut::OpenRepositories(connection_id)) => Some(connection_id.as_ref()),
+                _ => None,
+            });
+            let first = gone.next().flatten();
+            let shared = first.filter(|first| gone.all(|other| other == Some(*first)));
+            Some(WayOut::OpenRepositories(shared.cloned()))
+        }
+        (_, ChipAction::OpenRepositories) => Some(WayOut::OpenRepositories(None)),
         (
             CardFreshness::PartlyFailed { lines, .. },
             ChipAction::RetrySource(index)

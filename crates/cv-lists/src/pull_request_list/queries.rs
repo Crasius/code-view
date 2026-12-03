@@ -108,8 +108,9 @@ pub(crate) struct ConnectionQueries {
 }
 
 impl ConnectionQueries {
-    /// Builds the cards when the role or state filter or the connections changed; each sets its
-    /// list's recipe. The overview's repository filter swaps one card (`listing::Filtered`).
+    /// Builds the cards when the role or state filter or the connections changed; each plans its
+    /// list only where the store has no plan it can load (`ConnectionResult::new`). The overview's
+    /// repository filter swaps one card (`listing::Filtered`).
     /// `asked`: the shown page follows the owner, the app reads ahead (`Leasing::rebuilt`).
     pub(crate) fn ensure(
         &mut self,

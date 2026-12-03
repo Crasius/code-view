@@ -41,7 +41,7 @@ pub(crate) struct Section<'a> {
     result: &'a ConnectionResult,
     repository_key: &'a str,
     /// What its header counts: its matching rows of its card's own answers, without those on
-    /// their way out; none before its card's own list answered (`ConnectionResult::is_counted`).
+    /// their way out; none before its card's own list answered (`ConnectionResult::has_own_answer`).
     counted: Option<usize>,
     /// Its most recently updated row; `None` while only leaving rows are left in it.
     newest: Option<&'a PullRequestSummary>,
@@ -146,7 +146,7 @@ fn section<'a>(
         match row {
             Row::Item(_, pull_request) => {
                 count += 1;
-                own += usize::from(!result.is_known_row(pull_request));
+                own += usize::from(result.counts(pull_request));
                 has_update_time |= pull_request.updated_at.is_some();
                 let pull_request: &'a PullRequestSummary = pull_request;
                 if newest.is_none_or(|known| known.last_activity() < pull_request.last_activity()) {
@@ -161,7 +161,7 @@ fn section<'a>(
         card,
         result,
         repository_key,
-        counted: result.is_counted().then_some(own),
+        counted: result.has_own_answer().then_some(own),
         newest,
         has_update_time,
         is_open: !sections.is_collapsed(card, &result.connection_id, repository_key),

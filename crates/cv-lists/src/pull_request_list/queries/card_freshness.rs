@@ -111,6 +111,8 @@ pub(crate) enum CardFreshness {
         repository: String,
         host: &'static str,
         star: Option<Star>,
+        /// The connection whose repositories "Open repositories" shows.
+        connection_id: String,
     },
     Failed {
         has_rows: bool,
@@ -179,7 +181,7 @@ impl CardFreshness {
                 Freshness::SignInNeeded { host, message, age: *age }
             }
             Self::NeedsSso { host, org, age, .. } => Freshness::NeedsSso { host, org, age: *age },
-            Self::NotFound { repository, host, star } => {
+            Self::NotFound { repository, host, star, .. } => {
                 Freshness::NotFound { repository, host, on_repository_page: star.is_none() }
             }
             Self::Failed { has_rows, message, age, next_try } => {
@@ -346,11 +348,11 @@ fn rolled<'a>(
 /// several units also while the others' rows show, a repository's list also while rows other
 /// lists brought show), the owner's refresh, a saved copy, its age. Rows other lists brought, in
 /// this run or from disk, name no age and no saved copy of the list's: until a unit of its own
-/// has an origin (`ConnectionResult::is_counted`) the card says only its own load, the owner's
+/// has an origin (`ConnectionResult::has_own_answer`) the card says only its own load, the owner's
 /// refresh or the host's pause, and nothing while none runs, also while our quota guard holds it.
 fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
-    // Only the list's own answers name its age: not those of rows other lists brought.
-    let age = card.answered_wall().filter(|_| card.is_counted()).map(|at| moment.now.since(at));
+    // Only the list's own answers name its age (`ListView::age`): a preview has none.
+    let age = card.answered_wall().map(|at| moment.now.since(at));
     let host = card.kind.label();
     if let Some(hold) = card.apis().find_map(|api| moment.hold(&card.connection_id, api)) {
         let at = moment.now.plus(hold.resumes_in).to_date_time().map(time_text::exact);
@@ -371,7 +373,7 @@ fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
     // Rows other lists brought, in this run or from disk, are a preview while no unit of the
     // card's own has an origin: their age and their saved copy are not the list's. The card
     // says its own first load or the owner's refresh, and nothing else, as one without rows.
-    let is_preview = !card.is_counted();
+    let is_preview = !card.has_own_answer();
     if card.is_loading() && (card.is_unanswered() || is_preview) {
         return Some(loading);
     }

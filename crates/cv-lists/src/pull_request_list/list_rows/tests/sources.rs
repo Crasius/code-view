@@ -391,7 +391,8 @@ fn a_starred_repository_that_is_gone_offers_remove_star() {
     assert!(!favorites.contains("gl", "acme/gone"), "the star is gone");
 }
 
-/// The same on the repository's own page: no star to remove, only the way to the repositories.
+/// The same on the repository's own page: no star to remove, only the way to the repositories of
+/// its connection (review of round b's last round, entry 10).
 #[test]
 fn a_gone_repository_page_offers_the_repositories() {
     let host =
@@ -404,7 +405,8 @@ fn a_gone_repository_page_offers_the_repositories() {
     assert!(harness.query_by_label_contains("Remove star").is_none());
     harness.click_at(button(&harness, "Open repositories acme/gone"));
     harness.step();
-    assert_eq!(routed(&mut harness), Some(Route::Repositories));
+    let connection = Route::Connection { connection_id: "gl".into() };
+    assert_eq!(routed(&mut harness), Some(connection), "its connection's repositories");
 }
 
 /// Regression: one failing unit failed the whole header with the first failure's text. Two of

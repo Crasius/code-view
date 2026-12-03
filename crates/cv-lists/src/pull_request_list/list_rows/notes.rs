@@ -88,7 +88,8 @@ fn offers(state: Option<&CardFreshness>) -> Vec<(Action<'static>, ChipAction)> {
 pub(crate) fn paint_empty(
     ui: &mut Ui,
     rect: Rect,
-    (filtered, repository): (Option<&RowFilter>, Option<&str>),
+    filtered: Option<&RowFilter>,
+    repository: Option<&str>,
     offer: EmptyOffer,
 ) -> Option<ListAction> {
     let palette = theme::palette(ui.ctx());

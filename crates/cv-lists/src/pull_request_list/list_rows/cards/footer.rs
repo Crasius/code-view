@@ -1,6 +1,7 @@
 //! The row a card ends with when a unit of its list stopped at its row limit: how many pull
-//! requests show, and one way to the rest. The count is the rows the view shows; the host's total
-//! only when exactly one unit is cut (`cv_runtime::lists::ListView::truncated`).
+//! requests show, and one way to the rest. The count is the list's own rows, never the rows other
+//! lists brought beside them; the host's total only when exactly one unit is cut
+//! (`cv_runtime::lists::ListView::truncated`).
 //!
 //! - A connection's card of the overview lists the newest pull requests across its repositories:
 //!   "Choose repository" opens the overview's repository picker, whose choice lists that
