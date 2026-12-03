@@ -5,24 +5,30 @@
 //! context lock). Rows are decoded and weighed by the caller's task before the lock is taken.
 //! The state behind the lock and its memory budget are in `state.rs`.
 
-use std::cmp;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use review_core::listing::{ListUnit, Listed, Rank, UnitId, UnitRows, Window};
-use review_core::{Clock, ProviderError, PullRequestSummary, WallTime};
+use review_core::listing::{Listed, ListedStatus, UnitId, UnitRows, Window};
+use review_core::{CheckState, Clock, ProviderError, PullRequestSummary, WallTime};
 
+pub use self::facts::UnitFacts;
 use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
 use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
-use super::rows::{AskUnder, HeldStatus, Incoming, Observation, Overlay, StatusPart};
+use super::rows::{
+    AskUnder, Brought, DetailBy, Guard, HeldStatus, Incoming, Observation, Overlay, StatusPart,
+    Under, Via, is_shared_moved,
+};
 use super::state::{State, key_of};
-use super::units::{Answered, Origin, Pending, UnitError, Want};
+use super::units::{Answered, Want};
 use crate::cache::cold::ColdTier;
 use crate::cache::memory::debug_weight;
 use crate::route::PullRequestKey;
+
+mod facts;
+mod search;
 
 /// What became of an answer or a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,28 +46,6 @@ pub enum Merged {
 pub struct Marks {
     pub changes: u64,
     pub statuses: u64,
-}
-
-/// What the policy reads about one unit.
-#[derive(Debug, Clone)]
-pub struct UnitFacts {
-    pub key: UnitKey,
-    pub unit: ListUnit,
-    /// The most urgent class of the leases that reach the unit; `None`: no lease, never loaded.
-    pub class: Option<u8>,
-    pub asked_at: Option<WallTime>,
-    pub answered_at: Option<WallTime>,
-    pub full_at: Option<WallTime>,
-    pub error: Option<UnitError>,
-    pub failures: u32,
-    pub pending: Option<Pending>,
-    pub origin: Option<Origin>,
-    /// The window the unit's last answer applied.
-    pub window: Option<Window>,
-    /// The widest window the leased lists that name the unit ask for; `None` while none asks for
-    /// one, which leaves the window to the provider.
-    pub ask_window: Option<Window>,
-    pub page_size: Option<usize>,
 }
 
 /// The lists' shared state; cheap to clone, every clone the same store.
@@ -235,8 +219,10 @@ impl ListStore {
     }
 
     /// Takes in one status answer: the part of each row it asked for (module doc of
-    /// `rows/status.rs`). Weighed before the lock; moves the statuses' count only, never the change
-    /// count, a unit's content or a row's copy, so nothing is saved for it.
+    /// `rows/status.rs`). Weighed before the lock; moves the statuses' count, never a unit's
+    /// content or a row's copy, so nothing is saved for it. The change count moves only where a
+    /// status that names reviewers ended a write of the user's and so changed a row lists show
+    /// (`rows/overlays.rs`, rule 2).
     pub fn learn_status(&self, parts: Vec<(PullRequestKey, StatusPart)>) {
         let now = self.clock.wall();
         let weighed: Vec<(PullRequestKey, Arc<StatusPart>, usize)> = parts
@@ -247,8 +233,12 @@ impl ListStore {
             })
             .collect();
         let mut state = self.lock();
+        let mut is_shown = false;
         for (key, part, weight) in weighed {
-            state.rows.learn_status(&key, part, weight, now);
+            is_shown |= state.rows.learn_status(&key, part, weight, now);
+        }
+        if is_shown {
+            state.touch();
         }
     }
 
@@ -293,33 +283,23 @@ impl ListStore {
         text: &str,
         limit: usize,
     ) -> Vec<(PullRequestKey, Arc<PullRequestSummary>)> {
-        let needle = text.trim().to_lowercase();
-        let number = needle.trim_start_matches(['#', '!']).parse::<u64>().ok();
-        let state = self.expired();
-        let mut found: Vec<Found<'_>> = state
-            .rows
-            .iter()
-            .filter_map(|(key, row)| Some((rank(row, &needle, number)?, key, row)))
-            .collect();
-        let numbers = found.iter().filter(|(rank, ..)| *rank == SearchRank::Number).count();
-        let kept = limit.max(numbers);
-        if found.len() > kept {
-            found.select_nth_unstable_by(kept, in_search_order);
-            found.truncate(kept);
-        }
-        found.sort_by(in_search_order);
-        found.into_iter().map(|(_, key, row)| (key.clone(), Arc::clone(row))).collect()
+        search::search(&self.expired(), text, limit)
     }
 
     /// Takes in the answer of `unit` to a fetch sent at `asked`. When it changed what a unit file
     /// saves of a row, every unit that lists the row is saved again with it, as [`Self::learn_row`]
-    /// does for a detail; an answer that changes nothing saved marks nothing.
+    /// does for a detail; an answer that changes nothing saved marks nothing. The statuses it
+    /// brought travel with their rows' copies and are learned under `asked` (`rows/status.rs`).
     pub fn merge_answer(&self, unit: &UnitKey, asked: WallTime, answer: UnitRows) -> Merged {
         let now = self.clock.wall();
-        let UnitRows { rows, kind, truncated, window, page_size, found, access } = answer;
-        let weighed: Vec<(PullRequestKey, usize, PullRequestSummary)> = rows
+        let UnitRows { rows, kind, truncated, window, page_size, found, access, statuses } = answer;
+        let brought = brought_statuses(statuses, &rows, asked);
+        let weighed: Vec<(PullRequestKey, usize, PullRequestSummary, Option<Brought>)> = rows
             .into_iter()
-            .map(|row| (key_of(&unit.connection, &row), debug_weight(&row), row))
+            .zip(brought)
+            .map(|(row, brought)| {
+                (key_of(&unit.connection, &row), debug_weight(&row), row, brought)
+            })
             .collect();
         let mut state = self.lock();
         state.expire(now);
@@ -336,18 +316,15 @@ impl ListStore {
         let reports = record.unit.reports;
         let mut ids = Vec::with_capacity(weighed.len());
         // A change of the time a row's reviewers were named for alone is a change of the unit's
-        // disk form, not of what the lists show (module doc of `rows.rs`).
+        // disk form, not of what the lists show (module doc of `rows/merge.rs`).
         let mut saved = HashSet::new();
-        for (key, weight, row) in weighed {
-            let incoming = Incoming::Listed(row, reports);
+        for (key, weight, row, brought) in weighed {
+            let incoming = Incoming::Listed(row, reports, brought);
             if rows.observe(&key, incoming, asked, weight, now).is_saved {
                 saved.insert(key.clone());
             }
             ids.push(key);
         }
-        // An answer asked at or after an overlay's expiry ends it, whether the unit still lists
-        // the row or listed it before (a merge leaves the open list).
-        rows.settle(asked, |key| ids.contains(key) || record.ids.contains(key));
         record.answered(
             asked,
             now,
@@ -364,6 +341,8 @@ impl ListStore {
             }
         }
         state.take_found(unit, found, kind, tick);
+        // A row the answer left may be listed by no unit any more (`rows/overlays.rs`, rule 3).
+        state.end_unlisted(now);
         state.evict();
         Merged::Taken
     }
@@ -407,33 +386,69 @@ impl ListStore {
         }
     }
 
-    /// Takes in a row the pull request page read, asked for at `asked`: it changes only what a
-    /// detail owns of a row the table holds (a row a unit names, or one a write of the user's
-    /// still waits on), and stores nothing for any other pull request (module doc of `rows.rs`).
-    /// When it changed the held copy, every unit that lists the row is saved again with it, so a
-    /// restart does not bring back the copy before it; the units' ask and answer times stay.
-    pub fn learn_row(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
+    /// Takes in the row of a detail `by` read, asked for at `asked` ([`super::detail_row`]): it
+    /// changes only what a detail owns of a row the table holds (a row a unit names, or one a
+    /// write of the user's still waits on), and stores nothing for any other pull request (module
+    /// doc of `rows/merge.rs`). In this order:
+    ///
+    /// 1. A detail asked after now is refused: the wall clock was set back since its request (a
+    ///    read-ahead can land long after it left, behind a page visit).
+    /// 2. A row the table does not hold: nothing.
+    /// 3. The merge guard decides; a detail it refuses changes nothing.
+    /// 4. When a field a listing shares with a detail moved, every unit that lists the row is
+    ///    saved again with it, so a restart does not bring back the copy before it; commits alone
+    ///    save no unit (`persist.rs`). The units' ask and answer times stay.
+    /// 5. The change count moves when the copy lists show changed, when a unit is to be saved,
+    ///    or when the page's read took the row over (the lists look whether a marked row was seen
+    ///    there); a read-ahead that showed nothing new moves nothing.
+    pub fn learn_row(
+        &self,
+        key: &PullRequestKey,
+        row: PullRequestSummary,
+        by: DetailBy,
+        asked: WallTime,
+    ) {
         let weight = debug_weight(&row);
         let now = self.clock.wall();
+        if asked > now {
+            return;
+        }
         let mut state = self.lock();
         let Some(before) = state.rows.observed(key).cloned() else {
             return;
         };
-        state.rows.observe(key, Incoming::Detail(row), asked, weight, now);
-        if state.rows.observed(key) != Some(&before) {
+        let taken = state.rows.observe(key, Incoming::Detail(row, by), asked, weight, now);
+        if taken.guard != Guard::Took {
+            return;
+        }
+        let is_saved =
+            state.rows.observed(key).is_some_and(|after| is_shared_moved(&before, after));
+        if is_saved {
             let listing = state.units.values_mut().flat_map(HashMap::values_mut);
             for record in listing.filter(|record| record.ids.contains(key)) {
                 record.content += 1;
             }
         }
-        state.touch();
+        if taken.is_shown || is_saved || by == DetailBy::Page {
+            state.touch();
+        }
     }
 
-    /// Lays a write of the user's on its row (the module doc of `rows.rs`), and asks every unit
+    /// The pull request page opened over the read-ahead's fresh detail of `key` without asking its
+    /// own: the row's last copy, when that detail is it, counts as the page's (`Rows::seen_on_page`),
+    /// and the change count moves so the lists look whether a marked row was seen.
+    pub fn seen_on_page(&self, key: &PullRequestKey) {
+        let mut state = self.lock();
+        if state.rows.seen_on_page(key) {
+            state.touch();
+        }
+    }
+
+    /// Lays a write of the user's on its row (`rows/overlays.rs`), and asks every unit
     /// that lists the row with `want` for a load sent after the write: its answer shows the write
     /// before the overlay expires. At the expiry those units are asked once more, and the overlay
-    /// stays until one of them takes an answer asked after it, so the row does not fall back to an
-    /// answer that still lagged.
+    /// stays until an answer that can carry what it wrote ends it (`rows/overlays.rs`), so the row
+    /// does not fall back to an answer that still lagged or cannot show the write.
     pub fn overlay(&self, overlay: Overlay, want: Want) {
         let mut state = self.lock();
         let tick = state.touch();
@@ -489,57 +504,7 @@ impl ListStore {
     /// repository page): it loads first within its class and at the interval of the owner's own
     /// lists. Its record keeps the rank its recipe gave.
     pub fn facts(&self) -> Vec<UnitFacts> {
-        let state = self.expired();
-        let mut leased: HashMap<(&ConnectionStamp, &UnitId), (u8, Vec<&str>)> = HashMap::new();
-        for lease in state.leases.iter() {
-            let Some(entry) = state.entries.get(&lease.key) else {
-                continue;
-            };
-            for id in entry.units() {
-                let (class, named) =
-                    leased.entry((&lease.key.connection, id)).or_insert((lease.class, Vec::new()));
-                *class = (*class).min(lease.class);
-                named.extend(lease.repositories.iter().map(String::as_str));
-            }
-        }
-        // Only a leased list asks: an unshown one with a wider window does not widen the loads of
-        // the lists on screen.
-        let leased_lists: HashSet<&ListKey> = state.leases.iter().map(|lease| &lease.key).collect();
-        let mut asked: HashMap<(&ConnectionStamp, &UnitId), Window> = HashMap::new();
-        for (key, entry) in &state.entries {
-            let Some(window) = entry.window.filter(|_| leased_lists.contains(key)) else {
-                continue;
-            };
-            for id in entry.units() {
-                let widest = asked.entry((&key.connection, id)).or_insert(window);
-                *widest = (*widest).max(window);
-            }
-        }
-        let mut facts = Vec::new();
-        for (stamp, units) in &state.units {
-            for (id, record) in units {
-                let (class, named) = leased
-                    .remove(&(stamp, id))
-                    .map_or((None, Vec::new()), |(class, named)| (Some(class), named));
-                let ask_window = asked.get(&(stamp, id)).copied();
-                facts.push(UnitFacts {
-                    key: UnitKey { connection: stamp.clone(), unit: id.clone() },
-                    unit: as_leased(&record.unit, &named),
-                    class,
-                    asked_at: record.asked_at,
-                    answered_at: record.answered_at,
-                    full_at: record.full_at,
-                    error: record.error.clone(),
-                    failures: record.failures,
-                    pending: record.pending,
-                    origin: record.origin,
-                    window: record.window,
-                    ask_window,
-                    page_size: record.page_size,
-                });
-            }
-        }
-        facts
+        facts::of(&self.expired())
     }
 
     /// Queues what changed since the last save for the disk tier; the encoding runs on its
@@ -569,8 +534,9 @@ impl ListStore {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The state with the overlays that expired by now dropped; the clock is read before the
-    /// lock is taken.
+    /// The state with the overlays brought to now (`State::expire`): those that reached their
+    /// expiry asked their units once more, and those that ended gone with the rows only they kept;
+    /// the clock is read before the lock is taken.
     fn expired(&self) -> MutexGuard<'_, State> {
         let now = self.clock.wall();
         let mut state = self.lock();
@@ -579,59 +545,29 @@ impl ListStore {
     }
 }
 
-/// `unit` as the policy reads it under leases that name the repositories `named`: a `Favorite` or
-/// `Rest` unit of a named repository counts as `Named` ([`ListStore::facts`]).
-fn as_leased(unit: &ListUnit, named: &[&str]) -> ListUnit {
-    let is_named = unit.repository.as_deref().is_some_and(|repository| named.contains(&repository));
-    match unit.rank {
-        Rank::Favorite | Rank::Rest if is_named => ListUnit { rank: Rank::Named, ..unit.clone() },
-        _ => unit.clone(),
+/// The statuses a listing asked at `asked` brought, weighed before the lock: one slot per row of
+/// the answer, in its order, `None` where it brought none; a status of no row of the answer is
+/// dropped. Each is asked under its row as the listing answered it (`Via::Listing`).
+fn brought_statuses(
+    statuses: Vec<ListedStatus>,
+    rows: &[PullRequestSummary],
+    asked: WallTime,
+) -> Vec<Option<Brought>> {
+    let mut brought: Vec<Option<Brought>> = rows.iter().map(|_| None).collect();
+    for listed in statuses {
+        let slot = rows.iter().zip(brought.iter_mut()).find(|(row, _)| {
+            row.number == listed.number && row.repository_key == listed.repository_key
+        });
+        let Some((row, slot)) = slot else {
+            continue;
+        };
+        let rollup = row.checks.map(CheckState::from);
+        let under = Under { head: row.head_sha.clone(), rollup, via: Via::Listing };
+        let part = StatusPart { status: Some(listed.status), asked, under };
+        let weight = debug_weight(&part);
+        *slot = Some(Brought { part, weight });
     }
-}
-
-/// How a row matches the search's text, the best first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum SearchRank {
-    /// Its number is the text.
-    Number,
-    /// Its title starts with the text.
-    TitleStart,
-    /// The text is in its title, author, repository or a label.
-    Other,
-}
-
-/// A row the search found, by reference into the store.
-type Found<'a> = (SearchRank, &'a PullRequestKey, &'a Arc<PullRequestSummary>);
-
-/// How `row` matches `needle` (trimmed and lowercased; `number`: the number it names, without
-/// `#`/`!`); `None` when it does not. Every row matches an empty needle.
-fn rank(row: &PullRequestSummary, needle: &str, number: Option<u64>) -> Option<SearchRank> {
-    if number == Some(row.number) {
-        return Some(SearchRank::Number);
-    }
-    let title = row.title.to_lowercase();
-    if title.starts_with(needle) {
-        return Some(SearchRank::TitleStart);
-    }
-    let contains = |text: &str| text.to_lowercase().contains(needle);
-    let is_match = title.contains(needle)
-        || contains(&row.author.display_name)
-        || contains(&row.repository_key)
-        || row.labels.iter().any(|label| contains(&label.name));
-    is_match.then_some(SearchRank::Other)
-}
-
-/// The search's order: by [`SearchRank`], then the newest created, then by repository and number.
-fn in_search_order(a: &Found<'_>, b: &Found<'_>) -> cmp::Ordering {
-    let (a_rank, a_key, a_row) = a;
-    let (b_rank, b_key, b_row) = b;
-    a_rank.cmp(b_rank).then_with(|| {
-        (b_row.created_at, &a_key.repository_key, a_row.number).cmp(&(
-            a_row.created_at,
-            &b_key.repository_key,
-            b_row.number,
-        ))
-    })
+    brought
 }
 
 #[cfg(test)]

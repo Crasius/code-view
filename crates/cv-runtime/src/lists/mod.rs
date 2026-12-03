@@ -9,15 +9,17 @@
 //!
 //! The rules the store keeps:
 //!
-//! - **Row merge guard** (`rows.rs`): an older observation never replaces a newer one, by the
-//!   host's update time where both carry one and by the time it was asked for otherwise; what a
-//!   unit says it reports stands as answered, an empty value included (the pending requests of
+//! - **Row merge guard** (`rows/merge.rs`): an older observation never replaces a newer one, by
+//!   the host's update time where both carry one and by the time it was asked for otherwise; what
+//!   a unit says it reports stands as answered, an empty value included (the pending requests of
 //!   GitHub's REST listing only where the row names another update time than the one a full
-//!   reviewer report named the held reviewers for; `rows.rs`), and what it does not report stays
-//!   (checks and line counts while the head is the same); a saved copy adopted at a start stands
-//!   whole; the user's writes lie on top as overlays until they expire or a reload by hand; no
-//!   answer retires them.
-//! - **Row statuses** (`rows/status.rs`): a row's checks and votes as the app last read them are
+//!   reviewer report named the held reviewers for), and what it does not report stays (checks and
+//!   line counts while the head is the same); a saved copy adopted at a start stands whole.
+//! - **The user's writes** (`rows/overlays.rs`): they lie on top as overlays; no answer inside a
+//!   write's window retires it, and past its expiry it ends only by an answer that can show what
+//!   was written, when no unit lists its row any more, or by a reload by hand.
+//! - **Row statuses** (`rows/status.rs`, shown by `rows/columns.rs`): a row's checks and votes as
+//!   the app last read them are
 //!   one state for every list, beside the row's copy and in memory only; an older ask never
 //!   replaces a newer one, and one function decides what a list shows of the status and the
 //!   listing (`columns`).
@@ -62,8 +64,8 @@ pub use leases::Lease;
 pub use persist::{Restored, restore};
 pub use policy::{Cause, ConnectionFacts, Decision, Presence, Reason, Refusal, Schedule};
 pub use rows::{
-    Apply, AskUnder, Checks, Columns, HeldStatus, Observation, Overlay, Source, StatusPart, Under,
-    columns, take_shared,
+    Apply, AskUnder, Checks, Columns, DetailBy, HeldStatus, Observation, Overlay, Source,
+    StatusPart, Under, Via, WrittenPart, columns, detail_row, take_shared,
 };
 pub use store::{ListStore, Marks, Merged, UnitFacts};
 pub use units::{Origin, Pending, UnitError, Want};
@@ -167,6 +169,7 @@ pub(crate) mod fixture {
             page_size: None,
             found: Vec::new(),
             access: None,
+            statuses: Vec::new(),
         }
     }
 

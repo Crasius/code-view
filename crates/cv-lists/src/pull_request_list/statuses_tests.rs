@@ -3,11 +3,12 @@
 //! (tested there), the user's writes on a status's reviewers the lists service's.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use cv_runtime::background::Task;
-use cv_runtime::lists::Under;
+use cv_runtime::lists::{HeldStatus, Under, Via};
 use review_core::http::Api;
-use review_core::{Check, ProviderError, ProviderKind, RunStatus};
+use review_core::{Check, ProviderError, ProviderKind, PullRequestSummary, RunStatus};
 
 use super::super::queries::ConnectionResult;
 use super::*;
@@ -23,9 +24,12 @@ fn row(kind: ProviderKind, has_token: bool) -> StatusRow {
         listed_at: Some(at(10)),
         rollup: None,
         waits_for_listing: false,
+        votes: Votes::NotRelisted,
         fingerprint: 1,
         held: None,
         is_overruled: false,
+        awaits: None,
+        landed: None,
         now: NOW,
     }
 }
@@ -56,8 +60,8 @@ fn answered(row: StatusRow, status: Option<RowStatus>) -> StatusRow {
 
 /// `row` with the lists holding `status` for it, asked at `asked`, under the row's listing.
 fn asked_at(row: StatusRow, status: Option<RowStatus>, asked: WallTime) -> StatusRow {
-    let under =
-        Under { head: None, rollup: row.rollup, listed_at: row.listed_at, mark: row.fingerprint };
+    let via = Via::Request { mark: row.fingerprint, listed_at: row.listed_at };
+    let under = Under { head: None, rollup: row.rollup, via };
     let held = Some(Arc::new(StatusPart { status, asked, under }));
     StatusRow { held, ..row }
 }
@@ -69,11 +73,16 @@ fn card(kind: ProviderKind, seconds: i64, is_saved: bool) -> ConnectionResult {
     ConnectionResult::loaded_for_test("c", kind, rows).answered_at_for_test(at(seconds), is_saved)
 }
 
-/// The row of pull request 7 as `card` shows it, without a status.
+/// The row of pull request 7 as `card` shows it, without a status, while no pause holds a request.
 fn row_of(card: &ConnectionResult) -> StatusRow {
+    row_under(card, &Pauses::default())
+}
+
+/// The row of pull request 7 as `card` shows it, without a status, while `pauses` hold requests.
+fn row_under(card: &ConnectionResult, pauses: &Pauses) -> StatusRow {
     let summary = cv_testkit::samples::summary("group/app", 7);
     let columns = cv_runtime::lists::columns(&summary, None);
-    StatusRow::new(card, "c|group/app|7".into(), &summary, None, &columns, NOW)
+    StatusRow::new(card, "c|group/app|7".into(), &summary, None, &columns, pauses, NOW)
 }
 
 #[test]
@@ -83,7 +92,8 @@ fn a_settled_row_asks_again_only_when_the_listing_shows_it_changed() {
     assert!(due(&statuses, &listed), "never asked");
     let listed = answered(listed, Some(status(CheckState::Passed)));
     assert!(!due(&statuses, &listed));
-    let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
+    // The relist reported every vote after the request.
+    let relisted = StatusRow { listed_at: Some(at(30)), votes: Votes::Relisted, ..listed.clone() };
     assert!(!due(&statuses, &relisted), "listed again, unchanged and passed");
     let pushed = StatusRow { fingerprint: 2, ..relisted };
     assert!(due(&statuses, &pushed), "a push, an update, a vote or a new rollup");
@@ -93,7 +103,7 @@ fn a_settled_row_asks_again_only_when_the_listing_shows_it_changed() {
     );
     let other = StatusRow { storage_key: "c|group/app|8".into(), number: 8, held: None, ..listed };
     let no_checks = answered(other, Some(RowStatus::default()));
-    let relisted = StatusRow { listed_at: Some(at(30)), ..no_checks };
+    let relisted = StatusRow { listed_at: Some(at(30)), votes: Votes::Relisted, ..no_checks };
     assert!(!due(&statuses, &relisted), "no checks, no verdict to follow");
 }
 
@@ -109,7 +119,10 @@ fn a_relist_renews_the_votes_the_listing_cannot_show() {
         let statuses = RowStatuses::default();
         let listed = answered(row(kind, true), Some(status(CheckState::Passed)));
         assert!(!due(&statuses, &listed), "{kind:?}: the listing has not answered since");
-        let relisted = StatusRow { listed_at: Some(at(30)), ..listed };
+        // Only Azure DevOps' listing reports every vote.
+        let votes =
+            if kind == ProviderKind::AzureDevOps { Votes::Relisted } else { Votes::NotRelisted };
+        let relisted = StatusRow { listed_at: Some(at(30)), votes, ..listed };
         assert_eq!(due(&statuses, &relisted), asks_again, "{kind:?}");
     }
 }
@@ -425,4 +438,367 @@ fn rows_without_a_token_show_why_and_keep_the_listings_rollup() {
     );
     let shown = statuses.checks(&row(ProviderKind::GitLab, true), Checks::Listed(None));
     assert_eq!(shown, ChecksShown::Loading);
+}
+
+/// Regression (prl-row-status round b, correction c): a vote on a row whose card has several units
+/// waited until every unit answered again. Past the write's expiry the row asks its status once.
+#[test]
+fn a_vote_past_its_window_asks_the_status_once() {
+    let statuses = RowStatuses::default();
+    let listed = answered(row(ProviderKind::GitLab, true), Some(status(CheckState::Passed)));
+    let waiting = StatusRow { awaits: Some(at(40)), now: at(30), ..listed };
+    assert!(!due(&statuses, &waiting), "before the expiry");
+    let expired = StatusRow { now: at(40), ..waiting };
+    assert!(due(&statuses, &expired), "at the expiry");
+    let renewed = asked_at(expired, Some(status(CheckState::Passed)), at(41));
+    assert!(!due(&statuses, &renewed), "not twice");
+}
+
+/// `row` with a status its card's listing brought (asked at 10 s), brought or confirmed last at
+/// `landed` seconds.
+fn brought(row: StatusRow, landed: i64) -> StatusRow {
+    let under = Under { head: None, rollup: row.rollup, via: Via::Listing };
+    let part = StatusPart { status: Some(status(CheckState::Passed)), asked: at(10), under };
+    StatusRow { held: Some(Arc::new(part)), landed: Some(at(landed)), ..row }
+}
+
+/// Regression (prl-row-status round b, correction a): a status a full search brought was asked
+/// before the card's listing answered (the unit's ask time), so the listing that brought it would
+/// count as a relist since it. A listed status is renewed by the listing alone.
+#[test]
+fn a_status_its_listing_brought_is_not_asked_again_by_that_listing() {
+    let statuses = RowStatuses::default();
+    let row = StatusRow { listed_at: Some(at(20)), ..row(ProviderKind::GitHub, true) };
+    assert!(!due(&statuses, &brought(row, 20)), "the card answered when the status landed");
+}
+
+/// Regression (prl-row-status round b, correction a): a card whose own listing answered after a
+/// listed status last landed (a starred repository's card, which brings none) asks once; the
+/// requested status it gets then is not due again until the card answers again.
+#[test]
+fn a_list_whose_own_listing_answered_after_a_listed_status_asks_once() {
+    let statuses = RowStatuses::default();
+    let row = StatusRow { listed_at: Some(at(30)), ..row(ProviderKind::GitHub, true) };
+    assert!(due(&statuses, &brought(row.clone(), 20)), "the card answered since it landed");
+    let requested = asked_at(row, Some(status(CheckState::Passed)), at(31));
+    assert!(!due(&statuses, &requested), "asked once");
+}
+
+/// Regression (prl-row-status round b, correction a): a slim answer at a new update time lands a
+/// moment before the full ones and overrules a listed status; the full answer brings the new one,
+/// so the overrule asks nothing until the card relists.
+#[test]
+fn a_listing_that_overrules_a_listed_status_asks_nothing_before_the_cards_relist() {
+    let statuses = RowStatuses::default();
+    let overruled = StatusRow {
+        listed_at: Some(at(20)),
+        is_overruled: true,
+        fingerprint: 2,
+        ..row(ProviderKind::GitHub, true)
+    };
+    assert!(!due(&statuses, &brought(overruled, 20)));
+}
+
+/// Regression (prl-row-status round b, correction a): with the set-back clause of a requested
+/// status, a card that brings its rows' statuses would be due at every frame while the wall clock
+/// stood below its listing's time. A listed status has no such clause.
+#[test]
+fn a_clock_set_back_below_a_listed_status_asks_nothing() {
+    let statuses = RowStatuses::default();
+    let set_back =
+        StatusRow { listed_at: Some(at(20)), now: at(5), ..row(ProviderKind::GitHub, true) };
+    assert!(!due(&statuses, &brought(set_back, 20)));
+}
+
+/// Regression (prl-row-status round b, correction a): the provider's cache answered the status
+/// request a slim answer's rows sent before the full ones landed; without it they sent a real one.
+/// Rows wait while a unit of their card has neither answered nor failed in this run.
+#[test]
+fn rows_wait_while_a_unit_of_their_card_is_on_its_first_load() {
+    let statuses = RowStatuses::default();
+    let first_load = card(ProviderKind::GitHub, 10, false).unanswered_for_test();
+    let waiting = row_of(&first_load);
+    assert!(waiting.waits_for_listing);
+    assert!(!due(&statuses, &waiting), "a unit of the card is on its first load");
+    assert!(due(&statuses, &row_of(&card(ProviderKind::GitHub, 10, false))), "all answered");
+}
+
+/// Regression (review of prl-row-status round b2, entry 6): a unit that failed lifted the wait of
+/// every row of its card, also while another unit was still on its first load, so the slim rows
+/// asked for the statuses the full unit was about to bring. A failure lifts only the wait for a
+/// saved copy's refresh.
+#[test]
+fn rows_wait_for_a_unit_on_its_first_load_beside_a_failed_one() {
+    let statuses = RowStatuses::default();
+    let mut first_load = card(ProviderKind::GitHub, 10, false).unanswered_for_test();
+    first_load.failed_for_test("502 Bad Gateway");
+    let waiting = row_of(&first_load);
+    assert!(waiting.waits_for_listing, "another unit's failure lifts nothing");
+    assert!(!due(&statuses, &waiting));
+
+    let mut saved = card(ProviderKind::GitHub, 10, true);
+    assert!(row_of(&saved).waits_for_listing, "a saved copy waits for its refresh");
+    saved.failed_for_test("502 Bad Gateway");
+    assert!(!row_of(&saved).waits_for_listing, "the refresh failed");
+}
+
+/// Regression (review of prl-row-status round b2, entry 8): a repository page that previews rows
+/// other lists brought is not on its first load by the card's notes, so its rows asked at once and
+/// again when its own listing landed. They wait while a unit of the card's own list has neither
+/// answered nor failed.
+#[test]
+fn rows_of_a_card_previewing_known_rows_wait_for_its_own_listing() {
+    let statuses = RowStatuses::default();
+    let preview = card(ProviderKind::GitHub, 10, false).known_for_test();
+    assert!(!row_of(&preview).waits_for_listing, "no source of its own is on its way");
+    let previewing = preview.own_unit_on_first_load_for_test();
+    assert!(!previewing.is_unanswered(), "the card's notes see no first load");
+    let waiting = row_of(&previewing);
+    assert!(waiting.waits_for_listing, "its own unit is on its first load");
+    assert!(!due(&statuses, &waiting));
+}
+
+/// Review of prl-row-status round b2, entry 8, second case: a unit whose first load a host's rate
+/// limit stopped is no longer on its first load, so the rows of a card previewing known rows do
+/// not wait for it. The source is read from the store's own note, so the rule that makes it
+/// answered is the one the page runs.
+#[test]
+fn rows_of_a_card_previewing_known_rows_do_not_wait_for_a_rate_limited_unit() {
+    use review_core::listing::ErrorKind;
+
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 60 };
+    let note = own_note(Api::GraphQl, Some(limited));
+    let kind = note.error.as_ref().map(|error| error.kind);
+    assert_eq!((note.origin, kind), (None, Some(ErrorKind::RateLimited)), "never answered");
+
+    let preview = card(ProviderKind::GitHub, 10, false).known_for_test().own_unit_for_test(&note);
+    let row = row_of(&preview);
+    assert!(!row.waits_for_listing, "the limit ended its first load");
+}
+
+/// Regression (closing review of prl-row-status round b, entry 2): a unit a host's pause keeps
+/// from being sent has neither an answer nor an error, so the rows of a repository page opened
+/// during a REST pause waited for the whole pause, although their statuses go out over GraphQL.
+/// An unanswered unit holds the rows only while no pause holds its API for the card's connection.
+#[test]
+fn rows_of_a_card_previewing_known_rows_do_not_wait_for_a_unit_its_paused_api_holds() {
+    let statuses = RowStatuses::default();
+    let note = own_note(Api::Rest, None);
+    assert_eq!((note.origin, note.error.is_none()), (None, true), "never sent");
+    let preview = card(ProviderKind::GitHub, 10, false).known_for_test().own_unit_for_test(&note);
+
+    let paused = row_under(&preview, &Pauses::of_test("c", Api::Rest));
+    assert!(!paused.waits_for_listing, "the listing's API is paused");
+    assert!(due(&statuses, &paused), "its status goes out over GraphQL");
+
+    let free = row_under(&preview, &Pauses::default());
+    assert!(free.waits_for_listing, "no pause: the unit's load follows");
+    assert!(!due(&statuses, &free));
+
+    let other_api = row_under(&preview, &Pauses::of_test("c", Api::GraphQl));
+    assert!(other_api.waits_for_listing, "only the status's API is paused");
+    let other_connection = row_under(&preview, &Pauses::of_test("other", Api::Rest));
+    assert!(other_connection.waits_for_listing, "another connection's pause");
+}
+
+/// Review of prl-row-status round b, fix 4: where the pause that holds the unit holds the status's
+/// API too, a status request would only wait at the gate and go out just before the unit lands,
+/// so the rows keep waiting: a GitHub search unit (GraphQL, as the statuses) and any Azure DevOps
+/// unit (REST, as the policies).
+#[test]
+fn rows_wait_for_a_paused_unit_when_the_pause_holds_their_status_too() {
+    let statuses = RowStatuses::default();
+    for (kind, api) in
+        [(ProviderKind::GitHub, Api::GraphQl), (ProviderKind::AzureDevOps, Api::Rest)]
+    {
+        let note = own_note(api, None);
+        let preview = card(kind, 10, false).known_for_test().own_unit_for_test(&note);
+        let paused = row_under(&preview, &Pauses::of_test("c", api));
+        assert!(paused.waits_for_listing, "{kind:?}: the status's API is paused as well");
+        assert!(!due(&statuses, &paused), "{kind:?}");
+    }
+}
+
+/// Review of prl-row-status round b, fix 4: a card showing a saved copy of an earlier run waited
+/// for its refresh for the whole of a pause that kept the refresh from going out, with no error
+/// recorded to end the wait. It waits only while a refresh can go out or the pause holds the
+/// status's own API.
+#[test]
+fn rows_of_a_saved_copy_do_not_wait_for_a_refresh_a_pause_holds() {
+    let statuses = RowStatuses::default();
+    let saved = card(ProviderKind::GitHub, 10, true).with_apis_for_test(vec![Api::Rest]);
+
+    let paused = row_under(&saved, &Pauses::of_test("c", Api::Rest));
+    assert!(!paused.waits_for_listing, "no refresh can go out");
+    assert!(due(&statuses, &paused), "its status goes out over GraphQL");
+
+    let free = row_under(&saved, &Pauses::default());
+    assert!(free.waits_for_listing, "no pause: the refresh follows");
+    assert!(!due(&statuses, &free));
+    let status_api = row_under(&saved, &Pauses::of_test("c", Api::GraphQl));
+    assert!(status_api.waits_for_listing, "only the status's API is paused");
+
+    let mixed =
+        card(ProviderKind::GitHub, 10, true).with_apis_for_test(vec![Api::Rest, Api::GraphQl]);
+    let partly = row_under(&mixed, &Pauses::of_test("c", Api::Rest));
+    assert!(partly.waits_for_listing, "the GraphQL unit's refresh still goes out");
+}
+
+/// The note of the one unit, loading through `api`, of a list the store planned for connection
+/// `c`, after its load failed with `failure` (`None`: never sent). Read from the store, so the
+/// rule that makes a unit answered is the one the page runs.
+fn own_note(api: Api, failure: Option<ProviderError>) -> cv_runtime::lists::UnitNote {
+    use cv_runtime::lists::{ConnectionStamp, ListKey, ListStore, UnitKey};
+    use review_core::listing::{Keep, ListUnit, Listed, Rank, Reports, UnitId, UnitKind};
+    use review_core::{PullRequestScope, StateFilter};
+
+    let clock = cv_testkit::clock::ManualClock::new(at(0));
+    let store = ListStore::new(Arc::new(clock));
+    let connection = ConnectionStamp::new("c", "00ff");
+    let key = ListKey {
+        connection: connection.clone(),
+        scope: PullRequestScope::Visible,
+        state: StateFilter::Open,
+        repository: None,
+    };
+    let unit = ListUnit {
+        id: UnitId::new("own"),
+        label: "own".into(),
+        rank: Rank::Rest,
+        api,
+        kind: UnitKind::Repository,
+        repository: None,
+        batch: 1,
+        reports: Reports::NOTHING,
+    };
+    store.set_recipe(&key, Listed { units: vec![unit], keep: Keep::All }, None);
+    if let Some(failure) = failure {
+        store.fail_unit(&UnitKey { connection, unit: UnitId::new("own") }, at(0), failure);
+    }
+    let view = store.view(&key).expect("planned");
+    view.units[0].clone()
+}
+
+/// Regression (review of prl-row-status round b2, entry 7): a full answer asked before another
+/// card's status request landed after it: its status was kept out, and the card of the full unit
+/// asked again for the rows it brings. Such an answer confirms the requested status: a card whose
+/// listing answered no later than that asks nothing.
+#[test]
+fn a_requested_status_a_later_full_answer_confirmed_is_not_asked_again_by_its_card() {
+    let statuses = RowStatuses::default();
+    // Asked at 20 by another card, under that card's listing of 15.
+    let other = StatusRow { listed_at: Some(at(15)), ..row(ProviderKind::GitHub, true) };
+    let requested = asked_at(other, Some(status(CheckState::Passed)), at(20));
+    // The full answer, asked before 20, landed at 30 and confirmed it; the card answered then.
+    let confirmed = StatusRow { listed_at: Some(at(30)), landed: Some(at(30)), ..requested };
+    assert!(!due(&statuses, &confirmed), "the card's listing confirmed it");
+    let relisted = StatusRow { listed_at: Some(at(40)), ..confirmed };
+    assert!(due(&statuses, &relisted), "a later listing of the card renews it");
+}
+
+/// Regression (prl-row-status round b, point 8): a row was settled by its host's kind, so a GitHub
+/// or GitLab row never was, and an Azure DevOps row was before any listing of its votes followed
+/// the status. A row is settled only when a live listing of every vote took it over after the
+/// status was asked, whatever its kind.
+#[test]
+fn a_row_whose_listing_reports_no_votes_is_never_settled() {
+    let summary = cv_testkit::samples::summary("group/app", 7);
+    let columns = cv_runtime::lists::columns(&summary, None);
+    for kind in [ProviderKind::GitHub, ProviderKind::GitLab, ProviderKind::AzureDevOps] {
+        let statuses = RowStatuses::default();
+        let asked = answered(row(kind, true), Some(status(CheckState::Passed)));
+        let part = asked.held.clone().expect("a status");
+        let held = |votes_listed| HeldStatus {
+            part: Arc::clone(&part),
+            checks_listed: None,
+            votes_listed,
+            awaits: None,
+            landed: None,
+        };
+        let relisted = |held: &HeldStatus| {
+            let card = card(kind, 30, false);
+            let (key, pauses) = ("c|group/app|7".into(), Pauses::default());
+            let row = StatusRow::new(&card, key, &summary, Some(held), &columns, &pauses, NOW);
+            StatusRow { fingerprint: asked.fingerprint, ..row }
+        };
+        let without_votes = relisted(&held(None));
+        assert_eq!(without_votes.votes, Votes::NotRelisted, "{kind:?}");
+        assert!(due(&statuses, &without_votes), "{kind:?}: no listing of the votes since");
+        let with_votes = relisted(&held(Some(at(30))));
+        assert_eq!(with_votes.votes, Votes::Relisted, "{kind:?}");
+        assert!(!due(&statuses, &with_votes), "{kind:?}: the votes were listed since");
+    }
+}
+
+/// Regression (prl-row-status round b, point 5): a card's listing stamped before the wall clock was
+/// set back stands after every status asked since, so a row asked again after each answer while
+/// the clock stood below that listing's time. A status asked under the card's listing is not due
+/// again by that listing.
+#[test]
+fn a_status_asked_under_a_listing_stamped_later_is_not_asked_again() {
+    let statuses = RowStatuses::default();
+    let listed =
+        StatusRow { listed_at: Some(at(100)), now: at(25), ..row(ProviderKind::GitLab, true) };
+    // Asked at 20 under the listing of 100, after the clock was set back.
+    let held = asked_at(listed, Some(status(CheckState::Passed)), at(20));
+    assert!(!due(&statuses, &held), "the answer landed under the same listing");
+    let relisted = StatusRow { listed_at: Some(at(110)), ..held };
+    assert!(due(&statuses, &relisted), "a later listing still renews it");
+}
+
+/// Pull request 7 as listed `seconds` after its creation where `updated` (else without an update
+/// time, as Azure DevOps lists it) with the head `head`, and the row of it whose status failed or
+/// is held under that listing.
+fn listed_with(kind: ProviderKind, updated: Option<u64>, head: Option<&str>) -> StatusRow {
+    let summary = cv_testkit::samples::summary("group/app", 7);
+    let updated_at = updated.map(|seconds| summary.created_at + Duration::from_secs(seconds));
+    let summary = PullRequestSummary { updated_at, head_sha: head.map(str::to_owned), ..summary };
+    StatusRow { fingerprint: fingerprint(&summary), ..row(kind, true) }
+}
+
+/// Regression (review of prl-row-status round b, entry 4): a head the read-ahead's detail planted
+/// on a GitHub search row (an update time, no head) moved the row's mark, so a failed status
+/// request asked again at once and its failure went, without any relist.
+#[test]
+fn a_head_a_detail_plants_on_a_failed_row_asks_nothing() {
+    let mut statuses = RowStatuses::default();
+    let listed = listed_with(ProviderKind::GitHub, Some(60), None);
+    statuses.failed_for_test(&listed, "502");
+    let planted = listed_with(ProviderKind::GitHub, Some(60), Some("abc"));
+    assert_eq!(statuses.failure(&planted), Some("502"), "the failure stays current");
+    assert!(!due(&statuses, &planted), "no request for a head nobody pushed");
+}
+
+/// Regression (review of prl-row-status round b, entry 4): a requested status asked under the
+/// listing that overrules it asks nothing; a head a detail planted on the row moved its mark, so
+/// it asked a second time.
+#[test]
+fn a_head_a_detail_plants_under_an_overrule_asks_nothing() {
+    let statuses = RowStatuses::default();
+    let listed = listed_with(ProviderKind::GitHub, Some(60), None);
+    let overruled = StatusRow { is_overruled: true, ..listed };
+    let held = answered(overruled, Some(status(CheckState::Failed)));
+    assert!(!due(&statuses, &held), "asked under the overruling listing");
+    let mark = listed_with(ProviderKind::GitHub, Some(60), Some("abc")).fingerprint;
+    let planted = StatusRow { fingerprint: mark, ..held };
+    assert!(!due(&statuses, &planted), "no second request for a head nobody pushed");
+}
+
+/// A push still asks at once, on a row with an update time (the push moves it) and on one without
+/// (Azure DevOps: the head moves): the failure under the old listing leaves and the row asks.
+#[test]
+fn a_push_asks_at_once_with_and_without_an_update_time() {
+    for (kind, before, after) in [
+        (ProviderKind::GitHub, Some(60), Some(120)),
+        (ProviderKind::GitLab, Some(60), Some(120)),
+        (ProviderKind::AzureDevOps, None, None),
+    ] {
+        let mut statuses = RowStatuses::default();
+        let listed = listed_with(kind, before, Some("old"));
+        statuses.failed_for_test(&listed, "502");
+        assert!(!due(&statuses, &listed), "{kind:?}: waits for the next listing");
+        let pushed = listed_with(kind, after, Some("new"));
+        assert_eq!(statuses.failure(&pushed), None, "{kind:?}: left under the old listing");
+        assert!(due(&statuses, &pushed), "{kind:?}: the push asks at once");
+    }
 }

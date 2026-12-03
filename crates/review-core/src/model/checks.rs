@@ -62,6 +62,10 @@ impl Check {
     fn is_optional(&self) -> bool {
         self.is_required == Some(false)
     }
+
+    fn is_known_required(&self) -> bool {
+        self.is_required == Some(true)
+    }
 }
 
 /// The checks and votes of one list row.
@@ -89,7 +93,13 @@ pub struct RowStatus {
 impl RowStatus {
     /// The row's one state: failed when a check merging waits for failed, else pending while one
     /// runs, else passed when one passed; neutral when every check finished without meaning.
-    /// Optional checks only decide when every check is optional. `None` without any check.
+    /// `None` without any check.
+    ///
+    /// Optional checks are left out only when some check is known to be required; otherwise every
+    /// check decides. A check whose flag is unknown decides beside required ones: a status a
+    /// listing brought carries the flags a request named by check name (`cv_runtime::lists`,
+    /// `rows/status.rs`), so a check the request did not see has none, and beside known optional
+    /// checks only it would decide, hiding their failure.
     pub fn verdict(&self) -> Option<CheckState> {
         if self.unlisted > 0
             && let Some(reported) = self.reported
@@ -99,10 +109,10 @@ impl RowStatus {
         if self.checks.is_empty() {
             return self.reported;
         }
-        let deciding: Vec<&Check> = if self.checks.iter().all(Check::is_optional) {
-            self.checks.iter().collect()
-        } else {
+        let deciding: Vec<&Check> = if self.checks.iter().any(Check::is_known_required) {
             self.checks.iter().filter(|check| !check.is_optional()).collect()
+        } else {
+            self.checks.iter().collect()
         };
         let has = |state: CheckState| deciding.iter().any(|check| check.state == state);
         let verdict = [CheckState::Failed, CheckState::Pending, CheckState::Passed]
@@ -135,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_required_check_wins_and_optional_ones_only_decide_alone() {
+    fn a_failed_required_check_wins_and_optional_ones_decide_without_a_required_one() {
         use CheckState::{Failed, Neutral, Passed, Pending};
         let required = |state| Check::new("build", state).required(Some(true));
         let optional = |state| Check::new("lint", state).required(Some(false));
@@ -148,6 +158,28 @@ mod tests {
             (vec![unknown(Neutral), unknown(Passed)], Some(Passed)),
             (vec![unknown(Neutral)], Some(Neutral)),
             (vec![], None),
+        ];
+        for (checks, expected) in cases {
+            assert_eq!(status(checks.clone()).verdict(), expected, "{checks:?}");
+        }
+    }
+
+    /// Regression (review of prl-row-status round b, entry 9): a listed status takes the required
+    /// flags a request named by check name, so a check the request did not see keeps none beside
+    /// known optional ones. Optional checks were left out whenever one check was not known to be
+    /// optional, so an optional failure beside an unknown pass read passed. They are left out only
+    /// when some check is known to be required.
+    #[test]
+    fn optional_checks_are_left_out_only_beside_a_known_required_one() {
+        use CheckState::{Failed, Passed};
+        let required = |state| Check::new("test", state).required(Some(true));
+        let optional = |state| Check::new("lint", state).required(Some(false));
+        let unknown = |state| Check::new("build", state);
+        let cases: [(Vec<Check>, Option<CheckState>); 4] = [
+            (vec![optional(Failed), unknown(Passed)], Some(Failed)),
+            (vec![optional(Failed), required(Passed)], Some(Passed)),
+            (vec![optional(Failed), required(Passed), unknown(Passed)], Some(Passed)),
+            (vec![unknown(Failed), required(Passed)], Some(Failed)),
         ];
         for (checks, expected) in cases {
             assert_eq!(status(checks.clone()).verdict(), expected, "{checks:?}");

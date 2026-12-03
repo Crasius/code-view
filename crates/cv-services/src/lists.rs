@@ -17,8 +17,9 @@
 //! - **Connections** (`fetch.rs`): units load through `Provider::load_units` of their connection,
 //!   inside the provider's request accounting. A connection that is gone fails its units.
 //! - **Writes** (`overlay.rs`): an own write shows on its row at once and asks the units that list
-//!   it for a later answer; after the writes' settle window they are asked once more, and the write
-//!   shows until one of them takes that answer.
+//!   it for a later answer; at the end of the writes' settle window they are asked once more, and
+//!   the write shows until an answer that can show what it wrote ends it, no unit lists the row any
+//!   more, or its bound passed (`cv_runtime::lists`, `rows/overlays.rs`).
 //! - **Holds**: [`Lists::hold`] stops the loads of one connection (a token renewal runs) until
 //!   [`Lists::release`]: the policy reads the hold (`ConnectionFacts::is_held`) and journals each
 //!   held unit once. The leases stay, so its lists still show and keep what they hold, and the
@@ -52,8 +53,8 @@ use cv_runtime::background::{Background, Task, TaskPoll};
 use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
-    Apply, ConnectionStamp, Engine, HeldStatus, Lease, ListKey, ListStore, ListView, Marks, Parts,
-    Presence, Reason, Restored, Schedule, Source, UnitKey, Want,
+    Apply, ConnectionStamp, DetailBy, Engine, HeldStatus, Lease, ListKey, ListStore, ListView,
+    Marks, Parts, Presence, Reason, Restored, Schedule, Source, UnitKey, Want, WrittenPart,
 };
 use cv_runtime::route::PullRequestKey;
 use egui::Event;
@@ -387,28 +388,62 @@ impl Lists {
         self.units_reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// An own write that succeeded at `written`: `change` shows on the row of `key` in every list
-    /// at once and asks the units that list it for a later answer; it shows until one of them takes
-    /// an answer asked after the writes' settle window (`overlay.rs`).
-    pub fn apply_write(&self, key: PullRequestKey, written: WallTime, change: Apply) {
-        let overlay = overlay::of_write(key, change, written, SETTLE_WINDOW);
+    /// An own write of `part` of the row of `key` that succeeded at `written`: `change` shows on
+    /// the row in every list at once and asks the units that list it for a later answer; past the
+    /// writes' settle window it shows until an answer that can carry `part` ends it (`overlay.rs`).
+    pub fn apply_write(
+        &self,
+        key: PullRequestKey,
+        written: WallTime,
+        part: WrittenPart,
+        change: Apply,
+    ) {
+        let overlay = overlay::of_write(key, change, part, written, SETTLE_WINDOW);
         self.store.overlay(overlay, overlay::AFTER_A_WRITE);
     }
 
-    /// A row the pull request page read, asked for at `asked`: over a held row it changes only what
-    /// a detail owns, and the units that list the row are saved again (`ListStore::learn_row`).
-    /// Only the page the user has open calls this: a row learned here counts as seen
-    /// ([`Self::is_from_page`]), so a read the user did not see (a warm-up ahead of a click) must
-    /// not come through here.
-    pub fn learn_detail(&self, key: &PullRequestKey, row: PullRequestSummary, asked: WallTime) {
-        self.store.learn_row(key, row, asked);
+    /// The row of a detail `by` read (`cv_runtime::lists::detail_row`), asked for at `asked`: over
+    /// a held row it changes only what a detail owns (`ListStore::learn_row`, which also says when
+    /// the units that list the row are saved again and when the change count moves). Every
+    /// detail that lands is fed, by its four readers: the open pull request page as
+    /// [`DetailBy::Page`], and as [`DetailBy::ReadAhead`] the list's read-ahead, a line count
+    /// (`diff_stats::poll`) and a browser link's access check (`links::link_access` in `cv-shell`):
+    /// only the page's counts as seen ([`Self::is_from_page`]). A page that opens over a fresh
+    /// detail of the others asks none and calls [`Self::seen_on_page`].
+    pub fn learn_detail(
+        &self,
+        key: &PullRequestKey,
+        row: PullRequestSummary,
+        by: DetailBy,
+        asked: WallTime,
+    ) {
+        self.store.learn_row(key, row, by, asked);
+    }
+
+    /// Who read the copy of `key` the lists hold, when its last copy is a detail; `None` when a
+    /// listing or a unit file brought it.
+    pub fn detail_reader(&self, key: &PullRequestKey) -> Option<DetailBy> {
+        match self.store.observation(key)?.source {
+            Source::Detail(by) => Some(by),
+            Source::Listing(_) | Source::Saved => None,
+        }
     }
 
     /// The row of `key` the lists show is the one the pull request page read last: the user saw
-    /// it there, so a list does not mark it changed. It holds because only the open page calls
-    /// [`Self::learn_detail`]; the next listing's copy ends it.
+    /// it there, so a list does not mark it changed. A read-ahead's detail counts once the page
+    /// opened over it ([`Self::seen_on_page`]); the next listing's copy ends it.
     pub fn is_from_page(&self, key: &PullRequestKey) -> bool {
-        self.store.observation(key).is_some_and(|seen| seen.source == Source::Detail)
+        self.detail_reader(key) == Some(DetailBy::Page)
+    }
+
+    /// The pull request page of `key` opened over the read-ahead's fresh detail and asked none of
+    /// its own: the lists' copy, when that detail is it, counts as the page's from now on, so a
+    /// mark on the row goes as after a read of the page's own (`ListStore::seen_on_page`). Left, by
+    /// our own choice: a listing that took the row over since the read-ahead (one that answered
+    /// inside the page cache's freshness window) ends it, and the mark stays on Back although the
+    /// page showed the change.
+    pub fn seen_on_page(&self, key: &PullRequestKey) {
+        self.store.seen_on_page(key);
     }
 
     /// The owner reloaded by hand: every row takes the host's word.

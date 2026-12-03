@@ -25,15 +25,24 @@
 //! changed, whichever list's answer brought it (a push another list's unit answered first is a
 //! change of the host's here too). The rows written since the card last looked
 //! ([`cv_services::writes::Writes::keys_since`]) are followed, not marked, also when a write and a
-//! host answer meet in one sync, and a row a write moved out of the card's filter leaves eased
-//! ([`Leaving`]). A row whose last copy the pull request page read (`Lists::is_from_page`) was
-//! seen there: a head, update or state the page read marks nothing, and a mark it carried goes in
-//! the next sync, whether or not the read moved the view. A unit whose rows the store evicted, one
-//! that comes back after that and a unit's first rows (another unit of the list answered before
-//! it) are followed: a reload of unchanged rows marks nothing, and first rows are the baseline. A
-//! page syncs its cards every frame, also while it is hidden (`PullRequestListPage::catch_up`, a
-//! read that does not count as showing the lists: [`Reader::Kept`]), so a write is followed in its
-//! own frame; a card not synced for longer than a row takes to leave lets no row leave.
+//! host answer meet in one sync, and a row a write or a detail (the page's, or one nobody saw:
+//! `Lists::detail_reader`) moved out of the card's filter leaves eased
+//! ([`Leaving`](super::Leaving), `leave.rs`): a merge read ahead fades out without a list
+//! request. The row the pointer rested on in the last
+//! frame (`RowChanges::take_rest`) is followed like a written row, so a change that lands under the
+//! resting pointer is never painted as a mark. A row whose last copy the pull request page read
+//! (`Lists::is_from_page`) was seen there: a head, update or state the page read marks nothing,
+//! and a mark it carried goes in the next sync, whether or not the read moved the view. A detail
+//! nobody saw (read ahead, counted, a link's check): a row it changed is marked like a listing's
+//! change,
+//! until rested on or opened; a page opened over it counts it as the page's
+//! (`Lists::seen_on_page`). A unit whose rows the store evicted, one that comes back after that
+//! and a unit's first rows (another unit of the list answered before it) are followed: a reload of
+//! unchanged rows marks nothing, and first rows are the baseline. A page syncs its cards every
+//! frame, also while it is hidden (`PullRequestListPage::catch_up`, a read that does not count as
+//! showing the lists: [`Reader::Kept`]), so a write is followed in its own frame; a card not synced
+//! in the frame before (egui's pass number, not a time: an idle window draws no frames until a
+//! detail lands) lets no row leave.
 //!
 //! Row statuses ([`HeldStatuses`]): the card keeps the statuses the lists hold for its rows and its
 //! leaving rows, read in one call when the lists' marks moved (`Lists::marks`: the change count or
@@ -53,8 +62,14 @@ use review_core::{PullRequestState, PullRequestSummary, WallTime};
 
 use super::super::changes::RowChanges;
 use super::sources::Source;
-use super::{ConnectionResult, LEAVE_SECONDS, Leaving, key_of};
-use cv_runtime::lists::{HeldStatus, ListKey, ListView, Marks, Origin};
+use super::{ConnectionResult, LEAVE_SECONDS, key_of};
+use cv_runtime::lists::{ListKey, ListView, Origin};
+
+use self::held::HeldStatuses;
+use self::leave::{Mover, leave};
+
+mod held;
+mod leave;
 
 /// Who syncs the cards: the shown page, whose read counts as showing its lists, or a page kept while
 /// another one shows (`PullRequestListPage::catch_up`), whose read does not
@@ -102,62 +117,10 @@ pub(crate) struct Shown {
     evicted: HashSet<UnitId>,
     /// The view version this copy was taken at.
     version: u64,
-    /// When the card was synced last ([`Services::now`]).
-    synced_at: Option<f64>,
+    /// The egui pass the card was synced in last.
+    synced_pass: Option<u64>,
     /// The statuses the lists hold for the card's rows (module doc).
     pub(super) statuses: HeldStatuses,
-}
-
-/// A card's copy of the statuses of its rows and its leaving rows (module doc).
-#[derive(Debug, Default)]
-pub(crate) struct HeldStatuses {
-    /// The card's rows, then its leaving rows.
-    keys: Vec<PullRequestKey>,
-    /// Storage key to place in `keys` and `held`.
-    places: HashMap<String, usize>,
-    /// As last read.
-    held: Vec<Option<HeldStatus>>,
-    /// The marks the last read was taken at; `None` before one, or since the keys changed.
-    read_at: Option<Marks>,
-}
-
-impl HeldStatuses {
-    /// Keys for `rows` of connection `connection_id`, read anew at the next sync.
-    fn rebuild<'a>(
-        &mut self,
-        connection_id: &str,
-        rows: impl Iterator<Item = &'a PullRequestSummary>,
-    ) {
-        self.keys = rows.map(|row| key_of(connection_id, row)).collect();
-        self.places =
-            self.keys.iter().enumerate().map(|(at, key)| (key.storage_key(), at)).collect();
-        self.held.clear();
-        self.read_at = None;
-    }
-
-    /// Reads the statuses of the keys again when the lists' `marks` moved since the last read.
-    fn read(&mut self, services: &Services, marks: Marks) {
-        if self.read_at == Some(marks) {
-            return;
-        }
-        if self.keys.is_empty() {
-            self.read_at = Some(marks);
-            return;
-        }
-        let (at, held) = services.lists.statuses(&self.keys);
-        self.held = held;
-        self.read_at = Some(at);
-    }
-
-    /// The status of the row stored under `storage_key`, as last read.
-    pub(super) fn get(&self, storage_key: &str) -> Option<&HeldStatus> {
-        self.held.get(*self.places.get(storage_key)?)?.as_ref()
-    }
-
-    /// The card lists the row stored under `storage_key`, or it leaves the card.
-    pub(super) fn lists(&self, storage_key: &str) -> bool {
-        self.places.contains_key(storage_key)
-    }
 }
 
 /// What a card's unit notes say ([`take_notes`]).
@@ -167,6 +130,8 @@ pub(crate) struct Notes {
     pub(super) failure: Option<String>,
     /// The oldest answer among the list's own units that answered; none for a preview.
     pub(super) age: Option<WallTime>,
+    /// When the list's rows count as listed, for their statuses (`ListView::listed_at`).
+    pub(super) listed_at: Option<WallTime>,
     /// A unit's rows are this computer's copy of an earlier run.
     pub(super) is_saved: bool,
     /// The owner asked for a load that has not landed yet.
@@ -228,6 +193,8 @@ pub(in crate::pull_request_list) fn sync(
 ) {
     let now = services.now();
     card.leaving.retain(|leaving| now - leaving.since < f64::from(LEAVE_SECONDS));
+    // Taken whatever the reader: a page hidden since drops it at its first sync (module doc).
+    let rested = card.changes.take_rest();
     let Some(key) = card.key.clone() else {
         return;
     };
@@ -239,13 +206,14 @@ pub(in crate::pull_request_list) fn sync(
     if activity.slowed.is_some() {
         card.shown.slowed = activity.slowed;
     }
-    let was_shown = card.shown.synced_at.is_some_and(|at| now - at < f64::from(LEAVE_SECONDS));
-    card.shown.synced_at = Some(now);
+    let pass = services.background.ctx().cumulative_pass_nr();
+    let was_shown = card.shown.synced_pass.is_some_and(|synced| synced + 1 >= pass);
+    card.shown.synced_pass = Some(pass);
     // Every sync, also one whose view did not move: a write elsewhere must not make this card's
     // next host answer look like its own write.
     let last_write = services.writes.last();
     let is_own_write = card.writes_seen != last_write;
-    let written: Vec<(String, u64)> = services
+    let mut written: Vec<(String, u64)> = services
         .writes
         .keys_since(card.writes_seen)
         .filter(|key| key.connection_id == card.connection_id)
@@ -264,6 +232,7 @@ pub(in crate::pull_request_list) fn sync(
     // Every sync too: a read on the page that left the row as the lists held it moves no view.
     seen_on_page(card, services, marks.changes);
     if view.version != card.shown.version {
+        written.extend(rested);
         let before = Before { now, was_shown, is_own_write, written, slowed: activity.slowed };
         take_view(card, services, &view, before, marks.changes);
     }
@@ -276,11 +245,12 @@ pub(in crate::pull_request_list) fn sync(
 struct Before {
     /// [`Services::now`].
     now: f64,
-    /// The card was synced within the time a row takes to leave.
+    /// The card was synced in the frame before this one (or earlier in this one).
     was_shown: bool,
     /// A write of the user's was logged since the card last looked.
     is_own_write: bool,
-    /// The rows written since then, of the card's connection.
+    /// The rows written since then, of the card's connection, and the row the pointer rested on
+    /// in the last frame: followed, not marked.
     written: Vec<(String, u64)>,
     /// Until when our quota guard holds a unit of the list.
     slowed: Option<WallTime>,
@@ -311,12 +281,13 @@ fn take_view(
         } else {
             card.changes.answered(rows);
             for (repository, number) in &written {
-                card.changes.seen(repository, *number);
+                card.changes.unmark(repository, *number);
             }
             seen_on_page(card, services, changes);
         }
-        if is_own_write && was_shown {
-            leave(card, services, rows, now);
+        if was_shown {
+            let mover = if is_own_write { Mover::OwnWrite } else { Mover::Detail };
+            leave(card, services, rows, now, mover);
         }
     }
     if is_answered {
@@ -353,29 +324,6 @@ fn answers(view: &ListView) -> Vec<(UnitId, Option<WallTime>)> {
     view.units.iter().map(|note| (note.id.clone(), note.answered_at)).collect()
 }
 
-/// The rows of the old copy that `rows` no longer lists and that the lists now show in a state the
-/// card's filter leaves out start to leave, at their old place: a write moved them out.
-fn leave(card: &mut ConnectionResult, services: &Services, rows: &[PullRequestSummary], now: f64) {
-    let Some(old) = &card.shown.rows else {
-        return;
-    };
-    let state = card.state();
-    for (index, row) in old.iter().enumerate() {
-        let is_listed = rows
-            .iter()
-            .any(|new| new.number == row.number && new.repository_key == row.repository_key);
-        if is_listed {
-            continue;
-        }
-        let Some(now_shown) = services.lists.row(&key_of(&card.connection_id, row)) else {
-            continue;
-        };
-        if !state.lists(now_shown.state) {
-            card.leaving.push(Leaving { row: (*now_shown).clone(), index, since: now });
-        }
-    }
-}
-
 /// A new answer lists merged and closed rows: their local data goes now (retention keeps an open
 /// page's data until it closes).
 fn finish(card: &ConnectionResult, services: &Services, view: &ListView) {
@@ -402,6 +350,7 @@ fn take_notes(card: &mut ConnectionResult, view: &ListView, has_rows: bool) {
         if has_rows && notes.len() > 1 { format!("{}: {text}", note.label) } else { text }
     });
     card.shown.notes.age = view.age;
+    card.shown.notes.listed_at = view.listed_at;
     let known = view.rows.iter().filter(|row| view.is_known(&key_of(&card.connection_id, row)));
     card.shown.known_rows.clear();
     for row in known {

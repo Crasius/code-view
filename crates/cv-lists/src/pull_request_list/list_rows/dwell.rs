@@ -67,16 +67,18 @@ fn update(
 }
 
 /// When the pointer rests on the row `id` at `rect` ([`is_resting`]), showing `row`, painted
-/// next: the user saw what changed in it, and the list may read ahead around it.
-pub(crate) fn note_rest(ui: &Ui, id: Id, rect: Rect, painted: &mut Painted, row: &StatRow) {
+/// next: the user saw what changed in it, and the list may read ahead around it. True when it
+/// rests.
+pub(crate) fn note_rest(ui: &Ui, id: Id, rect: Rect, painted: &mut Painted, row: &StatRow) -> bool {
     if !is_resting(ui, id, rect) {
-        return;
+        return false;
     }
     painted.seen = Some(key_of(row));
     // Never without a token: anonymous requests are scarce (60 an hour on GitHub).
     if row.has_token {
         painted.rested = Some(painted.ahead.len());
     }
+    true
 }
 
 #[cfg(test)]

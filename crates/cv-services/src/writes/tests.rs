@@ -1,4 +1,5 @@
 use cv_runtime::cache::page_cache::pull_request_part;
+use cv_runtime::lists::WrittenPart;
 use cv_runtime::route::PullRequestKey;
 use cv_testkit::{ScratchDir, samples};
 use review_core::{
@@ -242,4 +243,28 @@ fn an_auto_complete_shows_on_the_detail_as_mine_until_the_host_shows_it() {
     let mut lagging = confirmed;
     assert!(writes.settle_detail(&key(7), &mut lagging, host(15.0), 15.0));
     assert_eq!(lagging.auto_complete, None, "cancelled");
+}
+
+/// Each write names what of a list row it changes, so the lists end its overlay only by an answer
+/// that can show that part (`cv_runtime::lists`, `rows/overlays.rs`): a vote needs a listing with
+/// votes, a reviewer a listing that names reviewers, the rest any listing.
+#[test]
+fn each_write_names_what_of_a_row_it_changes() {
+    let thread = Effect::ThreadStatus { thread_id: "t1".into(), status: ThreadStatus::Resolved };
+    let squash = AutoComplete { set_by: None, strategy: Some(MergeStrategy::Squash) };
+    let cases = [
+        (Effect::State(PullRequestState::Merged), WrittenPart::Row),
+        (Effect::Draft(true), WrittenPart::Row),
+        (Effect::Labels(vec![label("bug")]), WrittenPart::Row),
+        (thread, WrittenPart::Row),
+        (Effect::AutoComplete(Some(squash)), WrittenPart::Row),
+        (Effect::Vote(ReviewVote::Approved), WrittenPart::Vote),
+        (Effect::ReviewerAdded(Added::Me), WrittenPart::Reviewers),
+        (Effect::ReviewerRemoved("3".into()), WrittenPart::Reviewers),
+    ];
+    for (effect, part) in cases {
+        let mut writes = Writes::default();
+        logged(&mut writes, 7, effect.clone(), 10.0);
+        assert_eq!(last(&writes).change.part(), part, "{effect:?}");
+    }
 }

@@ -2,15 +2,11 @@
 //! documented issue-search qualifiers, paged by cursor to the unit's row limit.
 //!
 //! - A role search asks the full node (checks with their contexts, reviews), so its rows'
-//!   statuses cost no request of their own and the client keeps them; an owner search asks the
-//!   slim node (no contexts, no reviews): its rows name no reviewer, and their checks and votes
-//!   come from `row_statuses` for the rows on screen. A kept status is served only while a full
-//!   unit's latest answer lists its row. The caller settles each full unit's rows under the unit's
-//!   id (a batch member with its own rows, so a batch of another composition replaces the same
-//!   entry): a full unit forgets the rows that left it, a slim page the rows no full unit lists,
-//!   so a row that stays in a slim search after it left the full ones has its status asked again,
-//!   whichever unit answered first. Not covered: a full unit nothing loads any more keeps its
-//!   latest listing until its rows' statuses are replaced or the cache starts over.
+//!   statuses cost no request of their own: they travel with the unit's answer
+//!   (`UnitRows::statuses`, each unit of a batch its own rows'), and the list store keeps them
+//!   beside the rows under the unit's ask time. An owner search asks the slim node (no contexts,
+//!   no reviews): its rows name no reviewer and bring no status, and their checks and votes come
+//!   from `row_statuses` for the rows on screen.
 //! - Cost, derived from the documented formula and not measured (\[docs\] GraphQL rate and query
 //!   limits: "Add up the number of requests needed to fulfill each unique connection in the call.
 //!   Assume every request will reach the first or last argument limits", "Divide the number by
@@ -48,11 +44,11 @@
 
 use std::collections::HashSet;
 
-use review_core::listing::Window;
+use review_core::listing::{ListedStatus, Window};
 use review_core::{AccessProblem, ProviderError, PullRequestSummary, Result, StateFilter};
 use serde_json::json;
 
-use crate::client::{GitHubClient, PER_PAGE, RowKey};
+use crate::client::{GitHubClient, PER_PAGE};
 use crate::dto::search::SearchData;
 use crate::graphql::{self, ACTOR_FRAGMENT, Partial};
 use crate::mapping::search;
@@ -127,6 +123,8 @@ pub(super) struct Search<'a> {
 /// What a search found.
 pub(super) struct Searched {
     pub rows: Vec<PullRequestSummary>,
+    /// The checks and votes the full node brought for the rows; none for the slim node.
+    pub statuses: Vec<ListedStatus>,
     /// The search had more than it read.
     pub has_more: bool,
     /// How many pull requests matched, as the host counts them.
@@ -175,6 +173,7 @@ pub(super) fn updated_since(window: Window) -> String {
 /// One page as it was read.
 struct Page {
     rows: Vec<PullRequestSummary>,
+    statuses: Vec<ListedStatus>,
     /// Results the page held, null nodes included.
     fetched: usize,
     cursor: Option<String>,
@@ -243,16 +242,15 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
             .into_iter()
             .filter(|row| !walked.rows.iter().any(|seen| is_same(seen, row)))
             .collect();
+        let is_moved = |status: &ListedStatus| moved.iter().any(|row| is_listed(row, status));
+        let mut statuses: Vec<ListedStatus> = again.statuses.into_iter().filter(is_moved).collect();
+        statuses.append(&mut walked.statuses);
+        walked.statuses = statuses;
         moved.append(&mut walked.rows);
         walked.rows = moved;
     }
     let page_size = (learned.is_some() || page_size < PER_PAGE).then_some(page_size);
     Ok(walked.settle(client, search.limit, page_size).await)
-}
-
-/// A row of a listing as the client keys it.
-pub(super) fn row_key(row: &PullRequestSummary) -> RowKey {
-    (row.repository_key.clone(), row.number)
 }
 
 /// A search refused as a whole for what it names: GitHub's validation error (a GraphQL error
@@ -267,6 +265,7 @@ pub(super) fn is_refused_as_a_whole(error: &ProviderError) -> bool {
 pub(super) fn merge(searches: Vec<Searched>) -> Searched {
     let mut merged = Searched {
         rows: Vec::new(),
+        statuses: Vec::new(),
         has_more: false,
         matched: None,
         page_size: None,
@@ -283,6 +282,11 @@ pub(super) fn merge(searches: Vec<Searched>) -> Searched {
                 merged.rows.push(row);
             }
         }
+        for status in searched.statuses {
+            if !merged.statuses.iter().any(|seen| is_same_status(seen, &status)) {
+                merged.statuses.push(status);
+            }
+        }
         for blocked in searched.blocked {
             if !merged.blocked.contains(&blocked) {
                 merged.blocked.push(blocked);
@@ -297,6 +301,7 @@ pub(super) fn merge(searches: Vec<Searched>) -> Searched {
 #[derive(Default)]
 struct Walked {
     rows: Vec<PullRequestSummary>,
+    statuses: Vec<ListedStatus>,
     /// Results read, null nodes included.
     fetched: usize,
     pages: usize,
@@ -319,6 +324,7 @@ impl Walked {
             }
         }
         self.rows.extend(page.rows);
+        self.statuses.extend(page.statuses);
         self.cursor = page.cursor;
         self.cursor.is_some()
     }
@@ -332,6 +338,10 @@ impl Walked {
     ) -> Searched {
         let mut seen = HashSet::new();
         self.rows.retain(|row| seen.insert((row.repository_key.to_ascii_lowercase(), row.number)));
+        let mut seen = HashSet::new();
+        self.statuses.retain(|status| {
+            seen.insert((status.repository_key.to_ascii_lowercase(), status.number))
+        });
         let mut blocked = sso::name_organizations(client, &self.blocked_ids).await;
         if self.is_saml_denied && blocked.is_empty() {
             blocked.push(sso::Blocked { login: None });
@@ -343,6 +353,7 @@ impl Walked {
                 || (is_at_limit && self.matched.is_some_and(|count| count > fetched)),
             matched: self.matched,
             rows: self.rows,
+            statuses: self.statuses,
             page_size,
             blocked,
         }
@@ -353,8 +364,17 @@ fn is_same(one: &PullRequestSummary, other: &PullRequestSummary) -> bool {
     one.number == other.number && one.repository_key.eq_ignore_ascii_case(&other.repository_key)
 }
 
-/// One page of `first` results after `cursor`. A full node's statuses are kept for its rows; a
-/// slim node drops what the client kept for them.
+/// `status` is the one of `row`.
+pub(super) fn is_listed(row: &PullRequestSummary, status: &ListedStatus) -> bool {
+    row.number == status.number && row.repository_key.eq_ignore_ascii_case(&status.repository_key)
+}
+
+fn is_same_status(one: &ListedStatus, other: &ListedStatus) -> bool {
+    one.number == other.number && one.repository_key.eq_ignore_ascii_case(&other.repository_key)
+}
+
+/// One page of `first` results after `cursor`, with the statuses a full node brought for its
+/// rows.
 async fn read_page(
     client: &GitHubClient,
     document: &str,
@@ -369,20 +389,20 @@ async fn read_page(
     let fetched = answer.data.search.page.nodes.len();
     let matched = answer.data.search.issue_count;
     let (info, nodes) = answer.data.search.page.into_nodes();
-    let (rows, statuses): (Vec<PullRequestSummary>, Vec<_>) = nodes
-        .into_iter()
-        .map(|dto| search::summary(dto, node == Node::Full))
-        .map(|(row, status)| {
-            let key = (row.repository_key.clone(), row.number);
-            (row, (key, status))
-        })
-        .unzip();
-    match node {
-        Node::Full => client.remember_statuses(statuses),
-        Node::Slim => client.forget_unlisted_statuses(rows.iter().map(row_key)),
+    let is_full = node == Node::Full;
+    let mut statuses = Vec::new();
+    let mut rows = Vec::with_capacity(nodes.len());
+    for dto in nodes {
+        let (row, status) = search::summary(dto, is_full);
+        if is_full {
+            let (repository_key, number) = (row.repository_key.clone(), row.number);
+            statuses.push(ListedStatus { repository_key, number, status });
+        }
+        rows.push(row);
     }
     Ok(Page {
         rows,
+        statuses,
         fetched,
         cursor: info.end_cursor.filter(|_| info.has_next_page),
         matched,

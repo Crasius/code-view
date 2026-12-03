@@ -22,6 +22,14 @@
 //!
 //! A row the pointer rests on is prepared the same way ahead of the click ([`warm`]), the line
 //! counts left out for pull requests over `AUTO_COUNT_FILES` files.
+//!
+//! A detail a count prepared reaches the lists where it lands ([`poll`]), as the read-ahead's does
+//! (`Lists::learn_detail`, `DetailBy::ReadAhead`: nobody saw it, so a row it changed is marked),
+//! with the wall time its request left and before the user's writes settle on it. The list page
+//! runs `poll` beside the read-ahead's, before its cards sync, so a row it changed shows in the same
+//! frame; not while the list page is hidden. Every detail that lands is fed so: the pull request
+//! page's (`list_feed.rs` in `cv-pr-session`), the read-ahead's (`warm.rs` in `cv-lists`), a line
+//! count's (here) and a browser link's access check (`links::link_access` in `cv-shell`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,13 +37,14 @@ use std::sync::Arc;
 use review_core::http::{self, Class};
 use review_core::{
     DiffStat, LineCounts, Provider, ProviderError, ProviderKind, PullRequestDetail,
-    PullRequestSummary,
+    PullRequestSummary, WallTime,
 };
 use review_git::{ChangedFile, GitMirror};
 use review_store::retention::MirrorUse;
 
 use cv_base::platform;
 use cv_runtime::cache::page_cache::pull_request_part;
+use cv_runtime::lists::{DetailBy, detail_row};
 use cv_runtime::load::Load;
 use cv_runtime::route::PullRequestKey;
 
@@ -162,6 +171,8 @@ struct Running {
     is_favorite: bool,
     /// When it started ([`Services::now`]): what it prepares was asked for then.
     asked_at: f64,
+    /// The same on the wall clock, for the lists.
+    asked: WallTime,
     load: Load<Outcome>,
 }
 
@@ -251,7 +262,13 @@ impl DiffStats {
         );
     }
 
-    fn start(&mut self, rows: &[&StatRow], is_automatic: bool, asked_at: f64, load: Load<Outcome>) {
+    fn start(
+        &mut self,
+        rows: &[&StatRow],
+        is_automatic: bool,
+        (asked_at, asked): (f64, WallTime),
+        load: Load<Outcome>,
+    ) {
         for row in rows {
             self.entries.insert(
                 row.storage_key.clone(),
@@ -263,7 +280,7 @@ impl DiffStats {
             .iter()
             .map(|row| (row.storage_key.clone(), row.number, row.revision.clone()))
             .collect();
-        self.running.push(Running { rows, is_automatic, is_favorite, asked_at, load });
+        self.running.push(Running { rows, is_automatic, is_favorite, asked_at, asked, load });
     }
 
     /// Keeps what a finished count found for its `rows`. A row pushed while it ran is being counted
@@ -383,8 +400,8 @@ fn start_batch(
             Ok(Outcome::counted(provider.diff_stats(&repository, &numbers).await?))
         }),
     );
-    let asked_at = services.now();
-    services.diff_stats.start(&rows, is_automatic, asked_at, load);
+    let asked = (services.now(), services.wall_now());
+    services.diff_stats.start(&rows, is_automatic, asked, load);
 }
 
 /// One pull request. Azure DevOps counts from git (see the module docs); `force` (the user asked)
@@ -409,8 +426,8 @@ fn start_single(services: &mut Services, row: &StatRow, force: bool) {
             }
         }),
     );
-    let asked_at = services.now();
-    services.diff_stats.start(&[row], !force, asked_at, load);
+    let asked = (services.now(), services.wall_now());
+    services.diff_stats.start(&[row], !force, asked, load);
 }
 
 /// Counts nobody asked for wait behind everything else at the host's gate; "Count lines" is a
@@ -532,20 +549,22 @@ fn totals(files: &[ChangedFile]) -> DiffStat {
 
 /// Moves finished counts in; what was prepared for a pull request's page goes into the page cache,
 /// stamped with when it was asked for and with the user's writes the host may not show yet
-/// applied, so a detail read before a write never undoes it there.
+/// applied, so a detail read before a write never undoes it there. The detail reaches the lists
+/// first, as the host answered it (module doc).
 pub fn poll(services: &mut Services) {
     let now = services.now();
-    let Services { diff_stats, cache, writes, .. } = services;
+    let Services { diff_stats, cache, writes, lists, .. } = services;
     let mut index = 0;
     while index < diff_stats.running.len() {
         let Some(result) = diff_stats.running[index].load.take_finished() else {
             index += 1;
             continue;
         };
-        let Running { rows, asked_at, .. } = diff_stats.running.swap_remove(index);
+        let Running { rows, asked_at, asked, .. } = diff_stats.running.swap_remove(index);
         let (stats, is_skipped, failure) = match result {
             Ok(Outcome { stats, prepared, is_skipped }) => {
                 if let Some(Prepared { key, mut detail, files }) = prepared {
+                    lists.learn_detail(&key, detail_row(&detail), DetailBy::ReadAhead, asked);
                     writes.settle_detail(&key, &mut detail, Answer::Host { asked_at }, now);
                     let part = |name: &str| pull_request_part(&key.storage_key(), name);
                     cache.put_answer(&part("detail"), detail, asked_at, now);
@@ -573,7 +592,12 @@ pub fn bar_fraction(total: u64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    /// When the tests' counts are asked, on egui's clock and on the wall clock.
+    const ASKED: (f64, WallTime) = (0.0, WallTime::from_unix_millis(0));
 
     /// How a count of a row arrives.
     #[derive(Clone, Copy)]
@@ -585,7 +609,7 @@ mod tests {
 
     /// `row`'s count starts and arrives as `how` says, the way a finished count lands.
     fn arrived(stats: &mut DiffStats, row: &StatRow, how: Arrival<'_>) {
-        stats.start(&[row], true, 0.0, Load::Idle);
+        stats.start(&[row], true, ASKED, Load::Idle);
         let (stat, is_skipped, failure) = match how {
             Arrival::Done(stat) => (stat, false, None),
             Arrival::Skipped(stat) => (stat, true, None),
@@ -683,8 +707,8 @@ mod tests {
         let pushed = StatRow { revision: Some("head2".into()), ..old.clone() };
         let rows =
             |row: &StatRow| vec![(row.storage_key.clone(), row.number, row.revision.clone())];
-        stats.start(&[&old], true, 0.0, Load::Idle);
-        stats.start(&[&pushed], true, 0.0, Load::Idle);
+        stats.start(&[&old], true, ASKED, Load::Idle);
+        stats.start(&[&pushed], true, ASKED, Load::Idle);
         stats.store(rows(&old), &[(7, DiffStat::new(5, 1, 2))], false, None);
         assert!(stats.is_running(&pushed));
         assert!(!stats.is_due(&pushed), "no second count for the new head");
@@ -735,7 +759,8 @@ mod tests {
             rows: Vec::new(),
             is_automatic,
             is_favorite,
-            asked_at: 0.0,
+            asked_at: ASKED.0,
+            asked: ASKED.1,
             load: Load::Idle,
         };
         stats.running.extend([running(true, true), running(true, true)]);
@@ -748,5 +773,86 @@ mod tests {
         stats.running.clear();
         stats.running.extend([running(true, false), running(true, false), running(true, false)]);
         assert!(stats.has_room(&starred), "a favorite still finds the last place");
+    }
+
+    /// The host lists pull request 1 of `acme/app` open, in one unit.
+    struct Listing;
+
+    #[async_trait::async_trait]
+    impl cv_testkit::provider::Script for Listing {
+        async fn load_unit(
+            &self,
+            _request: &review_core::listing::UnitRequest,
+        ) -> review_core::Result<review_core::listing::UnitRows> {
+            let row = cv_testkit::samples::summary("acme/app", 1);
+            Ok(review_core::listing::UnitRows::full(vec![row]))
+        }
+    }
+
+    /// Regression (review of prl-row-status round b, entry 2): a detail a count prepared went into
+    /// the page cache, fresh, without reaching the lists; a page opened over it asked none, so the
+    /// lists showed the row open after the page showed it merged. The count's detail reaches the
+    /// lists where it lands, as the read-ahead's, read by nobody.
+    #[test]
+    fn a_counted_detail_reaches_the_lists() {
+        use cv_runtime::lists::{Lease, ListKey, policy::SHOWN};
+        use review_core::listing::{Keep, Listed};
+        use review_core::{Connection, PullRequestScope, PullRequestState, StateFilter};
+
+        let dir = cv_testkit::ScratchDir::new("diff-stats-counted-detail");
+        let ctx = egui::Context::default();
+        let factory = |_: Connection, _| {
+            let provider: Arc<dyn Provider> = Arc::new(cv_testkit::provider::Scripted(Listing));
+            provider
+        };
+        let mut services = Services::new(ctx.clone(), dir.app_paths(), factory);
+        let connection = Connection {
+            token: Some("scripted".into()),
+            ..cv_testkit::samples::connection("az", ProviderKind::AzureDevOps, "http://127.0.0.1:9")
+        };
+        services.connections.upsert(connection).expect("the test profile keeps tokens");
+        let clock =
+            cv_testkit::clock::ManualClock::new(WallTime::from_unix_millis(1_700_000_000_000));
+        services.set_clock(Arc::new(clock.clone()));
+        let key = PullRequestKey {
+            connection_id: "az".into(),
+            repository_key: "acme/app".into(),
+            number: 1,
+        };
+        let list = ListKey {
+            connection: services.lists.stamp("az").expect("a stored connection"),
+            scope: PullRequestScope::Visible,
+            state: StateFilter::Open,
+            repository: None,
+        };
+        let units = vec![cv_testkit::provider::unit("mine:open")];
+        services.lists.set_recipe(&list, Listed { units, keep: Keep::All }, None);
+        let lease = Lease { key: list, class: SHOWN, repositories: Vec::new() };
+        cv_testkit::poll_until("the listing", || {
+            services.lists.set_leases("page", vec![lease.clone()]);
+            services.end_frame(&ctx);
+            services.lists.row(&key).is_some()
+        });
+
+        // The host merged it since; the count prepares the page over its detail.
+        clock.advance(Duration::from_secs(5));
+        let summary = cv_testkit::samples::summary("acme/app", 1);
+        let merged = PullRequestSummary { state: PullRequestState::Merged, ..summary.clone() };
+        let detail =
+            PullRequestDetail { summary: merged, ..cv_testkit::samples::detail("acme/app", 1) };
+        let prepared = Prepared { key: key.clone(), detail, files: Arc::new(Vec::new()) };
+        let outcome = Outcome { stats: Vec::new(), prepared: Some(prepared), is_skipped: false };
+        let mut load = Load::Idle;
+        load.start(&services.background, async move { Ok(outcome) });
+        let row =
+            StatRow::new("az", ProviderKind::AzureDevOps, true, false, key.storage_key(), &summary);
+        let asked = (services.now(), services.wall_now());
+        services.diff_stats.start(&[&row], true, asked, load);
+        cv_testkit::poll_until("the count", || services.background.running() == 0);
+        poll(&mut services);
+
+        let held = services.lists.row(&key).expect("listed");
+        assert_eq!(held.state, PullRequestState::Merged, "the lists learned the counted detail");
+        assert_eq!(services.lists.detail_reader(&key), Some(DetailBy::ReadAhead), "read by nobody");
     }
 }

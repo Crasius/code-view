@@ -185,6 +185,58 @@ fn a_click_while_the_detail_is_read_ahead_joins_its_request() {
     window.close(host.writes()).assert_count(sent, 1, 2, "on the request the list sent");
 }
 
+/// The GraphQL searches that list pull requests so far.
+fn searches(host: &GitHubHost) -> usize {
+    let is_search = |body: &[u8]| String::from_utf8_lossy(body).contains("search(type: ISSUE");
+    host.requests().iter().filter(|request| is_search(&request.body)).count()
+}
+
+/// The host merged the pull request after the list showed it. A pointer resting on its row reads
+/// the merge ahead: the row leaves the open list without a list request, and the page then opened
+/// from the title bar's search opens over the detail read ahead, with no wait for one of its own.
+/// That the page asks no detail of its own is pinned by
+/// `a_page_opened_over_a_read_ahead_detail_counts_as_seen` (cv-lists), not here.
+#[test]
+fn a_merge_read_ahead_leaves_the_list_and_the_page_opens_over_it() {
+    let scratch = ScratchDir::new("list-warm-merge");
+    let host = GitHubHost::with_pull_request(scratch.path());
+    let mut harness = app(&scratch, &[host.connection("gh", "Acme")]);
+    let row = row_rect(&mut harness);
+    host.answer_merged();
+    let listed = searches(&host);
+    harness.hover_at(on_title(row));
+    let label = format!("{NUMBER} {TITLE}");
+    wait_until(&mut harness, "the merged row to leave the list", |harness| {
+        harness.query_by_label(&label).is_none()
+    });
+    assert_eq!(detail_requests(&host, NUMBER), 1, "the read-ahead asked for the detail");
+    // A list load the landing asked for keeps the lists busy until its answer is in, and the
+    // mock recorded its request before it answered.
+    wait_until(&mut harness, "the lists at rest", |harness| {
+        let services = &harness.state().services;
+        services.lists.quiet() && services.background.running() == 0
+    });
+    assert_eq!(searches(&host), listed, "and nothing asked for the list");
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.event(egui::Event::Text(TITLE.to_owned()));
+    for _ in 0..3 {
+        harness.step();
+    }
+    harness.key_press(Key::Enter);
+    let mut frames = 0;
+    while !matches!(harness.state().route, Route::PullRequest(_)) {
+        assert!(frames < 2, "Enter opens the page");
+        harness.step();
+        frames += 1;
+    }
+    for _ in 0..10 {
+        assert!(harness.query_by_label(TITLE).is_some(), "the header shows the pull request");
+        assert!(harness.query_by_label("Updating…").is_none(), "over the detail read ahead");
+        harness.step();
+    }
+}
+
 /// A window that is visible but not focused (beside another window that has the focus) reads a
 /// rested row ahead as a focused one does: the read-ahead runs while the window can be seen
 /// (`cv_base::platform::is_window_visible`).

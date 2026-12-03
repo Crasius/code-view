@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use cv_runtime::lists::{ListKey, Origin, UnitKey, UnitNote};
 use cv_widgets::freshness::{ChipAction, FailedSource, SourceAction};
+use review_core::http::Api;
 use review_core::listing::{ErrorKind, Truncated, UnitId};
 use review_core::{AccessProblem, WallTime};
 
@@ -35,6 +36,9 @@ pub(crate) struct Source {
     pub(crate) answered_at: Option<WallTime>,
     /// Neither an origin nor an error yet: on its first load.
     pub(crate) is_unanswered: bool,
+    /// The API it loads through, whose pause holds it back; `None` for a unit the store holds no
+    /// record of.
+    pub(crate) api: Option<Api>,
     /// The rows it showed when it stopped at its row limit.
     pub(crate) truncated: Option<Truncated>,
 }
@@ -49,6 +53,7 @@ impl Source {
             access: note.access.clone(),
             answered_at: note.answered_at,
             is_unanswered: note.origin.is_none() && note.error.is_none(),
+            api: note.api,
             truncated: note.truncated,
         }
     }

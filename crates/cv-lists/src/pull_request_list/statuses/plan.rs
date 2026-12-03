@@ -43,11 +43,3 @@ impl Plan {
         }
     }
 }
-
-/// The platform's listing carries every reviewer's vote, so a vote changes the row's fingerprint.
-pub(super) fn lists_votes(kind: ProviderKind) -> bool {
-    match kind {
-        ProviderKind::AzureDevOps => true,
-        ProviderKind::GitHub | ProviderKind::GitLab => false,
-    }
-}

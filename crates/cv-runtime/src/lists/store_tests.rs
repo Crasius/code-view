@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use review_core::http::Api;
 use review_core::listing::{
-    AnswerKind, ErrorKind, Keep, ListUnit, Listed, Rank, Reports, ReviewerReport, UnitId, UnitRows,
+    AnswerKind, ErrorKind, Keep, ListUnit, Listed, ListedStatus, Rank, Reports, ReviewerReport,
+    UnitId, UnitRows,
 };
 use review_core::{
     AccessProblem, Clock, Label, ProviderError, PullRequestScope, PullRequestState,
@@ -13,13 +14,14 @@ use review_core::{
 };
 
 use crate::cache::cold::ColdTier;
+use crate::lists::DetailBy;
 use crate::lists::fixture::{
     at, full, key, planned, planned_keeping, planned_reporting, pr, row, shown, stamp, store, unit,
     unit_key, updated,
 };
 use crate::lists::{
-    ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Origin, Overlay, UnitKey, Want,
-    restore,
+    ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Observation, Origin, Overlay,
+    Source, UnitKey, Via, Want, WrittenPart, columns, restore,
 };
 
 fn repository(name: &str) -> ListKey {
@@ -176,7 +178,7 @@ fn a_saved_sign_in_forgets_only_that_connections_refusals() {
 /// nothing is asked of a host; the list of every state keeps it, merged.
 #[test]
 fn a_merge_seen_elsewhere_leaves_every_open_list() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
     let (overview, site, all) =
         (key(StateFilter::Open), repository("acme/app"), key(StateFilter::All));
     planned(&store, &overview, &["search"]);
@@ -186,7 +188,8 @@ fn a_merge_seen_elsewhere_leaves_every_open_list() {
     store.merge_answer(&unit_key("repo:acme/app"), at(0), full(vec![row(1)]));
 
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
-    store.learn_row(&pr(1), merged, at(10));
+    clock.advance(Duration::from_secs(10));
+    store.learn_row(&pr(1), merged, DetailBy::Page, at(10));
     assert_eq!(shown(&store, &overview), [2]);
     assert_eq!(shown(&store, &site), Vec::<u64>::new());
     assert_eq!(shown(&store, &all), [1, 2]);
@@ -212,6 +215,51 @@ fn the_list_age_is_its_oldest_unit() {
     store.merge_answer(&unit_key("owner:a"), at(120), full(vec![row(1)]));
     let view = store.view(&open).unwrap();
     assert_eq!((view.age, view.state), (Some(at(60)), ListState::Checked));
+}
+
+/// The rows' listing time follows the units that answer: a unit whose last load failed holds it
+/// back no longer, while the list's age keeps that unit's old answer. With every unit failed the
+/// two are one again.
+#[test]
+fn a_failing_unit_holds_the_listing_time_back_no_longer_while_the_age_keeps_it() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["a", "b"]);
+    let missing = || ProviderError::Status { status: 404, path: "/x".into(), body: String::new() };
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("a"), at(10), full(vec![row(1)]));
+    store.merge_answer(&unit_key("b"), at(10), full(vec![row(2)]));
+    clock.advance(Duration::from_secs(10));
+    store.fail_unit(&unit_key("b"), at(20), missing());
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("a"), at(30), full(vec![row(1)]));
+
+    let view = store.view(&open).unwrap();
+    assert_eq!((view.listed_at, view.age), (Some(at(30)), Some(at(10))));
+    clock.advance(Duration::from_secs(10));
+    store.fail_unit(&unit_key("a"), at(40), missing());
+    let view = store.view(&open).unwrap();
+    assert_eq!(view.listed_at, view.age, "every unit failed");
+}
+
+/// A unit a host's rate limit holds counts as paused, not failed: its answer still holds the
+/// listing time, so its pause asks no status batch that would queue behind it.
+#[test]
+fn a_rate_limited_unit_holds_the_listing_time_at_its_answer() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["a", "b"]);
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("a"), at(10), full(vec![row(1)]));
+    store.merge_answer(&unit_key("b"), at(10), full(vec![row(2)]));
+    clock.advance(Duration::from_secs(10));
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 300 };
+    store.fail_unit(&unit_key("b"), at(20), limited);
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("a"), at(30), full(vec![row(1)]));
+
+    let view = store.view(&open).unwrap();
+    assert_eq!((view.listed_at, view.age), (Some(at(10)), Some(at(10))));
 }
 
 /// "Created by me" shares the units of "All" and keeps the rows its author wrote; switching the
@@ -463,11 +511,15 @@ fn search_keeps_the_newest_up_to_its_limit() {
 /// unit holds; the page keeps its own detail.
 #[test]
 fn a_detail_of_a_pull_request_no_unit_names_is_not_stored() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
     planned(&store, &key(StateFilter::Open), &["search"]);
     store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
 
-    store.learn_row(&pr(2), row(2), at(50));
+    // Asked before now, so the ask time does not refuse it: the unknown row does.
+    clock.advance(Duration::from_secs(60));
+    let changes = store.changes();
+    store.learn_row(&pr(2), row(2), DetailBy::Page, at(50));
+    assert_eq!(store.changes(), changes, "nothing changed");
     let found = |store: &ListStore| {
         let numbers: Vec<u64> = store.search("#2", 10).iter().map(|(key, _)| key.number).collect();
         (store.row(&pr(2)).is_some(), numbers)
@@ -495,7 +547,7 @@ fn a_row_the_page_read_is_saved_with_the_units_that_list_it() {
 
     clock.advance(Duration::from_secs(10));
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..updated(row(1), 2) };
-    store.learn_row(&pr(1), merged, at(10));
+    store.learn_row(&pr(1), merged, DetailBy::Page, at(10));
     store.save(&cold);
     cold.flush();
 
@@ -562,6 +614,7 @@ fn a_write_asks_the_units_that_list_its_row_again() {
             row.state = PullRequestState::Merged;
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(15),
         expires: at(135),
     };
@@ -612,8 +665,9 @@ fn rows_created_at_once_keep_the_hosts_order() {
 
 /// Regression (switch plan S11): an answer that showed a write retired its overlay, so a later
 /// answer of another unit that still lagged (rows without an update time follow the later ask)
-/// put a merged row back into the open list inside the settle window. No answer retires an
-/// overlay: it lasts until it expires.
+/// put a merged row back into the open list inside the settle window. No answer inside the window
+/// retires an overlay: past its expiry only an answer that can show what it wrote ends it
+/// (`rows/overlays.rs`).
 #[test]
 fn a_confirmed_write_outlasts_a_lagging_answer() {
     let (store, clock) = store();
@@ -630,6 +684,7 @@ fn a_confirmed_write_outlasts_a_lagging_answer() {
             row.state = PullRequestState::Merged;
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(15),
         expires: at(135),
     };
@@ -659,6 +714,7 @@ fn merge_of_row_1() -> Overlay {
             row.state = PullRequestState::Merged;
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(15),
         expires: at(135),
     }
@@ -711,7 +767,9 @@ fn an_overlay_ends_at_its_bound_without_an_answer() {
 
 /// Regression (prl-feeds fix round 3 review, finding 1): a detail was refused for a row no unit
 /// listed any more but a write's overlay still kept, so the open copy came back in the search once
-/// the overlay ended. The row table holds that row, and a detail changes every row it holds.
+/// the overlay ended. The row table holds that row, and a detail changes every row it holds; the
+/// row leaves with the overlay (review of prl-row-status round b2, entry 4), so the open copy
+/// does not come back either.
 #[test]
 fn a_detail_reaches_a_row_only_an_overlay_keeps() {
     let (store, clock) = store();
@@ -723,12 +781,15 @@ fn a_detail_reaches_a_row_only_an_overlay_keeps() {
     // Asked right after the write, before the overlay's expiry: the merged row left the open list.
     store.merge_answer(&unit_key("overview"), at(16), full(Vec::new()));
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
-    store.learn_row(&pr(1), merged, at(17));
+    clock.advance(Duration::from_secs(1));
+    store.learn_row(&pr(1), merged, DetailBy::Page, at(17));
+    let observed = store.observation(&pr(1)).map(|seen| seen.asked);
+    assert_eq!(observed, Some(at(17)), "the detail took the row over");
 
     clock.advance(Duration::from_secs(120) + crate::lists::rows::OVERLAY_BOUND);
     let found: Vec<(u64, PullRequestState)> =
         store.search("#1", 10).iter().map(|(key, row)| (key.number, row.state)).collect();
-    assert_eq!(found, [(1, PullRequestState::Merged)], "the detail's state, not the open copy");
+    assert!(found.is_empty(), "the row left with its overlay, the open copy did not come back");
 }
 
 /// Regression (switch plan S12): a unit note did not name its unit's API, so a card could not tell
@@ -1330,13 +1391,16 @@ fn a_row_fails_only_when_every_unit_that_names_it_failed() {
 
 // Row statuses beside the rows (`rows/status.rs`).
 
+/// A status a request for the rows on screen asked, under no listing.
+const REQUESTED: crate::lists::Via = crate::lists::Via::Request { mark: 0, listed_at: None };
+
 /// A status of pull request `number` that passed, asked at `asked` seconds.
 fn status_of(asked: u64) -> crate::lists::StatusPart {
     let status = review_core::RowStatus {
         checks: vec![review_core::Check::new("build", review_core::CheckState::Passed)],
         ..review_core::RowStatus::default()
     };
-    let under = crate::lists::Under { head: None, rollup: None, listed_at: None, mark: 0 };
+    let under = crate::lists::Under { head: None, rollup: None, via: REQUESTED };
     crate::lists::StatusPart { status: Some(status), asked: at(asked), under }
 }
 
@@ -1427,4 +1491,243 @@ fn a_status_weighs_on_its_units_at_their_next_answer() {
     assert_eq!(unit_marks(&store, "search").1, bytes, "no weigh pass per status");
     store.merge_answer(&unit_key("search"), at(20), full(vec![row(1), row(2)]));
     assert!(unit_marks(&store, "search").1 > bytes, "weighed with the unit's answer");
+}
+
+/// The content marks of every unit the store holds, summed: a unit to save again moves its own.
+fn contents(store: &ListStore) -> u64 {
+    let state = store.lock();
+    state.units.values().flat_map(std::collections::HashMap::values).map(|unit| unit.content).sum()
+}
+
+/// A row with both commits, updated on the host a minute after it was created.
+fn committed(number: u64) -> PullRequestSummary {
+    PullRequestSummary {
+        head_sha: Some("a".into()),
+        target_sha: Some("b".into()),
+        ..updated(row(number), 1)
+    }
+}
+
+/// Regression (prl-row-status round b): the list's read-ahead feeds the table like the page, and
+/// the record keeps who read it, so a read nobody saw does not count as seen.
+#[test]
+fn a_detail_read_ahead_is_not_from_the_page() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(20));
+
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
+    store.learn_row(&pr(1), merged, DetailBy::ReadAhead, at(10));
+    let read_ahead = Observation { asked: at(10), source: Source::Detail(DetailBy::ReadAhead) };
+    assert_eq!(store.observation(&pr(1)), Some(read_ahead));
+    assert_eq!(shown(&store, &open), [2], "both readers merge alike");
+}
+
+/// Regression (prl-row-status round b): a read-ahead can land long after its request left, behind
+/// a page visit; when the wall clock was set back meanwhile, its ask lies after now, and the guard
+/// would let it win over every copy asked since.
+#[test]
+fn a_detail_asked_after_now_is_refused() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    let before = store.changes();
+
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
+    store.learn_row(&pr(1), merged, DetailBy::ReadAhead, at(10));
+    assert_eq!(shown(&store, &open), [1], "the row stays as listed");
+    assert_eq!(store.observation(&pr(1)).map(|seen| seen.asked), Some(at(0)));
+    assert_eq!(store.changes(), before, "and nothing moved");
+}
+
+/// Regression (prl-row-status round b): a GitHub search row names no head, so the first detail of
+/// it plants both commits, and every unit file that lists the row was written again for them.
+/// Commits alone save no unit; a field a listing shares with a detail does.
+#[test]
+fn a_detail_that_names_only_commits_saves_no_unit() {
+    let (store, clock) = store();
+    planned(&store, &key(StateFilter::Open), &["search", "owner"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![updated(row(1), 1)]));
+    store.merge_answer(&unit_key("owner"), at(0), full(vec![updated(row(1), 1)]));
+    clock.advance(Duration::from_secs(20));
+    let before = contents(&store);
+
+    store.learn_row(&pr(1), committed(1), DetailBy::ReadAhead, at(10));
+    let held = store.row(&pr(1)).expect("held");
+    assert_eq!(held.head_sha.as_deref(), Some("a"), "the table holds the commits");
+    assert_eq!(contents(&store), before, "no unit is saved for them");
+
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..committed(1) };
+    store.learn_row(&pr(1), merged, DetailBy::ReadAhead, at(15));
+    assert_eq!(contents(&store), before + 2, "a shared field saves every unit that lists it");
+}
+
+/// Regression (prl-row-status round b): every detail moved the change count, so each landed read
+/// rebuilt every view. A read-ahead that shows nothing new moves nothing; the page's read does, so
+/// the lists look whether a marked row was seen there.
+#[test]
+fn a_read_ahead_detail_that_shows_nothing_new_moves_no_count() {
+    let (store, clock) = store();
+    planned(&store, &key(StateFilter::Open), &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![committed(1)]));
+    clock.advance(Duration::from_secs(20));
+
+    let before = store.changes();
+    store.learn_row(&pr(1), committed(1), DetailBy::ReadAhead, at(10));
+    assert_eq!(store.changes(), before, "the read-ahead found nothing new");
+    store.learn_row(&pr(1), committed(1), DetailBy::Page, at(15));
+    assert_ne!(store.changes(), before, "the page's read moves the count");
+}
+
+/// Regression (prl-row-status round b, correction c, rule 3): a unit that stopped listing a row
+/// ended the write on it, so a merge showed open again on the list whose unit had not answered.
+/// The write ends once no unit lists the row any more.
+#[test]
+fn an_overlay_ends_when_no_unit_lists_its_row_any_more() {
+    let (store, clock) = store();
+    let (open, all) = (key(StateFilter::Open), key(StateFilter::All));
+    planned(&store, &open, &["open"]);
+    planned(&store, &all, &["all"]);
+    store.merge_answer(&unit_key("open"), at(0), full(vec![row(1), row(2)]));
+    store.merge_answer(&unit_key("all"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(15));
+    store.overlay(merge_of_row_1(), Want { by_user: false, class: 1 });
+    clock.advance(Duration::from_secs(130));
+
+    store.merge_answer(&unit_key("open"), at(140), full(vec![row(2)]));
+    assert_eq!(shown(&store, &all), [1, 2]);
+    let state = store.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Merged), "the unit of All has not answered");
+
+    store.merge_answer(&unit_key("all"), at(141), full(vec![row(2)]));
+    assert_eq!(store.row(&pr(1)), None, "no unit lists it: the write ended and the row left");
+}
+
+/// Regression (review of prl-row-status round b, rule 3 at the expiry, and of round b2, entry 4): a
+/// row that left its only unit inside the write's window is listed by no unit when the expiry
+/// passes. The expiry ends the write without a further answer, and the row, which only the write
+/// had kept in the table, leaves with it under the same lock: it read open through `row()` and the
+/// title bar's search until the next answer of any unit.
+#[test]
+fn an_overlay_on_a_row_no_unit_lists_ends_at_its_expiry() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["open"]);
+    store.merge_answer(&unit_key("open"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(15));
+    store.overlay(merge_of_row_1(), Want { by_user: false, class: 1 });
+    clock.advance(Duration::from_secs(85));
+    store.merge_answer(&unit_key("open"), at(100), full(vec![row(2)]));
+    let state = store.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Merged), "inside the window");
+
+    clock.advance(Duration::from_secs(40));
+    assert_eq!(store.row(&pr(1)), None, "no unit lists it: the write ended and the row left");
+    let found = store.search("#1", 10);
+    assert!(found.iter().all(|(key, _)| *key != pr(1)), "nor does the title bar find it");
+}
+
+/// Regression (review of prl-row-status round b2, entry 4): the twin at the bound. The row was
+/// listed at the expiry, so its unit was asked again and the write stayed; then its list was
+/// planned without that unit. The bound drops the write, and the row, which no unit names any
+/// more, leaves with it.
+#[test]
+fn an_overlay_on_a_row_no_unit_lists_ends_at_its_bound_with_the_row() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["open"]);
+    store.merge_answer(&unit_key("open"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(15));
+    store.overlay(merge_of_row_1(), Want { by_user: false, class: 1 });
+    clock.advance(Duration::from_secs(125));
+    let state = store.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Merged), "past the expiry, still listed");
+
+    planned(&store, &open, &["other"]);
+    let state = store.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Merged), "the write keeps the row");
+    clock.advance(Duration::from_secs(600));
+    assert_eq!(store.row(&pr(1)), None, "the bound ended the write and the row left");
+}
+
+// A status a listing brought with its row (`rows/status.rs`, `ListStore::merge_answer`).
+
+/// `rows` as a full answer that brings a passed status for each of `numbers`.
+fn bringing(rows: Vec<PullRequestSummary>, numbers: &[u64], reviewers: &[Reviewer]) -> UnitRows {
+    let status = review_core::RowStatus {
+        checks: vec![review_core::Check::new("build", review_core::CheckState::Passed)],
+        reviewers: Some(reviewers.to_vec()),
+        ..review_core::RowStatus::default()
+    };
+    let listed = |number: &u64| ListedStatus {
+        repository_key: "acme/app".into(),
+        number: *number,
+        status: status.clone(),
+    };
+    UnitRows { statuses: numbers.iter().map(listed).collect(), ..full(rows) }
+}
+
+/// Regression (prl-row-status round b, correction a): the statuses a full search brought lived in
+/// the provider's cache, without the time their listing was asked. They are learned with the
+/// answer, under the unit's ask time, and `landed` names when the listing brought them.
+#[test]
+fn a_listing_that_brings_statuses_stores_them_under_its_ask_time() {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    planned(&store, &key(StateFilter::Open), &["search"]);
+    store.merge_answer(&unit_key("search"), at(10), bringing(vec![row(1), row(2)], &[1], &[]));
+
+    let held = store.statuses(&[pr(1), pr(2)]).1;
+    let first = held[0].as_ref().expect("the brought status");
+    assert_eq!(first.part.asked, at(10), "the unit's ask time");
+    assert_eq!(first.part.under.via, Via::Listing);
+    assert_eq!(first.landed, Some(at(100)), "when the listing brought it");
+    assert_eq!(held[1], None, "the row it brought none for");
+}
+
+/// Regression (prl-row-status round b, correction a): a copy the merge guard finds behind the held
+/// one (an older update time) brings an older status than the row shows: it is not kept.
+#[test]
+fn a_status_of_a_copy_that_lags_is_not_kept() {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    planned(&store, &key(StateFilter::Open), &["rest", "search"]);
+    store.merge_answer(&unit_key("rest"), at(10), full(vec![updated(row(1), 5)]));
+
+    let lagging = bringing(vec![updated(row(1), 2)], &[1], &[]);
+    store.merge_answer(&unit_key("search"), at(20), lagging);
+    assert_eq!(store.statuses(&[pr(1)]).1, [None], "behind the held copy");
+}
+
+/// Regression (prl-row-status round b, point 9): a full unit asked earlier answered after a slim
+/// one asked later at the same update time; its copy is refused by its ask order alone, and its
+/// status was lost, so the approvals column stayed empty. The status still comes with that copy.
+#[test]
+fn a_status_comes_with_a_copy_another_unit_asked_later_keeps_out() {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    planned(&store, &key(StateFilter::Open), &["slim", "full"]);
+    store.merge_answer(&unit_key("slim"), at(20), full(vec![updated(row(1), 1)]));
+
+    let ann = Reviewer {
+        identity: UserIdentity {
+            id: "ann".into(),
+            display_name: "Ann".into(),
+            login: None,
+            avatar_url: None,
+        },
+        vote: ReviewVote::Approved,
+        is_required: false,
+        is_group: false,
+    };
+    let full_answer = bringing(vec![updated(row(1), 1)], &[1], std::slice::from_ref(&ann));
+    store.merge_answer(&unit_key("full"), at(10), full_answer);
+    assert_eq!(store.observation(&pr(1)).map(|seen| seen.asked), Some(at(20)), "the slim copy");
+    let held = store.statuses(&[pr(1)]).1.remove(0);
+    let row = store.row(&pr(1)).expect("listed");
+    let columns = columns(&row, held.as_ref());
+    assert_eq!(columns.reviewers, [ann], "the status's reviewers show");
 }

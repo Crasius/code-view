@@ -1,6 +1,6 @@
 //! The lists' disk form, in kinds of their own in the cold tier: one file per unit (its rows in the
 //! host's order, each as the pair `[row, named_for]` of the table's merged copy and the update time
-//! a full reviewer report named its reviewers for (module doc of `rows.rs`; written in the form of
+//! a full reviewer report named its reviewers for (`rows/merge.rs`; written in the form of
 //! the row's `updated_at`, not in the unix milliseconds of the file's other times, so the two still
 //! compare equal after a round trip), when it was asked for
 //! and answered, its truncation, window, page size, label, rank and what its rows report) and one
@@ -35,13 +35,18 @@
 //! - Every unit file that lists a row holds the table's copy of it: an answer or a detail that
 //!   changes what a file saves of a row (the observed copy or its `named_for`) marks every unit
 //!   that lists the row for saving (`ListStore::merge_answer`, `ListStore::learn_row`), and an
-//!   answer that changes nothing saved marks nothing. So the files one save writes agree on every
-//!   row, and neither wall times nor the order of adoption decide between them: not a clock set
-//!   back between two answers, not two answers in one millisecond, not a unit that stopped listing
-//!   the row after it brought the newest copy.
+//!   answer that changes nothing saved marks nothing. A detail marks them only when a field a
+//!   listing shares with it moved: one that names only the commits saves no unit, and a restart
+//!   learns them again with the next detail. So the files agree on every row in all but the
+//!   commits and what a new commit clears (checks, line counts), and neither wall times nor the
+//!   order of adoption decide between them: not a clock set back between two answers, not two
+//!   answers in one millisecond, not a unit that stopped listing the row after it brought the
+//!   newest copy. Left, by our own choice: files of two saves can differ in the commits a detail
+//!   planted, and a push only a detail saw (a row without an update time, as Azure DevOps lists
+//!   them) restores with the old head and its checks until the row's first listing answers.
 //! - At adoption each saved row reaches the row merge as a saved copy with its saved `named_for`;
 //!   the unit's saved report does not decide how it merges. A saved copy is the table's merged
-//!   copy at the file's write, so the guard's copy stands whole (the module doc of `rows.rs`).
+//!   copy at the file's write, so the guard's copy stands whole (`rows/merge.rs`).
 //!   Units are adopted in the order their answers arrived. Left, by our own choice: a save that
 //!   broke off between two files (the exit's flush ran out of time, a write failed) leaves files of
 //!   two ages, and then the guard decides between them by update time and, at one update time, by

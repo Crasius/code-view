@@ -31,6 +31,8 @@ use super::walkthrough::{app_with, opened_urls, saved_paths, wait_idle, wait_unt
 use cv_testkit::{Clicks, ScratchDir, samples};
 use cv_widgets::numbers::number_prefix;
 
+mod repository;
+
 const ROWS: u64 = 50;
 const STEP_SECONDS: f32 = 0.25;
 
@@ -40,8 +42,10 @@ fn github_search_rows_bring_their_checks_and_votes() {
     host.enter("listed");
     let mut harness = host.harness(1440.0);
     let row = |number: u64| Row::new(ProviderKind::GitHub, number);
-    wait_until_unsettled(&mut harness, "the checks of the newest rows", |harness| {
+    // The checks of #1 and the votes of #5 come with different units' answers, in either order.
+    wait_until_unsettled(&mut harness, "the checks and votes of the newest rows", |harness| {
         row(1).checks(harness).is_some_and(|text| text.contains("passed, 2 of 2"))
+            && row(5).approvals(harness).is_some()
     });
     wait_idle(&mut harness);
 
@@ -417,7 +421,11 @@ impl Respond for Responder {
         let body = String::from_utf8_lossy(&request.body).into_owned();
         let kind = match request.url.path() {
             "/api/graphql" if body.contains("search(") => " search",
-            "/api/graphql" if body.contains("headPipeline") || body.contains("pr1:") => " statuses",
+            "/api/graphql"
+                if body.contains("headPipeline") || body.contains("pullRequest(number:") =>
+            {
+                " statuses"
+            }
             "/api/graphql" if body.contains("diffStatsSummary") => " sizes",
             _ => "",
         };
@@ -483,6 +491,15 @@ impl Host {
         asked.sort_unstable();
         asked.dedup();
         asked
+    }
+
+    /// The pull requests each GitHub status request of `phase` named, in order.
+    fn asked_pull_requests(&self, phase: &str) -> Vec<Vec<u64>> {
+        let bodies = self
+            .scene
+            .recorder
+            .details(|hit, endpoint| hit == phase && endpoint.ends_with(" statuses"));
+        bodies.iter().map(|body| repository::asked(body)).collect()
     }
 
     fn report(&self, phases: &[&str]) {

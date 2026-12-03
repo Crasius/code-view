@@ -1,6 +1,7 @@
 //! A write's change with "me" resolved, and how it applies to a detail, a list row, its reviewers
 //! and its threads (module doc of [`super`]).
 
+use cv_runtime::lists::WrittenPart;
 use review_core::{
     AutoComplete, Label, PullRequestDetail, PullRequestState, PullRequestSummary, ReviewThread,
     ReviewVote, Reviewer, ThreadStatus, UserIdentity,
@@ -83,6 +84,21 @@ impl Change {
                 Change::ThreadStatus { thread_id: newer, .. },
             ) => thread_id == newer,
             _ => false,
+        }
+    }
+
+    /// What of a list row the change writes, so the lists know which answers can show it
+    /// (`cv_runtime::lists`, `rows/overlays.rs`). A thread's status and the auto-complete change
+    /// nothing on a row and count as the row.
+    pub(super) fn part(&self) -> WrittenPart {
+        match self {
+            Change::Vote { .. } => WrittenPart::Vote,
+            Change::ReviewerAdded { .. } | Change::ReviewerRemoved(_) => WrittenPart::Reviewers,
+            Change::State(_)
+            | Change::Draft(_)
+            | Change::Labels(_)
+            | Change::ThreadStatus { .. }
+            | Change::AutoComplete(_) => WrittenPart::Row,
         }
     }
 

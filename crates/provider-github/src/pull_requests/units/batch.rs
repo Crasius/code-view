@@ -2,6 +2,8 @@
 //! for each role, state and window, the rows split by owner or repository (module doc of
 //! [`super`], Batches).
 //!
+//! Each member's answer carries the statuses of its own rows only.
+//!
 //! A member the grouped search cannot carry is asked in a search of its own, where every row is
 //! its own, and the client remembers why ([`Alone`]): the host refused it alone with a validation
 //! error (answered from memory for [`crate::client::ALONE_TTL`], then asked alone once more), or
@@ -221,11 +223,13 @@ impl<'a> Group<'a> {
     ) -> UnitAnswer {
         let rows: Vec<PullRequestSummary> =
             found.rows.iter().filter(|row| is_alone || member.owns(row)).cloned().collect();
+        let statuses = found
+            .statuses
+            .iter()
+            .filter(|status| rows.iter().any(|row| search::is_listed(row, status)))
+            .cloned()
+            .collect();
         let total = if is_alone { found.matched } else { None };
-        if matches!(self.key, Key::Repositories { .. }) {
-            let listed = rows.iter().map(search::row_key).collect();
-            client.settle_full_listing(member.id().as_str(), listed);
-        }
         let blocked: Vec<Blocked> =
             found.blocked.iter().filter(|blocked| member.is_hidden_by(blocked)).cloned().collect();
         let window = match self.key {
@@ -238,6 +242,7 @@ impl<'a> Group<'a> {
             window,
             page_size: found.page_size,
             access: sso::problem(client.connection(), &blocked),
+            statuses,
             ..UnitRows::full(rows)
         };
         UnitAnswer { unit: member.id(), outcome: Ok(rows) }

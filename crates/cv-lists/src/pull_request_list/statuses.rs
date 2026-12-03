@@ -2,8 +2,9 @@
 //! ([`review_core::Provider::row_statuses`]) and what their checks indicator shows.
 //!
 //! The answers are one state for every list: the lists' store holds each row's status beside the
-//! row (`cv_runtime::lists`, `rows/status.rs`, where one function decides what a row shows of the
-//! status and the listing), a card reads its rows' statuses when the store's marks moved
+//! row (`cv_runtime::lists`, `rows/status.rs`; one function, `columns` in `rows/columns.rs`,
+//! decides what a row shows of the status and the listing), a card reads its rows' statuses when
+//! the store's marks moved
 //! (`queries/view.rs`), and a request's own task writes its answer there (`cv_services::lists`,
 //! `status.rs`), whatever became of the page that asked. A page keeps only what to ask and what
 //! failed ([`RowStatuses`]): its requests in flight, the requests of another page it waits for, and
@@ -20,34 +21,44 @@
 //!
 //! One rule renews the answers, whatever relisted the row (Refresh, a revisit, the beat, a warm, a
 //! catch-up with another page's answer): a row whose card's listing answered after the held
-//! status's request ([`StatusRow::listed_at`]) asks again ([`RowStatuses::is_due`]), and so does a
+//! status's request ([`StatusRow::listed_at`], a unit that keeps failing aside) and after a
+//! listing last confirmed it asks again ([`RowStatuses::is_due`]), and so does a
 //! row whose listing overrules its status (a unit that is not the card's oldest brought a new
 //! rollup or votes) and changed since the status's request; never while a request for it runs. A
-//! list that opens over rows with a status asked after its listing asks nothing for them. GitHub and GitLab rows ask on every relist: a
-//! vote need not change their listing. Azure DevOps lists votes but no update time, so its rows ask
-//! while not settled: the last attempt failed, the verdict is not passed (a failed row may have a
-//! check running; no checks counts as settled), or the listing changed (head, state, votes,
-//! rollup) since the status's request.
+//! list that opens over rows with a status asked after its listing asks nothing for them. A status
+//! a listing brought with its row (GitHub's full search node, `Via::Listing`) is renewed by the
+//! listing; a row asks for it only once its card's listing answered after the status last landed
+//! (a card without a bringing unit, as a starred repository's), with no overrule and no set-back
+//! clause: a slim answer that overrules it lands just before the full answer that brings the new
+//! one. A row whose listing does not report every vote (GitLab, GitHub's REST and slim listings)
+//! asks on every relist: a vote need not change its listing. A row a live listing of every vote
+//! took over after its status was asked ([`StatusRow::votes`], Azure DevOps, which lists
+//! votes but no update time) asks while not settled: the last attempt failed, the verdict is not
+//! passed (a failed row may have a check running; no checks counts as settled), or the listing
+//! changed (head, state, votes, rollup) since the status's request.
 //!
 //! Listing and request times are wall-clock times. While the clock stands before a request's time
 //! (it was set back), any listing other than the one the request saw counts as a relist, though
 //! the clock stamped it earlier (`is_relisted`).
 //!
-//! Rows of a card that shows a saved copy of an earlier run wait for the card's own listing
-//! ([`StatusRow::waits_for_listing`]), unless it failed: asked before it lands, GitHub and GitLab
-//! rows would ask again right after.
+//! Rows wait for their card's own listing while a unit of it has neither answered nor failed in
+//! this run, and while the card shows a saved copy of an earlier run until its refresh fails; a
+//! host's pause that keeps the unit or the refresh from going out but leaves the status's API free
+//! lifts the wait ([`StatusRow::waits_for_listing`], one rule in `row.rs`): asked before it lands,
+//! GitHub and GitLab rows would ask again right after, and a GitHub search row would ask for the
+//! status its full unit brings.
 //!
 //! Status requests per relist of a card with n rows on screen (`[observed]` in `request_budget`,
 //! `pr_list_status_walkthrough`): GitHub none for search rows, GitLab one per project, Azure DevOps
 //! one per unsettled row, at most n.
 //!
 //! A failure is the page's own and belongs to the row as it was listed: it shows, and asks again
-//! with the next listing, until the row's listing changes (head, update time, state, votes, rollup;
-//! the row then asks once under its new state) or a status asked after it is in the store (a status
-//! asked later than the clock reads now, before it was set back, does not outdate it). A request
-//! the host's rate-limit pause holds back ([`RowStatuses::is_held`]) waits at the budget until the
-//! pause ends and stays running meanwhile; the row shows it as waiting, also on a page that waits
-//! for it.
+//! with the next listing, until the row's listing changes (update time, or head where the row has
+//! none, state, votes, rollup; the row then asks once under its new state) or a status asked after
+//! it is in the store (a status asked later than the clock reads now, before it was set back, does
+//! not outdate it). A request the host's rate-limit pause holds back ([`RowStatuses::is_held`])
+//! waits at the budget until the pause ends and stays running meanwhile; the row shows it as
+//! waiting, also on a page that waits for it.
 
 mod ask;
 mod plan;
@@ -55,16 +66,18 @@ mod row;
 
 use std::collections::HashMap;
 
-use cv_runtime::lists::{Checks, StatusPart};
+use cv_runtime::lists::{Checks, StatusPart, Via};
 use cv_runtime::load::Load;
 use cv_services::lists::Flight;
 use review_core::{CheckState, RowStatus, WallTime};
 
 use super::pauses::Pauses;
 pub(crate) use ask::want;
-use plan::{Plan, lists_votes, plan};
+use plan::{Plan, plan};
 pub(crate) use row::StatusRow;
-pub(super) use row::fingerprint;
+use row::Votes;
+#[cfg(test)]
+use row::fingerprint;
 
 /// Requests of a page in flight at once; further rows wait their turn.
 const MAX_RUNNING: usize = 4;
@@ -126,9 +139,11 @@ enum Asker {
 
 /// `row`'s listing answered after an ask at `at` under the listing of `listed_at`. With the wall
 /// clock set back since (the row's `now` before the ask), any other listing than the ask's counts:
-/// it answered since, but the clock stamped it earlier.
+/// it answered since, but the clock stamped it earlier. The ask's own listing never counts: stamped
+/// before the clock was set back, it stands after every ask since.
 fn is_relisted(row: &StatusRow, at: WallTime, listed_at: Option<WallTime>) -> bool {
-    row.listed_at > Some(at) || (row.now < at && row.listed_at != listed_at)
+    let is_other_listing = row.listed_at != listed_at;
+    (row.listed_at > Some(at) || row.now < at) && is_other_listing
 }
 
 impl RowStatuses {
@@ -191,9 +206,23 @@ impl RowStatuses {
         let Some(held) = &row.held else {
             return true;
         };
-        // An overrule asks once: the request leaves under the overruling listing's mark.
-        let is_overruled = row.is_overruled && held.under.mark != row.fingerprint;
-        let is_renewed = is_relisted(row, held.asked, held.under.listed_at) || is_overruled;
+        // A vote or reviewer write past its window waits for a status asked after it.
+        if row.awaits.is_some_and(|at| at <= row.now && held.asked < at) {
+            return true;
+        }
+        let is_renewed = match held.under.via {
+            // An overrule asks once: the request leaves under the overruling listing's mark. A full
+            // answer asked before it, which landed while it flew, confirmed it (`landed`): that
+            // listing renews nothing.
+            Via::Request { mark, listed_at } => {
+                let is_confirmed = row.landed.is_some_and(|landed| row.listed_at <= Some(landed));
+                (is_relisted(row, held.asked, listed_at) && !is_confirmed)
+                    || (row.is_overruled && mark != row.fingerprint)
+            }
+            // A listing renews it; a card's listing answered since it last brought or confirmed
+            // it asks once.
+            Via::Listing => row.listed_at > row.landed,
+        };
         is_renewed && !is_settled(row, held)
     }
 
@@ -298,12 +327,16 @@ fn is_current(asked: &Asked, row: &StatusRow) -> bool {
         && row.held.as_ref().is_none_or(|held| held.asked < asked.at || held.asked > row.now)
 }
 
-/// An Azure DevOps row whose listing did not change since the status's request and whose verdict
-/// is passed or none: a relist asks nothing for it.
+/// A row whose listing reported every vote after the status's request (Azure DevOps' listings),
+/// did not change since that request, and whose verdict is passed or none: a relist asks nothing
+/// for it. A status a listing brought is never settled: listings renew it.
 fn is_settled(row: &StatusRow, held: &StatusPart) -> bool {
+    let Via::Request { mark, .. } = held.under.via else {
+        return false;
+    };
     let verdict = || held.status.as_ref().and_then(RowStatus::verdict);
-    lists_votes(row.kind)
-        && held.under.mark == row.fingerprint
+    row.votes == Votes::Relisted
+        && mark == row.fingerprint
         && verdict().is_none_or(|verdict| verdict == CheckState::Passed)
 }
 

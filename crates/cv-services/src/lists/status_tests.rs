@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use cv_runtime::background::Task;
-use cv_runtime::lists::{StatusPart, Under};
+use cv_runtime::lists::{StatusPart, Under, Via};
 use cv_testkit::ScratchDir;
 use cv_testkit::provider::{Hold, UnitAnswers, unit};
 use review_core::{Check, CheckState, ReviewVote, Reviewer, RowStatus, UserIdentity, WallTime};
@@ -19,7 +19,7 @@ use crate::writes::{self, Added, Effect};
 fn part(reviewers: Option<Vec<Reviewer>>, asked: WallTime) -> StatusPart {
     let checks = vec![Check::new("build", CheckState::Passed)];
     let status = RowStatus { checks, reviewers, ..RowStatus::default() };
-    let under = Under { head: None, rollup: None, listed_at: None, mark: 0 };
+    let under = Under { head: None, rollup: None, via: Via::Request { mark: 0, listed_at: None } };
     StatusPart { status: Some(status), asked, under }
 }
 

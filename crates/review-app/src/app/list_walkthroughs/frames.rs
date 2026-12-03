@@ -89,6 +89,33 @@ pub(super) fn frames_until(
     time(harness)
 }
 
+/// Frames (`walkthrough::frame_and_land`) until one that began with nothing in flight (the lists
+/// quiet, no background task running) sent no request (`requests`: the host's log length) and left
+/// nothing running: nothing was in flight before or after that frame, and it sent nothing. Work
+/// that only falls due at a later time (a retry step, a stagger, a host's pause, a debounce, a
+/// load due by age, a renewal after a later answer) is not waited for; a caller that needs it on
+/// the record pins its counts. The time of that frame.
+pub(super) fn frames_until_at_rest(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
+    requests: impl Fn() -> usize,
+) -> f64 {
+    let _step = cv_testkit::step(format!("framing until {what}"));
+    let is_idle = |harness: &Harness<'_, ReviewApp>| {
+        let services = &harness.state().services;
+        services.lists.quiet() && services.background.running() == 0
+    };
+    let started = Instant::now();
+    loop {
+        let (was_idle, sent) = (is_idle(harness), requests());
+        frame(harness);
+        if was_idle && requests() == sent && is_idle(harness) {
+            return time(harness);
+        }
+        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "timed out waiting for {what}");
+    }
+}
+
 /// Frames (`walkthrough::frame_and_land`) until `seconds` after `since` on egui's clock.
 pub(super) fn frames_to(harness: &mut Harness<'_, ReviewApp>, since: f64, seconds: f64) {
     let end = since + seconds;

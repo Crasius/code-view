@@ -3,18 +3,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::listing::{Reports, ReviewerReport};
+use cv_testkit::clock::ManualClock;
+use review_core::listing::{ListedStatus, Reports, ReviewerReport, UnitRows};
 use review_core::{
     Check, CheckState, DiffStat, Label, PullRequestState, PullRequestSummary, ReviewVote, Reviewer,
     RowStatus, RunStatus, StateFilter, Timestamp, UserIdentity,
 };
 
 use super::{Incoming, Rows};
+use crate::lists::DetailBy;
 use crate::lists::fixture::{
     at, full, key, planned, planned_reporting, pr, row, shown, store, unit_key, updated,
 };
 use crate::lists::{
-    Checks, HeldStatus, ListStore, Observation, Overlay, Source, StatusPart, Under, Want, columns,
+    Checks, HeldStatus, ListStore, Observation, Overlay, Source, StatusPart, Under, Via, Want,
+    WrittenPart, columns,
 };
 
 /// What a write asks of the units that list its row.
@@ -40,6 +43,9 @@ const SLIM: Reports = Reports { reviewers: ReviewerReport::Unreported, ..FULL };
 /// A source that names every reviewer with their vote and no checks (Azure DevOps).
 const VOTES: Reports = Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING };
 
+/// A status a request for the rows on screen asked, under no listing.
+const REQUESTED: Via = Via::Request { mark: 0, listed_at: None };
+
 fn merged(row: PullRequestSummary) -> PullRequestSummary {
     PullRequestSummary { state: PullRequestState::Merged, ..row }
 }
@@ -53,6 +59,7 @@ fn merge_written(number: u64, written: u64) -> Overlay {
             row.state = PullRequestState::Merged;
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(written),
         expires: at(written + 120),
     }
@@ -62,20 +69,22 @@ fn merge_written(number: u64, written: u64) -> Overlay {
 /// lists the pull request open with its earlier host time: the open list does not show it again.
 #[test]
 fn a_lagging_answer_does_not_reopen_a_merged_row() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // Every detail below is asked before now: a later one is refused (`ListStore::learn_row`).
+    clock.advance(Duration::from_secs(60));
     let open = key(StateFilter::Open);
     planned(&store, &open, &["search"]);
     store.merge_answer(&unit_key("search"), at(0), full(vec![updated(row(1), 5), row(2)]));
     assert_eq!(shown(&store, &open), [1, 2]);
 
-    store.learn_row(&pr(1), merged(updated(row(1), 10)), at(20));
+    store.learn_row(&pr(1), merged(updated(row(1), 10)), DetailBy::Page, at(20));
     assert_eq!(shown(&store, &open), [2], "the merge leaves the open list without a request");
 
     store.merge_answer(&unit_key("search"), at(30), full(vec![updated(row(1), 5), row(2)]));
     assert_eq!(shown(&store, &open), [2], "the lagging index does not reopen it");
     assert_eq!(
         store.observation(&pr(1)),
-        Some(Observation { asked: at(20), source: Source::Detail }),
+        Some(Observation { asked: at(20), source: Source::Detail(DetailBy::Page) }),
         "the page's copy is held"
     );
 }
@@ -317,15 +326,18 @@ impl Table {
     /// `by` brings `row`, asked at `asked`; true when the shown row changed.
     fn take(&mut self, by: By, row: PullRequestSummary, asked: u64) -> bool {
         let incoming = match by {
-            By::Full => Incoming::Listed(row, FULL),
-            By::Slim => Incoming::Listed(reviewed(row, &[]), SLIM),
-            By::Rest => Incoming::Listed(row, REST),
-            By::Detail => Incoming::Detail(PullRequestSummary {
-                reviewers: Vec::new(),
-                head_sha: None,
-                target_sha: None,
-                ..detail_of(row)
-            }),
+            By::Full => Incoming::Listed(row, FULL, None),
+            By::Slim => Incoming::Listed(reviewed(row, &[]), SLIM, None),
+            By::Rest => Incoming::Listed(row, REST, None),
+            By::Detail => Incoming::Detail(
+                PullRequestSummary {
+                    reviewers: Vec::new(),
+                    head_sha: None,
+                    target_sha: None,
+                    ..detail_of(row)
+                },
+                DetailBy::Page,
+            ),
         };
         self.0.observe(&pr(1), incoming, at(asked), 100, at(1_000)).is_shown
     }
@@ -651,11 +663,15 @@ fn a_slim_answer_between_a_full_and_a_rest_answer_keeps_the_row() {
 /// keeps the full answer's reviewers, and so does the REST answer after it.
 #[test]
 fn a_detail_between_a_full_and_a_rest_answer_keeps_the_row() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // A detail asked after now is refused: every ask of the test lies before the clock.
+    clock.advance(Duration::from_secs(60));
     planned_reporting(&store, &key(StateFilter::Open), &[("search", FULL), ("rest", REST)]);
     store.merge_answer(&unit_key("search"), at(10), full(vec![full_row()]));
     let detail = PullRequestSummary { reviewers: Vec::new(), ..detail_of(full_row()) };
-    store.learn_row(&pr(1), detail, at(20));
+    store.learn_row(&pr(1), detail, DetailBy::Page, at(20));
+    let source = store.observation(&pr(1)).map(|seen| seen.source);
+    assert_eq!(source, Some(Source::Detail(DetailBy::Page)), "the detail landed");
     assert_eq!(reviewers_of(&store, 1), ann_and_cy_read(), "the detail");
     let read = store.row(&pr(1)).unwrap();
 
@@ -748,7 +764,7 @@ fn listed_by_login() -> PullRequestSummary {
 fn the_rest_listing_keeps_the_searches_author_of_the_same_account() {
     let mut rows = Rows::default();
     let take = |rows: &mut Rows, row: PullRequestSummary, reports: Reports, asked: u64| {
-        rows.observe(&pr(1), Incoming::Listed(row, reports), at(asked), 100, at(1_000))
+        rows.observe(&pr(1), Incoming::Listed(row, reports, None), at(asked), 100, at(1_000))
     };
     take(&mut rows, searched_by_name(), FULL, 10);
     assert!(take(&mut rows, listed_by_login(), REST, 20).is_saved, "the commits come in");
@@ -766,7 +782,9 @@ fn the_rest_listing_keeps_the_searches_author_of_the_same_account() {
     ];
     for (asked, (step, row, reports)) in (30..).step_by(10).zip(turns) {
         let taken = take(&mut rows, row, reports, asked);
-        assert_eq!(taken, super::Taken::default(), "{step}: no change shown or saved");
+        let unchanged =
+            super::Taken { guard: super::Guard::Took, is_shown: false, is_saved: false };
+        assert_eq!(taken, unchanged, "{step}: no change shown or saved");
         let shown = rows.shown(&pr(1)).expect("the row");
         assert!(Arc::ptr_eq(&first, shown), "{step}: the same row: {shown:?}");
     }
@@ -787,7 +805,7 @@ fn a_reporting_listing_replaces_the_held_author_of_the_same_account() {
     for (name, reports, searched) in [("full", FULL, searched_by_name()), ("slim", SLIM, slim())] {
         let mut rows = Rows::default();
         let mut take = |row: PullRequestSummary, by: Reports, asked: u64| {
-            rows.observe(&pr(1), Incoming::Listed(row, by), at(asked), 100, at(1_000));
+            rows.observe(&pr(1), Incoming::Listed(row, by, None), at(asked), 100, at(1_000));
             PullRequestSummary::clone(rows.shown(&pr(1)).expect("the row"))
         };
         let first = take(listed_by_login(), REST, 10);
@@ -819,7 +837,7 @@ fn searched() -> PullRequestSummary {
 
 /// The row the page learns from GitHub's REST detail of `searched`: the login for the name, its
 /// own reading of the labels (here with a description the search row lacks, so the test tells
-/// the two apart), no checks, no line counts (`learned_row` strips them), both commits.
+/// the two apart), no checks, no line counts (`detail_row` strips them), both commits.
 fn detail_of(row: PullRequestSummary) -> PullRequestSummary {
     let label = Label { name: "Urgent".into(), color: None, description: Some("detail".into()) };
     PullRequestSummary {
@@ -838,12 +856,14 @@ fn detail_of(row: PullRequestSummary) -> PullRequestSummary {
 /// login, and the next listing marked it changed. A detail changes only what a detail owns.
 #[test]
 fn a_detail_changes_only_what_a_detail_owns() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // Every detail below is asked before now: a later one is refused (`ListStore::learn_row`).
+    clock.advance(Duration::from_secs(60));
     planned(&store, &key(StateFilter::Open), &["search"]);
     store.merge_answer(&unit_key("search"), at(10), full(vec![searched()]));
 
     let renamed = PullRequestSummary { title: "Renamed".into(), ..searched() };
-    store.learn_row(&pr(1), detail_of(renamed), at(20));
+    store.learn_row(&pr(1), detail_of(renamed), DetailBy::Page, at(20));
     let held = store.row(&pr(1)).unwrap();
     assert_eq!(held.title, "Renamed", "the detail's title");
     assert_eq!((held.head_sha.as_deref(), held.target_sha.as_deref()), (Some("a"), Some("base")));
@@ -859,8 +879,14 @@ fn a_detail_changes_only_what_a_detail_owns() {
 
     // The record's weight: a detail over a held row keeps the held copy's.
     let mut rows = Rows::default();
-    rows.observe(&pr(1), Incoming::Listed(searched(), FULL), at(10), 500, at(10));
-    rows.observe(&pr(1), Incoming::Detail(detail_of(updated(searched(), 6))), at(20), 100, at(20));
+    rows.observe(&pr(1), Incoming::Listed(searched(), FULL, None), at(10), 500, at(10));
+    rows.observe(
+        &pr(1),
+        Incoming::Detail(detail_of(updated(searched(), 6)), DetailBy::Page),
+        at(20),
+        100,
+        at(20),
+    );
     assert_eq!(rows.weight(&pr(1)), Some(500), "the held copy's, not the stripped detail's");
 }
 
@@ -870,10 +896,11 @@ fn a_detail_changes_only_what_a_detail_owns() {
 #[test]
 fn an_answer_an_overlay_masks_is_still_saved() {
     let mut rows = Rows::default();
-    rows.observe(&pr(1), Incoming::Listed(row(1), FULL), at(10), 100, at(10));
+    rows.observe(&pr(1), Incoming::Listed(row(1), FULL, None), at(10), 100, at(10));
     rows.add_overlay(merge_written(1, 15), AFTER_WRITE);
 
-    let taken = rows.observe(&pr(1), Incoming::Listed(merged(row(1)), FULL), at(20), 100, at(20));
+    let taken =
+        rows.observe(&pr(1), Incoming::Listed(merged(row(1)), FULL, None), at(20), 100, at(20));
 
     assert!(!taken.is_shown, "the overlay shows the merge already");
     assert!(taken.is_saved, "the observed copy the file saves changed");
@@ -887,23 +914,25 @@ fn an_answer_an_overlay_masks_is_still_saved() {
 /// Only a detail that names another head than the held one drops them.
 #[test]
 fn only_a_detail_of_another_head_drops_the_checks_and_line_counts() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // Every detail below is asked before now: a later one is refused (`ListStore::learn_row`).
+    clock.advance(Duration::from_secs(60));
     planned(&store, &key(StateFilter::Open), &["search"]);
     let counted = |row: &PullRequestSummary| (row.checks, row.diff_stat);
     let known = (Some(RunStatus::Succeeded), DiffStat::new(3, 1, 2));
 
     store.merge_answer(&unit_key("search"), at(10), full(vec![searched()]));
-    store.learn_row(&pr(1), detail_of(updated(searched(), 6)), at(20));
+    store.learn_row(&pr(1), detail_of(updated(searched(), 6)), DetailBy::Page, at(20));
     let read = store.row(&pr(1)).unwrap();
     assert_eq!(counted(&read), known, "no head held: the detail proves no other commit");
 
     store.merge_answer(&unit_key("search"), at(30), full(vec![updated(searched(), 6)]));
     let after = store.row(&pr(1)).unwrap();
     assert!(Arc::ptr_eq(&read, &after), "the next listing changes nothing: {after:?}");
-    store.learn_row(&pr(1), detail_of(updated(searched(), 6)), at(40));
+    store.learn_row(&pr(1), detail_of(updated(searched(), 6)), DetailBy::Page, at(40));
     assert_eq!(counted(&store.row(&pr(1)).unwrap()), known, "the same head");
     let other = PullRequestSummary { head_sha: Some("b".into()), ..detail_of(searched()) };
-    store.learn_row(&pr(1), updated(other, 7), at(50));
+    store.learn_row(&pr(1), updated(other, 7), DetailBy::Page, at(50));
     let pushed = counted(&store.row(&pr(1)).unwrap());
     assert_eq!(pushed, (None, DiffStat::default()), "another head, newer than the held copy");
 }
@@ -915,7 +944,9 @@ fn only_a_detail_of_another_head_drops_the_checks_and_line_counts() {
 /// listing's values for the detail's state: they stay.
 #[test]
 fn a_detail_keeps_the_checks_a_listing_brought_for_its_update_time() {
-    let (store, _clock) = store();
+    let (store, clock) = store();
+    // Every detail below is asked before now: a later one is refused (`ListStore::learn_row`).
+    clock.advance(Duration::from_secs(60));
     planned(&store, &key(StateFilter::Open), &["search"]);
     let counted = |row: &PullRequestSummary| (row.checks, row.diff_stat);
     let detail = |head: &str, row: PullRequestSummary| PullRequestSummary {
@@ -924,14 +955,14 @@ fn a_detail_keeps_the_checks_a_listing_brought_for_its_update_time() {
     };
 
     store.merge_answer(&unit_key("search"), at(10), full(vec![searched()]));
-    store.learn_row(&pr(1), detail("a", searched()), at(20));
+    store.learn_row(&pr(1), detail("a", searched()), DetailBy::Page, at(20));
     let pushed = PullRequestSummary {
         checks: Some(RunStatus::Failed),
         diff_stat: DiffStat::new(9, 4, 5),
         ..updated(searched(), 6)
     };
     store.merge_answer(&unit_key("search"), at(30), full(vec![pushed.clone()]));
-    store.learn_row(&pr(1), detail("b", updated(searched(), 6)), at(40));
+    store.learn_row(&pr(1), detail("b", updated(searched(), 6)), DetailBy::Page, at(40));
     let read = store.row(&pr(1)).unwrap();
     let current = (Some(RunStatus::Failed), DiffStat::new(9, 4, 5));
     assert_eq!(counted(&read), current, "the listing's values for the detail's update time");
@@ -990,7 +1021,8 @@ fn rows_without_an_update_time_follow_the_later_ask() {
     assert_eq!(store.row(&pr(2)).unwrap().title, "renamed on the host");
 }
 
-// The row status beside the row (`rows/status.rs`): what a list shows of it and of the listing.
+// The row status beside the row (`rows/status.rs`, `rows/columns.rs`): what a list shows of it and
+// of the listing.
 
 /// A status that passed its one check, with `reviewers` where it names them.
 fn passed(reviewers: Option<Vec<Reviewer>>) -> RowStatus {
@@ -1010,7 +1042,7 @@ fn part(
     head: Option<&str>,
     rollup: Option<CheckState>,
 ) -> StatusPart {
-    let under = Under { head: head.map(str::to_owned), rollup, listed_at: None, mark: 0 };
+    let under = Under { head: head.map(str::to_owned), rollup, via: REQUESTED };
     StatusPart { status: Some(status), asked: at(asked), under }
 }
 
@@ -1175,7 +1207,7 @@ fn a_detail_is_no_newer_listing() {
     let store = status_store();
     list(&store, "search", 0, vec![rolled(row(1), RunStatus::Failed)]);
     store.learn_status(vec![(pr(1), part(passed(None), 10, None, None))]);
-    store.learn_row(&pr(1), row(1), at(20));
+    store.learn_row(&pr(1), row(1), DetailBy::Page, at(20));
     assert_eq!(shown_columns(&store, 1).0, "known Some(Passed)");
 }
 
@@ -1202,7 +1234,7 @@ fn a_status_the_host_left_out_says_unreported() {
     let store = status_store();
     let listed = PullRequestSummary { reviewers: vec![ann(ReviewVote::Approved)], ..row(1) };
     list(&store, "search", 0, vec![rolled(listed, RunStatus::Failed)]);
-    let under = Under { head: None, rollup: None, listed_at: None, mark: 0 };
+    let under = Under { head: None, rollup: None, via: REQUESTED };
     store.learn_status(vec![(pr(1), StatusPart { status: None, asked: at(10), under })]);
     let (checks, votes, _) = shown_columns(&store, 1);
     assert_eq!(checks, "unreported");
@@ -1261,6 +1293,7 @@ fn add_ann(written: u64) -> Overlay {
             }
             is_new
         }),
+        part: WrittenPart::Reviewers,
         written: at(written),
         expires: at(written + 120),
     }
@@ -1284,4 +1317,565 @@ fn a_write_shows_on_a_status_learned_after_it() {
     store.overlay(add_ann(5), AFTER_WRITE);
     store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 10, None, None))]);
     assert_eq!(shown_columns(&store, 1).1, ["ann:None"]);
+}
+
+// What ends a write past its expiry (`rows/overlays.rs`, rules 1 to 3).
+
+/// Ann's vote on pull request `number`, written at `written` seconds, as `writes.rs` lays it.
+fn vote_on(number: u64, written: u64) -> Overlay {
+    Overlay {
+        row: pr(number),
+        apply: Arc::new(|row: &mut PullRequestSummary| {
+            let is_new = row.reviewers.iter().all(|reviewer| reviewer.vote != ReviewVote::Approved);
+            if is_new {
+                row.reviewers.retain(|reviewer| reviewer.identity.id != "ann");
+                row.reviewers.push(ann(ReviewVote::Approved));
+            }
+            is_new
+        }),
+        part: WrittenPart::Vote,
+        written: at(written),
+        expires: at(written + 120),
+    }
+}
+
+/// A store at 300 s, past every ask of the tests below, with a unit `search` that reports
+/// everything, `rest` that reports nothing and `requests` that names the pending requests only.
+fn overlay_store() -> ListStore {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(300));
+    let units = [("search", FULL), ("rest", Reports::NOTHING), ("requests", REST)];
+    planned_reporting(&store, &key(StateFilter::Open), &units);
+    store
+}
+
+/// The reviewers the row of pull request `number` shows, with their votes.
+fn votes(store: &ListStore, number: u64) -> Vec<String> {
+    let row = store.row(&pr(number)).expect("a held row");
+    let vote = |reviewer: &Reviewer| format!("{}:{:?}", reviewer.identity.id, reviewer.vote);
+    row.reviewers.iter().map(vote).collect()
+}
+
+fn state(store: &ListStore, number: u64) -> PullRequestState {
+    store.row(&pr(number)).expect("a held row").state
+}
+
+/// Regression (prl-row-status round b, correction c): a write's overlay ended with any answer asked
+/// after its expiry, also one that cannot show it, so the row fell back to the old vote until a
+/// later answer. A vote ends only by a listing that reports votes.
+#[test]
+fn a_vote_outlasts_a_listing_that_reports_no_votes() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    assert_eq!(votes(&store, 1), ["ann:Approved"]);
+
+    list(&store, "rest", 140, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "a listing without reviewers cannot show it");
+    list(&store, "requests", 150, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the pending requests name no vote");
+    search_bringing(&store, 160, vec![row(1)]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "a listing with votes: the host's word");
+}
+
+/// `rows` through the full unit `search`, asked at `asked` seconds, each with the status that
+/// names its reviewers (none), as GitHub's full search node brings it.
+fn search_bringing(store: &ListStore, asked: u64, rows: Vec<PullRequestSummary>) {
+    let brought = rows.iter().map(|row| (row.number, passed(Some(Vec::new())))).collect();
+    list_bringing(store, "search", asked, rows, brought);
+}
+
+/// Regression (review of prl-row-status round b, blocking finding): rule 1 read the status the row
+/// held before the answer, asked before the expiry, while the full search answer brought one asked
+/// after it, so the first full answer after the expiry ended no vote.
+#[test]
+fn a_full_answer_that_brings_the_reviewers_ends_a_vote() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+
+    search_bringing(&store, 160, vec![row(1)]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "the answer's own status names the votes");
+}
+
+/// A copy the merge guard refuses shows nothing new and ends no write: neither one asked before
+/// the held copy at its update time, nor one behind the held copy's update time.
+#[test]
+fn a_refused_copy_ends_no_overlay() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![row(1), updated(row(2), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    store.overlay(vote_on(2, 10), AFTER_WRITE);
+    // Taken over by a listing that cannot show a vote, after the expiry.
+    list(&store, "rest", 150, vec![row(1), updated(row(2), 8)]);
+
+    // Without statuses: one the refused copy brought would end the vote by rule 2.
+    list(&store, "search", 145, vec![row(1), updated(row(2), 7)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "asked before the held copy");
+    assert_eq!(votes(&store, 2), ["ann:Approved"], "behind the held copy's update time");
+
+    search_bringing(&store, 160, vec![row(1), updated(row(2), 8)]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new());
+    assert_eq!(votes(&store, 2), Vec::<String>::new());
+}
+
+/// A search index that still answers the state before a merge takes the record over by its ask
+/// order at the same update time: it does not end the merge. A copy with a later update time does.
+#[test]
+fn a_copy_at_the_update_time_before_the_write_ends_no_overlay() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![updated(row(1), 5)]);
+    store.overlay(merge_written(1, 10), AFTER_WRITE);
+
+    list(&store, "search", 140, vec![updated(row(1), 5)]);
+    assert_eq!(state(&store, 1), PullRequestState::Merged, "the index lags at the old time");
+    list(&store, "search", 150, vec![merged(updated(row(1), 6))]);
+    list(&store, "rest", 170, vec![updated(row(1), 6)]);
+    assert_eq!(state(&store, 1), PullRequestState::Open, "ended at 150: the host's word");
+}
+
+/// The approvals column reads a status that names reviewers (`columns`, rule 4): a listing must
+/// not end a reviewer write over a status asked before the expiry, or the write would vanish from
+/// the column until a new status came.
+#[test]
+fn a_listing_ends_no_reviewers_overlay_over_a_status_asked_before_it() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 20, None, None))]);
+    store.overlay(add_ann(30), AFTER_WRITE);
+
+    list(&store, "search", 160, vec![row(1)]);
+    assert_eq!(shown_columns(&store, 1).1, ["ann:None"], "the status's reviewers keep the write");
+}
+
+/// A requested status that names reviewers, asked at or after the expiry, ends the vote and
+/// reviewer writes of its row, and lists see the row change; one asked before does not, and a
+/// state write stays for a listing.
+#[test]
+fn a_status_that_names_the_reviewers_ends_a_votes_overlay() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    store.overlay(merge_written(1, 10), AFTER_WRITE);
+
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 100, None, None))]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "asked before the expiry");
+    let before = store.changes();
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 140, None, None))]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "the status's word on the votes");
+    assert_eq!(state(&store, 1), PullRequestState::Merged, "a status shows no state");
+    assert_ne!(store.changes(), before, "the row lists show changed");
+}
+
+/// Regression (review of prl-row-status round b2, entry 1): a full copy asked after the expiry,
+/// refused by its ask order because a slim copy asked later landed first, stored the status it
+/// brought, which names the votes, and returned before any end path: the vote stayed on the row and
+/// on that status, and no status request followed, since the held status was asked after the
+/// expiry.
+#[test]
+fn a_full_copy_refused_by_ask_order_ends_the_vote_its_status_shows() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    list(&store, "rest", 150, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "a listing without reviewers cannot show it");
+
+    search_bringing(&store, 145, vec![row(1)]);
+    let observed = store.observation(&pr(1)).map(|seen| seen.asked);
+    assert_eq!(observed, Some(at(150)), "the slim copy stays: the full one was asked earlier");
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "its status shows the host's votes");
+    let held = held(&store, 1).expect("the brought status");
+    assert_eq!(held.part.asked, at(145));
+    assert_eq!(held.awaits, None, "no write waits for a status any more");
+}
+
+/// Review of prl-row-status round b fix 2: a full copy refused by its ask order at the update time
+/// the vote was laid over comes from an index node that still lags, and its status names the old
+/// reviewers. It ends the vote no more than the same copy taking the record over would (rule 1),
+/// whichever copy landed first.
+#[test]
+fn a_refused_full_copy_at_the_update_time_before_the_write_ends_no_vote() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    list(&store, "rest", 150, vec![updated(row(1), 5)]);
+
+    search_bringing(&store, 145, vec![updated(row(1), 5)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the index lags at the old time");
+    search_bringing(&store, 146, vec![updated(row(1), 6)]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "a later copy: the host's word");
+}
+
+/// The status asked at `asked` seconds that names Ann's approval, as the host shows the vote.
+fn approved_by_ann(asked: u64) -> StatusPart {
+    part(passed(Some(vec![ann(ReviewVote::Approved)])), asked, None, None)
+}
+
+/// Regression (closing review of prl-row-status round b, entries 3 and 4): a requested status
+/// asked after the expiry, refused by its ask order because a lagging full copy at the update time
+/// the vote was laid over brought a status asked later still, ended the vote under that status: the
+/// approvals column fell back to the lagging node's reviewers. A requested status ends a write
+/// over a listed one only once the row's copy passed that update time (`overlays.rs`, rule 2).
+#[test]
+fn a_requested_status_under_a_lagging_listed_one_keeps_the_vote() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    search_bringing(&store, 145, vec![updated(row(1), 5)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the copy is no later than the write's");
+
+    store.learn_status(vec![(pr(1), approved_by_ann(140))]);
+    let held = held(&store, 1).expect("the listed status");
+    assert_eq!(held.part.asked, at(145), "the later ask stays");
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the lagging copy passed no update time");
+    assert_eq!(shown_columns(&store, 1).1, ["ann:Approved"], "the column shows the write");
+    assert!(held.awaits.is_some_and(|awaits| awaits <= held.part.asked), "asked after it");
+}
+
+/// The twin of the test above in the other landing order: the requested status lands first, over
+/// the listed status of the copy the vote was laid over, then the lagging full copy. Neither ends
+/// the vote.
+#[test]
+fn a_requested_status_before_a_lagging_listed_one_keeps_the_vote() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+
+    store.learn_status(vec![(pr(1), approved_by_ann(140))]);
+    assert_eq!(held(&store, 1).map(|held| held.part.asked), Some(at(140)), "stored");
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the row's copy passed no update time");
+    search_bringing(&store, 145, vec![updated(row(1), 5)]);
+    assert_eq!(held(&store, 1).map(|held| held.part.asked), Some(at(145)), "asked later");
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the index lags at the old time");
+    assert_eq!(shown_columns(&store, 1).1, ["ann:Approved"], "the column shows the write");
+}
+
+/// A row a listing that reports no votes moved past the update time the vote was laid over: a
+/// requested status over the listed one of the old copy ends the vote.
+#[test]
+fn a_requested_status_ends_the_vote_once_the_row_passed_its_update_time() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    list(&store, "rest", 150, vec![updated(row(1), 6)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "a listing without reviewers cannot show it");
+
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 140, None, None))]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "past the write's update time");
+}
+
+/// Where the held status was requested (no listing brings one: GitLab, Azure DevOps, REST and slim
+/// rows), a requested status asked after the expiry ends the vote as it comes, also at the update
+/// time the write was laid over.
+#[test]
+fn a_requested_status_over_a_requested_one_ends_the_vote() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 20, None, None))]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "asked before the expiry");
+
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 140, None, None))]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "asked after the expiry: the host's word");
+}
+
+/// Regression (review of prl-row-status round b2, entry 3): rule 1 compares a taking copy's update
+/// time with the held copy's only where the held copy was asked before the write; nothing pinned
+/// that clause. A copy asked after the write may show it already, so its time proves nothing: a
+/// later copy at the same update time still ends the write.
+#[test]
+fn a_copy_asked_after_the_write_is_no_state_before_it() {
+    let store = overlay_store();
+    list(&store, "search", 20, vec![merged(updated(row(1), 6))]);
+    store.overlay(merge_written(1, 10), AFTER_WRITE);
+
+    list(&store, "search", 140, vec![updated(row(1), 6)]);
+    assert_eq!(state(&store, 1), PullRequestState::Open, "the host's word after the expiry");
+}
+
+/// Regression (review of prl-row-status round b2, entry 11): a listing that cannot show a vote
+/// ended it on a row without a status that names reviewers; the test of rule 1 had one, whose ask
+/// before the expiry kept the vote by another clause.
+#[test]
+fn a_vote_outlasts_a_listing_without_votes_on_a_row_without_a_reviewers_status() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+
+    list(&store, "rest", 140, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "a listing without reviewers cannot show it");
+    list(&store, "requests", 150, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the pending requests name no vote");
+}
+
+/// Regression (review of prl-row-status round b2, entry 12): which listing ends which written part
+/// (`rows/overlays.rs`, the table) had no test of its own: every row of the table, each in a store
+/// of its own, by a copy asked after the expiry at a later update time.
+#[test]
+fn each_written_part_ends_by_the_answers_that_carry_it() {
+    type Written = fn(u64, u64) -> Overlay;
+    let ended = |part: WrittenPart, store: &ListStore| match part {
+        WrittenPart::Row => state(store, 1) == PullRequestState::Open,
+        WrittenPart::Vote | WrittenPart::Reviewers => votes(store, 1).is_empty(),
+    };
+    let add_ann_to = |_: u64, written: u64| add_ann(written);
+    let writes: [(WrittenPart, Written); 3] = [
+        (WrittenPart::Row, merge_written),
+        (WrittenPart::Vote, vote_on),
+        (WrittenPart::Reviewers, add_ann_to),
+    ];
+    let units = [
+        ("full", FULL),
+        ("votes", VOTES),
+        ("requests", REST),
+        ("asked", ASKED),
+        ("slim", SLIM),
+        ("nothing", Reports::NOTHING),
+    ];
+    // part, then per unit as above: whether its copy ends the write.
+    let table = [
+        (WrittenPart::Row, [true, true, true, true, true, true]),
+        (WrittenPart::Vote, [true, true, false, false, false, false]),
+        (WrittenPart::Reviewers, [true, true, true, true, false, false]),
+    ];
+    for ((part, write), (_, ends)) in writes.into_iter().zip(table) {
+        for ((unit, _), is_ended) in units.iter().zip(ends) {
+            let (store, clock) = store();
+            clock.advance(Duration::from_secs(300));
+            planned_reporting(&store, &key(StateFilter::Open), &units);
+            list(&store, unit, 0, vec![updated(row(1), 5)]);
+            store.overlay(write(1, 10), AFTER_WRITE);
+            assert!(!ended(part, &store), "{part:?} by {unit}: laid");
+
+            list(&store, unit, 140, vec![updated(row(1), 6)]);
+            assert_eq!(ended(part, &store), is_ended, "{part:?} by {unit}");
+        }
+    }
+}
+
+/// Regression (review of prl-row-status round b2, entries 2 and 13): the time a row's status is
+/// asked again for a write (`HeldStatus::awaits`) had no test that pins it: the earliest expiry of
+/// the row's vote and reviewer writes; a state write waits for a listing, not for a status.
+#[test]
+fn a_reviewer_write_awaits_its_earliest_expiry_and_a_state_write_none() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 5, None, None))]);
+    store.overlay(merge_written(1, 8), AFTER_WRITE);
+    assert_eq!(held(&store, 1).and_then(|held| held.awaits), None, "a state write");
+
+    store.overlay(vote_on(1, 20), AFTER_WRITE);
+    store.overlay(add_ann(15), AFTER_WRITE);
+    assert_eq!(held(&store, 1).and_then(|held| held.awaits), Some(at(135)), "the earliest");
+
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 170, None, None))]);
+    assert_eq!(held(&store, 1).and_then(|held| held.awaits), None, "the status ended both");
+}
+
+/// Regression (review of prl-row-status round b2, entry 7): a full answer asked before a status
+/// request of another card landed after the requested status, which it confirms: without `landed`
+/// the next frame's listing time made the request's card ask once more.
+#[test]
+fn a_listed_status_asked_before_a_requested_one_confirms_it() {
+    let (store, clock) = bringing_store();
+    list(&store, "rest", 0, vec![row(1)]);
+    store.learn_status(vec![(pr(1), part(passed(None), 20, None, None))]);
+    assert_eq!(held(&store, 1).and_then(|held| held.landed), None, "requested");
+
+    clock.advance(Duration::from_secs(50));
+    list_bringing(&store, "involved", 10, vec![row(1)], vec![(1, failed())]);
+    let held = held(&store, 1).expect("the requested status");
+    assert_eq!(held.part.asked, at(20), "the later ask stays");
+    assert_eq!(held.landed, Some(at(150)), "the earlier listing confirms it");
+}
+
+/// Regression (closing review of prl-row-status round b, entry 1): the twin of the test above in
+/// the other landing order. The full answer, asked before the request, landed while it flew; the
+/// requested status replaced its status with `landed` gone, and the full unit's card asked again.
+/// A listing that landed before the request left confirms nothing of it.
+#[test]
+fn a_listed_status_that_landed_while_a_request_flew_confirms_it() {
+    let (store, clock) = bringing_store();
+    list(&store, "rest", 0, vec![row(1), row(2)]);
+    list_bringing(&store, "review", 5, vec![row(2)], vec![(2, failed())]);
+    clock.advance(Duration::from_secs(50));
+    list_bringing(&store, "involved", 10, vec![row(1)], vec![(1, failed())]);
+    assert_eq!(held(&store, 1).and_then(|held| held.landed), Some(at(150)), "listed");
+
+    let requested = |number| (pr(number), part(passed(None), 120, None, None));
+    store.learn_status(vec![requested(1), requested(2)]);
+    let held_of = |number| held(&store, number).expect("the requested status");
+    assert_eq!(held_of(1).part.asked, at(120), "the later ask replaces it");
+    assert_eq!(held_of(1).landed, Some(at(150)), "the listing landed while the request flew");
+    assert_eq!(held_of(2).landed, None, "landed at 100, before the request left");
+}
+
+/// Regression (review of prl-row-status round b2, entry 15): a full answer that no longer lists a
+/// row confirms nothing of the status it brought before: the row's card asks for it once its
+/// listing answered after that.
+#[test]
+fn a_full_answer_without_a_row_leaves_its_listed_status_landed() {
+    let (store, clock) = bringing_store();
+    list(&store, "rest", 0, vec![row(1)]);
+    list_bringing(&store, "involved", 10, vec![row(1)], vec![(1, passed(None))]);
+    assert_eq!(held(&store, 1).and_then(|held| held.landed), Some(at(100)));
+
+    clock.advance(Duration::from_secs(50));
+    list_bringing(&store, "involved", 20, Vec::new(), Vec::new());
+    assert_eq!(held(&store, 1).and_then(|held| held.landed), Some(at(100)), "nothing confirmed");
+}
+
+// A status a listing brought with its row (`rows/status.rs`, `Rows::learn_listed`).
+
+/// Lists `rows` through `unit`, asked at `asked` seconds, with the statuses `brought` of their
+/// numbers.
+fn list_bringing(
+    store: &ListStore,
+    unit: &str,
+    asked: u64,
+    rows: Vec<PullRequestSummary>,
+    brought: Vec<(u64, RowStatus)>,
+) {
+    let statuses = brought
+        .into_iter()
+        .map(|(number, status)| ListedStatus { repository_key: "acme/app".into(), number, status })
+        .collect();
+    store.merge_answer(&unit_key(unit), at(asked), UnitRows { statuses, ..full(rows) });
+}
+
+/// A store at 100 s whose open list has two full search units, `involved` and `review`, and a REST
+/// listing `rest`.
+fn bringing_store() -> (ListStore, ManualClock) {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    let units = [("involved", FULL), ("review", FULL), ("rest", REST)];
+    planned_reporting(&store, &key(StateFilter::Open), &units);
+    (store, clock)
+}
+
+/// Regression (prl-row-status round b, correction a): two full units are separate loads with
+/// their own ask times. When the one asked later answers first, the other's status is refused by
+/// its ask order, and the held one is confirmed: without it a page of the second unit's card would
+/// ask at every relist.
+#[test]
+fn a_listed_status_refused_by_its_ask_order_confirms_the_held_one() {
+    let (store, clock) = bringing_store();
+    list_bringing(&store, "involved", 20, vec![row(1)], vec![(1, passed(None))]);
+    clock.advance(Duration::from_secs(50));
+    list_bringing(&store, "review", 10, vec![row(1)], vec![(1, failed())]);
+
+    let held = held(&store, 1).expect("the listed status");
+    assert_eq!(held.part.asked, at(20), "the later ask stays");
+    assert_eq!(held.part.status, Some(passed(None)));
+    assert_eq!(held.landed, Some(at(150)), "the earlier ask's listing confirms it");
+}
+
+/// Regression (prl-row-status round b, correction a): the search cannot ask whether a check is
+/// required, and the verdict counts required checks only, so the verdict flipped between the
+/// listed and the fetched status. A listed status keeps the flags a request named.
+#[test]
+fn a_listed_status_keeps_the_required_flags_a_request_named() {
+    let (store, _clock) = bringing_store();
+    list_bringing(&store, "involved", 0, vec![row(1)], Vec::new());
+    let fetched = RowStatus {
+        checks: vec![
+            Check { is_required: Some(true), ..Check::new("test", CheckState::Passed) },
+            Check { is_required: Some(false), ..Check::new("lint", CheckState::Failed) },
+        ],
+        ..RowStatus::default()
+    };
+    store.learn_status(vec![(pr(1), part(fetched, 10, None, None))]);
+    let listed = RowStatus {
+        checks: vec![
+            Check::new("lint", CheckState::Failed),
+            Check::new("test", CheckState::Passed),
+        ],
+        ..RowStatus::default()
+    };
+    list_bringing(&store, "involved", 20, vec![row(1)], vec![(1, listed)]);
+
+    let held = held(&store, 1).expect("the listed status");
+    let status = held.part.status.as_ref().expect("an answer");
+    let flags: Vec<(&str, Option<bool>)> =
+        status.checks.iter().map(|check| (check.name.as_str(), check.is_required)).collect();
+    assert_eq!(flags, [("test", Some(true)), ("lint", Some(false))], "required checks first");
+    assert_eq!(status.verdict(), Some(CheckState::Passed), "the optional failure does not count");
+}
+
+/// Regression (review of prl-row-status round b, entry 9, blocking): a request named `lint`
+/// optional, and the next full search listed it beside `build`, a name the request had not seen.
+/// The carried flags left `build` unknown beside an optional `lint`, and the verdict counted only
+/// `build`: passed, while `lint` failed and the rollup said failed.
+#[test]
+fn a_listed_check_the_request_did_not_name_does_not_hide_a_known_optional_failure() {
+    let (store, _clock) = bringing_store();
+    list_bringing(&store, "involved", 0, vec![row(1)], Vec::new());
+    let fetched = RowStatus {
+        checks: vec![Check { is_required: Some(false), ..Check::new("lint", CheckState::Failed) }],
+        ..RowStatus::default()
+    };
+    store.learn_status(vec![(pr(1), part(fetched, 10, None, None))]);
+    let listed = RowStatus {
+        checks: vec![
+            Check::new("lint", CheckState::Failed),
+            Check::new("build", CheckState::Passed),
+        ],
+        ..RowStatus::default()
+    };
+    list_bringing(&store, "involved", 20, vec![row(1)], vec![(1, listed)]);
+
+    let held = held(&store, 1).expect("the listed status");
+    let status = held.part.status.as_ref().expect("an answer");
+    assert_eq!(status.verdict(), Some(CheckState::Failed), "no check is known to be required");
+}
+
+/// Regression (prl-row-status round b, correction a): a listed status was asked under no head (a
+/// search row names none). It leaves only with a copy that proves another commit: a detail that
+/// names the new head at the update time the search listed keeps it; a REST row of another head at
+/// a later update time drops it.
+#[test]
+fn a_listed_status_goes_only_with_a_copy_that_proves_another_commit() {
+    let (store, _clock) = bringing_store();
+    list_bringing(&store, "involved", 10, vec![updated(row(1), 1)], vec![(1, passed(None))]);
+
+    store.learn_row(&pr(1), at_head("b", updated(row(1), 1)), DetailBy::Page, at(20));
+    assert!(held(&store, 1).is_some(), "the detail names the head the search listed");
+    let rest = at_head("c", updated(row(1), 2));
+    store.merge_answer(&unit_key("rest"), at(30), full(vec![rest]));
+    assert_eq!(held(&store, 1), None, "another commit at a later update time");
+}
+
+/// Regression (prl-row-status round b, correction a): the approvals column of a search row keeps
+/// the reviewers its listed status names when a REST answer at a new update time names only the
+/// pending requests (rule 4 of `columns`), as round a keeps a fetched status's.
+#[test]
+fn a_requests_listing_does_not_replace_the_reviewers_a_status_names() {
+    let (store, _clock) = bringing_store();
+    let approved = vec![ann(ReviewVote::Approved)];
+    let search = naming(1, &approved);
+    list_bringing(&store, "involved", 10, vec![search], vec![(1, passed(Some(approved)))]);
+
+    let rest = reviewed(updated(row(1), 2), &[requested("cy")]);
+    store.merge_answer(&unit_key("rest"), at(30), full(vec![rest]));
+    let (_, reviewers, _) = shown_columns(&store, 1);
+    assert_eq!(reviewers, ["ann:Approved"], "the status's reviewers");
+}
+
+/// Regression (prl-row-status round b, point 8): votes count as listed after a status only by a
+/// live takeover that reports every vote and was sent after it; a saved copy adopted with an ask
+/// after the status (a clock set back) is no such word.
+#[test]
+fn votes_count_as_listed_only_by_a_live_takeover_sent_after_the_status() {
+    let mut rows = Rows::default();
+    let now = at(1_000);
+    rows.observe(&pr(1), Incoming::Listed(row(1), VOTES, None), at(10), 100, now);
+    rows.learn_status(&pr(1), Arc::new(part(passed(None), 20, None, None)), 10, now);
+    let since = |rows: &Rows| rows.status(&pr(1)).expect("held").has_votes_listed_since();
+    assert!(!since(&rows), "the votes were listed before the status");
+
+    let saved = super::Saved::decoded(row(1), None);
+    rows.observe(&pr(1), Incoming::Saved(saved), at(30), 100, now);
+    assert!(!since(&rows), "a saved copy is no live listing of the votes");
+    rows.observe(&pr(1), Incoming::Listed(row(1), VOTES, None), at(40), 100, now);
+    assert!(since(&rows), "a live listing of every vote sent after the status");
 }

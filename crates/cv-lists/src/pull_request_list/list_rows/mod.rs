@@ -551,7 +551,8 @@ fn paint_pull_request(
     let columns = cv_runtime::lists::columns(pull_request, held);
     let storage_key = stat_row.storage_key.clone();
     let now = hosts.moment.now();
-    let status_row = StatusRow::new(result, storage_key, pull_request, held, &columns, now);
+    let status_row =
+        StatusRow::new(result, storage_key, pull_request, held, &columns, hosts.pauses, now);
     let checks = hosts.statuses.checks(&status_row, columns.checks);
     let (reviewers, required_approvals) = (columns.reviewers, columns.required_approvals);
     let me = me.as_ref().filter(|_| has_token);
@@ -604,8 +605,15 @@ fn paint_pull_request(
         }
         None => {}
     }
-    dwell::note_rest(ui, id, rect, drawn.painted, &stat_row);
-    drawn.painted.ahead.push(AheadRow { row: stat_row, interest });
+    let (repository, number) = (&pull_request.repository_key, pull_request.number);
+    // The page unmarks a rested row after this paint: one more frame shows it unmarked.
+    if dwell::note_rest(ui, id, rect, drawn.painted, &stat_row)
+        && result.changes().is_changed(repository, number)
+    {
+        ui.ctx().request_repaint();
+    }
+    let updated_at = pull_request.updated_at;
+    drawn.painted.ahead.push(AheadRow { row: stat_row, updated_at, interest });
     drawn.painted.statuses.push(status_row);
     action
 }
@@ -668,6 +676,7 @@ pub(super) mod tests {
 
     mod sources;
     mod truth;
+    mod waits;
 
     /// Row `number` of `group/app`, by "Ada" from `feature`: the meta line and branch tests read
     /// both.
@@ -968,6 +977,33 @@ Click to try again";
             ROW_HEIGHT,
             "the edge takes no room of its own"
         );
+    }
+
+    /// A marked row the pointer comes to rest on is unmarked by the page after the paint: the list
+    /// asks for the frame that shows it unmarked, as no input may come to start one.
+    #[test]
+    fn a_marked_row_that_comes_to_rest_asks_for_a_repaint() {
+        let mut harness = harness(1300.0, scene(true));
+        harness.run();
+        let changed = PullRequestSummary { head_sha: Some("pushed".into()), ..row(2) };
+        {
+            let changes = harness.state_mut().queries.cards_mut()[0].changes_mut();
+            changes.answered(&[row(1), row(2)]);
+            changes.answered(&[row(1), changed]);
+        }
+        harness.hover_at(harness.get_by_role_and_label(Role::Link, "2 Change 2").rect().center());
+        for frame in 0.. {
+            harness.step();
+            if harness.state().painted.seen.is_some() {
+                break;
+            }
+            assert!(frame < 120, "the row comes to rest");
+        }
+        // The causes egui reports are the last pass's.
+        harness.step();
+        let causes = harness.ctx.repaint_causes();
+        let is_ours = |file: &str| file.replace('\\', "/").ends_with("list_rows/mod.rs");
+        assert!(causes.iter().any(|cause| is_ours(cause.file)), "{causes:?}");
     }
 
     /// F5: a card whose listing the user asked for is on its way says so on its header, in words

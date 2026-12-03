@@ -1,11 +1,13 @@
 //! What a row carries and what it costs: a repository unit asks no status, a slim row names no
-//! reviewer and forgets the statuses a full search kept, the reach says when it cannot list the
+//! reviewer, a full search brings its rows' statuses, the reach says when it cannot list the
 //! organizations, and the cases of the old overview tests, restored as loads.
 
-use review_core::listing::{AnswerKind, ListAsk, ListUnit, Reports, ReviewerReport, UnitRequest};
+use review_core::listing::{
+    AnswerKind, ListAsk, ListUnit, ListedStatus, Reports, ReviewerReport, UnitRequest, UnitRows,
+};
 use review_core::{CheckState, Provider, PullRequestScope, PullRequestSummary, ReviewVote};
 use serde_json::{Value, json};
-use wiremock::matchers::{body_string_contains, header, method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{
@@ -354,55 +356,6 @@ async fn a_deleted_accounts_pull_request_has_one_author_in_every_unit_kind() {
     }
 }
 
-/// Regression (entry 17 of the second review): a row that left a full-node search but stayed in a
-/// slim owner search kept answering its checks from what the full search saw. Once the full search
-/// no longer lists it, the slim search drops it, and the row's statuses are asked again. While a
-/// full search lists it, its kept status stays, whichever search answered last.
-#[tokio::test]
-async fn a_slim_search_forgets_what_no_full_search_lists_any_more() {
-    let server = MockServer::start().await;
-    mount_organization(&server, "acme").await;
-    let mut pending = node("acme/app", 9, "2026-10-01T10:00:00Z", Some("PENDING"));
-    pending["reviewDecision"] = json!("REVIEW_REQUIRED");
-    let review = r#""q":"is:pr is:open review-requested:@me org:acme sort:updated""#;
-    graphql(review)
-        .respond_with(results(&[pending.clone()]))
-        .up_to_n_times(1)
-        .with_priority(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    graphql(review).respond_with(results(&[])).expect(1).mount(&server).await;
-    graphql(r#""q":"is:pr is:open org:acme sort:updated""#)
-        .respond_with(results(&[pending]))
-        .expect(2)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/api/graphql"))
-        .and(body_string_contains("pr9: pullRequest(number: 9)"))
-        .respond_with(ok_json(json!({ "data": { "repository": { "pr9": {
-            "number": 9, "reviewDecision": "APPROVED",
-            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] }
-        } } } })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let provider = provider(&server, &["acme"], Some(TOKEN));
-    let review =
-        unit(&provider, &query(PullRequestScope::ReviewRequested), "mine:review:acme:open");
-    let acme = unit(&provider, &query(PullRequestScope::Visible), "owner:acme:open");
-    let status =
-        async || provider.row_statuses("acme/app", &[9]).await.expect("a status")[0].1.reported;
-
-    answer(&provider, UnitRequest::full(review.clone())).await.expect("the full search");
-    answer(&provider, UnitRequest::full(acme.clone())).await.expect("the slim search");
-    assert_eq!(status().await, Some(CheckState::Pending), "kept: the full search lists it");
-    answer(&provider, UnitRequest::full(review)).await.expect("the request is gone");
-    answer(&provider, UnitRequest::full(acme)).await.expect("the slim search");
-    assert_eq!(status().await, Some(CheckState::Passed), "asked again");
-}
-
 /// Regression (entry 1 of the second review): a token that may not list its organizations (403)
 /// made the reach list the own account alone and say nothing. It says why, with the token page.
 #[tokio::test]
@@ -558,41 +511,56 @@ async fn an_organization_hidden_without_a_name_keeps_the_reach_a_delta() {
     );
 }
 
-/// Regression (blocking finding 4 of the fix review): the latest listing of a full search was kept
-/// by its query, and a batch's query changes with its composition. A row an old composition listed
-/// stayed "listed by a full search" for good, so a slim owner row served its old status. The
-/// listing is kept by unit: `acme/a`'s own answer without #9 replaces the one with it.
+/// A brought status: its repository, number and reported checks state.
+type Brought = (String, u64, Option<CheckState>);
+
+/// Regression (prl-row-status round b, correction a): the statuses a full search brought lived in
+/// a cache of the provider, without the time their listing was asked, so the list store could not
+/// tell them from a request's. They travel with the unit's answer: a full unit brings its rows', a
+/// slim and a REST unit none, and a batch member only its own rows'.
 #[tokio::test]
-async fn a_batch_of_another_composition_replaces_its_units_listing() {
+async fn a_full_search_unit_brings_its_rows_statuses() {
     let server = MockServer::start().await;
     mount_organization(&server, "acme").await;
     let pending = node("acme/a", 9, "2026-10-01T10:00:00Z", Some("PENDING"));
-    graphql(r#""q":"is:pr is:open review-requested:@me repo:acme/a repo:acme/b sort:updated""#)
-        .respond_with(results(std::slice::from_ref(&pending)))
-        .expect(1)
-        .mount(&server)
-        .await;
-    graphql(r#""q":"is:pr is:open review-requested:@me repo:acme/a sort:updated""#)
-        .respond_with(results(&[]))
-        .expect(1)
-        .mount(&server)
-        .await;
-    graphql(r#""q":"is:pr is:open org:acme sort:updated""#)
-        .respond_with(results(&[pending]))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/api/graphql"))
-        .and(body_string_contains("pr9: pullRequest(number: 9)"))
-        .respond_with(ok_json(json!({ "data": { "repository": { "pr9": {
-            "number": 9, "reviewDecision": "APPROVED",
-            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] }
-        } } } })))
+    for search in [
+        r#""q":"is:pr is:open review-requested:@me org:acme sort:updated""#,
+        r#""q":"is:pr is:open org:acme sort:updated""#,
+        r#""q":"is:pr is:open review-requested:@me repo:acme/a repo:acme/b sort:updated""#,
+    ] {
+        graphql(search)
+            .respond_with(results(std::slice::from_ref(&pending)))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/acme/a/pulls"))
+        .respond_with(ok_json(json!([fixture("pull_request")])))
         .expect(1)
         .mount(&server)
         .await;
     let provider = provider(&server, &["acme"], Some(TOKEN));
+    let brought = |rows: &UnitRows| -> Vec<Brought> {
+        let status = |listed: &ListedStatus| {
+            (listed.repository_key.clone(), listed.number, listed.status.reported)
+        };
+        rows.statuses.iter().map(status).collect()
+    };
+    let own = [("acme/a".to_owned(), 9, Some(CheckState::Pending))];
+
+    let review =
+        unit(&provider, &query(PullRequestScope::ReviewRequested), "mine:review:acme:open");
+    let full = answer(&provider, UnitRequest::full(review)).await.expect("the full search");
+    assert_eq!(brought(&full), own, "a full unit brings its rows' statuses");
+    let acme = unit(&provider, &query(PullRequestScope::Visible), "owner:acme:open");
+    let slim = answer(&provider, UnitRequest::full(acme)).await.expect("the slim search");
+    assert_eq!(brought(&slim), [], "the slim node asks no checks");
+    let repository = in_repository("acme/a", PullRequestScope::Repository);
+    let rest = unit(&provider, &repository, "repo:acme/a:open");
+    let rest = answer(&provider, UnitRequest::full(rest)).await.expect("the REST listing");
+    assert_eq!(brought(&rest), [], "the REST listing names no checks");
+
     let request = |key: &str| {
         let review = ListAsk {
             repositories: vec![key.to_owned()],
@@ -600,13 +568,22 @@ async fn a_batch_of_another_composition_replaces_its_units_listing() {
         };
         UnitRequest::full(provider.list_units(&review).units[0].clone())
     };
-    let acme = unit(&provider, &query(PullRequestScope::Visible), "owner:acme:open");
-
-    provider.load_units(&[request("acme/a"), request("acme/b")]).await;
-    provider.load_units(&[request("acme/a")]).await;
-    answer(&provider, UnitRequest::full(acme)).await.expect("the slim search");
-    let status = provider.row_statuses("acme/a", &[9]).await.expect("a status")[0].1.reported;
-    assert_eq!(status, Some(CheckState::Passed), "asked again");
+    let answers = provider.load_units(&[request("acme/a"), request("acme/b")]).await;
+    let members: Vec<(String, Vec<Brought>)> = answers
+        .iter()
+        .map(|answer| {
+            let rows = answer.outcome.as_ref().expect("a member's rows");
+            (answer.unit.as_str().to_owned(), brought(rows))
+        })
+        .collect();
+    assert_eq!(
+        members,
+        [
+            ("repo:acme/a:review:open".to_owned(), own.to_vec()),
+            ("repo:acme/b:review:open".to_owned(), Vec::new())
+        ],
+        "a batch member brings only its own rows' statuses"
+    );
 }
 
 /// Restored (entry 23 of the second review): "Created by me" before the login is known asks

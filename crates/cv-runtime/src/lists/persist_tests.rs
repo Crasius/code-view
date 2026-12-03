@@ -12,6 +12,7 @@ use review_core::{
 };
 
 use crate::cache::cold::ColdTier;
+use crate::lists::DetailBy;
 use crate::lists::fixture::{
     at, full, key, planned, planned_keeping, planned_reporting, pr, row, shown, store, unit,
     unit_key, updated,
@@ -750,7 +751,7 @@ fn play(store: &ListStore, clock: &ManualClock, step: &Step, asked: u64) {
         Step::Answer(unit, row) => {
             store.merge_answer(&unit_key(unit), at(asked), full(vec![row.clone()]));
         }
-        Step::Detail(row) => store.learn_row(&pr(1), row.clone(), at(asked)),
+        Step::Detail(row) => store.learn_row(&pr(1), row.clone(), DetailBy::Page, at(asked)),
     }
 }
 
@@ -890,7 +891,8 @@ fn a_saved_row_keeps_the_time_its_reviewers_were_named_for() {
     for (asked, (unit, rows)) in (10..).zip(answers) {
         store.merge_answer(&unit_key(unit), at(asked), full(rows));
     }
-    store.learn_row(&pr(1), naming(2, &[]), at(30));
+    clock.advance(Duration::from_secs(30));
+    store.learn_row(&pr(1), naming(2, &[]), DetailBy::Page, at(30));
     let named = |store: &ListStore| (1..=8).map(|n| store.named_for(&pr(n))).collect::<Vec<_>>();
     let expected = [minute(1), None, minute(1), None, None, minute(1), None, None];
     assert_eq!(named(&store), expected, "live");

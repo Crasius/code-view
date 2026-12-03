@@ -16,7 +16,7 @@ use review_store::AppSettings;
 
 use super::super::super::ReviewApp;
 use super::super::super::walkthrough::{app_with, saved_paths};
-use super::super::frames::{frames_until, time};
+use super::super::frames::{frames_until, frames_until_at_rest, time};
 use super::super::hosts::{GitHubListHost, START, World};
 use super::Dates;
 use cv_runtime::lists::policy::{LIST_INTERVAL, Schedule};
@@ -48,8 +48,12 @@ const LISTS: [&str; 6] = [
 ];
 
 /// The other requests an idle hour may send, about the rows: their statuses, and the line counts
-/// of rows a repository's listing brought (one `GET /repos/{o}/{r}/pulls/{n}` each).
+/// of rows a repository's listing brought (one `GET /repos/{o}/{r}/pulls/{n}` each; those of the
+/// first load go out before the hour, so an hour of unchanged rows sends none).
 const ROWS: [&str; 2] = ["/api/graphql#statuses", "/api/v3/repos/*/pulls/*"];
+/// The status reads of an idle hour may not rise above the reading of the round that delivered the
+/// search's statuses with its rows (ours: five runs of prl-row-status round b read 720 each).
+const STATUS_READS: usize = 720;
 
 #[test]
 fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
@@ -73,9 +77,17 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
     });
     assert_eq!(log.count(START, LISTS[1]), 80, "one listing per starred repository: {log}");
     assert_card_on_screen(&harness);
+    // The hour begins once every request of the first load is on the host's record: the rows'
+    // statuses and line counts and the searches of the other lists follow the listings above by
+    // a number of frames that depends on when each answer lands.
+    let requests = || log.entries().len();
+    frames_until_at_rest(&mut harness, "the first load at rest", requests);
+    // At rest is no proof that nothing of the first load falls due later: its constant reading
+    // (the four lists' searches and a line count per row) is pinned, so a drift fails here.
+    let first_load = (log.count(START, LISTS[0]), log.count(START, ROWS[1]));
+    assert_eq!(first_load, (4, 80), "the first load's searches and line counts: {log}");
 
     log.enter("hour");
-    let requests = || log.entries().len();
     let mut dates = Dates::new(&harness, requests());
     let start = time(&harness);
     let mut end = start;
@@ -97,7 +109,10 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
         hour.len()
     );
     assert!(count <= CEILING, "{count} list requests in the idle hour, {kinds}");
+    assert!(rows[0] <= STATUS_READS, "{} status reads in the idle hour, {kinds}", rows[0]);
     println!("idle hour: {count} list requests, {kinds}");
+    let first = (LISTS.map(|pattern| log.count(START, pattern)), ROWS.map(|p| log.count(START, p)));
+    println!("first load: by kind {:?}; about the rows {:?}", first.0, first.1);
 
     // The owner's own search: the interval until the first away step, then the away step's.
     let asked: Vec<f64> = log

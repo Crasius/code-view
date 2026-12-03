@@ -6,8 +6,9 @@ use std::time::Duration;
 use review_core::listing::{AnswerKind, ErrorKind, Truncated, UnitRows, Window};
 use review_core::{AccessProblem, ProviderError, PullRequestSummary, StateFilter};
 
+use crate::lists::DetailBy;
 use crate::lists::fixture::{at, full, key, planned, pr, row, shown, store, unit_key, updated};
-use crate::lists::{ListState, Merged, Overlay, Want};
+use crate::lists::{ListState, Merged, Overlay, Source, Want, WrittenPart};
 
 fn network() -> ProviderError {
     ProviderError::Network("connection reset".into())
@@ -29,8 +30,11 @@ fn only_a_units_own_answer_clears_its_error_or_moves_its_time() {
     store.fail_unit(&unit_key("overview"), at(60), network());
 
     let renamed = PullRequestSummary { title: "Renamed".into(), ..updated(row(1), 1) };
-    store.merge_answer(&unit_key("repository"), at(70), full(vec![renamed]));
-    store.learn_row(&pr(1), updated(row(1), 2), at(80));
+    // Asked by now: a detail asked after now is refused.
+    store.merge_answer(&unit_key("repository"), at(50), full(vec![renamed]));
+    store.learn_row(&pr(1), updated(row(1), 2), DetailBy::Page, at(60));
+    let source = store.observation(&pr(1)).map(|seen| seen.source);
+    assert_eq!(source, Some(Source::Detail(DetailBy::Page)), "the detail landed");
     let written = Overlay {
         row: pr(1),
         apply: Arc::new(|row: &mut PullRequestSummary| {
@@ -38,6 +42,7 @@ fn only_a_units_own_answer_clears_its_error_or_moves_its_time() {
             row.title = "Written".into();
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(90),
         expires: at(210),
     };

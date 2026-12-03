@@ -30,8 +30,8 @@ use crate::repo_key::RepoKey;
 /// stopped. Every page goes through the conditional cache: a page answered 304 contributes its
 /// cached body.
 ///
-/// The rows carry neither checks nor every reviewer: the listing forgets what an earlier search
-/// kept for them, so `row_statuses` asks for the rows on screen. A pull request updated while the
+/// The rows carry neither checks nor every reviewer, so `row_statuses` asks for the rows on
+/// screen. A pull request updated while the
 /// scan pages moves to the front and can slip past the pages still to read: a scan of more than
 /// one page reads the first page once more and adds the rows it had not seen (a 304 when nothing
 /// moved), a row read twice is kept once, and the oldest rows past the limit leave. Not covered: a pull request that leaves the state
@@ -80,7 +80,6 @@ pub(crate) async fn list_repository(
     // The moved rows come before a walk the limit already cut: the oldest leave again.
     walk.has_more |= walk.items.len() > limit;
     walk.items.truncate(limit);
-    client.forget_statuses(walk.items.iter().map(|row| (row.repository_key.as_str(), row.number)));
     Ok(walk)
 }
 

@@ -12,7 +12,8 @@
 //!   stopped at its row limit ([`Truncated`]), the window it applied, the page size that passed,
 //!   further units the answer found (the owners a reach lookup names; a full answer names all of
 //!   them, a delta only adds) and an access problem that hid part of it (an organisation blocked
-//!   by single sign-on).
+//!   by single sign-on), and the checks and votes its rows brought ([`ListedStatus`]; GitHub's
+//!   full search node), which the list store keeps beside each row under the unit's ask time.
 //! - A unit says what its rows report ([`Reports`]): checks, line counts, the reviewers with or
 //!   without their votes, and the author's profile name. The list store merges a row by it, so an
 //!   empty value a source reports clears what another source brought, and one it leaves out does
@@ -34,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::http::Api;
 use crate::{
     AccessProblem, ProviderError, PullRequestScope, PullRequestState, PullRequestSummary,
-    StateFilter, UserIdentity, WallTime,
+    RowStatus, StateFilter, UserIdentity, WallTime,
 };
 
 /// What a page lists.
@@ -128,9 +129,9 @@ pub struct ListUnit {
 }
 
 /// What the rows of a unit report. The provider sets it per unit from what the unit's mapping
-/// fills; the list store's row merge reads it (`cv_runtime::lists`, `rows.rs`): a value a unit
-/// reports stands as answered, an empty one included, and a value it does not report keeps what
-/// another source brought.
+/// fills; the list store's row merge reads it (`cv_runtime::lists`, `rows/merge.rs`): a value a
+/// unit reports stands as answered, an empty one included, and a value it does not report keeps
+/// what another source brought.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reports {
     /// True: a row carries its head commit's check result, and a row without one has none.
@@ -173,7 +174,7 @@ pub enum ReviewerReport {
     /// empty list means no request is pending, and a reviewer missing from it may still be one by
     /// a review or a comment the rows leave out. The list store keeps the reviewers it held while
     /// the row names the update time a full report named them for, and takes the requests as the
-    /// reviewers once it names another or none (`cv_runtime::lists`, `rows.rs`).
+    /// reviewers once it names another or none (`cv_runtime::lists`, `rows/merge.rs`).
     Requested,
     /// The rows name every reviewer with their vote (GitHub's full search node, Azure DevOps): an
     /// empty list means there is no reviewer.
@@ -262,6 +263,18 @@ pub struct UnitRows {
     pub found: Vec<ListUnit>,
     /// Part of the unit the token could not see (an organisation blocked by single sign-on).
     pub access: Option<AccessProblem>,
+    /// The checks and votes the answer brought for its own rows: empty for every unit but
+    /// GitHub's full-node searches.
+    pub statuses: Vec<ListedStatus>,
+}
+
+/// The checks and votes a listing brought for one of its rows, as a status request would answer
+/// them (GitHub's full search node asks them with the row).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedStatus {
+    pub repository_key: String,
+    pub number: u64,
+    pub status: RowStatus,
 }
 
 impl UnitRows {
@@ -275,6 +288,7 @@ impl UnitRows {
             page_size: None,
             found: Vec::new(),
             access: None,
+            statuses: Vec::new(),
         }
     }
 

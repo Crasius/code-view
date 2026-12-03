@@ -210,6 +210,15 @@ async fn a_refused_role_search_asks_each_chosen_owner_alone() {
 
     let rows = answer(&provider, UnitRequest::full(unit)).await.expect("the owners that answered");
     assert_eq!(numbers(&rows.rows), [2, 1]);
+    // Regression (review of prl-row-status round b2, point 7): the merge's statuses had no test.
+    // Each row the owners' full searches brought keeps its status, once.
+    let mut statuses: Vec<(&str, u64)> = rows
+        .statuses
+        .iter()
+        .map(|status| (status.repository_key.as_str(), status.number))
+        .collect();
+    statuses.sort_unstable();
+    assert_eq!(statuses, [("acme/app", 1), ("tools/cli", 2)], "each owner's statuses, once");
 }
 
 /// Regression (should-fix finding 2 of the fix review): a repository the token cannot see cost a

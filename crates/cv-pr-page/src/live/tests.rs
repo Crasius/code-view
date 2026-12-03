@@ -128,7 +128,12 @@ fn a_held_update_reaches_the_lists_with_the_time_its_detail_was_asked() {
     assert!(services.wall_now() > asked, "the host took its time");
 
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..detail.summary };
-    services.lists.learn_detail(&key(), merged, asked.plus(Duration::from_secs(5)));
+    services.lists.learn_detail(
+        &key(),
+        merged,
+        cv_runtime::lists::DetailBy::Page,
+        asked.plus(Duration::from_secs(5)),
+    );
     clock.advance(Duration::from_secs(120));
     let pending =
         Pending { staged, summary: ChangeSummary::default(), reach: Reach::new(None, &[], &[]) };

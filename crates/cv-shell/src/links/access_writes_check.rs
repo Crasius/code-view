@@ -23,8 +23,9 @@ fn a_detail_read_before_a_merge_never_undoes_it_in_the_page_cache() {
         Services::new(egui::Context::default(), dir.app_paths(), cv_providers::create_provider);
     let part = pull_request_part(&key(7).storage_key(), "detail");
     services.cache.put(&part, samples::detail("acme/app", 7), 0.0);
+    let asked = (-1.0, services.wall_now());
     let mut read =
-        AccessCheck::answering_for_test(&services, key(7), -1.0, samples::detail("acme/app", 7));
+        AccessCheck::answering_for_test(&services, key(7), asked, samples::detail("acme/app", 7));
     assert!(record(&mut services, &key(7), Effect::State(PullRequestState::Merged), None));
 
     poll_for("the access check's answer", || read.poll(&mut services));

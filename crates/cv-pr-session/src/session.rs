@@ -143,8 +143,9 @@ impl PullRequestSession {
         };
         session.open_repository(services);
         if opened.is_fresh {
-            // Answered moments ago (the list warmed it on a resting pointer, or the page was just
-            // closed): not asked again, as a revisit would not ask.
+            // Answered moments ago (read ahead, counted, a link's access check, each fed to the
+            // lists as it landed; or the page just closed): not asked again. The user sees it here.
+            services.lists.seen_on_page(&session.key);
             session.reload_threads(services);
             session.reload_runs(services);
             session.generation += 1;
