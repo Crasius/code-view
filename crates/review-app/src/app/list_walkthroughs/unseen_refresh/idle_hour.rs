@@ -84,11 +84,13 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
     // a number of frames that depends on when each answer lands.
     let requests = || log.entries().len();
     frames_until_at_rest(&mut harness, "the first load at rest", requests);
-    // At rest is no proof that nothing of the first load falls due later: its constant reading
-    // (the four lists' searches, each row's line count) is pinned, so a drift fails here. A row
-    // the connection card's search shows before its repository's listing landed is counted twice:
-    // the scripted search rows bring neither line counts nor a head (GitHub's bring the counts), so
-    // its first count is kept under its update time, and the listing's head asks for it again.
+    // At rest is no proof that nothing of the first load falls due later. The four lists' searches
+    // are pinned exactly; the line counts only loosely: all 80 rows, each read once or twice, so a
+    // row read three times fails here but a doubling of every row passes. A row the connection
+    // card's search shows before its repository's listing landed is read twice: the scripted
+    // search rows bring neither line counts nor a head (GitHub's bring the counts), so its first
+    // count is kept under its update time, and the listing's head asks for it again. The order is
+    // not fixed here: while a hold kept the searches' answers back, no line count read went out.
     assert_eq!(log.count(START, LISTS[0]), 4, "the first load's searches: {log}");
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for entry in log.in_phase(START).into_iter().filter(|entry| entry.is(ROWS[1])) {
