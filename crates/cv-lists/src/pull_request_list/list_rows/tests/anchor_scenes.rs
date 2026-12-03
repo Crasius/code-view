@@ -23,8 +23,9 @@ const OWNER_FRAMES: usize = 2;
 const REST_CAP: usize = 600;
 
 /// Whether the rows drawn stood still, fed once after each frame: true once they kept their
-/// rectangles for [`STILL_FRAMES`] frames. Shared with the page's anchor tests, which step by real
-/// time.
+/// rectangles for [`STILL_FRAMES`] frames. Shared with the page's anchor tests, which step at a
+/// fixed step of egui's time until a signal, within a real-time bound (`cv_testkit::poll_until`)
+/// or a frame cap.
 #[derive(Default)]
 pub(in crate::pull_request_list) struct Stillness {
     last: Vec<Rect>,
@@ -197,9 +198,11 @@ fn a_section_at_the_top_edge_that_moves_up_as_a_block_keeps_its_place() {
 }
 
 /// (l) The closed section `acme/three`'s header is at the top edge at an offset above 0. The
-/// section opens, and then a new first row of it lands below its header: the header keeps its
-/// rectangle in every frame. Passes before the change too, by design: the row at the top edge did
-/// not move, so nothing is placed ("never weaken" in the anchor's module doc).
+/// section opens (a section opens at once, in one frame: `cards/sections.rs`), and then a new
+/// first row of it lands below its header: the header keeps its rectangle in every frame. Passes
+/// before the change too, by design: the row at the top edge did not move (the anchor's module
+/// doc: "When the row at the top edge did not move, nothing is placed"). A card that opens eased
+/// below its header is the page's test (q).
 #[test]
 fn what_opens_or_lands_below_a_header_at_the_top_edge_leaves_the_header_in_place() {
     let three: Vec<_> = (41..=44).map(|number| of("acme/three", number)).collect();
@@ -245,33 +248,45 @@ fn what_opens_or_lands_below_a_header_at_the_top_edge_leaves_the_header_in_place
     }
 }
 
-/// Two GitLab cards: `gl-1` with rows 1 to 6 of `acme/one`, `gl-2` with rows 101 to 140, those of
-/// even numbers of `acme/three`, the others of `acme/two`.
-fn two_cards() -> Scene {
+/// The rows of [`two_cards`]: rows 1 to 6 of `acme/one`; rows 101 to 120 of `acme/two`, then rows
+/// 121 to 140 of `acme/three`.
+fn two_cards_rows() -> (Vec<PullRequestSummary>, Vec<PullRequestSummary>) {
     let first = (1..=6).map(|number| of("acme/one", number)).collect();
-    let second = (101..=140)
-        .map(|number| of(if number % 2 == 0 { "acme/three" } else { "acme/two" }, number))
-        .collect();
-    let mut scene = scene(true);
-    scene.queries = ConnectionQueries::of_cards_for_test(vec![
+    let mut second: Vec<_> = (101..=120).map(|number| of("acme/two", number)).collect();
+    second.extend((121..=140).map(|number| of("acme/three", number)));
+    (first, second)
+}
+
+/// The cards `gl-1` of `first` and `gl-2` of `second`.
+fn cards_of(first: Vec<PullRequestSummary>, second: Vec<PullRequestSummary>) -> ConnectionQueries {
+    ConnectionQueries::of_cards_for_test(vec![
         ConnectionResult::loaded_for_test("gl-1", ProviderKind::GitLab, first),
         ConnectionResult::loaded_for_test("gl-2", ProviderKind::GitLab, second),
-    ]);
+    ])
+}
+
+/// Two GitLab cards of [`two_cards_rows`]: each repository's rows in one block, so two rows next
+/// to each other move alike when a grouping or a star moves the blocks.
+fn two_cards() -> Scene {
+    let (first, second) = two_cards_rows();
+    let mut scene = scene(true);
+    scene.queries = cards_of(first, second);
     scene
 }
 
-/// Scrolled so that row 120 of the second card is at the top edge.
+/// Scrolled so that row 125 of the second card, the fifth of `acme/three`, is at the top edge.
 fn into_the_second_card(scene: Scene) -> Harness<'static, Scene> {
     let mut harness = harness(1300.0, scene);
     harness.run();
-    // Below the first card, its gap and the second card's header, 19 rows down.
-    let top = FIRST_ROW + 6.0 * ROW_HEIGHT + FIRST_ROW + 19.0 * ROW_HEIGHT;
+    // Below the first card, its gap and the second card's header, 24 rows down.
+    let top = FIRST_ROW + 6.0 * ROW_HEIGHT + FIRST_ROW + 24.0 * ROW_HEIGHT;
     scroll_to(&mut harness, top, 20.0);
     harness
 }
 
 /// (m) The owner groups the rows by repository: the list keeps its offset, as before the anchor,
-/// rather than following row 120 to its place in its section.
+/// rather than following row 125 down by the two section headers above it. Rows 125 and 126 move
+/// alike, so without the grouping in `listed` the rule would follow them.
 #[test]
 fn grouping_by_repository_keeps_the_offset() {
     let mut harness = into_the_second_card(two_cards());
@@ -283,20 +298,45 @@ fn grouping_by_repository_keeps_the_offset() {
 
 /// (n) The Favorites lane is hidden, so starred repositories' rows lead each card: the owner stars
 /// `acme/three`, whose rows are above the screen and on it. The list keeps its offset, rather than
-/// following row 120 up the card.
+/// following row 125 up the card with the 20 rows of `acme/three`, which move alike, so without
+/// the starred repositories in `listed` the rule would follow them.
 #[test]
 fn a_star_keeps_the_offset() {
     let mut scene = two_cards();
     scene.lifts_favorites = true;
     let mut harness = into_the_second_card(scene);
     let offset = harness.state().offset;
-    let at_edge = place(&harness, 120);
-    assert!(at_edge.is_some(), "row 120 is at the top edge");
+    let at_edge = place(&harness, 125);
+    assert!(at_edge.is_some(), "row 125 is at the top edge");
     harness.state_mut().favorites.toggle("gl-2", "acme/three");
     harness.run_steps(OWNER_FRAMES);
-    // The starred rows lead the card, so row 120 went up the card, off the screen.
-    assert_ne!(place(&harness, 120), at_edge, "the star reorders the card");
     assert_eq!(harness.state().offset, offset);
+    // The starred rows lead the card, so row 125 went up the card, off the screen.
+    assert_ne!(place(&harness, 125), at_edge, "the star reorders the card");
+}
+
+/// (p) The second card's header is at the top edge; one answer adds a row to the first card, above,
+/// and a new first row to the second: the header is followed as it is, by the row above alone, so
+/// the new row takes the old first row's rectangle. The scene's cards have no header button to
+/// read a rectangle from (only the overview collapses cards); the row under the header shows its
+/// place.
+#[test]
+fn a_header_at_the_top_edge_keeps_its_place_when_its_card_gets_a_new_first_row() {
+    let mut harness = harness(1300.0, two_cards());
+    harness.run();
+    let header = FIRST_ROW + 6.0 * ROW_HEIGHT + super::super::GROUP_GAP;
+    scroll_to(&mut harness, header, 10.0);
+    let offset = harness.state().offset;
+    let first_row = place(&harness, 101);
+    assert!(first_row.is_some(), "the second card's first row is drawn");
+
+    let (mut first, mut second) = two_cards_rows();
+    first.insert(0, of("acme/one", 7));
+    second.insert(0, of("acme/two", 141));
+    harness.state_mut().queries = cards_of(first, second);
+    harness.step();
+    assert_eq!(place(&harness, 141), first_row, "the landing frame: the new row under the header");
+    holds(&mut harness, 141..=141, offset + ROW_HEIGHT, "after the landing");
 }
 
 /// Card `gl` of rows 1 to 60, scrolled so that row 12 starts 20 points above the top edge.

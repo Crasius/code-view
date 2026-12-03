@@ -10,13 +10,17 @@
 //! drawn, placed through [`cv_widgets::scroll::placed`]; egui puts the content on the pixel grid,
 //! so a row of a fractional height above (one that leaves) leaves the rows within half a pixel.
 //!
-//! A row that moved is followed only together with the row after it: rows that come or go above
-//! move every kept row alike and are taken up as before; a lone row that leaves the top edge for
-//! another place (a pull request whose newer activity sorts it to the top of its card) counts as
-//! gone, and the rows below it stay where they are; two or more rows at the top edge that move
-//! together (a repository's section that moves up as a block) keep their place. When the row at
-//! the top edge did not move, nothing is placed, so whatever changes below it (a card or a section
-//! that opens or closes, a row that leaves) changes on screen as it does without the anchor.
+//! A row that moved is followed together with the next row still found, or alone when it is the
+//! only one found: rows that come or go above move every kept row alike and are taken up as
+//! before; a row whose move the next row still found does not share was re-ordered against the
+//! rows below it (a pull request whose newer activity sorts it to the top of its card), counts as
+//! gone, and the next row takes its part; two or more rows at the top edge that move together (a
+//! repository's section that moves up as a block) keep their place. A card's header that moved is
+//! followed as it is: cards keep their order and nothing in a card is ordered above its header, so
+//! it moves only by a change above it. When the last rows still found moved differently, nothing
+//! is placed, rows that came or went above included. When the row at the top edge did not move,
+//! nothing is placed, so whatever changes below it (a card or a section that opens or closes, a
+//! row that leaves) changes on screen as it does without the anchor.
 //!
 //! Nothing is taken up at the top (offset 0, or pulled past it), where a new first row shows at the
 //! top; nor in a frame in which the owner changed what the page lists or how it orders it (a role,
@@ -51,10 +55,11 @@ use crate::pull_request_list::queries::ConnectionQueries;
 /// a tall window shows.
 const KEPT: usize = 32;
 
-/// A move of a kept row this small is none, and two moves this close are one. [`find`] and
-/// [`Anchor::keep`] add the heights from [`Anchor::measure`]'s tops in the same order and in `f64`,
-/// so a row that did not move comes out at the same top exactly, and two rows that moved alike
-/// come out with moves far closer than this.
+/// A move of a kept row this small is none, and two moves this close are one. [`Anchor::measure`]
+/// sums each card in `f64` from the rows' heights ([`Group::height_as`]), and [`find`] and
+/// [`Anchor::keep`] add the same heights from its tops in `f64`, so a row that did not move comes
+/// out at the same top exactly, and two rows that moved alike, in one card or on the two sides of
+/// a card's end, come out with moves far closer than this.
 const SLACK: f64 = 0.001;
 
 /// One row of the last frame's screen.
@@ -83,8 +88,9 @@ pub(in super::super) struct Anchor {
     offset: f32,
     is_pulled: bool,
     rows: Vec<Kept>,
-    /// The kept row whose place this frame's offset keeps: the next frame keeps its place too
-    /// while the change goes on, rather than a row the offset brought on screen above it.
+    /// The kept row whose place this frame's offset keeps: [`Self::keep`] drops every row kept
+    /// above it (rows the offset brought on screen above it, rows this frame counted as gone), so
+    /// the next frame keeps its place too while the change goes on.
     holding: Option<Id>,
     /// Where each card of this frame starts and ends in the list's content ([`Self::measure`]).
     cards: Vec<(f64, f64)>,
@@ -118,7 +124,7 @@ impl Anchor {
         self.cards.clear();
         let mut top = f64::from(GROUP_GAP);
         for group in groups {
-            let bottom = top + f64::from(group.height());
+            let bottom = top + group.height_as::<f64>();
             self.cards.push((top, bottom));
             top = bottom + f64::from(GROUP_GAP);
         }
@@ -147,21 +153,21 @@ impl Anchor {
             return None;
         }
         let cards = &self.cards;
-        let mut found = self
-            .rows
-            .iter()
-            .filter_map(|kept| Some((kept.id, find(groups, cards, kept)? - kept.top)));
-        let (mut id, mut moved) = found.next()?;
+        let mut found = self.rows.iter().filter_map(|kept| {
+            Some((kept.id, kept.place.is_none(), find(groups, cards, kept)? - kept.top))
+        });
+        let (mut id, mut is_header, mut moved) = found.next()?;
         if moved.abs() <= SLACK {
             return None;
         }
-        // A row whose move the next found row does not share was re-ordered against the rows
-        // below it and counts as gone; the last one counts only when it is the only one found.
+        // A body row whose move the next found row does not share was re-ordered against the rows
+        // below it and counts as gone; the last one counts only when it is the only one found. A
+        // card's header is never re-ordered against its body: it is followed as it is.
         let mut is_only = true;
-        loop {
+        while !is_header {
             match found.next() {
-                Some((_, next)) if (next - moved).abs() <= SLACK => break,
-                Some(next) => (id, moved, is_only) = (next.0, next.1, false),
+                Some((.., next)) if (next - moved).abs() <= SLACK => break,
+                Some(next) => (id, is_header, moved, is_only) = (next.0, next.1, next.2, false),
                 None if is_only => break,
                 None => return None,
             }
@@ -285,5 +291,110 @@ fn identity(card: Id, row: &Row<'_>) -> Option<Id> {
         }
         Row::Section(section) => section.identity().map(|who| card.with(("section", who))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use review_core::{ProviderKind, PullRequestSummary};
+
+    use super::super::super::tests::row;
+    use super::super::super::{Group, Header, Row};
+    use super::{Anchor, Kept, SLACK, card_id, find, identity};
+    use crate::pull_request_list::queries::ConnectionResult;
+
+    /// The rows below the leaving row in the first card: 300 rows of 72 points, past 16,384
+    /// points, where an `f32` steps by about 0.002.
+    const ROWS: u16 = 300;
+    /// The easing's steps: our number, a second of frames.
+    const STEPS: u16 = 60;
+
+    /// Two cards: `gl-1` with row 1 leaving at its first place above rows 2 to 301, `gl-2` with
+    /// rows 401 and 402.
+    struct Cards {
+        first: ConnectionResult,
+        second: ConnectionResult,
+        rows: Vec<PullRequestSummary>,
+        below: Vec<PullRequestSummary>,
+    }
+
+    impl Cards {
+        fn new() -> Self {
+            let loaded =
+                |id| ConnectionResult::loaded_for_test(id, ProviderKind::GitLab, Vec::new());
+            Self {
+                first: loaded("gl-1"),
+                second: loaded("gl-2"),
+                rows: (1..=u64::from(ROWS) + 1).map(row).collect(),
+                below: vec![row(401), row(402)],
+            }
+        }
+
+        /// The first card, its first row `gone` that far, opened that far.
+        fn first(&self, gone: f32, opening: f32) -> Group<'_> {
+            let mut body = vec![Row::Leaving(&self.first, &self.rows[0], gone)];
+            body.extend(
+                self.rows[1..].iter().map(|pull_request| Row::Item(&self.first, pull_request)),
+            );
+            card(&self.first, body, opening)
+        }
+
+        /// Both cards, open, the first one's first row `gone` that far.
+        fn groups(&self, gone: f32) -> Vec<Group<'_>> {
+            let below = self.below.iter().map(|pull_request| Row::Item(&self.second, pull_request));
+            vec![self.first(gone, 1.0), card(&self.second, below.collect(), 1.0)]
+        }
+    }
+
+    fn card<'a>(result: &'a ConnectionResult, body: Vec<Row<'a>>, opening: f32) -> Group<'a> {
+        let header = Header::Connection(result);
+        Group { header, count: None, body, opening, opacity: 1.0, refresh: None, freshness: None }
+    }
+
+    /// The row at `place` of the card at `index` (`None`: its header), kept at the top 0.
+    fn kept(groups: &[Group<'_>], index: usize, place: Option<usize>) -> Kept {
+        let card = card_id(&groups[index]);
+        let id = place.map_or_else(
+            || card.with("header"),
+            |place| identity(card, &groups[index].body[place]).expect("a pull request"),
+        );
+        Kept { card, index, id, place, top: 0.0 }
+    }
+
+    /// A card's height summed in `f64` is the paint's `f32` height within the rounding of an
+    /// `f32` sum (each addition off by at most one step of its result), open, closed and in
+    /// between.
+    #[test]
+    fn a_cards_height_in_f64_is_its_painted_height_within_the_f32_rounding() {
+        let cards = Cards::new();
+        for opening in [1.0, 0.0, 0.37] {
+            let group = cards.first(0.41, opening);
+            let (painted, summed) = (f64::from(group.height()), group.height_as::<f64>());
+            let bound = f64::from(f32::EPSILON) * summed * f64::from(ROWS + 3);
+            assert!((painted - summed).abs() <= bound, "opening {opening}: {painted} {summed}");
+        }
+    }
+
+    /// A row leaves eased at the first place of a card taller than 16,384 points, above a second
+    /// card: in every step of the easing the first card's last row and the second card's header
+    /// move alike, within [`SLACK`].
+    #[test]
+    fn rows_on_the_two_sides_of_a_tall_cards_end_move_alike() {
+        let cards = Cards::new();
+        let mut anchor = Anchor::default();
+        let mut tops = |gone: f32| {
+            let groups = cards.groups(gone);
+            anchor.measure(&groups);
+            let top = |index, place| {
+                find(&groups, &anchor.cards, &kept(&groups, index, place)).expect("found")
+            };
+            (top(0, Some(usize::from(ROWS))), top(1, None))
+        };
+        for step in 0..STEPS {
+            let (last, header) = tops(f32::from(step) / f32::from(STEPS));
+            let (last_after, header_after) = tops(f32::from(step + 1) / f32::from(STEPS));
+            let moves = (last_after - last, header_after - header);
+            assert!((moves.0 - moves.1).abs() <= SLACK, "step {step}: the moves {moves:?}");
+        }
     }
 }

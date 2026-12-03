@@ -12,7 +12,7 @@ use cv_testkit::provider::{Hold, UnitAnswers};
 use egui::accesskit::Role;
 use egui::{Rect, pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::{PullRequestState, PullRequestSummary, StateFilter};
 
 use super::{
@@ -21,9 +21,16 @@ use super::{
 };
 use crate::pull_request_list::ListSource;
 use crate::pull_request_list::list_rows::tests::anchor_scenes::Stillness;
+use crate::pull_request_list::list_rows::{GROUP_GAP, ListAction};
 
 /// A window that shows about seven rows of a card.
 const SIZE: [f32; 2] = [1280.0, 700.0];
+/// Frames a card's opening is watched for at most, until the rows drawn stand still: our number,
+/// far past `motion::MEDIUM` (12 frames at the harness's step of 1/60 s) and the stillness after
+/// it.
+const OPENING_CAP: usize = 120;
+/// The frame of the opening in which test (o)'s row lands above: the third, the opening under way.
+const LANDING_FRAME: usize = 2;
 
 /// The rows `numbers` of `repository`, in the host's order.
 fn rows(repository: &str, numbers: impl IntoIterator<Item = u64>) -> Vec<PullRequestSummary> {
@@ -297,6 +304,110 @@ fn when_the_row_at_the_top_edge_leaves_the_next_one_keeps_its_place() {
     holds_place(&mut harness, top + 1, "the row at the top edge leaving", |harness| {
         harness.state().page.leaving_for_test() == 0 && place(harness, top).is_none()
     });
+}
+
+/// The rectangle of the button whose label starts with `start`: a card's header, which collapses
+/// and expands it.
+fn button(harness: &Harness<'_, Scene>, start: &str) -> Rect {
+    let mut buttons = harness
+        .query_all_by_role(Role::Button)
+        .filter(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(start)));
+    buttons.next().unwrap_or_else(|| panic!("a button \"{start}…\" drawn")).rect()
+}
+
+/// The rectangle of the header of `connection_id`'s card.
+fn header(harness: &Harness<'_, Scene>, connection_id: &str) -> Rect {
+    button(harness, &format!("{connection_id}, "))
+}
+
+/// Below the Favorites card, three GitLab cards: `gl-1` with rows 1 and 2 of `acme/a`; `gl-2`
+/// collapsed and never asked, so its body is skeleton rows, which have no identity, and its first
+/// answer waits at the first hold returned; `gl-3` with rows 201 to 230 of `acme/c`. Settled,
+/// `gl-1`'s next answer (row 7 above its rows) held by the second hold, then scrolled until
+/// `gl-2`'s header starts 10 points above the top edge, at an offset above 0.
+fn a_collapsed_card_at_the_top_edge(name: &str) -> (Harness<'static, Scene>, [Hold; 2]) {
+    let open = overview_unit(StateFilter::Open);
+    let opened = Hold::default();
+    let first = Host::new(UnitAnswers::default().rows(&open, rows("acme/a", 1..=2)));
+    let second = Host::new(UnitAnswers::default().rows(&open, Vec::new()).held(&open, &opened));
+    let third = Host::new(UnitAnswers::default().rows(&open, rows("acme/c", 201..=230)));
+    let mut setup = Setup::new(&[("gl-1", &first), ("gl-2", &second), ("gl-3", &third)]);
+    setup.collapsed.push("gl-2".into());
+    let mut harness = page_of(ListSource::Overview, Arc::new(ScratchDir::new(name)), setup, SIZE);
+    settle(&mut harness);
+    let grown = rows("acme/a", [7].into_iter().chain(1..=2));
+    let above = scheduled_and_held(&mut harness, (&first, "gl-1"), &open, grown);
+    // At the list's top its first card, the Favorites card, starts one gap below the top edge.
+    let edge = button(&harness, "Favorites (").top() - GROUP_GAP;
+    let below_the_edge = header(&harness, "gl-2").top() - edge;
+    scroll(&mut harness, below_the_edge + 10.0);
+    let top = header(&harness, "gl-2").top();
+    assert!((top - (edge - 10.0)).abs() <= 0.5, "the header starts at {top}, the edge at {edge}");
+    assert!(place(&harness, 2).is_none(), "the first card is above the screen");
+    assert!(harness.state().card("gl-2").rows().is_none(), "the collapsed card never answered");
+    (harness, [opened, above])
+}
+
+/// The owner expands `gl-2`; frame by frame until the rows drawn stand still ([`Stillness`]),
+/// within [`OPENING_CAP`] frames, `gl-2`'s header keeps its rectangle. `before_frame` runs before
+/// each frame with its number.
+fn opens_in_place(
+    harness: &mut Harness<'_, Scene>,
+    what: &str,
+    mut before_frame: impl FnMut(&mut Harness<'_, Scene>, usize),
+) {
+    let before = header(harness, "gl-2");
+    harness.state_mut().apply(ListAction::ToggleConnectionCard("gl-2".into()));
+    let mut stillness = Stillness::default();
+    for frame in 0..OPENING_CAP {
+        before_frame(harness, frame);
+        harness.step();
+        let now = header(harness, "gl-2");
+        assert!(
+            is_near(now, before),
+            "{what}, frame {frame}: the header at {now:?}, was at {before:?}"
+        );
+        if stillness.after_frame(harness) {
+            return;
+        }
+    }
+    panic!("{what}: the rows did not stand still within {OPENING_CAP} frames");
+}
+
+/// (o) The owner opens a card whose body has no pull request rows (skeleton rows) below its header
+/// at the top edge, and in a frame of the opening an answer adds a row to the card above: the
+/// header moved by that row alone and is followed as it is, so it keeps its rectangle in every
+/// frame until the opening rests.
+#[test]
+fn a_card_opening_below_its_header_at_the_top_edge_keeps_it_when_a_row_lands_above() {
+    let (mut harness, [opened, above]) = a_collapsed_card_at_the_top_edge("lists-anchor-opens");
+    let key = harness.state().card("gl-1").key().cloned().expect("a key");
+    opens_in_place(&mut harness, "a row lands above", |harness, frame| {
+        if frame != LANDING_FRAME {
+            return;
+        }
+        above.release();
+        // The store takes the answer on the runtime's thread: no frame passes meanwhile.
+        cv_testkit::poll_until("the answer in the lists", || {
+            let services = harness.state().services.as_ref().expect("made");
+            let view = services.lists.view_kept(&key);
+            view.is_some_and(|view| view.rows.iter().any(|row| row.number == 7))
+        });
+    });
+    assert!(shows(&harness, "gl-1", 7), "the row above landed");
+    opened.release();
+}
+
+/// (q) As (o), with nothing changing above: the header keeps its rectangle in every frame of the
+/// card's eased opening. Passes before the change too, by design: the header did not move, so
+/// nothing is placed.
+#[test]
+fn a_card_opening_below_its_header_at_the_top_edge_leaves_the_header_in_place() {
+    let (mut harness, [opened, above]) =
+        a_collapsed_card_at_the_top_edge("lists-anchor-opens-still");
+    opens_in_place(&mut harness, "the opening alone", |_, _| {});
+    opened.release();
+    above.release();
 }
 
 /// (h) A repository's page, one list: an answer that adds a row above the screen moves nothing on

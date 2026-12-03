@@ -34,6 +34,8 @@ mod scroll;
 mod size;
 
 use std::collections::BTreeSet;
+use std::iter::Sum;
+use std::ops::{Add, Mul};
 
 use cv_base::theme::{self, icons, style};
 use cv_runtime::lists::UnitKey;
@@ -211,13 +213,20 @@ impl Group<'_> {
         }
     }
 
-    fn body_height(&self) -> f32 {
-        self.body.iter().map(row_height).sum()
+    /// The card's height this frame, as the paint sums it.
+    fn height(&self) -> f32 {
+        self.height_as()
     }
 
-    /// The card's height this frame: the body grows and shrinks with `opening`.
-    fn height(&self) -> f32 {
-        HEADER_HEIGHT + self.body_height() * self.opening
+    /// The card's height this frame, summed in `T`: the header and the rows' heights, the body
+    /// grown and shrunk with `opening`. The paint sums in `f32`; the scroll anchor sums in `f64`,
+    /// as it adds the rows to a card's top ([`scroll::anchor`]).
+    fn height_as<T>(&self) -> T
+    where
+        T: From<f32> + Sum + Add<Output = T> + Mul<Output = T>,
+    {
+        let body: T = self.body.iter().map(|row| T::from(row_height(row))).sum();
+        T::from(HEADER_HEIGHT) + body * T::from(self.opening)
     }
 
     /// The pull request rows that can take the keyboard: none while the card is closed.
