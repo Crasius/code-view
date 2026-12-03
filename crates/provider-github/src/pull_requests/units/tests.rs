@@ -856,7 +856,7 @@ async fn a_role_list_is_kept_from_the_shared_units() {
     let before = provider.list_units(&created);
     assert_eq!(ids(&before.units), ["mine:created:open", "login"], "before the login is known");
     assert_eq!(before.keep, Keep::All);
-    let awaits: Vec<&str> = before.awaits.iter().map(|id| id.as_str()).collect();
+    let awaits: Vec<&str> = before.awaits.iter().map(UnitId::as_str).collect();
     assert_eq!(awaits, ["login"], "the plan waits for the login");
     let all = query(PullRequestScope::Visible);
     assert!(provider.list_units(&all).is_final(), "All needs no login");
