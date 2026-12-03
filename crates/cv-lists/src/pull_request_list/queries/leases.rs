@@ -286,9 +286,11 @@ impl Leasing {
     /// flies: that load may still serve it (module doc). A card that left the set while its load
     /// flew lost the owner's want there, and came back before the load landed: it waits for it.
     /// A list an opened page left to its flying load ([`Self::rebuilt`]) is done once that load
-    /// ended while its card is in the set: answered, nothing is asked; without an answer of this
-    /// run and without the owner's want on it, the owner's ask is owed. The flight is read first,
-    /// as there.
+    /// ended with an answer of this run, whether its card is in the set or not: nothing is asked.
+    /// Ended without one, it is done when its card is in the set: without the owner's want on it,
+    /// the owner's ask is owed. A card off the set keeps waiting; one whose answer this holder did
+    /// not see (it was not set while the answer lasted) is asked by the owner when it comes back
+    /// unanswered. The flight is read first, as there.
     fn follow_asks(&mut self, services: &Services, keys: &[ListKey]) {
         let lists = &services.lists;
         let mut served = Vec::new();
@@ -300,18 +302,21 @@ impl Leasing {
                 owed.push(key.clone());
             }
         }
-        let landed: Vec<ListKey> = self
-            .waiting
-            .iter()
-            .filter(|key| keys.contains(key) && !lists.is_loading(key))
-            .cloned()
-            .collect();
-        for key in landed {
-            self.waiting.remove(&key);
-            if !is_answered(lists, &key) && !lists.is_checking(&key) {
-                owed.push(key);
+        let mut landed = Vec::new();
+        self.waiting.retain(|key| {
+            if lists.is_loading(key) {
+                return true;
             }
-        }
+            if is_answered(lists, key) {
+                return false;
+            }
+            if !keys.contains(key) {
+                return true;
+            }
+            landed.push(key.clone());
+            false
+        });
+        owed.extend(landed.into_iter().filter(|key| !lists.is_checking(key)));
         for key in served.iter().chain(&owed) {
             self.asked.remove(key);
         }
