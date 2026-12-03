@@ -144,7 +144,7 @@ impl ListStore {
         needs_plan(&self.lock(), key)
     }
 
-    /// Every list of `connection` is planned again, once ([`Planned::Not`]): its connection was
+    /// Every list of `connection` is planned again, once (`Planned::Not`): its connection was
     /// saved, and a new token can belong to another account, whose final plan differs (GitHub's
     /// "Created by me" keeps rows by the login). A plan equal to the held one moves nothing.
     pub fn replan(&self, connection: &ConnectionStamp) {
