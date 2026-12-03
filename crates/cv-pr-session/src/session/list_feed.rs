@@ -7,7 +7,7 @@
 //!   what a detail owns: state, title, draft flag, update time, target branch and the commits;
 //!   author, labels, votes, checks and line counts stay the listing's, the checks and line counts
 //!   until the detail names another head than the held one and the held copy is older
-//!   (`cv_runtime::lists`, the module doc of `rows.rs`). Any other pull request is not stored:
+//!   (`cv_runtime::lists`, the module doc of `rows/merge.rs`). Any other pull request is not stored:
 //!   the page keeps its own detail. The table's merge guard decides whether it wins, never this
 //!   module, so a merge seen on the page leaves
 //!   the open lists without a request, and a listing that lags behind the page does not list the

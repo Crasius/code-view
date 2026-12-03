@@ -3,7 +3,7 @@
 //!
 //! No observation inside its window retires it, not even one that shows the write: lists come from
 //! endpoints that lag apart, and a later answer of another source that still lags would win by
-//! rule 3 of the merge guard (rows without an update time; the module doc of `rows.rs`) and put the
+//! rule 3 of the merge guard (rows without an update time; the module doc of `merge.rs`) and put the
 //! old state back inside the window. Its expiry (the time the caller gave) does not drop it on the
 //! clock alone, since the answer asked right after the write may still lag and nothing asks again
 //! before the next interval: at the expiry the units that list its row are asked once more.

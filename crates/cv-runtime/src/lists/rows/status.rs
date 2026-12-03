@@ -1,5 +1,5 @@
 //! A row's status: its checks and votes as the app last read them, beside the copy its listings
-//! brought, and the one rule set that decides what a list shows of the two ([`columns`]).
+//! brought. What a list shows of the two is decided in `columns.rs`.
 //!
 //! A status comes two ways ([`Via`]): a request for the rows on screen (`Provider::row_statuses`),
 //! or a listing that brings its rows' statuses with them (GitHub's full search node,
@@ -11,7 +11,7 @@
 //!   requested (a card asked while this listing's request was on its way): it stays, and its
 //!   `landed` moves to now: the listing confirms it, so the card of the unit that brings the
 //!   row's status asks nothing for it (`statuses.rs` of the list pages).
-//! - A listing's copy the merge guard finds behind the held one (rule 2 of `rows.rs`) brings no
+//! - A listing's copy the merge guard finds behind the held one (rule 2 of `merge.rs`) brings no
 //!   status: its status is older than the row lists show. One refused by its ask order alone
 //!   still brings it.
 //! - A stored listed status takes the required flags of the held status by check name, and sorts
@@ -33,32 +33,11 @@
 //! and nothing is saved for it. The exception: a status that names reviewers, asked at or after
 //! the expiry of a vote or reviewer write of the user's on its row, ends that write
 //! (`overlays.rs`, rule 2); then the shown copy is rebuilt and the store's change count moves.
-//!
-//! What a list shows, row by row ([`columns`]):
-//!
-//! 1. No status held: the listing's rollup and reviewers.
-//! 2. The host answered and left the pull request out: "not reported", the listing's reviewers.
-//! 3. The checks show the status unless a listing overrules it: one that reported the checks was
-//!    sent later than the status's request, its rollup differs from the rollup the request went
-//!    out under (a check the rollup counts and the verdict does not, an optional one, leaves the
-//!    status standing), and it has a rollup that differs from the status's verdict.
-//! 4. The reviewers are the status's where it names them (an empty list included), unless a
-//!    listing that reported votes was sent later and its votes differ; elsewhere the listing's.
-//! 5. The required approvals are the status's and are never overruled.
-//!
-//! "Sent later" is the ask time of the row's last takeover that reported the field
-//! (`checks_listed`, `votes_listed` on the record), not the arrival of a card's oldest unit: a
-//! listing sent before the status that lands after it does not overrule it, nor does a listing
-//! that does not report the field (a kept rollup or a kept vote is no newer word). A status asked
-//! under another head than its row's is dropped where both name one (`Rows::observe`,
-//! `Rows::learn_status`), so a held status never names another head than its row.
 
 use std::sync::Arc;
 
 use review_core::listing::ReviewerReport;
-use review_core::{
-    Check, CheckState, PullRequestSummary, ReviewVote, Reviewer, RowStatus, WallTime,
-};
+use review_core::{CheckState, PullRequestSummary, Reviewer, RowStatus, WallTime};
 
 use super::Source;
 use super::merge::{is_newer_ask, is_other_commit};
@@ -71,6 +50,13 @@ pub struct StatusPart {
     /// The wall time the request left.
     pub asked: WallTime,
     pub under: Under,
+}
+
+impl StatusPart {
+    /// Its answer names the row's reviewers (an empty list included): the one test of it.
+    pub(super) fn names_reviewers(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| status.reviewers.is_some())
+    }
 }
 
 /// The row as it was when a status was asked.
@@ -138,14 +124,7 @@ pub(crate) struct Brought {
     pub(crate) weight: usize,
 }
 
-impl Brought {
-    /// It names the row's reviewers (an empty list included).
-    pub(super) fn names_reviewers(&self) -> bool {
-        names_reviewers(&self.part)
-    }
-}
-
-/// What a listed status does over the held one (module doc, the first three cases).
+/// What a listed status does over the held one (module doc, the first two cases).
 pub(super) enum ListedOver {
     /// None held, or the held one was asked earlier: the listed one, with the held one's required
     /// flags, is stored.
@@ -160,7 +139,7 @@ pub(super) enum ListedOver {
 pub(super) enum RequestedOver {
     /// None held, or the held one was asked earlier: the requested one is stored.
     Replaces,
-    /// The held one was asked later (rule 3's ask rule of `rows.rs`): it stays.
+    /// The held one was asked later (rule 3's ask rule of `merge.rs`): it stays.
     AskedEarlier,
     /// It was asked under another head than the row's: it is not kept.
     OtherHead,
@@ -224,7 +203,7 @@ impl StatusRecord {
 
     /// When the held status was asked, where it names the row's reviewers.
     pub(super) fn reviewers_asked(&self) -> Option<WallTime> {
-        let status = self.status.as_ref().filter(|status| names_reviewers(&status.answered))?;
+        let status = self.status.as_ref().filter(|status| status.answered.names_reviewers())?;
         Some(status.answered.asked)
     }
 
@@ -240,7 +219,7 @@ impl StatusRecord {
 
     /// What a requested `part` does over the held status at `now`, the row naming `head`: it is
     /// not kept when asked under another head than the row's, and does not replace a held status
-    /// asked later (rule 3's ask rule of `rows.rs`).
+    /// asked later (rule 3's ask rule of `merge.rs`).
     pub(super) fn requested_over(
         &self,
         part: &StatusPart,
@@ -312,83 +291,11 @@ impl StatusRecord {
     }
 }
 
-/// `part`'s answer names the row's reviewers (an empty list included).
-fn names_reviewers(part: &StatusPart) -> bool {
-    part.status.as_ref().is_some_and(|status| status.reviewers.is_some())
-}
-
-/// What a row's checks column shows, before the page's own rules (no token, a failed request).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Checks<'a> {
-    /// The listing's rollup, where it carries one.
-    Listed(Option<CheckState>),
-    /// The host answered and left the pull request out.
-    Unreported,
-    Known(&'a RowStatus),
-}
-
-/// What a row shows in its checks and approvals columns (module doc).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Columns<'a> {
-    pub checks: Checks<'a>,
-    pub reviewers: &'a [Reviewer],
-    pub required_approvals: Option<&'a Check>,
-    /// The listing overrules the status in the checks or the votes: the row asks again.
-    pub is_overruled: bool,
-}
-
-/// What `row` shows with the status `held` (module doc, rules 1 to 5).
-pub fn columns<'a>(row: &'a PullRequestSummary, held: Option<&'a HeldStatus>) -> Columns<'a> {
-    let rollup = row.checks.map(CheckState::from);
-    let listed = Columns {
-        checks: Checks::Listed(rollup),
-        reviewers: &row.reviewers,
-        required_approvals: None,
-        is_overruled: false,
-    };
-    let Some(held) = held else {
-        return listed;
-    };
-    let part = &*held.part;
-    let Some(status) = &part.status else {
-        return Columns { checks: Checks::Unreported, ..listed };
-    };
-    let is_later = |listed: Option<WallTime>| listed.is_some_and(|at| at > part.asked);
-    let are_checks_overruled = is_later(held.checks_listed)
-        && rollup != part.under.rollup
-        && rollup.is_some_and(|state| status.verdict() != Some(state));
-    let (reviewers, are_votes_overruled) = match status.reviewers.as_deref() {
-        Some(answered)
-            if is_later(held.votes_listed) && has_other_votes(&row.reviewers, answered) =>
-        {
-            (row.reviewers.as_slice(), true)
-        }
-        Some(answered) => (answered, false),
-        None => (row.reviewers.as_slice(), false),
-    };
-    let checks = if are_checks_overruled { Checks::Listed(rollup) } else { Checks::Known(status) };
-    Columns {
-        checks,
-        reviewers,
-        required_approvals: status.required_approvals.as_ref(),
-        is_overruled: are_checks_overruled || are_votes_overruled,
-    }
-}
-
-/// The listed reviewers carry a vote (GitLab's name only who is asked) that `answered` lacks.
-fn has_other_votes(listed: &[Reviewer], answered: &[Reviewer]) -> bool {
-    fn vote(reviewer: &Reviewer) -> (&str, ReviewVote) {
-        (reviewer.identity.id.as_str(), reviewer.vote)
-    }
-    listed.iter().any(|reviewer| reviewer.vote != ReviewVote::None)
-        && listed.iter().map(vote).ne(answered.iter().map(vote))
-}
-
 /// Whether a copy from `source` that takes over reports the checks and the votes: it then moves
 /// the record's `checks_listed` and `votes_listed`. A saved copy stands whole, as old as its ask,
 /// but is no live word on the votes: a saved ask after a set-back clock would count as a listing
 /// of the votes since every status of the run. A detail keeps the listings' checks and reviewers
-/// (module doc of `rows.rs`).
+/// (module doc of `merge.rs`).
 fn listed_parts(source: Source) -> (bool, bool) {
     match source {
         Source::Listing(reports) => {

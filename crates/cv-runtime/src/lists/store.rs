@@ -316,7 +316,7 @@ impl ListStore {
         let reports = record.unit.reports;
         let mut ids = Vec::with_capacity(weighed.len());
         // A change of the time a row's reviewers were named for alone is a change of the unit's
-        // disk form, not of what the lists show (module doc of `rows.rs`).
+        // disk form, not of what the lists show (module doc of `rows/merge.rs`).
         let mut saved = HashSet::new();
         for (key, weight, row, brought) in weighed {
             let incoming = Incoming::Listed(row, reports, brought);
@@ -389,7 +389,7 @@ impl ListStore {
     /// Takes in the row of a detail `by` read, asked for at `asked` ([`super::detail_row`]): it
     /// changes only what a detail owns of a row the table holds (a row a unit names, or one a
     /// write of the user's still waits on), and stores nothing for any other pull request (module
-    /// doc of `rows.rs`). In this order:
+    /// doc of `rows/merge.rs`). In this order:
     ///
     /// 1. A detail asked after now is refused: the wall clock was set back since its request (a
     ///    read-ahead can land long after it left, behind a page visit).
