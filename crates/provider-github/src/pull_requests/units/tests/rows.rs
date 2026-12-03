@@ -2,8 +2,8 @@
 //! reviewer and forgets the statuses a full search kept, the reach says when it cannot list the
 //! organizations, and the cases of the old overview tests, restored as loads.
 
-use review_core::listing::{AnswerKind, ListAsk, UnitRequest};
-use review_core::{CheckState, Provider, PullRequestScope, ReviewVote};
+use review_core::listing::{AnswerKind, ListAsk, ListUnit, Reports, ReviewerReport, UnitRequest};
+use review_core::{CheckState, Provider, PullRequestScope, PullRequestSummary, ReviewVote};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -59,8 +59,8 @@ async fn a_favorite_repository_unit_asks_no_status_also_on_a_304() {
 }
 
 /// Regression (entry 16 of the second review): a slim owner row named the requested reviewers
-/// only, and replaced the votes a full row of the same pull request brought. It names none, which
-/// the list store reads as "not reported".
+/// only, and replaced the votes a full row of the same pull request brought. It names none, and
+/// its unit says it reports no reviewers (`ReviewerReport::Unreported`).
 #[tokio::test]
 async fn a_slim_owner_row_names_no_reviewer() {
     let server = MockServer::start().await;
@@ -79,6 +79,279 @@ async fn a_slim_owner_row_names_no_reviewer() {
     let rows = answer(&provider, UnitRequest::full(acme)).await.expect("acme").rows;
     assert_eq!(numbers(&rows), [7]);
     assert!(rows[0].reviewers.is_empty(), "{:?}", rows[0].reviewers);
+}
+
+/// Whether `row` carries what `unit` says its rows report: checks, line counts, reviewers, votes.
+fn assert_reports(unit: &ListUnit, row: &PullRequestSummary) {
+    let reports = unit.reports;
+    let named = !row.reviewers.is_empty();
+    let voted = row.reviewers.iter().any(|reviewer| reviewer.vote != ReviewVote::None);
+    let said = match reports.reviewers {
+        ReviewerReport::Unreported => (false, false),
+        ReviewerReport::Asked | ReviewerReport::Requested => (true, false),
+        ReviewerReport::WithVotes => (true, true),
+    };
+    let id = unit.id.as_str();
+    assert_eq!(row.checks.is_some(), reports.checks, "{id}: checks");
+    assert_eq!(row.diff_stat.lines.is_some(), reports.line_counts, "{id}: line counts");
+    assert_eq!((named, voted), said, "{id}: reviewers {:?}", row.reviewers);
+}
+
+/// What each kind of unit says its rows report is what its mapping fills: the host answers every
+/// row with a rollup, an approval by ann, a request of cy and line counts (the REST listing
+/// carries no line counts and no reviews, as the host's listing has none).
+#[tokio::test]
+async fn each_unit_says_what_its_rows_report() {
+    let server = MockServer::start().await;
+    mount_organization(&server, "acme").await;
+    let mut rich = node("acme/app", 7, "2026-10-01T10:00:00Z", Some("SUCCESS"));
+    rich["reviewRequests"] = json!({ "nodes": [{ "requestedReviewer": {
+        "__typename": "User", "login": "cy", "databaseId": 3 } }] });
+    rich["latestOpinionatedReviews"] = json!({ "nodes": [{ "state": "APPROVED", "author": { "login": "ann", "databaseId": 1 } }] });
+    rich["additions"] = json!(5);
+    rich["deletions"] = json!(2);
+    rich["changedFiles"] = json!(1);
+    graphql("is:pr").respond_with(results(&[rich])).mount(&server).await;
+    let mut listed = fixture("pull_request");
+    if let Some(row) = listed.as_object_mut() {
+        for field in ["additions", "deletions", "changed_files"] {
+            row.remove(field);
+        }
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/acme/app/pulls"))
+        .respond_with(ok_json(json!([listed])))
+        .mount(&server)
+        .await;
+    let mine = provider_with_token(&server);
+    let owners = provider(&server, &["acme"], Some(TOKEN));
+    let (visible, role) = (PullRequestScope::Visible, PullRequestScope::ReviewRequested);
+    let cases = [
+        (&mine, query(visible), "mine:involved:open", ReviewerReport::WithVotes),
+        (&owners, query(visible), "owner:acme:open", ReviewerReport::Unreported),
+        (&mine, in_repository("acme/app", role), "", ReviewerReport::WithVotes),
+        (
+            &mine,
+            in_repository("acme/app", PullRequestScope::Repository),
+            "repo:acme/app:open",
+            ReviewerReport::Requested,
+        ),
+    ];
+
+    for (provider, ask, id, reviewers) in cases {
+        let units = provider.list_units(&ask).units;
+        let unit = if id.is_empty() { units[0].clone() } else { unit(provider, &ask, id) };
+        assert_eq!(unit.reports.reviewers, reviewers, "{}", unit.id);
+        let rows = answer(provider, UnitRequest::full(unit.clone())).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "{}", unit.id);
+        assert_reports(&unit, &rows[0]);
+    }
+}
+
+/// The fields of `row` that differ from `fullest`'s, among those its unit `reports`: the author
+/// by its account alone where the unit does not report the name; the reviewers as the report
+/// names them (every one with votes, every one by account, the pending requests alone: the
+/// fullest row's reviewers without a vote, or none); the commits only where both name them (the
+/// list store keeps the commits a row does not name).
+fn differences(
+    row: &PullRequestSummary,
+    fullest: &PullRequestSummary,
+    reports: Reports,
+) -> Vec<&'static str> {
+    let author = if reports.author_name {
+        row.author == fullest.author
+    } else {
+        row.author.id == fullest.author.id
+    };
+    let ids = |row: &PullRequestSummary, pending: bool| -> Vec<String> {
+        let named = row.reviewers.iter();
+        let mut ids: Vec<String> = named
+            .filter(|reviewer| !pending || reviewer.vote == ReviewVote::None)
+            .map(|reviewer| reviewer.identity.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let reviewers = match reports.reviewers {
+        ReviewerReport::WithVotes => row.reviewers == fullest.reviewers,
+        ReviewerReport::Asked => ids(row, false) == ids(fullest, false),
+        // The pending requests: the fullest row's reviewers without a vote, and no vote.
+        ReviewerReport::Requested => {
+            ids(row, false) == ids(fullest, true)
+                && row.reviewers.iter().all(|reviewer| reviewer.vote == ReviewVote::None)
+        }
+        ReviewerReport::Unreported => row.reviewers.is_empty(),
+    };
+    let commit = |one: &Option<String>, other: &Option<String>| {
+        one.is_none() || other.is_none() || one == other
+    };
+    [
+        (
+            "repository",
+            (&row.repository_key, &row.repository_name)
+                == (&fullest.repository_key, &fullest.repository_name),
+        ),
+        ("number and title", (row.number, &row.title) == (fullest.number, &fullest.title)),
+        ("author", author),
+        ("state", (row.state, row.is_draft) == (fullest.state, fullest.is_draft)),
+        (
+            "branches",
+            (&row.source_branch, &row.target_branch)
+                == (&fullest.source_branch, &fullest.target_branch),
+        ),
+        ("times", (row.created_at, row.updated_at) == (fullest.created_at, fullest.updated_at)),
+        ("address", row.web_url == fullest.web_url),
+        ("labels", row.labels == fullest.labels),
+        ("reviewers", reviewers),
+        ("checks", !reports.checks || row.checks == fullest.checks),
+        ("line counts", !reports.line_counts || row.diff_stat == fullest.diff_stat),
+        (
+            "commits",
+            commit(&row.head_sha, &fullest.head_sha)
+                && commit(&row.target_sha, &fullest.target_sha),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, is_same)| (!is_same).then_some(field))
+    .collect()
+}
+
+/// Pull request acme/app#7 as the REST listing names it: the author as the REST `user` object, the
+/// pending request of cy, the labels ui, api and bug in that order, both commits, no line counts
+/// (the listing has none).
+fn listed_as_rest(user: Value) -> Value {
+    let repo = json!({ "full_name": "acme/app", "name": "app" });
+    let mut listed = fixture("pull_request");
+    for (field, value) in [
+        ("number", json!(7)),
+        ("title", json!("Change 7")),
+        ("draft", json!(false)),
+        ("user", user),
+        ("html_url", json!("https://ghe.example/acme/app/pull/7")),
+        ("created_at", json!("2026-10-01T10:00:00Z")),
+        ("updated_at", json!("2026-10-01T10:00:00Z")),
+        ("requested_reviewers", json!([{ "id": 3, "login": "cy" }])),
+        ("requested_teams", json!([])),
+        (
+            "labels",
+            json!([
+                { "id": 6, "name": "ui", "color": "0e8a16", "description": null },
+                { "id": 7, "name": "api", "color": "1d76db", "description": null },
+                { "id": 5, "name": "bug", "color": "d73a4a", "description": "Something is broken" }
+            ]),
+        ),
+        ("head", json!({ "ref": "feature/7", "sha": "h7", "repo": repo })),
+        ("base", json!({ "ref": "main", "sha": "b7", "repo": repo })),
+    ] {
+        listed[field] = value;
+    }
+    if let Some(row) = listed.as_object_mut() {
+        for field in ["additions", "deletions", "changed_files"] {
+            row.remove(field);
+        }
+    }
+    listed
+}
+
+/// Pull request acme/app#7 in one state as the full search node, the repository role search, the
+/// slim owner node and the REST repository listing name it in their APIs' shapes, each with its
+/// unit and mapped row, in that order: the search node names the author as the GraphQL `author`,
+/// the REST listing as the `user` object. The two APIs name the labels in two orders, neither of
+/// them the order of the names.
+async fn mapped_through_every_unit_kind(
+    author: Value,
+    user: Value,
+) -> Vec<(ListUnit, PullRequestSummary)> {
+    let server = MockServer::start().await;
+    mount_organization(&server, "acme").await;
+    let mut searched = node("acme/app", 7, "2026-10-01T10:00:00Z", Some("SUCCESS"));
+    searched["author"] = author;
+    searched["labels"] = json!({ "nodes": [
+        { "name": "bug", "color": "d73a4a", "description": "Something is broken" },
+        { "name": "ui", "color": "0e8a16", "description": null },
+        { "name": "api", "color": "1d76db", "description": null } ] });
+    searched["reviewRequests"] = json!({ "nodes": [{ "requestedReviewer": {
+        "__typename": "User", "login": "cy", "databaseId": 3 } }] });
+    searched["latestOpinionatedReviews"] = json!({ "nodes": [
+        { "state": "APPROVED", "author": { "login": "bob", "databaseId": 2 } } ] });
+    searched["additions"] = json!(5);
+    searched["deletions"] = json!(2);
+    searched["changedFiles"] = json!(1);
+    graphql("is:pr").respond_with(results(&[searched])).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/acme/app/pulls"))
+        .respond_with(ok_json(json!([listed_as_rest(user)])))
+        .mount(&server)
+        .await;
+    let mine = provider_with_token(&server);
+    let owners = provider(&server, &["acme"], Some(TOKEN));
+    let visible = PullRequestScope::Visible;
+    let in_app = |role| in_repository("acme/app", role);
+    let kinds = [
+        (&mine, query(visible), "mine:involved:open"),
+        (&mine, in_app(PullRequestScope::ReviewRequested), ""),
+        (&owners, query(visible), "owner:acme:open"),
+        (&mine, in_app(PullRequestScope::Repository), "repo:acme/app:open"),
+    ];
+    let mut mapped = Vec::new();
+    for (provider, ask, id) in kinds {
+        let units = provider.list_units(&ask).units;
+        let unit = if id.is_empty() { units[0].clone() } else { unit(provider, &ask, id) };
+        let rows = answer(provider, UnitRequest::full(unit.clone())).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "{}", unit.id);
+        mapped.push((unit, rows[0].clone()));
+    }
+    mapped
+}
+
+/// Regression (review of the built row reports, entry 5; closing review, entries 3 and 6): one
+/// pull request in one state maps through every unit kind to rows that agree with the full node's
+/// in every field each unit says it reports. The REST listing's user object has no profile name,
+/// so its unit leaves the author's name out of its report and every search kind reports it,
+/// checked against each row both ways (the profile name is not the login). Both mappings sort the
+/// labels by name, so either sort taken out fails.
+#[tokio::test]
+async fn one_pull_request_maps_alike_through_every_unit_kind() {
+    let avatar = "https://avatars.example/u/1?v=4";
+    let author = json!({ "login": "ann", "databaseId": 1, "name": "Ann Lee", "avatarUrl": avatar });
+    let user = json!({ "id": 1, "login": "ann", "avatar_url": avatar });
+    let mapped = mapped_through_every_unit_kind(author, user).await;
+
+    let (full, fullest) = &mapped[0];
+    let everything = Reports {
+        checks: true,
+        line_counts: true,
+        reviewers: ReviewerReport::WithVotes,
+        author_name: true,
+    };
+    assert_eq!(full.reports, everything, "the full node reports every field");
+    let names: Vec<bool> = mapped.iter().map(|(unit, _)| unit.reports.author_name).collect();
+    assert_eq!(names, [true, true, true, false], "the searches name the author, REST does not");
+    for (unit, row) in &mapped {
+        assert_eq!(differences(row, fullest, unit.reports), Vec::<&str>::new(), "{}", unit.id);
+        let author = &row.author;
+        let is_named = author.login.as_deref() != Some(author.display_name.as_str());
+        assert_eq!(is_named, unit.reports.author_name, "{}: the author's name {author:?}", unit.id);
+    }
+    let labels: Vec<&str> = fullest.labels.iter().map(|label| label.name.as_str()).collect();
+    assert_eq!(labels, ["api", "bug", "ui"], "sorted by name");
+}
+
+/// Regression (closing review of the row reports, entry 1): a pull request of a deleted account
+/// changed its author at every other answer of a search and the REST listing. The search names no
+/// author for it and the REST listing GitHub's reserved `ghost` user object (from memory of
+/// GitHub's API, untested on the host): every unit kind maps one author.
+#[tokio::test]
+async fn a_deleted_accounts_pull_request_has_one_author_in_every_unit_kind() {
+    let avatar = "https://avatars.example/u/10137?v=4";
+    let user = json!({ "id": 10137, "login": "ghost", "avatar_url": avatar });
+    let mapped = mapped_through_every_unit_kind(Value::Null, user).await;
+
+    let fullest = &mapped[0].1;
+    for (unit, row) in &mapped {
+        assert_eq!(differences(row, fullest, unit.reports), Vec::<&str>::new(), "{}", unit.id);
+        assert_eq!(row.author, fullest.author, "{}: the author", unit.id);
+    }
 }
 
 /// Regression (entry 17 of the second review): a row that left a full-node search but stayed in a

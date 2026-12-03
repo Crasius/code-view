@@ -98,8 +98,9 @@
 //!   the organization is remembered without the route; before that a 404 is its failure.
 //! - No `ETag` and no changed-since parameter are documented: every answer but a walk's that a
 //!   pause ended is `Full`, and the
-//!   activity window is not applied. Checks and votes of rows on screen come through the row
-//!   statuses. The gate honours `Retry-After` and `X-RateLimit-*` (\[docs\]
+//!   activity window is not applied. A row names every reviewer with their vote and carries no
+//!   checks and no line counts ([`Reports`]); checks and votes of rows on screen come through the
+//!   row statuses. The gate honours `Retry-After` and `X-RateLimit-*` (\[docs\]
 //!   <https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits?view=azure-devops>).
 
 mod fallback;
@@ -108,7 +109,8 @@ mod walk;
 use futures_util::future::join_all;
 use review_core::http::Api;
 use review_core::listing::{
-    Keep, ListAsk, ListUnit, Listed, Rank, UnitAnswer, UnitId, UnitKind, UnitRequest, UnitRows,
+    Keep, ListAsk, ListUnit, Listed, Rank, Reports, ReviewerReport, UnitAnswer, UnitId, UnitKind,
+    UnitRequest, UnitRows,
 };
 use review_core::{ProviderError, PullRequestScope, Result, StateFilter};
 
@@ -219,7 +221,11 @@ impl Spec {
             Place::Repository(key) => (key.clone(), UnitKind::Repository, Some(key.clone())),
         };
         let label = format!("{name}{role}");
-        ListUnit { id: self.id(), label, rank, api: Api::Rest, kind, repository, batch: 1 }
+        // Every listing names each reviewer with their vote and its author by name and carries no
+        // checks and no line counts (`PullRequestDto::summary`).
+        let reports =
+            Reports { reviewers: ReviewerReport::WithVotes, author_name: true, ..Reports::NOTHING };
+        ListUnit { id: self.id(), label, rank, api: Api::Rest, kind, repository, batch: 1, reports }
     }
 }
 

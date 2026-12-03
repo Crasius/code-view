@@ -17,7 +17,7 @@ use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
 use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
-use super::rows::{Observation, Overlay, Source};
+use super::rows::{Incoming, Observation, Overlay};
 use super::state::{State, key_of};
 use super::units::{Answered, Origin, Pending, UnitError, Want};
 use crate::cache::cold::ColdTier;
@@ -108,16 +108,18 @@ impl ListStore {
         state.prune();
     }
 
-    /// The list of `key` is planned and can load: it has a recipe ([`Self::set_recipe`] set one, or
-    /// the saved entries brought it) and the store holds a record of every unit the recipe names.
-    /// A list restored without its units (only answered units are saved) is planned again.
+    /// The list of `key` has a recipe: [`Self::set_recipe`] set one, or the saved units brought
+    /// it, no change of its connection and no eviction dropped it since, and every unit it names
+    /// has a record. An entry restored without its unit files (skipped as another layout version,
+    /// or damaged, or a unit that never answered, since only answered units are saved) has none
+    /// until it is planned again: its units would have no record, so nothing would ever load them.
+    /// The cost grows with the list's own units only.
     pub fn has_recipe(&self, key: &ListKey) -> bool {
         let state = self.lock();
-        let Some(entry) = state.entries.get(key) else {
-            return false;
-        };
         let held = state.units.get(&key.connection);
-        entry.recipe.iter().all(|id| held.is_some_and(|units| units.contains_key(id)))
+        state.entries.get(key).is_some_and(|entry| {
+            entry.units().all(|id| held.is_some_and(|held| held.contains_key(id)))
+        })
     }
 
     /// Replaces `holder`'s whole lease set. The owner's wants of the units only the old set reached
@@ -228,6 +230,12 @@ impl ListStore {
         self.expired().rows.observation(key)
     }
 
+    /// The update time a full reviewer report named the held reviewers of `key` for.
+    #[cfg(test)]
+    pub(crate) fn named_for(&self, key: &PullRequestKey) -> Option<review_core::Timestamp> {
+        self.lock().rows.saved(key).and_then(|saved| saved.named_for())
+    }
+
     /// Up to `limit` rows, one per pull request, where `text` (any case) is in the title, author,
     /// repository or a label, or is the number (with or without `#`/`!`). The rows of that number
     /// lead and are never cut, then titles that start with the text, then the newest created
@@ -257,7 +265,9 @@ impl ListStore {
         found.into_iter().map(|(_, key, row)| (key.clone(), Arc::clone(row))).collect()
     }
 
-    /// Takes in the answer of `unit` to a fetch sent at `asked`.
+    /// Takes in the answer of `unit` to a fetch sent at `asked`. When it changed what a unit file
+    /// saves of a row, every unit that lists the row is saved again with it, as [`Self::learn_row`]
+    /// does for a detail; an answer that changes nothing saved marks nothing.
     pub fn merge_answer(&self, unit: &UnitKey, asked: WallTime, answer: UnitRows) -> Merged {
         let now = self.clock.wall();
         let UnitRows { rows, kind, truncated, window, page_size, found, access } = answer;
@@ -277,19 +287,21 @@ impl ListStore {
         if record.is_older(asked, now) {
             return Merged::Refused;
         }
-        let observation = Observation { asked, source: Source::Listing };
+        let reports = record.unit.reports;
         let mut ids = Vec::with_capacity(weighed.len());
-        let mut is_changed = false;
+        // A change of the time a row's reviewers were named for alone is a change of the unit's
+        // disk form, not of what the lists show (module doc of `rows.rs`).
+        let mut saved = HashSet::new();
         for (key, weight, row) in weighed {
-            is_changed |= rows.observe(&key, row, observation, weight, now);
+            let incoming = Incoming::Listed(row, reports);
+            if rows.observe(&key, incoming, asked, weight, now).is_saved {
+                saved.insert(key.clone());
+            }
             ids.push(key);
         }
         // An answer asked at or after an overlay's expiry ends it, whether the unit still lists
         // the row or listed it before (a merge leaves the open list).
         rows.settle(asked, |key| ids.contains(key) || record.ids.contains(key));
-        if is_changed {
-            record.content += 1;
-        }
         record.answered(
             asked,
             now,
@@ -297,6 +309,14 @@ impl ListStore {
             tick,
         );
         record.weigh(rows);
+        // Every unit that lists a row whose saved form moved, the answering one included, is
+        // saved again with the table's copy, so the files one save writes agree (`persist.rs`).
+        if !saved.is_empty() {
+            let listing = units.get_mut(&unit.connection).into_iter().flat_map(HashMap::values_mut);
+            for record in listing.filter(|record| record.ids.iter().any(|id| saved.contains(id))) {
+                record.content += 1;
+            }
+        }
         state.take_found(unit, found, kind, tick);
         state.evict();
         Merged::Taken
@@ -353,8 +373,7 @@ impl ListStore {
         let Some(before) = state.rows.observed(key).cloned() else {
             return;
         };
-        let observation = Observation { asked, source: Source::Detail };
-        state.rows.observe(key, row, observation, weight, now);
+        state.rows.observe(key, Incoming::Detail(row), asked, weight, now);
         if state.rows.observed(key) != Some(&before) {
             let listing = state.units.values_mut().flat_map(HashMap::values_mut);
             for record in listing.filter(|record| record.ids.contains(key)) {
