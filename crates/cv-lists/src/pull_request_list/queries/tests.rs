@@ -4,8 +4,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cv_runtime::lists::ListKey;
 use cv_runtime::lists::policy::{BACKGROUND, KEPT, Schedule};
+use cv_runtime::lists::{ListKey, Origin, UnitNote};
 use cv_services::Services;
 use cv_testkit::clock::ManualClock;
 use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, ask_unit, unit};
@@ -258,12 +258,22 @@ struct Rig {
     queries: ConnectionQueries,
     favorites: FavoriteQueries,
     clock: ManualClock,
-    _scratch: ScratchDir,
+    scratch: ScratchDir,
 }
 
 impl Rig {
     fn new(name: &str, host: &Host, stars: &[&str]) -> Self {
-        let scratch = ScratchDir::new(name);
+        Self::in_dir(ScratchDir::new(name), host, stars)
+    }
+
+    /// The app started again on the same data folder: the lists come back as saved copies.
+    fn restart(self, host: &Host) -> Self {
+        let Self { services, scratch, .. } = self;
+        drop(services);
+        Self::in_dir(scratch, host, &[])
+    }
+
+    fn in_dir(scratch: ScratchDir, host: &Host, stars: &[&str]) -> Self {
         let provider = host.clone();
         let mut services =
             Services::new(egui::Context::default(), scratch.app_paths(), move |_, _| {
@@ -281,7 +291,7 @@ impl Rig {
         services.set_clock(Arc::new(clock.clone()));
         let queries = ConnectionQueries::default();
         let favorites = FavoriteQueries::default();
-        Self { services, queries, favorites, clock, _scratch: scratch }
+        Self { services, queries, favorites, clock, scratch }
     }
 
     /// The start of a frame: the cards built and synced with the lists' views.
@@ -304,23 +314,27 @@ impl Rig {
     }
 
     /// Frames until `is_done` holds.
-    fn frames_until(&mut self, what: &str, is_done: impl Fn(&Self) -> bool) {
+    fn frames_until(&mut self, what: &str, mut is_done: impl FnMut(&Self) -> bool) {
         cv_testkit::poll_until(what, || {
             self.frame();
             is_done(self)
         });
     }
 
-    /// Frames until `key` has nothing left to do, then three more: a load that starts at the
-    /// landing's tick goes out in them.
+    /// Frames until `key` has nothing left to do at the end of two frames in a row, then one more,
+    /// whose tick writes the last landing's journal line. A landing that falls after a frame's
+    /// lease set read its flight leaves the list settled at that frame's end; the ask it owes goes
+    /// out in the next frame's lease set, which the second check sees as the owner's pending want.
     fn settle(&mut self, key: &ListKey) {
+        let mut was_settled = false;
         self.frames_until("the list to settle", |rig| {
-            rig.services.lists.is_settled(std::slice::from_ref(key))
-                && rig.services.background.running() == 0
+            let is_settled = rig.services.lists.is_settled(std::slice::from_ref(key))
+                && rig.services.background.running() == 0;
+            let is_done = was_settled && is_settled;
+            was_settled = is_settled;
+            is_done
         });
-        for _ in 0..3 {
-            self.frame();
-        }
+        self.frame();
     }
 
     fn loads_of(&self, unit: &str) -> Vec<&str> {
@@ -426,10 +440,13 @@ fn an_expanded_card_whose_flying_load_fails_is_asked_by_the_owner() {
 
     collapse_and_expand_the_card(&mut rig);
     hold.release();
+    rig.frames_until("the owner's ask to land", |rig| {
+        let by_owner = rig.loads_of(&open).iter().any(|line| line.contains(" user loaded"));
+        host.asked(&open) == 2 && by_owner
+    });
     rig.settle(&key);
     let loads = rig.loads_of(&open);
     assert_eq!(host.asked(&open), 2, "the failed load and the owner's ask: {loads:?}");
-    assert!(loads.iter().any(|line| line.contains(" user loaded")), "by the owner: {loads:?}");
 }
 
 /// Regression (review of prl-fast-proof-fix2): the card's load landed after the frame's sync, so
@@ -487,6 +504,68 @@ fn expanding_a_card_of_two_units_one_flying_asks_neither_by_the_owner() {
     assert_eq!(host.asked(flying), 1, "the flying load answers the card: {loads:?}");
     let by_owner = loads.iter().filter(|line| line.contains(" user loaded")).count();
     assert_eq!(by_owner, 0, "the owner asked neither unit: {loads:?}");
+}
+
+/// The card was collapsed until its answer was older than a lease's `on_lease`, with no load in
+/// flight: expanding it asks by the owner (`queries::card::is_stale`, the age leg).
+#[test]
+fn expanding_a_card_whose_answer_aged_past_on_lease_asks_by_the_owner() {
+    let open = overview_unit();
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![samples::summary("acme/app", 1)]));
+    let mut rig = Rig::new("lists-expand-aged", &host, &[]);
+    rig.frames_until("the card's first answer", |rig| !rig.loads_of(&open).is_empty());
+    let key = card_key(&rig);
+    rig.settle(&key);
+
+    rig.services.settings.collapsed_connections.insert("gl".to_owned());
+    rig.frame();
+    rig.clock.advance(Schedule::unseen().on_lease + Duration::from_secs(1));
+    rig.frame();
+    rig.services.settings.collapsed_connections.remove("gl");
+    rig.queries.expand(&rig.services, "gl");
+    rig.settle(&key);
+    let loads = rig.loads_of(&open);
+    assert_eq!(host.asked(&open), 2, "the first load and the owner's: {loads:?}");
+    assert!(loads.iter().any(|line| line.contains(" user loaded")), "by the owner: {loads:?}");
+}
+
+/// After a restart the collapsed card shows the saved copy of the earlier run, dated now: expanding
+/// it asks by the owner (`queries::card::is_stale`, the saved leg).
+#[test]
+fn expanding_a_restored_card_asks_by_the_owner() {
+    let open = overview_unit();
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![samples::summary("acme/app", 1)]));
+    let rig = {
+        let mut rig = Rig::new("lists-expand-restored", &host, &[]);
+        rig.frames_until("the card's first answer", |rig| !rig.loads_of(&open).is_empty());
+        let key = card_key(&rig);
+        rig.settle(&key);
+        let cold = rig.scratch.app_paths().cold_cache_dir();
+        let files = |kind: &str| std::fs::read_dir(cold.join(kind)).map_or(0, Iterator::count);
+        cv_testkit::poll_until("the list on the disk", || {
+            files("list-unit") >= 1 && files("list-entry") >= 1
+        });
+        rig
+    };
+
+    let mut rig = rig.restart(&host);
+    rig.services.settings.collapsed_connections.insert("gl".to_owned());
+    rig.frames_until("the saved copy", |rig| {
+        let restored = |note: &UnitNote| note.origin == Some(Origin::Restored);
+        let view =
+            rig.queries.cards().first().and_then(|card| rig.services.lists.view(card.key()?));
+        view.is_some_and(|view| {
+            view.known == Some(Origin::Restored) || view.units.iter().any(restored)
+        })
+    });
+    assert_eq!(host.asked(&open), 1, "a collapsed card loads nothing");
+    let key = card_key(&rig);
+    rig.services.settings.collapsed_connections.remove("gl");
+    rig.queries.expand(&rig.services, "gl");
+    rig.settle(&key);
+    let loads = rig.loads_of(&open);
+    assert_eq!(host.asked(&open), 2, "the earlier run's load and the owner's: {loads:?}");
+    assert!(loads.iter().any(|line| line.contains(" user loaded")), "by the owner: {loads:?}");
 }
 
 /// Regression (review of prl-interest-b-fix2): with gone repositories of two connections behind

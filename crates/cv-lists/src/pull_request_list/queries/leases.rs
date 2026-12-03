@@ -53,12 +53,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cv_runtime::lists::policy::{BACKGROUND, KEPT, SHOWN, Schedule};
+use cv_runtime::lists::policy::{BACKGROUND, KEPT, SHOWN};
 use cv_runtime::lists::{ConnectionStamp, Lease, ListKey, Origin, UnitNote, Want};
 use cv_services::Services;
 use cv_services::lists::Lists;
 use review_core::WallTime;
 
+use super::card::is_stale;
 use super::listing::Asked;
 
 /// The owner's refresh and retry.
@@ -327,8 +328,9 @@ impl Leasing {
         for (key, at) in &self.asked {
             // A landing writes the store before it leaves the flight: read in the other order, a
             // load that lands between the reads shows as neither served nor flying and the card's
-            // ask is owed a second time.
-            let is_flying = lists.is_loading(key);
+            // ask is owed a second time. Only a key in the set reads the flight (no lock for one
+            // off it, which is never owed here).
+            let is_flying = keys.contains(key) && lists.is_loading(key);
             if lists.is_served(key, *at) {
                 served.push(key.clone());
             } else if keys.contains(key) && !is_flying && !lists.is_checking(key) {
@@ -366,17 +368,15 @@ fn is_answered(lists: &Lists, key: &ListKey) -> bool {
     lists.view(key).is_some_and(|view| view.units.iter().any(answered))
 }
 
-/// The list of `key` shows a fresh answer now: no saved copy of an earlier run, and its oldest
-/// answer no older than a lease's `on_lease` at `now`. The live counterpart of a card's `is_due`
-/// (`queries::card`), which reads the card as the frame's sync copied it: an expand passes this
-/// as its `is_done` ([`Leasing::ask_unless_flying`]), so a load that landed after that sync, or
-/// lands between the flight's read and this one, is not asked again.
+/// The list of `key` shows a fresh answer now: not stale by the rule a card's `is_due` reads
+/// ([`is_stale`]), here on the live view rather than the card as the frame's sync copied it. An
+/// expand passes this as its `is_done` ([`Leasing::ask_unless_flying`]), so a load that landed
+/// after that sync, or lands between the flight's read and this one, is not asked again.
 pub(crate) fn is_fresh(lists: &Lists, key: &ListKey, now: WallTime) -> bool {
-    let on_lease = Schedule::unseen().on_lease;
     lists.view(key).is_some_and(|view| {
         let is_saved = view.known == Some(Origin::Restored)
             || view.units.iter().any(|note| note.origin == Some(Origin::Restored));
-        !is_saved && view.age.is_some_and(|at| now.since(at) <= on_lease)
+        !is_stale(is_saved, view.age, now)
     })
 }
 
