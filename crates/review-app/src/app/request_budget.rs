@@ -904,8 +904,6 @@ fn pipelines_tab_loads_jobs_of_the_head_run_only() {
     );
     assert!(needs >= 1, "and its needs");
 
-    // The stages show once the jobs answered; the run's bridges may still be on their way.
-    wait_background_idle_without_frames(&harness);
     fixture.recorder.enter("back and again");
     harness.click_at(harness.get_by_role_and_label(egui::Role::Link, "Pipelines").rect());
     wait_until_unsettled(&mut harness, "the checks table", |harness| {
@@ -1808,8 +1806,10 @@ fn wait_background_idle_without_frames(harness: &Harness<'_, ReviewApp>) {
 /// Waits in real time, without a frame, until no request to `origin`'s `api` holds a slot of its
 /// paused gate or waits for one. A request let through before the pause holds its slot until the
 /// head of its answer is back, so it has reached the host by then; every later one waits out the
-/// pause or fails at the gate. So the next request the host sees is "Retry now"'s probe, and a hold
-/// or a phase armed after this one meets no request of an earlier phase still on its way. Not
+/// pause or fails at the gate. So the next request of this `api` that the host sees is "Retry
+/// now"'s probe, for as long as the pause lasts; requests of the host's other API are not covered.
+/// A hold or a phase of this `api` armed after this one meets no request of an earlier phase still
+/// on its way. Not
 /// [`wait_background_idle_without_frames`]: a request that waits out the pause keeps its work
 /// running until the pause ends.
 fn wait_for_the_paused_gate_to_drain(origin: &str, api: review_core::http::Api) {
