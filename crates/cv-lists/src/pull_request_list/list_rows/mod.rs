@@ -8,10 +8,11 @@
 //! a hairline, a button that opens the pull request on its Files tab. The right columns have fixed widths, so
 //! they line up from row to row and across cards. The size column keeps its place while its
 //! numbers load ([`cv_services::diff_stats`]), so nothing moves when they arrive. A row the
-//! pointer rests on ([`dwell`]) goes to the page, which warms its pull request. J and K move the
-//! keyboard focus from row to row ([`keys`]). A 2 px edge on a row's left says how current it is
-//! ([`edge`]); a bar on a card's header says the card's listing is refreshing ([`refresh_bar`]).
-//! Both live in [`freshness`].
+//! pointer rests on ([`dwell`]) goes to the page, which warms its pull request. A 2 px edge on a
+//! row's left says how current it is ([`edge`]); a bar on a card's header says the card's listing
+//! is refreshing ([`refresh_bar`]). Both live in [`freshness`]. J and K move the keyboard focus
+//! from row to row, and rows that come or go above the screen by themselves move nothing on it;
+//! both set the scroll offset ([`scroll`]).
 //!
 //! The overview can group each card's rows by repository ([`cards::sections`], an option on by
 //! default):
@@ -26,13 +27,15 @@ mod freshness;
 mod header;
 mod indicators;
 mod item;
-mod keys;
 mod leaving;
 mod notes;
 mod pending;
+mod scroll;
 mod size;
 
 use std::collections::BTreeSet;
+use std::iter::Sum;
+use std::ops::{Add, Mul};
 
 use cv_base::theme::{self, icons, style};
 use cv_runtime::lists::UnitKey;
@@ -54,7 +57,8 @@ pub(crate) use self::filter::RowFilter;
 use self::freshness::edge;
 use self::freshness::refresh_bar::{self, CardRefresh};
 use self::item::{ItemRow, RepositoryName, RowPick};
-use self::keys::RowKeys;
+use self::scroll::anchor::{self, Anchor};
+use self::scroll::keys::RowKeys;
 use super::favorites::{FavoriteQueries, HiddenFavorites};
 use super::filters::BROWSE_REPOSITORIES;
 use super::interest::Interest;
@@ -209,13 +213,20 @@ impl Group<'_> {
         }
     }
 
-    fn body_height(&self) -> f32 {
-        self.body.iter().map(row_height).sum()
+    /// The card's height this frame, as the paint sums it.
+    fn height(&self) -> f32 {
+        self.height_as()
     }
 
-    /// The card's height this frame: the body grows and shrinks with `opening`.
-    fn height(&self) -> f32 {
-        HEADER_HEIGHT + self.body_height() * self.opening
+    /// The card's height this frame, summed in `T`: the header and the rows' heights, the body
+    /// grown and shrunk with `opening`. The paint sums in `f32`; the scroll anchor sums in `f64`,
+    /// as it adds the rows to a card's top ([`scroll::anchor`]).
+    fn height_as<T>(&self) -> T
+    where
+        T: From<f32> + Sum + Add<Output = T> + Mul<Output = T>,
+    {
+        let body: T = self.body.iter().map(|row| T::from(row_height(row))).sum();
+        T::from(HEADER_HEIGHT) + body * T::from(self.opening)
     }
 
     /// The pull request rows that can take the keyboard: none while the card is closed.
@@ -348,63 +359,85 @@ pub(crate) fn show(
     let mut keys = RowKeys::load(ui.ctx(), keys_id);
     keys.read(ui, || groups.iter().map(Group::focusable_rows).sum());
     let mut drawn = Drawn { navigator, painted: visible, keys, next_row: 0 };
+    let anchor_id = anchor::id(ui);
+    let mut anchor = Anchor::load(ui.ctx(), anchor_id);
+    anchor.measure(&groups);
+    let listed = anchor::listed(queries, lane, hosts);
+    let jumps = drawn.keys.target().is_some();
+    let placed = anchor.placed(ui.ctx(), &groups, (listed, filter), jumps);
     let mut action = None;
-    egui::ScrollArea::vertical().id_salt("pull_request_rows").auto_shrink(false).show_viewport(
-        ui,
-        |ui, viewport| {
-            let total: f32 =
-                GROUP_GAP + groups.iter().map(|group| group.height() + GROUP_GAP).sum::<f32>();
-            ui.set_min_height(total);
-            let column = Column { origin: ui.max_rect().min, width: ui.available_width() };
-            let viewport = viewport.translate(column.origin.to_vec2());
-            if let Some(rect) = drawn.keys.target().and_then(|place| column.row(&groups, place)) {
-                ui.scroll_to_rect(rect, None);
-            }
-            let palette = theme::palette(ui.ctx());
-            let mut top = column.origin.y + GROUP_GAP;
-            for group in &groups {
-                let card = column.card(top, group);
-                top = card.bottom() + GROUP_GAP;
-                if !card.intersects(viewport) {
-                    drawn.next_row += group.focusable_rows();
-                    continue;
-                }
-                drawn.painted.cards.insert(group.key().to_owned());
-                ui.painter().add(style::card_shadow(&palette).as_shape(card, style::RADIUS_CARD));
-                ui.painter().rect_filled(card, style::RADIUS_CARD, palette.surface);
-                let header = Rect::from_min_size(card.min, vec2(card.width(), HEADER_HEIGHT));
-                let is_collapsible =
-                    queries.is_collapsible() || matches!(group.header, Header::Favorites { .. });
-                let picked = header::paint(ui, header, group, is_collapsible, drawn.navigator);
-                action = action.take().or(picked);
-                if group.opening > 0.0 {
-                    ui.painter().hline(
-                        card.x_range(),
-                        header.bottom() - 0.5,
-                        Stroke::new(1.0, palette.border),
-                    );
-                    // Rows are clipped to the card, so opening and closing slide them under its edge.
-                    let mut body = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt(("pull_request_group", group.key()))
-                            .max_rect(card),
-                    );
-                    body.set_clip_rect(card.intersect(ui.clip_rect()));
-                    let picked = paint_body(&mut body, card, viewport, group, input, &mut drawn);
-                    action = action.take().or(picked);
-                }
-                // After the seam's line, which the bar of an open card covers.
-                refresh_bar::paint(ui, header, group);
-                ui.painter().rect_stroke(
-                    card,
-                    style::RADIUS_CARD,
-                    Stroke::new(1.0, palette.border),
-                    StrokeKind::Inside,
-                );
-            }
-        },
-    );
+    let mut shown = Rect::NOTHING;
+    let scroll = egui::ScrollArea::vertical().id_salt("pull_request_rows").auto_shrink(false);
+    let output = ui.scope(|ui| {
+        cv_widgets::scroll::placed(ui, scroll, placed).show_viewport(ui, |ui, viewport| {
+            shown = viewport;
+            let picked = paint_cards(ui, viewport, &groups, input, &mut drawn);
+            action = action.take().or(picked);
+        })
+    });
+    anchor.keep(&groups, shown, &output.inner.state);
+    anchor.store(ui.ctx(), anchor_id);
     drawn.keys.store(ui.ctx(), keys_id);
+    action
+}
+
+/// The cards in the scroll area's content, painted where they meet `viewport` (the content's
+/// part on screen); J and K scroll to their row.
+fn paint_cards(
+    ui: &mut Ui,
+    viewport: Rect,
+    groups: &[Group<'_>],
+    input: &ListInput<'_>,
+    drawn: &mut Drawn<'_>,
+) -> Option<ListAction> {
+    let total: f32 = GROUP_GAP + groups.iter().map(|group| group.height() + GROUP_GAP).sum::<f32>();
+    ui.set_min_height(total);
+    let column = Column { origin: ui.max_rect().min, width: ui.available_width() };
+    let viewport = viewport.translate(column.origin.to_vec2());
+    if let Some(rect) = drawn.keys.target().and_then(|place| column.row(groups, place)) {
+        ui.scroll_to_rect(rect, None);
+    }
+    let palette = theme::palette(ui.ctx());
+    let mut action = None;
+    let mut top = column.origin.y + GROUP_GAP;
+    for group in groups {
+        let card = column.card(top, group);
+        top = card.bottom() + GROUP_GAP;
+        if !card.intersects(viewport) {
+            drawn.next_row += group.focusable_rows();
+            continue;
+        }
+        drawn.painted.cards.insert(group.key().to_owned());
+        ui.painter().add(style::card_shadow(&palette).as_shape(card, style::RADIUS_CARD));
+        ui.painter().rect_filled(card, style::RADIUS_CARD, palette.surface);
+        let header = Rect::from_min_size(card.min, vec2(card.width(), HEADER_HEIGHT));
+        let is_collapsible =
+            input.queries.is_collapsible() || matches!(group.header, Header::Favorites { .. });
+        let picked = header::paint(ui, header, group, is_collapsible, drawn.navigator);
+        action = action.take().or(picked);
+        if group.opening > 0.0 {
+            ui.painter().hline(
+                card.x_range(),
+                header.bottom() - 0.5,
+                Stroke::new(1.0, palette.border),
+            );
+            // Rows are clipped to the card, so opening and closing slide them under its edge.
+            let mut body = ui.new_child(
+                egui::UiBuilder::new().id_salt(("pull_request_group", group.key())).max_rect(card),
+            );
+            body.set_clip_rect(card.intersect(ui.clip_rect()));
+            let picked = paint_body(&mut body, card, viewport, group, input, drawn);
+            action = action.take().or(picked);
+        }
+        // After the seam's line, which the bar of an open card covers.
+        refresh_bar::paint(ui, header, group);
+        ui.painter().rect_stroke(
+            card,
+            style::RADIUS_CARD,
+            Stroke::new(1.0, palette.border),
+            StrokeKind::Inside,
+        );
+    }
     action
 }
 
@@ -667,6 +700,7 @@ pub(super) mod tests {
     use review_core::{DiffStat, ProviderKind, PullRequestSummary, UserIdentity};
     use review_store::{Favorites, RepositorySections, SectionCard, SectionKey};
 
+    use super::scroll::anchor::{self, Anchor};
     use super::{
         Columns, EmptyOffer, Hosts, ListAction, ListInput, Painted, ROW_HEIGHT, RowFilter, show,
     };
@@ -674,6 +708,7 @@ pub(super) mod tests {
     use crate::pull_request_list::queries::{ConnectionQueries, ConnectionResult, Moment};
     use crate::pull_request_list::statuses::RowStatuses;
 
+    pub(in crate::pull_request_list) mod anchor_scenes;
     mod sources;
     mod truth;
     mod waits;
@@ -713,6 +748,8 @@ pub(super) mod tests {
         moment: Moment,
         /// What the cards' chips asked for: "refresh {card}", "resume {origin}".
         chip_asks: Vec<String>,
+        /// The list's scroll offset after the last frame.
+        offset: f32,
     }
 
     fn scene(has_token: bool) -> Scene {
@@ -738,6 +775,7 @@ pub(super) mod tests {
             pauses: Pauses::default(),
             moment: Moment::at(review_core::WallTime::from_unix_millis(1_700_000_000_000)),
             chip_asks: Vec::new(),
+            offset: 0.0,
         }
     }
 
@@ -769,6 +807,7 @@ pub(super) mod tests {
                         offer: EmptyOffer::Nothing,
                     };
                     let action = show(ui, &input, &mut scene.navigator, &mut scene.painted);
+                    scene.offset = Anchor::offset_for_test(ui.ctx(), anchor::id(ui));
                     scene.asked_to_count |= matches!(action, Some(ListAction::CountLines(_)));
                     scene.retries += usize::from(matches!(action, Some(ListAction::Retry)));
                     match action {

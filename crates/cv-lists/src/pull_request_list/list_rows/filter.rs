@@ -10,6 +10,7 @@ use super::super::person::PersonMatch;
 use super::ListAction;
 
 /// The overview's repository choice and a repository list's person, applied to loaded rows.
+#[derive(Clone, PartialEq)]
 pub(crate) struct RowFilter {
     repository: Option<(String, String)>,
     person: Option<PersonMatch>,

@@ -1,5 +1,5 @@
 //! Where the cards and their rows lie in the list's scroll area, drawn or not: the list paints
-//! from it, and J and K ([`super::keys`]) scroll to a row that is not drawn yet; and where a row's
+//! from it, and J and K ([`super::scroll::keys`]) scroll to a row that is not drawn yet; and where a row's
 //! columns lie across a card ([`Columns`]).
 
 use cv_base::theme::style;

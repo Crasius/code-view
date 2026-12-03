@@ -1306,6 +1306,35 @@ fn a_failed_unit_is_retried_within_its_bound() {
     }
 }
 
+/// While a host's pause holds, no load is decided, the owner's refresh and a limited unit's retry
+/// included, except one armed probe: none while the pause is not armed, at most one load of cause
+/// probe while it is, and none while a unit of that host is in flight.
+#[test]
+fn no_load_is_decided_while_a_pause_holds_except_one_armed_probe() {
+    let mut probes = 0;
+    for seed in 0..CASES {
+        let mut draw = Gen(seed);
+        let (mut case, now) = drawn_case(&mut draw);
+        let until = now.wall.plus(Duration::from_secs(1 + draw.below(3_600)));
+        let is_armed = draw.chance(50);
+        let paused = Paused { until, is_armed };
+        case.hosts.set_gate(stamp(), Api::Rest, Gate { pause: Some(paused), quota: None });
+        let flies = draw.chance(30);
+        if flies {
+            let count = u64::try_from(case.units.len()).unwrap();
+            let index = usize::try_from(draw.below(count)).unwrap();
+            case.in_flight.insert(case.units[index].key.clone());
+        }
+        let loads = case.loads(now);
+        let allowed = usize::from(is_armed && !flies);
+        let what = format!("case {seed}, armed {is_armed}, in flight {flies}: {loads:?}");
+        assert!(loads.len() <= allowed, "{what}");
+        assert!(loads.iter().all(|(_, _, cause)| *cause == Cause::Probe), "{what}");
+        probes += loads.len();
+    }
+    assert!(probes > 0, "an armed probe went in some case");
+}
+
 /// Regression (review of prl-schedule, finding 9): kept and background units shared the idle
 /// ceiling with the shown ones, so one look at another state filter (its cards stay leased in the
 /// background) slowed the shown Favorite and Rest units from 222 s to 439 s. The shown and kept units

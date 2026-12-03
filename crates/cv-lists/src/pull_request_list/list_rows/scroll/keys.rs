@@ -1,6 +1,6 @@
 //! J and K on a pull request list: the keyboard focus moves from row to row over the open cards,
 //! in the order they are drawn; the first J (or K) focuses the first row. Enter then opens the
-//! focused row and Shift+Enter its Files tab ([`super::item`]).
+//! focused row and Shift+Enter its Files tab ([`super::super::item`]).
 //!
 //! Rows are painted only where they meet the viewport, and egui drops the focus of a widget that
 //! is not drawn. So a key names a target row: the list scrolls it into view, and the row takes the
@@ -11,7 +11,7 @@ use egui::{Context, Id, Key, Modifiers, Ui};
 
 /// The list's keyboard state, kept between frames in egui's memory.
 #[derive(Clone, Copy, Default)]
-pub(super) struct RowKeys {
+pub(in super::super) struct RowKeys {
     /// The row that had the keyboard when last drawn: its place among the rows, and its id.
     focused: Option<(usize, Id)>,
     /// The row J or K moved to, focused once it is drawn.
