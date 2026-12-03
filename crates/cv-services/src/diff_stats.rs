@@ -5,8 +5,9 @@
 //! revision (head commit) they were counted for: an unchanged pull request is never asked again,
 //! and a pushed one never shows the numbers of its older head. A row listed without a head is
 //! counted under its update time, and that count stays the row's when a later listing or detail
-//! names its head at the same update time (a GitHub search row of a host that answered no line
-//! counts, a GitLab or Azure DevOps row listed before its head was known).
+//! names its head at the same update time (a GitLab merge request listed before its head was
+//! known, a search row without line counts). A row without an update time (Azure DevOps) has no
+//! such count: it is counted again once its head is known.
 //!
 //! - GitLab: one GraphQL request (`diffStatsSummary`) for every listed merge request of a project.
 //!   Without a token GitLab allows few GraphQL requests an hour, so anonymous rows wait for the
@@ -165,10 +166,10 @@ impl Entry {
     /// The entry is `row`'s current one: kept for its revision, or kept under its update time
     /// while it had no head and the row now names one at the same update time (a row a search
     /// listed without a head and without line counts, which its repository's listing or a detail
-    /// then lists with its head). A head never reads like an update time.
+    /// then lists with its head). A head never reads like an update time. An entry kept under no
+    /// revision (a row without head and update time) answers only for such a row.
     fn is_for(&self, row: &StatRow) -> bool {
-        self.revision == row.revision
-            || (row.head_sha.is_some() && self.revision.is_some() && self.revision == row.updated)
+        self.revision == row.revision || (self.revision.is_some() && self.revision == row.updated)
     }
 }
 
@@ -679,6 +680,24 @@ mod tests {
         assert!(!stats.is_due(&with_head), "the same pull request is not counted again");
         let updated = StatRow { updated: Some("1700000000000000001".into()), ..with_head };
         assert!(stats.is_due(&updated), "a later update time asks again");
+    }
+
+    /// Regression (closing review of prl-units-tidy, entry 6): nothing pinned that a count kept
+    /// for a row without a head and without an update time (Azure DevOps lists none) stays out of
+    /// the rule above: kept under no revision, it would answer for every head the row names later.
+    /// The row is counted again once its head is known.
+    #[test]
+    fn a_count_kept_without_a_head_or_an_update_time_never_answers_for_a_head() {
+        let mut stats = DiffStats::default();
+        let listed = row(ProviderKind::AzureDevOps, true, DiffStat::default());
+        let azure =
+            StatRow { is_favorite: true, revision: None, updated: None, head_sha: None, ..listed };
+        arrived(&mut stats, &azure, Arrival::Done(DiffStat::new(5, 1, 2)));
+
+        let with_head =
+            StatRow { revision: Some("head1".into()), head_sha: Some("head1".into()), ..azure };
+        assert!(stats.is_due(&with_head), "counted again once its head is known");
+        assert_ne!(stats.shown(&with_head), Shown::Counted(DiffStat::new(5, 1, 2)));
     }
 
     #[test]
