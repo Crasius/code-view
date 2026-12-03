@@ -26,8 +26,9 @@
 //! change of the host's here too). The rows written since the card last looked
 //! ([`cv_services::writes::Writes::keys_since`]) are followed, not marked, also when a write and a
 //! host answer meet in one sync, and a row a write or a detail (the page's, or the list's
-//! read-ahead: `Lists::detail_reader`) moved out of the card's filter leaves eased ([`Leaving`]):
-//! a merge read ahead fades out without a list request. The row the pointer rested on in the last
+//! read-ahead: `Lists::detail_reader`) moved out of the card's filter leaves eased
+//! ([`Leaving`](super::Leaving), `leave.rs`): a merge read ahead fades out without a list
+//! request. The row the pointer rested on in the last
 //! frame (`RowChanges::take_rest`) is followed like a written row, so a change that lands under the
 //! resting pointer is never painted as a mark. A row whose last copy the pull request page read
 //! (`Lists::is_from_page`) was seen there: a head, update or state the page read marks nothing,
@@ -60,12 +61,14 @@ use review_core::{PullRequestState, PullRequestSummary, WallTime};
 
 use super::super::changes::RowChanges;
 use super::sources::Source;
-use super::{ConnectionResult, LEAVE_SECONDS, Leaving, key_of};
+use super::{ConnectionResult, LEAVE_SECONDS, key_of};
 use cv_runtime::lists::{ListKey, ListView, Origin};
 
 use self::held::HeldStatuses;
+use self::leave::{Mover, leave};
 
 mod held;
+mod leave;
 
 /// Who syncs the cards: the shown page, whose read counts as showing its lists, or a page kept while
 /// another one shows (`PullRequestListPage::catch_up`), whose read does not
@@ -316,48 +319,6 @@ fn seen_on_page(card: &mut ConnectionResult, services: &Services, changes: u64) 
 /// Each unit of `view` with its answer time, in recipe order.
 fn answers(view: &ListView) -> Vec<(UnitId, Option<WallTime>)> {
     view.units.iter().map(|note| (note.id.clone(), note.answered_at)).collect()
-}
-
-/// What may have moved rows out of a card's filter since it last looked.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mover {
-    /// A write of the user's was logged: every row it moved out leaves.
-    OwnWrite,
-    /// No write: only a row whose last copy a detail brought leaves.
-    Detail,
-}
-
-/// The rows of the old copy that `rows` no longer lists and that the lists now show in a state the
-/// card's filter leaves out start to leave, at their old place, as far as `mover` explains them
-/// (module doc).
-fn leave(
-    card: &mut ConnectionResult,
-    services: &Services,
-    rows: &[PullRequestSummary],
-    now: f64,
-    mover: Mover,
-) {
-    let Some(old) = &card.shown.rows else {
-        return;
-    };
-    let listed: HashSet<(&str, u64)> =
-        rows.iter().map(|row| (row.repository_key.as_str(), row.number)).collect();
-    let state = card.state();
-    for (index, row) in old.iter().enumerate() {
-        if listed.contains(&(row.repository_key.as_str(), row.number)) {
-            continue;
-        }
-        let key = key_of(&card.connection_id, row);
-        if mover == Mover::Detail && services.lists.detail_reader(&key).is_none() {
-            continue;
-        }
-        let Some(now_shown) = services.lists.row(&key) else {
-            continue;
-        };
-        if !state.lists(now_shown.state) {
-            card.leaving.push(Leaving { row: (*now_shown).clone(), index, since: now });
-        }
-    }
 }
 
 /// A new answer lists merged and closed rows: their local data goes now (retention keeps an open

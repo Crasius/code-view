@@ -3545,7 +3545,9 @@ fn a_row_read_ahead_is_read_again_once_its_update_time_moved() {
 
 /// Regression (review of prl-row-status round b, entry 1): the rested row is read to its git
 /// part. A push the listing brings while the first detail is fresh in the page cache is read
-/// again, so the page and the git part get the new head's detail, not the old one.
+/// again, so the page and the git part get the new head's detail, not the old one. Asserted: the
+/// second request and the new head's detail in the page cache; the git part itself is not (its
+/// start and its end can fall into one frame, and no git remote answers here).
 #[test]
 fn a_rested_row_pushed_while_its_detail_is_fresh_is_read_again_to_its_git_part() {
     let listed = searched_at(ahead_row(1, false), 0);
@@ -3572,6 +3574,41 @@ fn a_rested_row_pushed_while_its_detail_is_fresh_is_read_again_to_its_git_part()
         let detail = cache.get::<PullRequestDetail>("pr|gl|acme/app|1|detail");
         detail.is_some_and(|detail| detail.head_sha == new_head)
     });
+}
+
+/// Regression (review of prl-row-status round b fix round): a neighbour read ahead to its detail
+/// only is rested on while that detail is fresh in the page cache and names its listed state. The
+/// deeper read takes the cached detail: no second detail request, the git part starts under the
+/// head the lists took from it, and the row counts as read that deep.
+#[test]
+fn a_neighbour_rested_on_while_its_detail_is_fresh_is_read_to_its_git_part_from_the_cache() {
+    let rows = vec![searched_at(ahead_row(1, false), 0), searched_at(ahead_row(2, false), 0)];
+    let details = vec![detail_of(rows[0].clone()), detail_of(searched_at(ahead_row(2, false), 30))];
+    let (mut harness, host) = ahead_page("lists-read-ahead-cached-full", rows, details);
+    rest_on(&mut harness, 1);
+    step_until(&mut harness, "the neighbour's detail, taken by the lists", |harness| {
+        harness.state().card("gl").changes().is_changed("acme/app", 2)
+    });
+    wait_for_background(&mut harness);
+    assert_eq!(host.detail_requests_of(2), 1, "read once beside the pointer");
+    let key = pr("gl", 2).storage_key();
+    let depth = harness.state().page.warming.read_depth_for_test(&key);
+    assert_eq!(depth, Some(super::interest::Depth::Meta), "the detail only");
+
+    rest_on(&mut harness, 2);
+    // The git part starts in the frame of the rest and is polled first in the next one.
+    step_until(&mut harness, "the git part from the cached detail", |harness| {
+        harness.state().page.warming.git_revision_for_test(&key).is_some()
+    });
+    let revision = harness.state().page.warming.git_revision_for_test(&key);
+    assert_eq!(revision, Some(Some("a".repeat(40))), "under the head the lists took");
+    step_until(&mut harness, "the read at full depth", |harness| {
+        let depth = harness.state().page.warming.read_depth_for_test(&key);
+        depth == Some(super::interest::Depth::Full)
+    });
+    // A detail request the rest sent is on record once the background ran dry.
+    wait_for_background(&mut harness);
+    assert_eq!(host.detail_requests_of(2), 1, "no second detail request");
 }
 
 /// The detail read ahead names a later update time than the listing did; the lists take it, and

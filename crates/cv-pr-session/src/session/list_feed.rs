@@ -17,6 +17,9 @@
 //!   (`DetailBy::Page`); those of the read-ahead and of a line count do not. A page that opens
 //!   over a fresh detail of theirs asks none, and tells the lists the page showed its row
 //!   (`Lists::seen_on_page`), so a mark on it goes on Back as after a read of the page's own.
+//!   A browser link's access check (`links::link_access` in `cv-shell`) caches a detail the
+//!   lists never learn: a page opened over it asks none either, so the lists keep the row as
+//!   listed (a merge it read shows on the page, not in the lists) until the next listing.
 //! - **The lists feed the page.** A page opens over the row the table holds. Without a cached
 //!   detail its header paints that row until the detail answers. Over a cached detail the host
 //!   updated since (both carry the host's update time), the fields a listing and a detail share

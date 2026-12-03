@@ -18,7 +18,8 @@
 //! token are read, while the window is visible, at most [`READING`] at once: the rows of a rest
 //! that find no free place wait, replaced by those of the next rest. A row is read once per state
 //! and depth ([`ReadAt`]: its update time where it carries one, else its head commit; a deeper
-//! read later adds the git part), and its detail not while it is fresh in the page cache. Answers
+//! read later adds the git part), and its detail not while the page cache holds one fresh that
+//! names the row's listed state ([`ReadAt::is_named_by`]). Answers
 //! go in stamped with the time their request left, so they never replace the newer detail the
 //! page put there itself (one after a merge, say; see [`cv_runtime::cache::page_cache`]), and the
 //! user's writes the host may not show yet apply to the detail first.
@@ -29,9 +30,11 @@
 //! show. Nobody saw it, so a row it changed is marked like a listing's change, unless the pointer
 //! rests on it (the card follows the rested row, `queries/view.rs`). The page polls the reads
 //! before its cards sync, so a landed detail shows in the same frame. A detail read from the page
-//! cache feeds nothing: it was fed when it landed, here or by the line count that prepared it
-//! (`diff_stats::poll`). A page that opens over a fresh read-ahead detail asks none, and tells the
-//! lists the page showed its row (`Lists::seen_on_page`).
+//! cache feeds nothing: a read-ahead's or a line count's was fed when it landed (here, or in
+//! `diff_stats::poll`). The one detail in the page cache the lists never learn is a browser link's
+//! access check (`links::link_access` in `cv-shell`): a row read here over it keeps its listed
+//! state until the next listing. A page that opens over a fresh read-ahead detail asks none, and
+//! tells the lists the page showed its row (`Lists::seen_on_page`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -258,6 +261,23 @@ impl Warming {
         }
         self.read.insert(row.storage_key.clone(), Read { planned: at, landed, depth });
         None
+    }
+}
+
+#[cfg(test)]
+impl Warming {
+    /// The revision the git part of the read of `storage_key` counts under, while it runs.
+    pub(super) fn git_revision_for_test(&self, storage_key: &str) -> Option<Option<String>> {
+        self.reading.iter().find_map(|reading| {
+            let is_git = matches!(reading.stage, Stage::Git(_));
+            let row = &reading.ask.row;
+            (is_git && row.storage_key == storage_key).then(|| row.revision.clone())
+        })
+    }
+
+    /// How deep the row stored under `storage_key` was read.
+    pub(super) fn read_depth_for_test(&self, storage_key: &str) -> Option<Depth> {
+        self.read.get(storage_key).map(|read| read.depth)
     }
 }
 
