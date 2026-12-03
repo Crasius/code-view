@@ -69,7 +69,7 @@ fn list_the_pull_request(services: &mut Services) {
         state: StateFilter::Open,
         repository: None,
     };
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true };
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
     services.lists.set_recipe(&list, listed);
     let keys = [list.clone()];
     poll_until("the open list", || {

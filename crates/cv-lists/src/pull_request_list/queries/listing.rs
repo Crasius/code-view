@@ -14,9 +14,10 @@
 //! Favorites lane's key, entry and recipe in every role, and a pick rewrites no unit. The filter
 //! never goes into the `repositories` of the overview's own ask: every provider reads a non-empty
 //! `repositories` as the Favorites recipe and leaves the overview's units out. A plan the provider
-//! does not call final yet (GitHub before it knows the login, `Listed::is_final`) sets a recipe
-//! only where none is; the final plan replaces it once, in the frame it comes ([`set_recipes`]
-//! for every list a page keeps), and one key's final plan is one plan, so none comes after it.
+//! does not call final yet (GitHub before it knows the login, `Listed::awaits`) sets a recipe
+//! only where none is, and over one only the units it awaits; the final plan replaces it once, in
+//! the frame it comes ([`set_recipes`] for every list a page keeps), and one key's final plan is
+//! one plan, so none comes after it.
 //!
 //! **Two keys that name one unit give it one description**: the repository page's key and the
 //! Favorites lane's key under "All" name one unit id, and every provider plans it alike, field by
@@ -42,6 +43,7 @@
 
 use cv_runtime::lists::{ConnectionStamp, ListKey};
 use cv_services::Services;
+use cv_services::lists::Lists;
 use review_core::listing::ListAsk;
 use review_core::{PullRequestScope, StateFilter};
 
@@ -102,21 +104,27 @@ pub(in crate::pull_request_list) fn ask(
     ListAsk { scope, state, repository, repositories: Vec::new() }
 }
 
-/// Plans each list of `keys` without a final recipe of this run (`ListStore::has_final_recipe`),
-/// once per frame for every list a page keeps: a kept slot in a state no card of it showed yet has
-/// none and loads nothing without it; a list whose connection changed or that was evicted gets it
-/// again; a restored one, or one planned while its provider waited (GitHub before the login),
-/// takes the final plan in the frame it comes, also while its card stays. A plan that is not final
-/// sets nothing over a recipe (`ListStore::set_recipe`), and a list planned finally is left alone
-/// (setting a recipe moves the store).
-pub(crate) fn set_recipes<'a>(services: &mut Services, keys: impl Iterator<Item = &'a ListKey>) {
+/// The lists of `keys` without a final recipe of this run (`ListStore::has_final_recipe`), which
+/// [`set_recipes`] plans: once per frame for every list a page keeps. A kept slot in a state no
+/// card of it showed yet has none and loads nothing without it; a list whose connection changed or
+/// that was evicted gets it again; a restored one, or one planned while its provider waited
+/// (GitHub before the login), takes the final plan in the frame it comes, also while its card
+/// stays. A list planned finally is left alone (setting a recipe moves the store), so once every
+/// kept list is, the frame copies no key and asks no provider.
+pub(crate) fn unplanned<'a>(
+    lists: &Lists,
+    keys: impl Iterator<Item = &'a ListKey>,
+) -> Vec<ListKey> {
+    keys.filter(|key| !lists.has_final_recipe(key)).cloned().collect()
+}
+
+/// Plans each list of `keys`, the ones [`unplanned`] names. A plan that is not final sets nothing
+/// over a recipe but the units it awaits (`ListStore::set_recipe`).
+pub(crate) fn set_recipes(services: &mut Services, keys: Vec<ListKey>) {
     for key in keys {
-        if services.lists.has_final_recipe(key) {
-            continue;
-        }
-        let ask = Listing::of_key(key).ask;
+        let ask = Listing::of_key(&key).ask;
         if let Some(provider) = services.provider(&key.connection.id) {
-            services.lists.set_recipe(key, provider.list_units(&ask));
+            services.lists.set_recipe(&key, provider.list_units(&ask));
         }
     }
 }

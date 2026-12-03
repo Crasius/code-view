@@ -89,9 +89,10 @@ impl ConnectionResult {
     /// here, as `listing::set_recipes` sets it, only for a list without a final recipe of this run
     /// (`ListStore::has_final_recipe`): one with none, one restored, one planned while the provider
     /// waited (GitHub before it knows the login). The store keeps a recipe against a plan that is
-    /// not final, so a restored one shows its rows until the final plan replaces it once. Another
-    /// holder of the key (the Favorites lane under the overview's repository filter) that planned
-    /// it finally already is left alone. A changed connection is a new key.
+    /// not final, adding only the units that plan awaits, so a restored one shows its rows until
+    /// the final plan replaces it once. Another holder of the key (the Favorites lane under the
+    /// overview's repository filter) that planned it finally already is left alone. A changed
+    /// connection is a new key.
     pub(in crate::pull_request_list) fn new(
         services: &mut Services,
         connection: &Connection,

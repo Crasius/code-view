@@ -590,10 +590,21 @@ fn a_new_label_reaches_the_views() {
     let version = store.version(&open);
 
     let renamed = ListUnit { label: "acme/app".into(), rank: Rank::Named, ..unit("repo:acme/app") };
-    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All, is_final: true });
+    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All, awaits: Vec::new() });
     let note = store.view(&open).unwrap().units[0].clone();
     assert_eq!((note.label.as_str(), note.rank), ("acme/app", Rank::Named));
     assert_ne!(store.version(&open), version);
+}
+
+/// A plan that waits for the `login` unit's answer, as GitHub's does before it knows the login.
+fn waiting(id: &str) -> Listed {
+    Listed { units: vec![unit(id), unit("login")], keep: Keep::All, awaits: vec![unit("login").id] }
+}
+
+/// The unit ids of the recipe the store holds for `key`.
+fn recipe_of(store: &ListStore, key: &ListKey) -> Vec<String> {
+    let view = store.view(key).expect("planned");
+    view.units.iter().map(|note| note.id.to_string()).collect()
 }
 
 /// A plan that is not final (the provider waits for the login) plans a list without a recipe and
@@ -603,18 +614,44 @@ fn a_new_label_reaches_the_views() {
 fn a_plan_that_is_not_final_sets_no_recipe_over_one() {
     let (store, _clock) = store();
     let open = key(StateFilter::Open);
-    let waiting = |id: &str| Listed { units: vec![unit(id)], keep: Keep::All, is_final: false };
     store.set_recipe(&open, waiting("search"));
     assert!(store.has_recipe(&open) && !store.has_final_recipe(&open), "planned, not finally");
     store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
     let (version, changes) = (store.version(&open), store.changes());
 
     store.set_recipe(&open, waiting("search:other"));
-    assert_eq!(store.view(&open).unwrap().units[0].id.as_str(), "search", "the recipe stays");
+    assert_eq!(recipe_of(&store, &open), ["search", "login"], "the recipe stays");
     assert_eq!((store.version(&open), store.changes()), (version, changes), "nothing moved");
 
     planned(&store, &open, &["shared"]);
-    assert_eq!(store.view(&open).unwrap().units[0].id.as_str(), "shared", "the final plan");
+    assert_eq!(recipe_of(&store, &open), ["shared"], "the final plan");
+    assert!(store.has_final_recipe(&open));
+}
+
+/// Regression (review of prl-units-tidy): a held recipe without the unit a waiting plan awaits (a
+/// start in "Created by me" restores the shared recipe, which names no `login` unit) kept the plan
+/// waiting for the whole run: nothing asked the login, and every frame planned the list again. The
+/// awaited unit joins the held recipe, whose own units and keep stay; a second waiting plan moves
+/// nothing, and the final plan drops it.
+#[test]
+fn a_held_recipe_takes_the_unit_a_waiting_plan_awaits() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    let keep = Keep::AuthoredBy(row(1).author.login.clone().expect("a login"));
+    let shared = Listed { units: vec![unit("shared")], keep, awaits: Vec::new() };
+    store.set_recipe(&open, shared.clone());
+    store.merge_answer(&unit_key("shared"), at(0), full(vec![row(1)]));
+
+    store.set_recipe(&open, waiting("search"));
+    assert_eq!(recipe_of(&store, &open), ["shared", "login"], "the login joins");
+    assert!(store.facts().iter().any(|facts| facts.unit.id.as_str() == "login"), "to load");
+    assert_eq!(shown(&store, &open), [1], "the held recipe's rows stay");
+    let (version, changes) = (store.version(&open), store.changes());
+    store.set_recipe(&open, waiting("search"));
+    assert_eq!((store.version(&open), store.changes()), (version, changes), "nothing moved");
+
+    store.set_recipe(&open, shared);
+    assert_eq!(recipe_of(&store, &open), ["shared"], "the final plan");
     assert!(store.has_final_recipe(&open));
 }
 
@@ -1225,11 +1262,11 @@ fn a_lease_that_names_a_repository_ranks_its_unit_named() {
         ranked("group:acme", Rank::Rest),
         ranked("repo:acme/own", Rank::Mine),
     ];
-    store.set_recipe(&lane, Listed { units, keep: Keep::All, is_final: true });
+    store.set_recipe(&lane, Listed { units, keep: Keep::All, awaits: Vec::new() });
     // A list of the same connection that only an unnaming lease holds.
     let side = ListKey { repository: Some("acme/side".into()), ..key(StateFilter::Merged) };
     let side_units = vec![ranked("repo:acme/side", Rank::Favorite)];
-    store.set_recipe(&side, Listed { units: side_units, keep: Keep::All, is_final: true });
+    store.set_recipe(&side, Listed { units: side_units, keep: Keep::All, awaits: Vec::new() });
     store.set_leases("side", vec![lease(&side)]);
     let rank_of = |id: &str| {
         let facts = store.facts();

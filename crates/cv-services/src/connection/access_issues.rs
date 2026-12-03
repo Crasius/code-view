@@ -485,7 +485,7 @@ mod tests {
             Listed {
                 units: vec![unit("group:a"), unit("group:b")],
                 keep: Keep::All,
-                is_final: true,
+                awaits: Vec::new(),
             }
         }
 

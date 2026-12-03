@@ -62,8 +62,8 @@
 //!   adopted unit whose file holds another copy of a row than the table took (or another
 //!   `named_for`) is marked for saving, also when another unit's live answer landed first, so
 //!   the first save after the restart makes the files agree again. An entry whose unit files were
-//!   skipped comes back without their records and counts as having no recipe
-//!   (`ListStore::has_recipe`), so the page plans it again and its units load.
+//!   skipped comes back without their records and counts as having no recipe (`holds_recipe` in
+//!   `store.rs`), so the page plans it again and its units load.
 
 use std::collections::{HashSet, hash_map};
 use std::sync::Arc;
@@ -303,12 +303,15 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
         // A held entry (the page planned it before the restore landed) stays unwritten: its file
         // may hold another recipe, keep or shown time, so the next save writes it once.
         // A plan that is not final sets nothing over a recipe (`ListStore::set_recipe`), also when
-        // it came first: the saved recipe, whose units bring their rows, replaces it.
+        // it came first: the saved recipe, whose units bring their rows, replaces it, when every
+        // unit it names came back with its record. One without them would name units nothing
+        // loads, so the waiting plan stays.
+        let is_usable = recipe.iter().all(|id| held.is_some_and(|held| held.contains_key(id)));
         let is_held = state.entries.contains_key(&key);
         let entry = match state.entries.entry(key) {
             hash_map::Entry::Occupied(held) => {
                 let entry = held.into_mut();
-                if !entry.is_final {
+                if !entry.is_final && is_usable {
                     entry.plan(recipe, keep);
                 }
                 entry

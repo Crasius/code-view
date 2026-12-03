@@ -227,11 +227,6 @@ impl Lists {
         self.store.set_recipe(key, listed);
     }
 
-    /// The list of `key` has a recipe (`ListStore::has_recipe`).
-    pub fn has_recipe(&self, key: &ListKey) -> bool {
-        self.store.has_recipe(key)
-    }
-
     /// The list of `key` has a recipe from a final plan of this run (`ListStore::has_final_recipe`).
     pub fn has_final_recipe(&self, key: &ListKey) -> bool {
         self.store.has_final_recipe(key)

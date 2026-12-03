@@ -57,11 +57,20 @@ pub struct ListAsk {
 pub struct Listed {
     pub units: Vec<ListUnit>,
     pub keep: Keep,
-    /// The plan holds for the connection as it is configured: `false` while the provider waits
-    /// for something it learns from an answer that changes the plan (GitHub before it knows the
-    /// login). The lists keep a list's recipe until a final plan replaces it, once; a plan that is
-    /// not final sets a recipe only where none is (`cv_runtime::lists::ListStore::set_recipe`).
-    pub is_final: bool,
+    /// The units of `units` whose answer the provider waits for before its plan is final: an
+    /// answer that changes the plan (GitHub's `login` before it knows the login). Empty for a
+    /// final plan ([`Self::is_final`]). The lists keep a list's recipe until a final plan replaces
+    /// it, once; a plan that is not final sets a recipe only where none is, and over a held one it
+    /// adds only these units, so the answer the provider waits for comes
+    /// (`cv_runtime::lists::ListStore::set_recipe`).
+    pub awaits: Vec<UnitId>,
+}
+
+impl Listed {
+    /// The plan holds for the connection as it is configured: it waits for no answer.
+    pub fn is_final(&self) -> bool {
+        self.awaits.is_empty()
+    }
 }
 
 /// Which rows of its units a list keeps: a role list that shares the units of "All" keeps only

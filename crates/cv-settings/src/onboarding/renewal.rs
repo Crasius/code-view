@@ -474,7 +474,7 @@ mod tests {
                 let key = ListKey { connection, scope, state, repository: None };
                 let ask = ListAsk { scope, state, repository: None, repositories: Vec::new() };
                 let listed =
-                    Listed { units: vec![ask_unit(&ask)], keep: Keep::All, is_final: true };
+                    Listed { units: vec![ask_unit(&ask)], keep: Keep::All, awaits: Vec::new() };
                 rig.services.lists.set_recipe(&key, listed);
                 rig.keys.push((id, key));
             }

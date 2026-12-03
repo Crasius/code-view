@@ -73,7 +73,7 @@ use cv_widgets::states::{self, Action};
 use cv_widgets::{elide, scroll, star};
 use egui::RichText;
 use review_core::{PullRequestScope, StateFilter, UserIdentity};
-use review_store::{AppSettings, ListFilters};
+use review_store::{AppSettings, Favorites, ListFilters};
 
 pub use cv_runtime::lists::policy::LIST_INTERVAL;
 
@@ -124,6 +124,19 @@ const KEPT_REPOSITORIES: &str = "repository:kept";
 /// `a` and `b` are lists of the same repository of the same connection, whatever their state.
 fn is_same_repository(a: &ListKey, b: &ListKey) -> bool {
     a.connection.id == b.connection.id && a.repository == b.repository
+}
+
+/// The lists of `keys` whose repository the settings' `favorites` star: the Favorites lane keeps
+/// only those.
+fn starred<'a>(
+    favorites: &'a Favorites,
+    keys: impl Iterator<Item = &'a ListKey> + 'a,
+) -> impl Iterator<Item = &'a ListKey> + 'a {
+    keys.filter(|key| {
+        key.repository
+            .as_ref()
+            .is_some_and(|repository| favorites.contains(&key.connection.id, repository))
+    })
 }
 
 /// The role, state and repository filters live in the settings (`ListFilters`): the same on every
@@ -250,24 +263,23 @@ impl PullRequestListPage {
     /// the lists a page keeps are leased by nobody. The overview keeps the cards and the lane it
     /// leased last, the lane's only while the settings star them; a repository page notes its own
     /// list first among the ones used last and keeps those. Every list it keeps without a final
-    /// recipe is planned again (`queries::set_recipes`), so a card planned before its provider's
-    /// plan was final (GitHub before the login) takes the final one in the frame it comes.
+    /// recipe is planned again (`queries::unplanned`, `queries::set_recipes`), so a card planned
+    /// before its provider's plan was final (GitHub before the login) takes the final one in the
+    /// frame it comes; a frame whose lists are all planned finally copies no key.
     pub fn keep(&mut self, services: &mut Services) {
         if self.source.is_overview() {
             let cards = self.queries.leasing();
-            queries::set_recipes(services, cards.leased().chain(cards.other()));
+            let lane = self.favorites.leasing();
+            let favorites = &services.settings.favorites;
+            let lane_lists = starred(favorites, lane.leased().chain(lane.other()));
+            let lists = cards.leased().chain(cards.other()).chain(lane_lists);
+            let unplanned = queries::unplanned(&services.lists, lists);
+            queries::set_recipes(services, unplanned);
             Leasing::keep(&mut services.lists, KEPT_OVERVIEW, cards.leased(), cards.other());
             let favorites = &services.settings.favorites;
-            let is_starred = |key: &&ListKey| {
-                key.repository
-                    .as_ref()
-                    .is_some_and(|repository| favorites.contains(&key.connection.id, repository))
-            };
-            let lane = self.favorites.leasing();
-            let kept: Vec<ListKey> = lane.leased().filter(is_starred).cloned().collect();
-            let other: Vec<ListKey> = lane.other().iter().filter(is_starred).cloned().collect();
-            queries::set_recipes(services, kept.iter().chain(&other));
-            Leasing::keep(&mut services.lists, KEPT_LANE, &kept, &other);
+            let (kept, other) =
+                (starred(favorites, lane.leased()), starred(favorites, lane.other().iter()));
+            Leasing::keep(&mut services.lists, KEPT_LANE, kept, other);
             return;
         }
         // One slot per repository, in the state in force: the state filter is one setting for
@@ -289,7 +301,8 @@ impl PullRequestListPage {
         let kept = in_state(state);
         let background = self.former.filter(|former| *former != state).map(in_state);
         let background = background.unwrap_or_default();
-        queries::set_recipes(services, kept.iter().chain(&background));
+        let unplanned = queries::unplanned(&services.lists, kept.iter().chain(&background));
+        queries::set_recipes(services, unplanned);
         Leasing::keep(&mut services.lists, KEPT_REPOSITORIES, &kept, &background);
     }
 

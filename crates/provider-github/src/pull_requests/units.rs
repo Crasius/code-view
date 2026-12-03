@@ -49,13 +49,15 @@
 //! - The login: a keep rule needs it, so until an answer named it in this process "Created by me"
 //!   asks `author:@me` (`mine:created`) and inside repositories searches them
 //!   (`repo:{key}:created_by_me`), and such a recipe also names the `login` unit: one `GET /user`
-//!   with no rows, failing alone, answered from memory once known. Such a plan is not final
-//!   (`Listed::is_final`): once the login is known the plan of every such list is the shared
-//!   recipe (`repo:{key}` or `mine:involved` kept by author; `repo:{key}` answers 304 while
-//!   unchanged), and the lists replace the list's recipe with it once, a list planned before the
-//!   login included; a recipe a start restored stays until then. Until then a "Created by me" list
-//!   costs one search per load more than "All" shares, and one `GET /user` per session. The login
-//!   lives in memory only: each start learns it again.
+//!   with no rows, failing alone, answered from memory once known. Such a plan is not final: it
+//!   awaits the `login` unit (`Listed::awaits`). Once the login is known the plan of every such
+//!   list is the shared recipe (`repo:{key}` or `mine:involved` kept by author; `repo:{key}`
+//!   answers 304 while unchanged), and the lists replace the list's recipe with it once, a list
+//!   planned before the login included. A recipe a start restored stays until then and takes the
+//!   `login` unit beside its own, so a start in "Created by me" learns the login although its
+//!   restored recipe is the shared one. Until then a "Created by me" list costs one search per
+//!   load more than "All" shares, and one `GET /user` per session. The login lives in memory
+//!   only: each start learns it again.
 //! - "Review requested" inside repositories always searches: the search drops a request once the
 //!   review is in (\[docs\] "Requested reviewers are no longer listed in the search results after
 //!   they review a pull request") and matches a request through a team (\[docs\] only
@@ -337,8 +339,8 @@ impl Spec {
 }
 
 /// The units of `ask` on `client`'s connection, without a request (see the module doc). A plan
-/// that names the `login` unit is not final: once the login is known the list's plan is the
-/// shared one, and the lists take it once (`Listed::is_final`).
+/// that names the `login` unit awaits it: once the login is known the list's plan is the shared
+/// one, and the lists take it once (`Listed::awaits`).
 pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
     let state = ask.state;
     let has_token = client.has_token();
@@ -359,10 +361,12 @@ pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
         } else {
             overview(client, ask, login)
         };
+    let mut awaits = Vec::new();
     if needs_login {
         units.push(Spec::Login.unit(Rank::Mine));
+        awaits.push(Spec::Login.id());
     }
-    Listed { units, keep, is_final: !needs_login }
+    Listed { units, keep, awaits }
 }
 
 /// The overview's units with a token, and what the list keeps of their rows.

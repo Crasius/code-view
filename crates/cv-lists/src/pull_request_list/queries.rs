@@ -30,7 +30,7 @@ use self::leases::{Leasing, Names};
 use self::listing::Filtered;
 #[cfg(test)]
 pub(super) use self::listing::ask;
-pub(super) use self::listing::{Asked, Listing, set_recipes};
+pub(super) use self::listing::{Asked, Listing, set_recipes, unplanned};
 use super::ListSource;
 use super::changes::RowChanges;
 

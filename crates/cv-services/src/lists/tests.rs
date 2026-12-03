@@ -108,7 +108,7 @@ impl Rig {
     /// Plans `units` for `key` and leases it as a shown card, in this frame and every later one.
     fn show(&mut self, key: &ListKey, units: Vec<ListUnit>) {
         let lists = &mut self.services.lists;
-        lists.set_recipe(key, Listed { units, keep: Keep::All, is_final: true });
+        lists.set_recipe(key, Listed { units, keep: Keep::All, awaits: Vec::new() });
         let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
         let holder = format!("page {}", key.connection.id);
         lists.set_leases(&holder, vec![lease.clone()]);
@@ -206,7 +206,7 @@ fn a_tick_without_leases_sends_nothing() {
     let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     let mut rig = Rig::new(&dir, &[("gh", &units)]);
     let key = rig.key("gh");
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true };
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
     rig.services.lists.set_recipe(&key, listed);
     rig.idle();
 
@@ -651,7 +651,7 @@ fn an_owners_refresh_that_could_not_start_does_not_outlive_its_lease() {
     let first = rig.key("gh");
     let second = ListKey { scope: PullRequestScope::CreatedByMe, ..first.clone() };
     rig.show(&first, vec![unit("mine:open")]);
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true };
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
     rig.services.lists.set_recipe(&second, listed);
     rig.frame();
     rig.settle();
@@ -775,7 +775,8 @@ fn a_low_quota_of_one_connection_does_not_hold_anothers_kept_list() {
         rig.services.lists.engine.set_schedule(cv_runtime::lists::Schedule::unseen());
         for id in ["low", "high"] {
             let key = rig.key(id);
-            let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true };
+            let listed =
+                Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
             rig.services.lists.set_recipe(&key, listed);
             let lease = Lease { key, class: KEPT, repositories: Vec::new() };
             rig.leases.insert(format!("kept {id}"), vec![lease]);
@@ -840,7 +841,7 @@ fn a_lease_not_renewed_in_a_frame_ends_at_the_tick() {
     let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     let mut rig = Rig::new(&dir, &[("gh", &units)]);
     let key = rig.key("gh");
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true };
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
     rig.services.lists.set_recipe(&key, listed);
     let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
     rig.services.lists.set_leases("hidden page", vec![lease]);
@@ -873,7 +874,7 @@ fn a_list_says_loading_only_while_a_load_runs() {
     let units = Units::new(answers);
     let mut rig = Rig::new(&dir, &[("gh", &units)]);
     let key = rig.key("gh");
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true };
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
     rig.services.lists.set_recipe(&key, listed);
     rig.services.lists.refresh(std::slice::from_ref(&key), Want { by_user: true, class: 0 });
     rig.frame();
@@ -921,7 +922,7 @@ fn a_list_is_settled_only_after_its_wanted_load_landed() {
     rig.idle();
     rig.frame();
     assert!(!rig.services.lists.is_settled(keys), "not planned yet");
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true };
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
     rig.services.lists.set_recipe(&key, listed);
     assert!(!rig.services.lists.is_settled(keys), "neither an answer nor an error");
     rig.show(&key, vec![unit("mine:open")]);
@@ -963,7 +964,7 @@ fn a_write_reaches_every_list_that_shows_the_row() {
     for (holder, key, unit_id) in
         [("open", &open, "mine:open"), ("all", &all, "mine:all"), ("other", &other, "mine:open")]
     {
-        let listed = Listed { units: vec![unit(unit_id)], keep: Keep::All, is_final: true };
+        let listed = Listed { units: vec![unit(unit_id)], keep: Keep::All, awaits: Vec::new() };
         rig.services.lists.set_recipe(key, listed);
         let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
         rig.leases.insert(holder.to_owned(), vec![lease]);

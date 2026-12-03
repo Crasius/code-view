@@ -190,6 +190,10 @@ fn a_restored_found_unit_joins_another_recipe_that_holds_its_finder() {
 /// A page that plans a list before the restore lands, with a plan that is not final (GitHub before
 /// it knows the login), keeps the saved recipe and its rows: the restore replaces the plan, as a
 /// plan that is not final never replaces a recipe. A final plan that came first stays (above).
+/// Regression (review of prl-units-tidy): the saved recipe replaced the waiting plan also when its
+/// unit files were skipped (every one on the first start after a version change), so the entry
+/// named units nothing held and the waiting plan's units were unreached for a frame. A saved
+/// recipe without its units' records leaves the waiting plan in place.
 #[test]
 fn a_plan_that_is_not_final_gives_way_to_the_saved_recipe() {
     let dir = ScratchDir::new("lists-waiting-plan-before-restore");
@@ -201,14 +205,26 @@ fn a_plan_that_is_not_final_gives_way_to_the_saved_recipe() {
     assert_eq!(shown(&store, &open), [4], "shown, so its entry is saved");
     store.save(&cold);
     cold.flush();
+    let waiting = || {
+        let awaits = vec![unit("search").id];
+        Listed { units: vec![unit("search")], keep: Keep::All, awaits }
+    };
 
     let second = ListStore::new(std::sync::Arc::new(clock.clone()));
-    let waiting = Listed { units: vec![unit("search")], keep: Keep::All, is_final: false };
-    second.set_recipe(&open, waiting);
+    second.set_recipe(&open, waiting());
     second.adopt(restore(&cold, clock.wall()));
     assert_eq!(units_of(&second, &open), ["shared"]);
     assert_eq!(shown(&second, &open), [4], "the saved rows");
     assert!(!second.has_final_recipe(&open), "the final plan replaces it once it comes");
+
+    let file = super::unit_file(&open.connection, &unit_key("shared").unit);
+    cold.write(super::UNIT_KIND, 1, file, || Some(b"{}".to_vec()));
+    cold.flush();
+    let third = ListStore::new(std::sync::Arc::new(clock.clone()));
+    third.set_recipe(&open, waiting());
+    third.adopt(restore(&cold, clock.wall()));
+    assert_eq!(units_of(&third, &open), ["search"], "the saved recipe came without its unit");
+    assert!(third.has_recipe(&open), "the waiting plan's unit is there to load");
 }
 
 /// Regression (review of prl-found-units): a list the page planned and showed before the restore

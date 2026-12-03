@@ -79,7 +79,7 @@ fn a_copied_links_detail_reaches_the_lists() {
     };
     services.lists.set_recipe(
         &list,
-        Listed { units: vec![unit("mine:open")], keep: Keep::All, is_final: true },
+        Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() },
     );
     let keys = [list.clone()];
     poll_until("the open list", || {

@@ -295,7 +295,7 @@ pub(crate) fn list(groups: &[String], has_token: bool, ask: &ListAsk) -> Listed 
     Listed {
         units: specs.iter().map(|spec| spec.unit(rank(spec))).collect(),
         keep: Keep::All,
-        is_final: true,
+        awaits: Vec::new(),
     }
 }
 
