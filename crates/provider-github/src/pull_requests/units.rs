@@ -53,11 +53,16 @@
 //!   awaits the `login` unit (`Listed::awaits`). Once the login is known the plan of every such
 //!   list is the shared recipe (`repo:{key}` or `mine:involved` kept by author; `repo:{key}`
 //!   answers 304 while unchanged), and the lists replace the list's recipe with it once, a list
-//!   planned before the login included. A recipe a start restored stays until then and takes the
-//!   `login` unit beside its own, so a start in "Created by me" learns the login although its
-//!   restored recipe is the shared one. Until then a "Created by me" list costs one search per
-//!   load more than "All" shares, and one `GET /user` per session. The login lives in memory
-//!   only: each start learns it again.
+//!   planned before the login included, in the frame after the `login` unit answered. A recipe a
+//!   start restored stays until then and takes the `login` unit beside its own (in memory only:
+//!   no saved list names it), so a start in "Created by me" learns the login although its
+//!   restored recipe is the shared one. Until then a "Created by me" list planned without a saved
+//!   recipe costs one search per load more than "All" shares, and one `GET /user` per session.
+//!   The login lives in memory only: each start learns it again, and a saved connection (a new
+//!   token can be another account's) learns it once more. A stated limit: a start without a
+//!   usable saved recipe (a new connection, the first start after an update that raised the unit
+//!   files' version) in "Created by me" sends the early search (`author:@me`, or the role search
+//!   of each starred repository) once, and drops its answer when the user answers first.
 //! - "Review requested" inside repositories always searches: the search drops a request once the
 //!   review is in (\[docs\] "Requested reviewers are no longer listed in the search results after
 //!   they review a pull request") and matches a request through a team (\[docs\] only

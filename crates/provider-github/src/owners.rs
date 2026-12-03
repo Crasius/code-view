@@ -156,13 +156,16 @@ struct OrganizationDto {
 pub(crate) const REACH_TTL: Duration = Duration::from_secs(600);
 
 /// [`Reach`], looked up at most once per [`REACH_TTL`] and provider (`GET /user`, every page of
-/// `GET /user/orgs`, `GET /organizations/{id}` for a blocked one).
+/// `GET /user/orgs`, `GET /organizations/{id}` for a blocked one). The client's first lookup takes
+/// the user the client remembers (the `login` unit or the current user read it), and sends no
+/// `GET /user`; a refresh of an expired reach reads it again, so the remembered user stays fresh.
 pub(crate) async fn reach(client: &GitHubClient) -> Result<Reach> {
     let mut cached = client.reach_cache().lock().await;
     if let Some((_, reach)) = cached.as_ref().filter(|(at, _)| at.elapsed() < REACH_TTL) {
         return Ok(reach.clone());
     }
-    let fresh = look_up_reach(client).await?;
+    let known = cached.is_none().then(|| client.login()).flatten();
+    let fresh = look_up_reach(client, known).await?;
     *cached = Some((Instant::now(), fresh.clone()));
     Ok(fresh)
 }
@@ -172,16 +175,22 @@ pub(crate) async fn login(client: &GitHubClient) -> Result<String> {
     if let Some(login) = client.login() {
         return Ok(login);
     }
+    read_login(client).await
+}
+
+/// `GET /user`: the signed-in user's login, remembered with the user (`remember_user`).
+async fn read_login(client: &GitHubClient) -> Result<String> {
     let user: UserDto = client.get_json("/user").await?;
-    client.remember_owner_kind(&user.login, OwnerKind::User);
     client.remember_user(&user);
     Ok(user.login)
 }
 
-async fn look_up_reach(client: &GitHubClient) -> Result<Reach> {
-    let user: UserDto = client.get_json("/user").await?;
-    client.remember_owner_kind(&user.login, OwnerKind::User);
-    client.remember_user(&user);
+/// The reach, with the login `known` from the client's memory or else read.
+async fn look_up_reach(client: &GitHubClient, known: Option<String>) -> Result<Reach> {
+    let login = match known {
+        Some(login) => login,
+        None => read_login(client).await?,
+    };
     let (organizations, blocked_ids, unlisted) = match organizations(client).await {
         Ok((found, _)) if found.is_empty() && is_fine_grained(client) => {
             (found, Vec::new(), Some(Unlisted::FineGrained))
@@ -198,10 +207,10 @@ async fn look_up_reach(client: &GitHubClient) -> Result<Reach> {
         client.remember_owner_kind(organization, OwnerKind::Organization);
     }
     let blocked = sso::name_organizations(client, &blocked_ids).await;
-    for login in blocked.iter().filter_map(|blocked| blocked.login.as_deref()) {
-        client.remember_owner_kind(login, OwnerKind::Organization);
+    for name in blocked.iter().filter_map(|blocked| blocked.login.as_deref()) {
+        client.remember_owner_kind(name, OwnerKind::Organization);
     }
-    Ok(Reach { login: user.login, organizations, blocked, unlisted })
+    Ok(Reach { login, organizations, blocked, unlisted })
 }
 
 /// Pages of `GET /user/orgs` read at most: our own bound (5,000 organizations), so a host that

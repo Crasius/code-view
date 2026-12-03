@@ -270,8 +270,10 @@ impl GitHubClient {
         lock(&self.user).clone()
     }
 
-    /// Keeps the signed-in user `GET /user` answered.
+    /// Keeps the signed-in user `GET /user` answered, and that its login names a user account: all
+    /// a reach lookup reads of `GET /user` (`owners::reach`).
     pub(crate) fn remember_user(&self, user: &UserDto) {
+        self.remember_owner_kind(&user.login, OwnerKind::User);
         *lock(&self.user) = Some(identity::user(user.clone()));
     }
 
