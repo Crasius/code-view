@@ -6,21 +6,26 @@
 //! made by [`Listing::repository`] alone, and its ask follows from its key:
 //!
 //! - scope `Repository` (the repository page): the repository's own unit, asked as
-//!   `ListAsk::repository`; every provider ranks it `Named`.
+//!   `ListAsk::repository`.
 //! - a role, "All" among them (the Favorites lane and the overview's repository filter, both in
-//!   every role): the repository among `ListAsk::repositories`, the starred repository's unit;
-//!   every provider ranks it `Favorite`.
+//!   every role): the repository among `ListAsk::repositories`, the starred repository's unit.
 //!
 //! So two holders of one key never set two recipes: the filter on a starred repository shares the
 //! Favorites lane's key, entry and recipe in every role, and a pick rewrites no unit. The filter
 //! never goes into the `repositories` of the overview's own ask: every provider reads a non-empty
-//! `repositories` as the Favorites recipe and leaves the overview's units out.
+//! `repositories` as the Favorites recipe and leaves the overview's units out. A plan the provider
+//! does not call final yet (GitHub before it knows the login, `Listed::awaits`) sets a recipe
+//! only where none is, and over one only the units it awaits, beside it; the final plan replaces
+//! it once, in the frame after the awaited answer that makes it final ([`set_recipes`] for every
+//! list a page keeps), and one key's final plan is one plan, so none comes after it until the
+//! connection is saved again.
 //!
-//! **Two keys that name one unit must give it one rank**: the store keeps the rank of the recipe
-//! set last. A unit counts as `Named` only through the lease that names its repository
-//! (`Leasing::set`, `ListStore::facts`), and only while that lease holds. Known and left to a
-//! later lane: the repository page's key still plans the unit it shares with the Favorites lane's
-//! key (every provider gives both one id) as `Named`; the providers will give each unit id one rank.
+//! **Two keys that name one unit give it one description**: the repository page's key and the
+//! Favorites lane's key under "All" name one unit id, and every provider plans it alike, field by
+//! field, as `Favorite` (`review_core::listing::Rank`), so neither recipe rewrites the other's
+//! record. A unit counts as `Named` only through the lease that names its repository
+//! (`Leasing::set`, `ListStore::facts`), and only while that lease holds: the repository page and
+//! the filter's card while shown, never a kept lease.
 //!
 //! **The filter's list.** While the overview's repository filter names a repository of a
 //! connection with a card, that card shows the filter's list instead of the connection's whole
@@ -37,8 +42,9 @@
 //! that appears. The card's lease names the repository, so its units count as `Named` while it
 //! holds.
 
-use cv_runtime::lists::{ConnectionStamp, ListKey};
+use cv_runtime::lists::{ConnectionStamp, ListKey, Unplanned};
 use cv_services::Services;
+use cv_services::lists::Lists;
 use review_core::listing::ListAsk;
 use review_core::{PullRequestScope, StateFilter};
 
@@ -96,23 +102,45 @@ pub(in crate::pull_request_list) fn ask(
     state: StateFilter,
     repository: Option<String>,
 ) -> ListAsk {
-    ListAsk { scope, state, repository, repositories: Vec::new(), window: None }
+    ListAsk { scope, state, repository, repositories: Vec::new() }
 }
 
-/// Sets the recipe of each list of `keys` that has none: a kept slot in a state no card of it
-/// showed yet has none, and loads nothing without it. The store answers, so a list whose
-/// connection changed or that was evicted gets it again, and one a card set is left alone
-/// (setting a recipe moves the store).
-pub(crate) fn set_recipes<'a>(services: &mut Services, keys: impl Iterator<Item = &'a ListKey>) {
+/// The lists of `keys` the page plans now (`ListStore::needs_plan`), asked of the store once, under
+/// one lock: once per frame for every list a page keeps. A kept slot in a state no card of it
+/// showed yet has no recipe and loads nothing without it; a list that was evicted gets it again; a
+/// restored one takes the provider's plan in the frame after the restore. A list whose last plan
+/// waited (GitHub before the login) is planned again once a unit that plan awaits answered or
+/// failed, or once its connection was saved, so it takes the final plan in the frame after the
+/// answer that makes it final, also while its card stays. A list planned finally, one that waits
+/// with nothing new, and one of a connection stamp the store no longer holds (a hidden page after
+/// the connection changed) are left alone: a frame that has none to plan copies no key and asks no
+/// provider. The change count read under the same lock goes with the keys: their plans are stored
+/// under it, so a unit a waiting plan awaits that lands while the providers plan (on the engine's
+/// tasks) plans the list again in the next frame.
+pub(crate) fn unplanned<'a>(
+    lists: &Lists,
+    keys: impl IntoIterator<Item = &'a ListKey>,
+) -> Unplanned {
+    lists.unplanned(keys)
+}
+
+/// Plans each list [`unplanned`] names: the providers are asked here, outside the store's lock,
+/// and their plans land in one store call with one prune, under the change count read before
+/// (`ListStore::set_recipes`). A plan that is not final sets nothing over a recipe but the units
+/// it awaits.
+pub(crate) fn set_recipes(services: &mut Services, unplanned: Unplanned) {
+    let Unplanned { keys, asked } = unplanned;
+    if keys.is_empty() {
+        return;
+    }
+    let mut plans = Vec::with_capacity(keys.len());
     for key in keys {
-        if services.lists.has_recipe(key) {
-            continue;
-        }
-        let ask = Listing::of_key(key).ask;
+        let ask = Listing::of_key(&key).ask;
         if let Some(provider) = services.provider(&key.connection.id) {
-            services.lists.set_recipe(key, provider.list_units(&ask), None);
+            plans.push((key, provider.list_units(&ask)));
         }
     }
+    services.lists.set_recipes(plans, asked);
 }
 
 /// The overview's repository filter as the cards follow it (module doc): the filter in force and

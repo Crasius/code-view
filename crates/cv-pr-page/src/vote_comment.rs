@@ -216,13 +216,14 @@ fn vote(vote: ReviewVote, comment: Option<String>) -> HeaderAction {
     HeaderAction::Run(LifecycleAction::Vote { vote, comment })
 }
 
-/// The signed-in user once the platform said; asks for them once per connection with a token.
+/// The signed-in user once the platform said; asks for them in every frame of a connection with a
+/// token (a read that failed without a denial is read again after its wait).
 fn known_user(
     session: &PullRequestSession,
     services: &mut Services,
 ) -> Option<review_core::UserIdentity> {
     let connection_id = &session.key.connection_id;
-    if session.has_token && services.identities.state(connection_id).is_none() {
+    if session.has_token {
         services.identities.ask(connection_id);
         Identities::start_asked(services);
     }

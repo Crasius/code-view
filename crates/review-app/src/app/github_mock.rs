@@ -742,7 +742,10 @@ fn thread_page(nodes: &Value) -> Value {
     } } } } })
 }
 
-/// One row of the GraphQL "mine" search.
+/// One row of the GraphQL "mine" search, with every field the provider's full search node asks
+/// for (`pull_requests/units/search.rs`) as GitHub answers a pull request without reviews or
+/// checks: no reviews, no review decision, a head commit without a check rollup, and the line
+/// counts. Neither search node asks for the head commit's id.
 pub(super) fn search_row(number: u64, title: &str, repository: &str) -> Value {
     let name = repository.rsplit('/').next().unwrap_or(repository);
     json!({
@@ -753,7 +756,10 @@ pub(super) fn search_row(number: u64, title: &str, repository: &str) -> Value {
         "repository": { "nameWithOwner": repository, "name": name },
         "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
         "reviewRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
-        "latestOpinionatedReviews": { "pageInfo": { "hasNextPage": false }, "nodes": [] }
+        "latestOpinionatedReviews": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
+        "latestReviews": { "nodes": [] }, "reviewDecision": null,
+        "commits": { "nodes": [{ "commit": { "statusCheckRollup": null } }] },
+        "additions": 12, "deletions": 3, "changedFiles": 2
     })
 }
 

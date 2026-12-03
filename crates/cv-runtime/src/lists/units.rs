@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use review_core::listing::{AnswerKind, ErrorKind, ListUnit, Truncated, Window};
+use review_core::listing::{AnswerKind, ErrorKind, ListUnit, Truncated};
 use review_core::{AccessProblem, ProviderError, WallTime};
 
 use super::policy::SHOWN;
@@ -92,7 +92,6 @@ pub(crate) struct Answered {
     pub(crate) ids: Vec<PullRequestKey>,
     pub(crate) kind: AnswerKind,
     pub(crate) truncated: Option<Truncated>,
-    pub(crate) window: Option<Window>,
     pub(crate) page_size: Option<usize>,
     pub(crate) access: Option<AccessProblem>,
 }
@@ -120,7 +119,6 @@ pub(crate) struct UnitRecord {
     /// Failures in a row, a limit not counted.
     pub(crate) failures: u32,
     pub(crate) truncated: Option<Truncated>,
-    pub(crate) window: Option<Window>,
     /// The page size that passed last, kept for the next load.
     pub(crate) page_size: Option<usize>,
     /// Part of the unit the token could not see at its last answer.
@@ -131,6 +129,9 @@ pub(crate) struct UnitRecord {
     pub(crate) bytes: usize,
     /// The store's change count when the record last changed.
     pub(crate) rev: u64,
+    /// The store's change count when its last answer or failure landed: a list that awaits the
+    /// unit is planned again once it moved past that list's plan (`Planned::Waiting`).
+    pub(crate) landed: u64,
     /// Moves when something the disk form holds changed, the answer time aside.
     pub(crate) content: u64,
     pub(crate) saved: SavedMark,
@@ -147,13 +148,13 @@ impl UnitRecord {
             error: None,
             failures: 0,
             truncated: None,
-            window: None,
             page_size: None,
             access: None,
             pending: None,
             origin: None,
             bytes: 0,
             rev: 0,
+            landed: 0,
             content: 0,
             saved: SavedMark::default(),
         }
@@ -166,11 +167,11 @@ impl UnitRecord {
     }
 
     /// Takes in the unit's own answer, of a fetch sent at `asked`, arrived at `now`. A full answer
-    /// replaces the ids, the truncation, the window and the access problem; a delta adds the new
+    /// replaces the ids, the truncation and the access problem; a delta adds the new
     /// ids in front, keeps the rest, and keeps what it does not report. The error stays only when
     /// the failed fetch was sent after this one.
     pub(crate) fn answered(&mut self, asked: WallTime, now: WallTime, answer: Answered, rev: u64) {
-        let Answered { ids, kind, mut truncated, mut window, page_size, mut access } = answer;
+        let Answered { ids, kind, mut truncated, page_size, mut access } = answer;
         let ids = match kind {
             AnswerKind::Full => {
                 self.full_at = Some(now);
@@ -178,7 +179,6 @@ impl UnitRecord {
             }
             AnswerKind::Delta => {
                 truncated = truncated.or(self.truncated);
-                window = window.or(self.window);
                 access = access.or_else(|| self.access.take());
                 let mut merged: Vec<PullRequestKey> =
                     ids.into_iter().filter(|id| !self.ids.contains(id)).collect();
@@ -187,16 +187,13 @@ impl UnitRecord {
             }
         };
         let page_size = page_size.or(self.page_size);
-        let is_new_content = ids != self.ids
-            || truncated != self.truncated
-            || window != self.window
-            || page_size != self.page_size;
+        let is_new_content =
+            ids != self.ids || truncated != self.truncated || page_size != self.page_size;
         if is_new_content {
             self.content += 1;
         }
         self.ids = ids;
         self.truncated = truncated;
-        self.window = window;
         self.page_size = page_size;
         self.access = access;
         self.asked_at = Some(asked);
@@ -208,6 +205,7 @@ impl UnitRecord {
         }
         self.served(asked, now);
         self.rev = rev;
+        self.landed = rev;
     }
 
     /// Takes in the failure of a fetch sent at `asked`: ids, rows and the answer time stay. The
@@ -233,6 +231,7 @@ impl UnitRecord {
         self.error = Some(UnitError { kind, error, asked, at: now });
         self.served(asked, now);
         self.rev = rev;
+        self.landed = rev;
     }
 
     /// Its connection's sign-in was saved again: drops a sign-in failure and asks for a load with
@@ -273,7 +272,6 @@ impl UnitRecord {
         self.answered_at = None;
         self.full_at = None;
         self.truncated = None;
-        self.window = None;
         self.access = None;
         self.origin = None;
         self.rev = rev;

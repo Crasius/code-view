@@ -75,7 +75,7 @@ pub trait Script: Send + Sync {
 
     /// One unit per ask ([`ask_unit`]), keeping every row.
     fn list_units(&self, ask: &ListAsk) -> Listed {
-        Listed { units: vec![ask_unit(ask)], keep: Keep::All }
+        Listed { units: vec![ask_unit(ask)], keep: Keep::All, awaits: Vec::new() }
     }
 
     /// One unit's answer; [`Provider::load_units`] asks each unit here, one after another. The
@@ -562,7 +562,6 @@ mod tests {
             state: StateFilter::Open,
             repository: repository.map(str::to_owned),
             repositories: Vec::new(),
-            window: None,
         }
     }
 
@@ -598,7 +597,11 @@ mod tests {
     #[async_trait::async_trait]
     impl Script for TwoUnits {
         fn list_units(&self, _ask: &ListAsk) -> Listed {
-            Listed { units: vec![unit("group:a"), unit("group:b")], keep: Keep::All }
+            Listed {
+                units: vec![unit("group:a"), unit("group:b")],
+                keep: Keep::All,
+                awaits: Vec::new(),
+            }
         }
 
         async fn load_unit(&self, request: &UnitRequest) -> review_core::Result<UnitRows> {

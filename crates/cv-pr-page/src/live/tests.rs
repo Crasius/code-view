@@ -69,8 +69,8 @@ fn list_the_pull_request(services: &mut Services) {
         state: StateFilter::Open,
         repository: None,
     };
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
-    services.lists.set_recipe(&list, listed, None);
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
+    services.lists.set_recipe(&list, listed);
     let keys = [list.clone()];
     poll_until("the open list", || {
         let lease = Lease { key: list.clone(), class: SHOWN, repositories: Vec::new() };

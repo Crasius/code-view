@@ -590,10 +590,288 @@ fn a_new_label_reaches_the_views() {
     let version = store.version(&open);
 
     let renamed = ListUnit { label: "acme/app".into(), rank: Rank::Named, ..unit("repo:acme/app") };
-    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All }, None);
+    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All, awaits: Vec::new() });
     let note = store.view(&open).unwrap().units[0].clone();
     assert_eq!((note.label.as_str(), note.rank), ("acme/app", Rank::Named));
     assert_ne!(store.version(&open), version);
+}
+
+/// A plan that waits for the `login` unit's answer, as GitHub's does before it knows the login.
+fn waiting(id: &str) -> Listed {
+    Listed { units: vec![unit(id), unit("login")], keep: Keep::All, awaits: vec![unit("login").id] }
+}
+
+/// The unit ids of the recipe the store holds for `key`.
+fn recipe_of(store: &ListStore, key: &ListKey) -> Vec<String> {
+    let view = store.view(key).expect("planned");
+    view.units.iter().map(|note| note.id.to_string()).collect()
+}
+
+/// A plan that is not final (the provider waits for the login) plans a list without a recipe and
+/// sets nothing over one: the store does not move. A final plan replaces it, and the list counts
+/// as planned finally from then on.
+#[test]
+fn a_plan_that_is_not_final_sets_no_recipe_over_one() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    store.set_recipe(&open, waiting("search"));
+    assert!(store.has_recipe(&open) && !store.has_final_recipe(&open), "planned, not finally");
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    let (version, changes) = (store.version(&open), store.changes());
+
+    store.set_recipe(&open, waiting("search:other"));
+    assert_eq!(recipe_of(&store, &open), ["search", "login"], "the recipe stays");
+    assert_eq!((store.version(&open), store.changes()), (version, changes), "nothing moved");
+
+    planned(&store, &open, &["shared"]);
+    assert_eq!(recipe_of(&store, &open), ["shared"], "the final plan");
+    assert!(store.has_final_recipe(&open));
+}
+
+/// Regression (review of prl-units-tidy): a held recipe without the unit a waiting plan awaits (a
+/// start in "Created by me" restores the shared recipe, which names no `login` unit) kept the plan
+/// waiting for the whole run: nothing asked the login, and every frame planned the list again. The
+/// awaited unit joins the held recipe, whose own units and keep stay; a second waiting plan moves
+/// nothing, and the final plan drops it.
+#[test]
+fn a_held_recipe_takes_the_unit_a_waiting_plan_awaits() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    let keep = Keep::AuthoredBy(row(1).author.login.expect("a login"));
+    let shared = Listed { units: vec![unit("shared")], keep, awaits: Vec::new() };
+    store.set_recipe(&open, shared.clone());
+    store.merge_answer(&unit_key("shared"), at(0), full(vec![row(1)]));
+
+    store.set_recipe(&open, waiting("search"));
+    assert_eq!(recipe_of(&store, &open), ["shared", "login"], "the login joins");
+    assert!(store.facts().iter().any(|facts| facts.unit.id.as_str() == "login"), "to load");
+    assert_eq!(shown(&store, &open), [1], "the held recipe's rows stay");
+    let (version, changes) = (store.version(&open), store.changes());
+    store.set_recipe(&open, waiting("search"));
+    assert_eq!((store.version(&open), store.changes()), (version, changes), "nothing moved");
+
+    store.set_recipe(&open, shared);
+    assert_eq!(recipe_of(&store, &open), ["shared"], "the final plan");
+    assert!(store.has_final_recipe(&open));
+}
+
+/// The final plan of `units` kept by `keep`.
+fn final_plan(units: &[&str], keep: Keep) -> Listed {
+    Listed { units: units.iter().map(|id| unit(id)).collect(), keep, awaits: Vec::new() }
+}
+
+/// Row `number` by `login`.
+fn by(number: u64, login: &str) -> PullRequestSummary {
+    PullRequestSummary {
+        author: UserIdentity { login: Some(login.into()), ..UserIdentity::default() },
+        ..row(number)
+    }
+}
+
+/// The units and the entries with their recipes a save of `store` would write now.
+fn written(store: &ListStore) -> (Vec<String>, Vec<Vec<String>>) {
+    let (units, entries) = store.snapshot().written();
+    let ids = |ids: Vec<UnitId>| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+    (ids(units), entries.into_iter().map(|(_, recipe)| ids(recipe)).collect())
+}
+
+/// Regression (review of prl-units-tidy, entry 3): the unit a waiting plan awaits joined the held
+/// recipe, so every start in "Created by me" wrote each list's entry with the `login` unit and
+/// again without it once the login answered. The awaited unit waits beside the recipe in memory
+/// only: the wait saves nothing, and a final plan equal to the held recipe ends it without a save.
+#[test]
+fn a_wait_beside_a_held_recipe_saves_nothing() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    let keep = Keep::AuthoredBy(by(1, "me").author.login.expect("a login"));
+    store.set_recipe(&open, final_plan(&["shared"], keep.clone()));
+    store.merge_answer(&unit_key("shared"), at(0), full(vec![by(1, "me")]));
+    assert_eq!(shown(&store, &open), [1], "shown, so its entry is saved");
+    assert_eq!(written(&store), (vec!["shared".to_owned()], vec![vec!["shared".to_owned()]]));
+
+    store.set_recipe(&open, waiting("search"));
+    assert_eq!(recipe_of(&store, &open), ["shared", "login"], "the login waits beside it");
+    assert_eq!(shown(&store, &open), [1]);
+    assert_eq!(written(&store), (Vec::new(), Vec::new()), "the wait alone saves nothing");
+
+    store.merge_answer(&unit_key("login"), at(1), full(Vec::new()));
+    store.set_recipe(&open, final_plan(&["shared"], keep));
+    assert_eq!(recipe_of(&store, &open), ["shared"], "the final plan ends the wait");
+    assert_eq!(written(&store), (Vec::new(), Vec::new()), "and rewrites no entry");
+}
+
+/// A waiting list is planned again only once a unit its plan awaits answered or failed since that
+/// plan: the frames between plan nothing. A final plan is not planned again; a list of a stamp the
+/// store no longer holds never is.
+#[test]
+fn a_waiting_list_is_planned_again_once_what_it_awaits_landed() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    assert!(store.needs_plan(&open), "no recipe");
+    store.set_recipe(&open, waiting("search"));
+    assert!(!store.needs_plan(&open), "nothing it awaits landed");
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1)]));
+    assert!(!store.needs_plan(&open), "an answer of a unit it does not await");
+
+    store.fail_unit(&unit_key("login"), at(1), ProviderError::Network("offline".into()));
+    assert!(store.needs_plan(&open), "the login failed since the plan");
+    store.set_recipe(&open, waiting("search"));
+    assert!(!store.needs_plan(&open), "planned once for it");
+    store.merge_answer(&unit_key("login"), at(2), full(Vec::new()));
+    assert_eq!(
+        store.unplanned([&open]).keys,
+        std::slice::from_ref(&open),
+        "the login answered since the plan"
+    );
+
+    store.set_recipe(&open, final_plan(&["shared"], Keep::All));
+    assert!(!store.needs_plan(&open), "final");
+    store.set_connections(&[ConnectionStamp::new("gh", "new token")]);
+    assert!(store.unplanned([&open]).keys.is_empty(), "a key of a stamp the store no longer holds");
+}
+
+/// Regression (review of prl-units-tidy-fix3): the units land on the engine's tasks while a page
+/// asks the provider outside the lock, and the waiting plan was stored under the change count at
+/// the store, so a login that answered between the ask and the store was dated before the plan:
+/// the list kept its early search until the login landed again. The plan is stored under the
+/// count read before the ask.
+#[test]
+fn a_login_that_lands_while_the_provider_plans_plans_the_list_again() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    store.set_recipe(&open, waiting("search"));
+    store.fail_unit(&unit_key("login"), at(0), ProviderError::Network("offline".into()));
+    let unplanned = store.unplanned([&open]);
+    assert_eq!(unplanned.keys, std::slice::from_ref(&open), "the login failed since the plan");
+
+    // The provider plans without the login; its answer lands before the plan is stored.
+    let listed = waiting("search");
+    store.merge_answer(&unit_key("login"), at(1), full(Vec::new()));
+    store.set_recipes(vec![(open.clone(), listed)], unplanned.asked);
+    assert!(store.needs_plan(&open), "the login answered after the provider was asked");
+}
+
+/// Regression (review of prl-units-tidy, entry 1): a token of another account saved on the same
+/// connection keeps the stamp, and a final recipe was never planned again, so "Created by me" kept
+/// the old account's rows for the whole run. A saved connection plans its lists once more: the
+/// waiting plan awaits the login beside the held recipe, whose rows stay, and the final plan of
+/// the new account replaces the keep.
+#[test]
+fn a_saved_connection_plans_its_lists_again() {
+    let (store, _clock) = store();
+    let mine = ListKey { scope: PullRequestScope::CreatedByMe, ..key(StateFilter::Open) };
+    store.set_recipe(&mine, final_plan(&["shared"], Keep::AuthoredBy("ann".into())));
+    store.merge_answer(&unit_key("shared"), at(0), full(vec![by(1, "ann"), by(2, "bob")]));
+    assert_eq!(shown(&store, &mine), [1]);
+    assert!(!store.needs_plan(&mine), "final");
+
+    store.replan(&stamp(), Want { by_user: false, class: 2 });
+    assert!(store.needs_plan(&mine), "planned again once");
+    store.set_recipe(&mine, waiting("search"));
+    assert_eq!(recipe_of(&store, &mine), ["shared", "login"], "the recipe stays, the login waits");
+    assert_eq!(shown(&store, &mine), [1], "and its rows");
+    assert!(!store.needs_plan(&mine));
+
+    store.merge_answer(&unit_key("login"), at(1), full(Vec::new()));
+    assert!(store.needs_plan(&mine));
+    store.set_recipe(&mine, final_plan(&["shared"], Keep::AuthoredBy("bob".into())));
+    assert_eq!(recipe_of(&store, &mine), ["shared"]);
+    assert_eq!(shown(&store, &mine), [2], "the new account's rows");
+}
+
+/// Regression (review of prl-units-tidy-fix3): another list of the connection still awaited the
+/// login, so its record survived with a fresh answer of the old account; the saved connection's
+/// waiting plan joined it beside the final list's recipe, no refusal marked it, and nothing asked
+/// it: the list kept the old account's keep until the login fell due on its own. The units its
+/// lists await are asked for a load with the save's want, and their next answer plans them again.
+#[test]
+fn a_saved_connection_asks_the_login_another_list_awaits() {
+    let (store, _clock) = store();
+    let mine = ListKey { scope: PullRequestScope::CreatedByMe, ..key(StateFilter::Open) };
+    let open = key(StateFilter::Open);
+    store.set_recipe(&mine, final_plan(&["shared"], Keep::AuthoredBy("ann".into())));
+    store.merge_answer(&unit_key("shared"), at(0), full(vec![by(1, "ann"), by(2, "bob")]));
+    store.set_recipe(&open, waiting("search"));
+    store.merge_answer(&unit_key("login"), at(1), full(Vec::new()));
+
+    let want = Want { by_user: false, class: 2 };
+    store.replan(&stamp(), want);
+    store.set_recipe(&mine, waiting("search"));
+    assert_eq!(recipe_of(&store, &mine), ["shared", "login"], "the login waits beside it");
+    let pending = store.facts().into_iter().find(|facts| facts.key == unit_key("login"));
+    let pending = pending.and_then(|facts| facts.pending);
+    assert_eq!(pending.map(|pending| pending.want), Some(want), "the login is asked again");
+    assert!(!store.needs_plan(&mine), "nothing landed since the plan");
+
+    store.merge_answer(&unit_key("login"), at(2), full(Vec::new()));
+    assert!(store.needs_plan(&mine), "the new client's login answered");
+}
+
+/// The final plans of one frame land in one call with one prune at its end, and leave the store as
+/// the plans one by one do: the same views and the same unit records.
+#[test]
+fn a_batch_of_final_plans_prunes_once() {
+    let keys: Vec<ListKey> = ["acme/app", "acme/lib", "acme/site"]
+        .into_iter()
+        .map(|name| ListKey { scope: PullRequestScope::CreatedByMe, ..repository(name) })
+        .collect();
+    let plans = |keys: &[ListKey]| -> Vec<(ListKey, Listed)> {
+        let keep = Keep::AuthoredBy("ann".into());
+        let shared = |key: &ListKey| format!("repo:{}", key.repository.as_deref().unwrap_or(""));
+        let plan = |key: &ListKey| final_plan(&[shared(key).as_str()], keep.clone());
+        keys.iter().map(|key| (key.clone(), plan(key))).collect()
+    };
+    let started = || {
+        let (store, _clock) = store();
+        for key in &keys {
+            let own = format!("{}:created", key.repository.as_deref().unwrap_or(""));
+            store.set_recipe(key, waiting(&own));
+            store.merge_answer(&unit_key(&own), at(0), full(vec![by(1, "ann")]));
+        }
+        store.merge_answer(&unit_key("login"), at(1), full(Vec::new()));
+        store
+    };
+    let (batched, one_by_one) = (started(), started());
+    let before = batched.prunes();
+    batched.set_recipes(plans(&keys), batched.changes());
+    assert_eq!(batched.prunes() - before, 1, "one prune for the batch");
+    let before = one_by_one.prunes();
+    for (key, listed) in plans(&keys) {
+        one_by_one.set_recipe(&key, listed);
+    }
+    assert_eq!(one_by_one.prunes() - before, keys.len());
+
+    let view = |store: &ListStore, key: &ListKey| (recipe_of(store, key), shown(store, key));
+    for key in &keys {
+        assert_eq!(view(&batched, key), view(&one_by_one, key), "{key:?}");
+    }
+    let records = |store: &ListStore| {
+        let mut facts: Vec<String> =
+            store.facts().iter().map(|facts| format!("{:?}", (&facts.key, &facts.unit))).collect();
+        facts.sort();
+        facts
+    };
+    assert_eq!(records(&batched), records(&one_by_one));
+    assert!(!records(&batched).iter().any(|facts| facts.contains("login")), "the login left");
+}
+
+/// Regression (closing review of prl-units-tidy, entry 2): every plan pruned the whole store, also
+/// one that created its list's entry, so the 80 new keys of a role or state picked first ran 80
+/// prunes in one frame. A plan for a key without an entry prunes nothing; a plan that replaces a
+/// held recipe still prunes once and drops the unit no list names any more.
+#[test]
+fn a_plan_that_creates_its_entry_prunes_nothing() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    let before = store.prunes();
+    store.set_recipe(&open, final_plan(&["first"], Keep::All));
+    assert_eq!(store.prunes(), before, "a new entry: no prune");
+    assert!(store.has_final_recipe(&open), "planned");
+
+    store.set_recipe(&open, final_plan(&["second"], Keep::All));
+    assert_eq!(store.prunes(), before + 1, "a replaced recipe prunes once");
+    let held: Vec<UnitKey> = store.facts().into_iter().map(|facts| facts.key).collect();
+    assert_eq!(held, [unit_key("second")], "the unit no list names left");
 }
 
 /// A write asks every unit that lists its row for a load sent after it, so an answer that shows
@@ -1203,11 +1481,11 @@ fn a_lease_that_names_a_repository_ranks_its_unit_named() {
         ranked("group:acme", Rank::Rest),
         ranked("repo:acme/own", Rank::Mine),
     ];
-    store.set_recipe(&lane, Listed { units, keep: Keep::All }, None);
+    store.set_recipe(&lane, Listed { units, keep: Keep::All, awaits: Vec::new() });
     // A list of the same connection that only an unnaming lease holds.
     let side = ListKey { repository: Some("acme/side".into()), ..key(StateFilter::Merged) };
     let side_units = vec![ranked("repo:acme/side", Rank::Favorite)];
-    store.set_recipe(&side, Listed { units: side_units, keep: Keep::All }, None);
+    store.set_recipe(&side, Listed { units: side_units, keep: Keep::All, awaits: Vec::new() });
     store.set_leases("side", vec![lease(&side)]);
     let rank_of = |id: &str| {
         let facts = store.facts();

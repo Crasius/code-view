@@ -13,6 +13,9 @@ use cv_services::Services;
 use cv_services::self_review::{self, Identities, Me, Standing};
 use cv_widgets::buttons;
 
+#[cfg(test)]
+mod user_retry_check;
+
 /// The card's way to a token where "Add me as reviewer" is off without one.
 const ADD_TOKEN: &str = "Add a token";
 
@@ -38,7 +41,8 @@ pub(super) fn offer(
     actions: &ActionRunner,
 ) -> Option<AddMe> {
     let connection_id = &session.key.connection_id;
-    if session.has_token && services.identities.state(connection_id).is_none() {
+    // Asked every frame: a read that failed without a denial is read again after its wait.
+    if session.has_token {
         services.identities.ask(connection_id);
         Identities::start_asked(services);
     }

@@ -21,6 +21,7 @@ use review_core::{
     PullRequestSummary, StateFilter, WallTime,
 };
 
+use super::SavedBy;
 use super::fetch::{Host, Hosts};
 use super::journal::JournalFile;
 use crate::Services;
@@ -108,7 +109,7 @@ impl Rig {
     /// Plans `units` for `key` and leases it as a shown card, in this frame and every later one.
     fn show(&mut self, key: &ListKey, units: Vec<ListUnit>) {
         let lists = &mut self.services.lists;
-        lists.set_recipe(key, Listed { units, keep: Keep::All }, None);
+        lists.set_recipe(key, Listed { units, keep: Keep::All, awaits: Vec::new() });
         let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
         let holder = format!("page {}", key.connection.id);
         lists.set_leases(&holder, vec![lease.clone()]);
@@ -206,8 +207,8 @@ fn a_tick_without_leases_sends_nothing() {
     let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     let mut rig = Rig::new(&dir, &[("gh", &units)]);
     let key = rig.key("gh");
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
-    rig.services.lists.set_recipe(&key, listed, None);
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
+    rig.services.lists.set_recipe(&key, listed);
     rig.idle();
 
     for _ in 0..3 {
@@ -626,7 +627,7 @@ fn a_fixed_token_reloads_a_refused_list() {
     units.answer_with(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     let fixed = Connection { token: Some("tok-fixed-456".to_owned()), ..connection("gh") };
     rig.services.connections.upsert(fixed).expect("the test profile keeps tokens");
-    rig.services.connection_saved("gh");
+    rig.services.connection_saved("gh", SavedBy::Owner);
     let saved = rig.services.lists.view(&key).expect("planned").state;
     assert_ne!(saved, ListState::SignIn, "the refusal is gone");
     let pending = rig.services.lists.store.facts().into_iter().find_map(|facts| facts.pending);
@@ -651,8 +652,8 @@ fn an_owners_refresh_that_could_not_start_does_not_outlive_its_lease() {
     let first = rig.key("gh");
     let second = ListKey { scope: PullRequestScope::CreatedByMe, ..first.clone() };
     rig.show(&first, vec![unit("mine:open")]);
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
-    rig.services.lists.set_recipe(&second, listed, None);
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
+    rig.services.lists.set_recipe(&second, listed);
     rig.frame();
     rig.settle();
 
@@ -702,7 +703,7 @@ fn a_refusal_that_lands_after_the_save_is_asked_again() {
 
     units.answer_with(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     rig.clock.advance(Duration::from_secs(1));
-    rig.services.connection_saved("gh");
+    rig.services.connection_saved("gh", SavedBy::Renewal);
     hold.release();
     rig.settle();
     rig.frame();
@@ -711,6 +712,50 @@ fn a_refusal_that_lands_after_the_save_is_asked_again() {
     assert_eq!(units.asked(), ["mine:open", "mine:open"], "asked once more after the late 401");
     let view = rig.services.lists.view(&key).expect("planned");
     assert_eq!((view.rows.len(), view.state), (1, ListState::Checked));
+}
+
+/// Regression (closing review of prl-units-tidy, entry 1): after the owner saved a token of
+/// another account, a list whose units held a fresh answer of the old account kept it until the
+/// unit's interval. A renewal asks no unit with a current answer, only the one a waiting plan
+/// awaits (the login); the owner's save asks every unit of the connection once.
+#[test]
+fn a_renewal_asks_only_the_awaited_unit_and_the_owners_save_every_unit() {
+    let dir = ScratchDir::new("lists-saved-by");
+    let answers = UnitAnswers::default()
+        .rows("mine:open", vec![row(1)])
+        .rows("early", vec![row(2)])
+        .rows("login", Vec::new());
+    let units = Units::new(answers);
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let shown = rig.key("gh");
+    let waiting = ListKey { scope: PullRequestScope::CreatedByMe, ..shown.clone() };
+    let lists = &mut rig.services.lists;
+    let final_plan = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
+    lists.set_recipe(&shown, final_plan);
+    let units_of_wait = vec![unit("early"), unit("login")];
+    let wait = Listed { units: units_of_wait, keep: Keep::All, awaits: vec![unit("login").id] };
+    lists.set_recipe(&waiting, wait);
+    let lease = |key: &ListKey| Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
+    rig.leases.insert("page".to_owned(), vec![lease(&shown), lease(&waiting)]);
+    rig.frame();
+    rig.settle();
+    let mut first = units.asked();
+    first.sort();
+    assert_eq!(first, ["early", "login", "mine:open"], "the first load");
+
+    rig.clock.advance(Duration::from_secs(1));
+    rig.services.connection_saved("gh", SavedBy::Renewal);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked()[3..], ["login"], "a renewal asks the awaited login alone");
+
+    rig.clock.advance(Duration::from_secs(1));
+    rig.services.connection_saved("gh", SavedBy::Owner);
+    rig.frame();
+    rig.settle();
+    let mut after = units.asked()[4..].to_vec();
+    after.sort();
+    assert_eq!(after, ["early", "login", "mine:open"], "the owner's save asks every unit once");
 }
 
 /// The request gate keeps a host's pause and quota under the origin its API answers from; the
@@ -775,8 +820,9 @@ fn a_low_quota_of_one_connection_does_not_hold_anothers_kept_list() {
         rig.services.lists.engine.set_schedule(cv_runtime::lists::Schedule::unseen());
         for id in ["low", "high"] {
             let key = rig.key(id);
-            let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
-            rig.services.lists.set_recipe(&key, listed, None);
+            let listed =
+                Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
+            rig.services.lists.set_recipe(&key, listed);
             let lease = Lease { key, class: KEPT, repositories: Vec::new() };
             rig.leases.insert(format!("kept {id}"), vec![lease]);
         }
@@ -840,8 +886,8 @@ fn a_lease_not_renewed_in_a_frame_ends_at_the_tick() {
     let units = Units::new(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     let mut rig = Rig::new(&dir, &[("gh", &units)]);
     let key = rig.key("gh");
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
-    rig.services.lists.set_recipe(&key, listed, None);
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
+    rig.services.lists.set_recipe(&key, listed);
     let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
     rig.services.lists.set_leases("hidden page", vec![lease]);
     rig.frame();
@@ -873,8 +919,8 @@ fn a_list_says_loading_only_while_a_load_runs() {
     let units = Units::new(answers);
     let mut rig = Rig::new(&dir, &[("gh", &units)]);
     let key = rig.key("gh");
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
-    rig.services.lists.set_recipe(&key, listed, None);
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
+    rig.services.lists.set_recipe(&key, listed);
     rig.services.lists.refresh(std::slice::from_ref(&key), Want { by_user: true, class: 0 });
     rig.frame();
     assert!(!rig.services.lists.is_loading(&key), "wanted, but no lease reaches it");
@@ -921,8 +967,8 @@ fn a_list_is_settled_only_after_its_wanted_load_landed() {
     rig.idle();
     rig.frame();
     assert!(!rig.services.lists.is_settled(keys), "not planned yet");
-    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All };
-    rig.services.lists.set_recipe(&key, listed, None);
+    let listed = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
+    rig.services.lists.set_recipe(&key, listed);
     assert!(!rig.services.lists.is_settled(keys), "neither an answer nor an error");
     rig.show(&key, vec![unit("mine:open")]);
     rig.frame();
@@ -963,8 +1009,8 @@ fn a_write_reaches_every_list_that_shows_the_row() {
     for (holder, key, unit_id) in
         [("open", &open, "mine:open"), ("all", &all, "mine:all"), ("other", &other, "mine:open")]
     {
-        let listed = Listed { units: vec![unit(unit_id)], keep: Keep::All };
-        rig.services.lists.set_recipe(key, listed, None);
+        let listed = Listed { units: vec![unit(unit_id)], keep: Keep::All, awaits: Vec::new() };
+        rig.services.lists.set_recipe(key, listed);
         let lease = Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
         rig.leases.insert(holder.to_owned(), vec![lease]);
     }
@@ -1274,4 +1320,66 @@ fn the_first_window_reading_is_no_return() {
     rig.clock.advance(Duration::from_mins(1));
     let _output = rig.ctx.run_logic(&egui::RawInput::default(), |_| {});
     assert_eq!(rig.services.lists.presence(&rig.ctx).last_input, started, "unknown again");
+}
+
+/// Regression (one description per unit id): the repository page's recipe planned its
+/// repository's unit `Named` and a star's recipe the same id `Favorite`, and the store let the
+/// later recipe win: the unit's content moved, a save was queued, the rank flipped. With the real
+/// providers' plans the second recipe changes nothing: the view's version and the save queue stay.
+#[test]
+fn two_recipes_that_name_one_unit_rewrite_nothing() {
+    use cv_runtime::cache::cold::ColdTier;
+    use cv_runtime::lists::ListStore;
+    use review_core::listing::ListAsk;
+
+    let cases = [
+        (ProviderKind::GitHub, "acme/app", Vec::new()),
+        (ProviderKind::GitLab, "acme/app", vec!["acme".to_owned()]),
+        (ProviderKind::AzureDevOps, "north/Web/app", vec!["north".to_owned()]),
+    ];
+    for (kind, repository, organizations) in cases {
+        let dir = ScratchDir::new(&format!("lists-one-description-{kind:?}"));
+        let cold = ColdTier::new(&dir.app_paths());
+        let connection = Connection { kind, organizations, ..connection("c") };
+        let provider = cv_providers::create_provider(connection, cv_testkit::http_client());
+        let clock = ManualClock::new(START);
+        let store = ListStore::new(Arc::new(clock.clone()));
+        let stamp = ConnectionStamp::new("c", "00ff");
+        store.set_connections(std::slice::from_ref(&stamp));
+        let ask = |scope, repository: Option<&str>| ListAsk {
+            scope,
+            state: StateFilter::Open,
+            repository: repository.map(str::to_owned),
+            repositories: Vec::new(),
+        };
+        let page = ask(PullRequestScope::Repository, Some(repository));
+        let star = ListAsk {
+            repositories: vec![repository.to_owned()],
+            ..ask(PullRequestScope::Visible, None)
+        };
+        let key = |scope| ListKey {
+            connection: stamp.clone(),
+            scope,
+            state: StateFilter::Open,
+            repository: Some(repository.to_owned()),
+        };
+        let (page_key, lane_key) =
+            (key(PullRequestScope::Repository), key(PullRequestScope::Visible));
+
+        let planned = provider.list_units(&page);
+        let unit = planned.units[0].id.clone();
+        store.set_recipe(&page_key, planned);
+        let unit_key = cv_runtime::lists::UnitKey { connection: stamp.clone(), unit };
+        let rows = UnitRows::full(vec![samples::summary(repository, 1)]);
+        store.merge_answer(&unit_key, START, rows);
+        store.save(&cold);
+        cold.flush();
+        let version = store.version(&page_key);
+
+        store.set_recipe(&lane_key, provider.list_units(&star));
+        assert_eq!(store.version(&page_key), version, "{kind:?}: the unit's content moved");
+        store.save(&cold);
+        assert_eq!(store.unwritten(), 0, "{kind:?}: a save was queued");
+        cold.flush();
+    }
 }

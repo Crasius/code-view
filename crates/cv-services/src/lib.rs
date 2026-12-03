@@ -40,6 +40,7 @@ use self::connection::traffic::{self, ConnectionRate, RateLimited};
 use self::diff_stats::DiffStats;
 use self::linked::LinkedCache;
 use self::lists::Lists;
+pub use self::lists::SavedBy;
 use self::merge_policies::MergePolicies;
 use self::mirrors::MirrorRegistry;
 
@@ -90,7 +91,8 @@ pub struct Services {
     pub writes: writes::Writes,
     /// Pull requests checked out locally, the checkouts that run and their upkeep.
     pub checkouts: Checkouts,
-    /// The signed-in user of each connection, learned once per run.
+    /// The signed-in user of each connection, read again after a save of the connection or a
+    /// failed read's wait (type doc).
     pub identities: self_review::Identities,
 }
 
@@ -202,16 +204,27 @@ impl Services {
         Some(self.providers.get(&connection))
     }
 
-    /// After the stored connection `connection_id` changed (a fixed token, a renewed sign-in): its
-    /// provider takes the new settings everywhere it is held, and images and lists that failed for
-    /// lack of access load once more when they are next seen.
-    pub fn connection_saved(&mut self, connection_id: &str) {
+    /// After the stored connection `connection_id` changed, saved `by` the owner (a fixed token, a
+    /// token of another account) or a renewal of its sign-in: its provider takes the new settings
+    /// everywhere it is held, its user is read again when a view next asks (the user known so far
+    /// answers until then, `self_review::Identities`), its lists are planned again (and loaded
+    /// once more after the owner's save, [`Lists::connection_saved`]), and images and lists that
+    /// failed for lack of access load once more when they are next seen.
+    pub fn connection_saved(&mut self, connection_id: &str, by: SavedBy) {
         let Some(connection) = self.connections.find(connection_id).cloned() else {
             return;
         };
         self.providers.update(&connection);
+        self.identities.saved(connection_id);
         self.images.retry_private(connection_id);
-        self.lists.connection_saved(connection_id);
+        self.lists.connection_saved(connection_id, by);
+    }
+
+    /// After the stored connection `connection_id` was removed: its provider and what is known of
+    /// its user go.
+    pub fn connection_removed(&mut self, connection_id: &str) {
+        self.providers.remove(connection_id);
+        self.identities.remove(connection_id);
     }
 
     /// The frame's bookkeeping after the pages drew: finished checkouts and their updates land

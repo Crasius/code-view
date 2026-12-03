@@ -3,9 +3,11 @@
 //! a full reviewer report named its reviewers for (`rows/merge.rs`; written in the form of
 //! the row's `updated_at`, not in the unix milliseconds of the file's other times, so the two still
 //! compare equal after a round trip), when it was asked for
-//! and answered, its truncation, window, page size, label, rank and what its rows report) and one
+//! and answered, its truncation, page size, label, rank and what its rows report) and one
 //! per entry (its recipe, the units answers found as (finder, unit) pairs, its keep rule, when it
-//! was last shown). Errors are not saved: a new run asks again. Neither is a row's status (its
+//! was last shown; never the units a plan that is not final awaits beside the recipe, which live
+//! in memory only, so a start or its end before they answer writes no entry for them). Errors are
+//! not saved: a new run asks again. Neither is a row's status (its
 //! checks and votes as the app last read them, `rows/status.rs`): it lives in memory only, and a
 //! new run asks the rows on screen again.
 //!
@@ -29,9 +31,13 @@
 //!   fallback: a unit file of version 1 is skipped once, and one of version 2 without them (a row
 //!   that is not a `[row, named_for]` pair) is malformed and skipped like any other malformed
 //!   file. A restored unit keeps its saved description for its live answers until a recipe or its
-//!   finder names it again (`State::add_units`), so **a build that changes what a unit's rows
-//!   report raises [`UNIT_VERSION`]**. The entry files hold unit ids only (the recipe and the
-//!   found pairs), never a description.
+//!   finder names it again (`State::add_units`), so **a build that changes a unit's description
+//!   (what its rows report, its rank) or the keys of the unit file raises [`UNIT_VERSION`]**.
+//!   Version 3: providers no longer plan `Rank::Named` (a saved `Named` would outlive the change
+//!   until a recipe names the unit again), and the unit file lost the activity window's key; a
+//!   start that finds unit files of version 2 skips them once and loads those lists from their
+//!   hosts. The entry files hold unit ids only (the recipe and the found pairs), never a
+//!   description, and stay at their version.
 //! - Every unit file that lists a row holds the table's copy of it: an answer or a detail that
 //!   changes what a file saves of a row (the observed copy or its `named_for`) marks every unit
 //!   that lists the row for saving (`ListStore::merge_answer`, `ListStore::learn_row`), and an
@@ -58,20 +64,20 @@
 //!   adopted unit whose file holds another copy of a row than the table took (or another
 //!   `named_for`) is marked for saving, also when another unit's live answer landed first, so
 //!   the first save after the restart makes the files agree again. An entry whose unit files were
-//!   skipped comes back without their records and counts as having no recipe
-//!   (`ListStore::has_recipe`), so the page plans it again and its units load.
+//!   skipped comes back without their records and counts as having no recipe (`holds_recipe` in
+//!   `store.rs`), so the page plans it again and its units load.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, hash_map};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use review_core::http::Api;
-use review_core::listing::{Keep, ListUnit, Truncated, UnitId, Window};
+use review_core::listing::{Keep, ListUnit, Truncated, UnitId};
 use review_core::{PullRequestSummary, Timestamp, WallTime};
 use serde_json::{Value, json};
 
-use super::entry::{ConnectionStamp, Entry, ListKey};
+use super::entry::{ConnectionStamp, Entry, ListKey, Planned};
 use super::rows::{Incoming, Saved};
 use super::state::{State, key_of};
 use super::units::{Origin, SavedMark, UnitRecord};
@@ -81,8 +87,8 @@ use crate::cache::memory::debug_weight;
 const UNIT_KIND: &str = "list-unit";
 const ENTRY_KIND: &str = "list-entry";
 /// The layout version of the unit files: 2 saves what the unit's rows report and each row's
-/// `named_for` (module doc).
-const UNIT_VERSION: u32 = 2;
+/// `named_for`; 3 saves no `Rank::Named` and no activity window (module doc).
+const UNIT_VERSION: u32 = 3;
 /// The layout version of the entry files: 2 saves the found units as (finder, unit) pairs.
 const ENTRY_VERSION: u32 = 2;
 /// How often a unit whose answer time alone moved is written again: our number.
@@ -102,7 +108,6 @@ struct UnitForm {
     answered_at: WallTime,
     full_at: Option<WallTime>,
     truncated: Option<Truncated>,
-    window: Option<Window>,
     page_size: Option<usize>,
 }
 
@@ -157,7 +162,6 @@ pub(crate) fn snapshot(state: &mut State, now: WallTime) -> Snapshot {
                 answered_at,
                 full_at: record.full_at,
                 truncated: record.truncated,
-                window: record.window,
                 page_size: record.page_size,
             });
         }
@@ -187,6 +191,15 @@ pub(crate) fn snapshot(state: &mut State, now: WallTime) -> Snapshot {
 }
 
 impl Snapshot {
+    /// The units it writes, and the entries with their recipes.
+    #[cfg(test)]
+    pub(crate) fn written(&self) -> (Vec<UnitId>, Vec<(ListKey, Vec<UnitId>)>) {
+        let units = self.units.iter().map(|form| form.unit.id.clone()).collect();
+        let entries =
+            self.entries.iter().map(|form| (form.key.clone(), form.recipe.clone())).collect();
+        (units, entries)
+    }
+
     /// Queues the writes; each encodes on the writer thread. `unwritten` counts the units queued
     /// until the writer has written them.
     pub(crate) fn write(self, cold: &ColdTier, unwritten: &Arc<AtomicUsize>) {
@@ -269,7 +282,6 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
         record.answered_at = Some(form.answered_at);
         record.full_at = form.full_at;
         record.truncated = form.truncated;
-        record.window = form.window;
         record.page_size = form.page_size;
         record.origin = Some(Origin::Restored);
         record.saved = SavedMark {
@@ -301,12 +313,26 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
             .collect();
         // A held entry (the page planned it before the restore landed) stays unwritten: its file
         // may hold another recipe, keep or shown time, so the next save writes it once.
+        // A plan that is not final sets nothing over a recipe (`ListStore::set_recipe`), also when
+        // it came first: the saved recipe, whose units bring their rows, replaces it, when every
+        // unit it names came back with its record; the units the plan awaits stay beside it. One
+        // without them would name units nothing loads, so the waiting plan stays.
+        let is_usable = recipe.iter().all(|id| held.is_some_and(|held| held.contains_key(id)));
         let is_held = state.entries.contains_key(&key);
-        let entry = state.entries.entry(key).or_insert_with(|| {
-            let mut entry = Entry::new(recipe, keep);
-            entry.shown_at = Some(shown_at);
-            entry
-        });
+        let entry = match state.entries.entry(key) {
+            hash_map::Entry::Occupied(held) => {
+                let entry = held.into_mut();
+                if entry.planned != Planned::Final && is_usable {
+                    entry.plan(recipe, keep);
+                }
+                entry
+            }
+            hash_map::Entry::Vacant(vacant) => {
+                let mut entry = Entry::new(recipe, keep);
+                entry.shown_at = Some(shown_at);
+                vacant.insert(entry)
+            }
+        };
         entry.adopt_found(&found);
         if !is_held {
             entry.saved = Some((entry.content, entry.shown_at));
@@ -356,7 +382,6 @@ fn encode_unit(form: &UnitForm) -> Option<Vec<u8>> {
         "answered_at": form.answered_at.unix_millis(),
         "full_at": millis(form.full_at),
         "truncated": form.truncated,
-        "window": form.window,
         "page_size": form.page_size,
         "rows": rows,
     });
@@ -388,7 +413,6 @@ fn decode_unit(bytes: &[u8]) -> Option<UnitForm> {
         (time("asked_at"), time("answered_at")?, time("full_at"));
     let field = |field: &str| value.get(field).cloned().unwrap_or(Value::Null);
     let truncated: Option<Truncated> = serde_json::from_value(field("truncated")).ok()?;
-    let window: Option<Window> = serde_json::from_value(field("window")).ok()?;
     let page_size: Option<usize> = serde_json::from_value(field("page_size")).ok()?;
     let connection = decode_stamp(value.get("connection")?)?;
     let unit = decode_list_unit(value.get("unit")?)?;
@@ -403,7 +427,6 @@ fn decode_unit(bytes: &[u8]) -> Option<UnitForm> {
         answered_at,
         full_at,
         truncated,
-        window,
         page_size,
     })
 }

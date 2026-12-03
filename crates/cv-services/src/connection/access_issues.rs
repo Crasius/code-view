@@ -465,7 +465,6 @@ mod tests {
             state: review_core::StateFilter::Open,
             repository: None,
             repositories: Vec::new(),
-            window: None,
         };
         let requests: Vec<UnitRequest> =
             watched.list_units(&ask).units.into_iter().map(UnitRequest::full).collect();
@@ -483,7 +482,11 @@ mod tests {
     #[async_trait]
     impl Script for TwoUnits {
         fn list_units(&self, _ask: &ListAsk) -> Listed {
-            Listed { units: vec![unit("group:a"), unit("group:b")], keep: Keep::All }
+            Listed {
+                units: vec![unit("group:a"), unit("group:b")],
+                keep: Keep::All,
+                awaits: Vec::new(),
+            }
         }
 
         async fn load_unit(&self, request: &UnitRequest) -> Result<UnitRows> {
@@ -505,7 +508,6 @@ mod tests {
             state: review_core::StateFilter::Open,
             repository: None,
             repositories: Vec::new(),
-            window: None,
         };
         let requests = provider.list_units(&ask).units.into_iter().map(UnitRequest::full).collect();
         (provider, requests)

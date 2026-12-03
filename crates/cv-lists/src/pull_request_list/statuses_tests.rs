@@ -671,7 +671,7 @@ fn own_note(api: Api, failure: Option<ProviderError>) -> cv_runtime::lists::Unit
         batch: 1,
         reports: Reports::NOTHING,
     };
-    store.set_recipe(&key, Listed { units: vec![unit], keep: Keep::All }, None);
+    store.set_recipe(&key, Listed { units: vec![unit], keep: Keep::All, awaits: Vec::new() });
     if let Some(failure) = failure {
         store.fail_unit(&UnitKey { connection, unit: UnitId::new("own") }, at(0), failure);
     }

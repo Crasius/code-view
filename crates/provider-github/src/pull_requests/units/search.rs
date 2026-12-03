@@ -44,7 +44,7 @@
 
 use std::collections::HashSet;
 
-use review_core::listing::{ListedStatus, Window};
+use review_core::listing::ListedStatus;
 use review_core::{AccessProblem, ProviderError, PullRequestSummary, Result, StateFilter};
 use serde_json::json;
 
@@ -159,15 +159,6 @@ pub(super) fn query(state: StateFilter, terms: &[&str]) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// `updated:>=YYYY-MM-DD` for the first day of `window`, counted back from today (UTC). The date
-/// form is documented; a time of day is too (`THH:MM:SS+00:00`), but a window of days needs none.
-pub(super) fn updated_since(window: Window) -> String {
-    let today = time::OffsetDateTime::now_utc().date();
-    let first = today.saturating_sub(time::Duration::days(i64::from(window.days)));
-    let month = u8::from(first.month());
-    format!("updated:>={:04}-{month:02}-{:02}", first.year(), first.day())
 }
 
 /// One page as it was read.
@@ -419,9 +410,8 @@ fn is_gateway_timeout(error: &ProviderError) -> bool {
 #[cfg(test)]
 mod tests {
     use review_core::StateFilter;
-    use review_core::listing::Window;
 
-    use super::{query, updated_since};
+    use super::query;
 
     #[test]
     fn queries_name_the_state_and_sort_by_update() {
@@ -437,18 +427,5 @@ mod tests {
             query(StateFilter::All, &["review-requested:@me"]),
             "is:pr review-requested:@me sort:updated"
         );
-    }
-
-    #[test]
-    fn a_window_asks_from_its_first_day() {
-        let iso = time::macros::format_description!("[year]-[month]-[day]");
-        let expected = |today: time::Date| {
-            let first = (today - time::Duration::days(30)).format(&iso).expect("an ISO date");
-            format!("updated:>={first}")
-        };
-        let before = time::OffsetDateTime::now_utc().date();
-        let since = updated_since(Window { days: 30 });
-        let after = time::OffsetDateTime::now_utc().date();
-        assert!(since == expected(before) || since == expected(after), "{since}");
     }
 }

@@ -44,17 +44,12 @@ impl Batch {
 }
 
 /// The loads in start order, grouped into batches of at most `ListUnit.batch` units of one
-/// connection, kind and API. Each request carries the decided mode, the widest window the lists
-/// that name the unit ask for (`UnitFacts::ask_window`) and its learned page size.
+/// connection, kind and API. Each request carries the decided mode and the unit's learned page
+/// size.
 pub(super) fn batches(loads: Vec<(&UnitFacts, Class, Mode)>) -> Vec<Batch> {
     let mut batches: Vec<Batch> = Vec::new();
     for (facts, class, mode) in loads {
-        let request = UnitRequest {
-            unit: facts.unit.clone(),
-            mode,
-            window: facts.ask_window,
-            page_size: facts.page_size,
-        };
+        let request = UnitRequest { unit: facts.unit.clone(), mode, page_size: facts.page_size };
         let (connection, kind, api) = (&facts.key.connection, facts.unit.kind, facts.unit.api);
         let room = facts.unit.batch.max(1);
         let is_past_the_steps = facts

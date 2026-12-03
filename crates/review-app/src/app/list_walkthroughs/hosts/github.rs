@@ -3,8 +3,9 @@
 //! from the script's world: `GET /user`, `GET /user/orgs` (paged by its `Link` header,
 //! SSO-blocked organisations left out and named in `x-github-sso`), `GET /users/{owner}`,
 //! `GET /organizations/{id}`, the GraphQL `search(type: ISSUE ...)` filtered by its qualifiers
-//! and paged by cursor, `GET /repos/{o}/{r}/pulls` paged with an `ETag` and 304, and the GraphQL
-//! row statuses. Other requests get 404 and land in the log like every request.
+//! and paged by cursor, `GET /repos/{o}/{r}/pulls` paged with an `ETag` and 304,
+//! `GET /repos/{o}/{r}/pulls/{n}` with its line counts, and the GraphQL row statuses. Other
+//! requests get 404 and land in the log like every request.
 //!
 //! The routes sit in one table at the end of the file, the extension section: a later lane adds
 //! a route there and leaves the script and the log alone.
@@ -14,8 +15,6 @@ use std::sync::Arc;
 use egui_kittest::Harness;
 use review_core::{Connection, ProviderKind, PullRequestState};
 use serde_json::{Value, json};
-use time::format_description::well_known::Rfc3339;
-use time::{Date, OffsetDateTime, Time};
 use wiremock::{Request, Respond, ResponseTemplate};
 
 use super::super::super::ReviewApp;
@@ -174,6 +173,31 @@ fn pulls(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     Some(if has_next { answer.insert_header("link", ask.next_link(number + 1)) } else { answer })
 }
 
+/// `GET /repos/{o}/{r}/pulls/{n}`: one pull request with its line counts ([`Row::lines`]), as a
+/// line count of a REST row reads it; 404 for a repository that is gone and for a pull request
+/// the world does not hold.
+fn pull_request(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
+    let path = ask.path.strip_prefix(&format!("{REST}/repos/"))?;
+    let (repository, number) = path.rsplit_once("/pulls/")?;
+    let number: u64 = number.parse().ok()?;
+    if !world.has_repository(repository) {
+        return Some(not_found());
+    }
+    let row = world
+        .rows
+        .iter()
+        .find(|row| row.summary.repository_key == repository && row.summary.number == number);
+    let Some(row) = row else {
+        return Some(not_found());
+    };
+    let mut body = pull(ask.origin, row);
+    let (additions, deletions, files) = row.lines();
+    body["additions"] = json!(additions);
+    body["deletions"] = json!(deletions);
+    body["changed_files"] = json!(files);
+    Some(ok(&body))
+}
+
 /// GraphQL `search(type: ISSUE ...)`: the rows its qualifiers keep, by creation or update, paged
 /// by an offset cursor, with their count (`issueCount`). Rows of SSO-blocked organisations are left out and named in `x-github-sso`.
 fn search(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
@@ -206,8 +230,13 @@ fn search(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     let first = variables["first"].as_u64().and_then(|first| usize::try_from(first).ok());
     let offset: usize =
         variables["cursor"].as_str().and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
-    let nodes: Vec<Value> =
-        kept.iter().skip(offset).take(first.unwrap_or(100)).map(|row| search_node(row)).collect();
+    let is_full = ask.document().contains("latestReviews");
+    let nodes: Vec<Value> = kept
+        .iter()
+        .skip(offset)
+        .take(first.unwrap_or(100))
+        .map(|row| search_node(row, is_full))
+        .collect();
     let end = offset + nodes.len();
     let has_next = end < kept.len();
     let search = json!({ "issueCount": kept.len(), "pageInfo": { "hasNextPage": has_next, "endCursor": end.to_string() }, "nodes": nodes });
@@ -267,7 +296,6 @@ struct Filter {
     reviewer: Option<String>,
     is_open: Option<bool>,
     is_merged: Option<bool>,
-    updated_since: Option<OffsetDateTime>,
     by_update: bool,
 }
 
@@ -292,10 +320,6 @@ impl Filter {
                 ("author", login) => filter.author = Some(person(login)),
                 ("involves", login) => filter.involves = Some(person(login)),
                 ("review-requested", login) => filter.reviewer = Some(person(login)),
-                ("updated", since) => {
-                    let since = since.strip_prefix(">=").ok_or_else(|| term.to_owned())?;
-                    filter.updated_since = Some(parse_since(since).ok_or_else(|| term.to_owned())?);
-                }
                 _ => return Err(term.to_owned()),
             }
         }
@@ -327,26 +351,27 @@ impl Filter {
             self.is_open.is_none_or(|is_open| (summary.state == PullRequestState::Open) == is_open),
             self.is_merged
                 .is_none_or(|is_merged| (summary.state == PullRequestState::Merged) == is_merged),
-            self.updated_since.is_none_or(|since| summary.updated_at.is_some_and(|at| at >= since)),
         ];
         is_within && !is_excluded && roles.iter().chain(&states).all(|holds| *holds)
     }
 }
 
-/// `updated:>=` takes a date (`2026-11-01`) or a date and time in RFC 3339.
-fn parse_since(since: &str) -> Option<OffsetDateTime> {
-    if let Ok(at) = OffsetDateTime::parse(since, &Rfc3339) {
-        return Some(at);
-    }
-    let format = time::macros::format_description!("[year]-[month]-[day]");
-    Some(Date::parse(since, &format).ok()?.with_time(Time::MIDNIGHT).assume_utc())
-}
-
-/// One search node of `row`: [`search_row`] with the row's state, times, author and review
-/// requests.
-fn search_node(row: &Row) -> Value {
+/// One search node of `row`: [`search_row`] with the row's state, times, author, review requests
+/// and line counts ([`Row::lines`]). The slim node (`is_full` false, an owner search) carries what
+/// the slim query asks: no reviews and no review decision. Neither query asks for the head.
+fn search_node(row: &Row, is_full: bool) -> Value {
     let summary = &row.summary;
     let mut node = search_row(summary.number, &summary.title, &summary.repository_key);
+    if !is_full {
+        let fields = node.as_object_mut().expect("an object");
+        for field in ["latestOpinionatedReviews", "latestReviews", "reviewDecision"] {
+            fields.remove(field);
+        }
+    }
+    let (additions, deletions, files) = row.lines();
+    node["additions"] = json!(additions);
+    node["deletions"] = json!(deletions);
+    node["changedFiles"] = json!(files);
     node["state"] = json!(match summary.state {
         PullRequestState::Open => "OPEN",
         PullRequestState::Merged => "MERGED",
@@ -447,4 +472,5 @@ const UNITS: &[(&str, &str)] =
     &[("search(type: ISSUE", "search"), ("pullRequest(number:", "statuses")];
 
 /// Every route, tried in order; a request none takes gets 404.
-const ROUTES: &[Route] = &[user, user_orgs, owner, organization, pulls, search, statuses];
+const ROUTES: &[Route] =
+    &[user, user_orgs, owner, organization, pulls, pull_request, search, statuses];

@@ -24,7 +24,8 @@
 //!   [`Lists::release`]: the policy reads the hold (`ConnectionFacts::is_held`) and journals each
 //!   held unit once. The leases stay, so its lists still show and keep what they hold, and the
 //!   release loads only what is due. A renewed token keeps the connection's stamp (`fetch.rs`);
-//!   [`Lists::connection_saved`] lets the units it refused before load once more.
+//!   [`Lists::connection_saved`] lets the units it refused before load once more and plans the
+//!   connection's lists again; after the owner's save every unit of it loads once more.
 //! - **Disk**: a background task reads the saved units at start. Until it lands a tick only looks
 //!   for it: the engine decides nothing (a shown list would load before its saved answer is known)
 //!   and nothing is saved (an early recipe would overwrite the saved one). What changed is saved
@@ -54,11 +55,12 @@ use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
     Apply, ConnectionStamp, DetailBy, Engine, HeldStatus, Lease, ListKey, ListStore, ListView,
-    Marks, Parts, Presence, Reason, Restored, Schedule, Source, UnitKey, Want, WrittenPart,
+    Marks, Parts, Presence, Reason, Restored, Schedule, Source, UnitKey, Unplanned, Want,
+    WrittenPart,
 };
 use cv_runtime::route::PullRequestKey;
 use egui::Event;
-use review_core::listing::{Listed, Window};
+use review_core::listing::Listed;
 use review_core::{Clock, Connection, Provider, PullRequestSummary, WallTime};
 
 use self::fetch::{Host, Hosts};
@@ -121,6 +123,15 @@ pub struct Lists {
     /// Counts the reads of row statuses (`Self::status_reads`).
     #[cfg(any(test, feature = "test-support"))]
     status_reads: std::sync::atomic::AtomicU64,
+}
+
+/// Who saved a connection ([`Lists::connection_saved`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedBy {
+    /// The owner, in the connection wizard: a fixed token, or one of another account.
+    Owner,
+    /// A renewal of the sign-in (the Azure CLI's): the same account, as far as the app can tell.
+    Renewal,
 }
 
 /// What the loads of one list do now ([`Lists::activity`]).
@@ -222,14 +233,32 @@ impl Lists {
         self.stamp_lookups.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The units `listed` plans for `key`, asked within `window` (`ListStore::set_recipe`).
-    pub fn set_recipe(&self, key: &ListKey, listed: Listed, window: Option<Window>) {
-        self.store.set_recipe(key, listed, window);
+    /// The units `listed` plans for `key` (`ListStore::set_recipe`).
+    pub fn set_recipe(&self, key: &ListKey, listed: Listed) {
+        self.store.set_recipe(key, listed);
     }
 
-    /// The list of `key` has a recipe (`ListStore::has_recipe`).
-    pub fn has_recipe(&self, key: &ListKey) -> bool {
-        self.store.has_recipe(key)
+    /// The plans of one frame, asked of the providers at the change count `asked`, under one lock
+    /// with one prune (`ListStore::set_recipes`).
+    pub fn set_recipes(&self, plans: Vec<(ListKey, Listed)>, asked: u64) {
+        self.store.set_recipes(plans, asked);
+    }
+
+    /// Of `keys`, the lists a page plans now, with the change count, under one lock
+    /// (`ListStore::unplanned`).
+    pub fn unplanned<'a>(&self, keys: impl IntoIterator<Item = &'a ListKey>) -> Unplanned {
+        self.store.unplanned(keys)
+    }
+
+    /// The change count when the list of `key` is planned now (`ListStore::plan_mark`).
+    pub fn plan_mark(&self, key: &ListKey) -> Option<u64> {
+        self.store.plan_mark(key)
+    }
+
+    /// The list of `key` has a recipe from a final plan of this run (`ListStore::has_final_recipe`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_final_recipe(&self, key: &ListKey) -> bool {
+        self.store.has_final_recipe(key)
     }
 
     /// Replaces `holder`'s whole lease set for this frame: a holder that does not set it again
@@ -254,25 +283,45 @@ impl Lists {
         }
     }
 
-    /// The sign-in of connection `connection_id` was saved again (a new token, a renewal that
-    /// landed): its units refused with 401 or 403 lose that failure and load once more, at the next
-    /// tick when a lease reaches them, when their lease appears otherwise. The want is not the
-    /// owner's: the list does not say it is checking. A unit whose fetch with the old token still
-    /// runs loads once more after it as well, so a refusal it lands late does not stay. A new token
-    /// keeps the stamp (`fetch.rs`), so nothing else of the lists notices.
-    pub fn connection_saved(&self, connection_id: &str) {
+    /// The sign-in of connection `connection_id` was saved again `by` the owner (a new token) or a
+    /// renewal that landed: its units refused with 401 or 403 lose that failure and load once
+    /// more, at the next tick when a lease reaches them, when their lease appears otherwise. The
+    /// want is not the owner's: the list does not say it is checking. A unit whose fetch with the
+    /// old token still runs loads once more after it as well, so a refusal it lands late does not
+    /// stay. A new token keeps the stamp (`fetch.rs`), but it can belong to another account: every
+    /// list of the connection is planned once more with the new client (`ListStore::replan`). On
+    /// GitHub its waiting plan awaits the `login` unit beside the held recipe, whose rows stay, and
+    /// the final plan replaces keep and recipe where the account differs. A `login` unit another
+    /// list of the connection still awaits, with a fresh answer of the old account, is asked for a
+    /// load with the same want, so the new client's answer comes and the lists are planned again.
+    ///
+    /// The owner's save also asks every unit of the connection for one load with the same want:
+    /// after a token of another account every list follows at once, whatever its role and host,
+    /// and a list kept by the login does not hold the old account's answer under the new one. A
+    /// renewal asks no unit for a load beyond those above (a refused unit, one whose fetch flies,
+    /// an awaited `login`): a unit with a current answer is not loaded again and its rows stay.
+    /// Its limit: an account switched outside the app behind a renewal (the Azure CLI signed in
+    /// as someone else) reaches each list at its next load.
+    pub fn connection_saved(&self, connection_id: &str, by: SavedBy) {
         let Some(stamp) = self.hosts.stamp(connection_id) else {
             return;
         };
         // Collected before the store is asked: no load starts outside a tick on this thread.
-        let flying: Vec<UnitKey> = self
+        let units: Vec<UnitKey> = self
             .store
             .facts()
             .into_iter()
             .map(|facts| facts.key)
-            .filter(|key| key.connection == stamp && self.engine.is_in_flight(key))
+            .filter(|key| key.connection == stamp)
             .collect();
-        self.store.forget_refusals(&stamp, &flying, Want { by_user: false, class: KEPT });
+        let flying: Vec<UnitKey> =
+            units.iter().filter(|key| self.engine.is_in_flight(key)).cloned().collect();
+        let want = Want { by_user: false, class: KEPT };
+        self.store.forget_refusals(&stamp, &flying, want);
+        self.store.replan(&stamp, want);
+        if by == SavedBy::Owner {
+            self.store.want_units(&units, want, self.clock.wall());
+        }
     }
 
     /// What the list of `key` shows now; `None` before its recipe is set.
@@ -295,6 +344,19 @@ impl Lists {
     /// reading again only when it moved.
     pub fn changes(&self) -> u64 {
         self.store.changes()
+    }
+
+    /// The units saved and not yet written (`ListStore::unwritten`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unwritten(&self) -> usize {
+        self.store.unwritten()
+    }
+
+    /// The content mark of the entry of `key`, which moves with its saved form alone
+    /// (`ListStore::entry_content`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entry_content(&self, key: &ListKey) -> Option<u64> {
+        self.store.entry_content(key)
     }
 
     /// The change count and the row statuses' count (module doc): a list's read of its statuses

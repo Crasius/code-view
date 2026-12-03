@@ -15,10 +15,17 @@ const MAX_REPOSITORIES: usize = 100;
 /// Pages scanned per owner while filtering by name.
 const MAX_SEARCH_PAGES: usize = 10;
 
+/// The signed-in user: from memory once any `GET /user` of this process answered (the reach, the
+/// `login` unit, an earlier call), else asked. Every read remembers the user with its owner kind
+/// (`remember_user`), which is all the reach takes of `GET /user`, so the reach's first lookup
+/// after it sends none either (`owners::reach`).
 pub(crate) async fn current_user(client: &GitHubClient) -> Result<UserIdentity> {
     client.require_token("Reading the current user")?;
+    if let Some(user) = client.user() {
+        return Ok(user);
+    }
     let user: UserDto = client.get_json("/user").await?;
-    client.remember_login(&user.login);
+    client.remember_user(&user);
     Ok(identity::user(user))
 }
 

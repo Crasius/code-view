@@ -252,7 +252,7 @@ fn apply(services: &mut Services, connection_id: &str, result: Result<String, St
         Ok(token) => {
             connection.token = Some(token);
             match services.connections.upsert(connection) {
-                Ok(()) => services.connection_saved(connection_id),
+                Ok(()) => services.connection_saved(connection_id, cv_services::SavedBy::Renewal),
                 // The wizard saves the token again: "Use my Azure CLI sign-in" at its token step.
                 Err(error) => services.toasts.error(
                     format!("Could not save the renewed Azure CLI sign-in: {error}"),
@@ -472,15 +472,10 @@ mod tests {
                 let connection = rig.services.lists.stamp(id).expect("a stored connection");
                 let (scope, state) = (PullRequestScope::Visible, StateFilter::Open);
                 let key = ListKey { connection, scope, state, repository: None };
-                let ask = ListAsk {
-                    scope,
-                    state,
-                    repository: None,
-                    repositories: Vec::new(),
-                    window: None,
-                };
-                let listed = Listed { units: vec![ask_unit(&ask)], keep: Keep::All };
-                rig.services.lists.set_recipe(&key, listed, None);
+                let ask = ListAsk { scope, state, repository: None, repositories: Vec::new() };
+                let listed =
+                    Listed { units: vec![ask_unit(&ask)], keep: Keep::All, awaits: Vec::new() };
+                rig.services.lists.set_recipe(&key, listed);
                 rig.keys.push((id, key));
             }
             rig

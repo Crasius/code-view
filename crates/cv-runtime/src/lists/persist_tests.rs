@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use cv_testkit::ScratchDir;
 use cv_testkit::clock::ManualClock;
-use review_core::listing::{AnswerKind, Keep, Reports, ReviewerReport, UnitRows};
+use review_core::listing::{AnswerKind, Keep, Listed, Reports, ReviewerReport, UnitRows};
 use review_core::{
     Clock, PullRequestScope, PullRequestSummary, ReviewVote, Reviewer, RunStatus, StateFilter,
     Timestamp, UserIdentity,
@@ -185,6 +185,91 @@ fn a_restored_found_unit_joins_another_recipe_that_holds_its_finder() {
         assert_eq!(units_of(&store, &open), ["reach", "other", "owner:a"], "{order}");
         assert_eq!(shown(&store, &open), [4], "{order}");
     }
+}
+
+/// A page that plans a list before the restore lands, with a plan that is not final (GitHub before
+/// it knows the login), keeps the saved recipe and its rows: the restore replaces the plan, as a
+/// plan that is not final never replaces a recipe. A final plan that came first stays (above).
+/// Regression (review of prl-units-tidy): the saved recipe replaced the waiting plan also when its
+/// unit files were skipped (every one on the first start after a version change), so the entry
+/// named units nothing held and the waiting plan's units were unreached for a frame. A saved
+/// recipe without its units' records leaves the waiting plan in place.
+#[test]
+fn a_plan_that_is_not_final_gives_way_to_the_saved_recipe() {
+    let dir = ScratchDir::new("lists-waiting-plan-before-restore");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["shared"]);
+    store.merge_answer(&unit_key("shared"), at(0), full(vec![row(4)]));
+    assert_eq!(shown(&store, &open), [4], "shown, so its entry is saved");
+    store.save(&cold);
+    cold.flush();
+    // GitHub's shape: the early search, and the login it awaits.
+    let waiting = || {
+        let units = vec![unit("search"), unit("login")];
+        Listed { units, keep: Keep::All, awaits: vec![unit("login").id] }
+    };
+
+    let second = ListStore::new(std::sync::Arc::new(clock.clone()));
+    second.set_recipe(&open, waiting());
+    second.adopt(restore(&cold, clock.wall()));
+    assert_eq!(
+        units_of(&second, &open),
+        ["shared", "login"],
+        "the awaited unit stays beside it, the early search leaves"
+    );
+    let held: Vec<String> = second.facts().iter().map(|facts| facts.key.unit.to_string()).collect();
+    assert!(!held.iter().any(|id| id == "search"), "the early search is not due: {held:?}");
+    assert_eq!(shown(&second, &open), [4], "the saved rows");
+    assert!(!second.has_final_recipe(&open), "the final plan replaces it once it comes");
+
+    let file = super::unit_file(&open.connection, &unit_key("shared").unit);
+    cold.write(super::UNIT_KIND, 1, file, || Some(b"{}".to_vec()));
+    cold.flush();
+    let third = ListStore::new(std::sync::Arc::new(clock.clone()));
+    third.set_recipe(&open, waiting());
+    third.adopt(restore(&cold, clock.wall()));
+    assert_eq!(
+        units_of(&third, &open),
+        ["search", "login"],
+        "the saved recipe came without its unit"
+    );
+    assert!(third.has_recipe(&open), "the waiting plan's units are there to load");
+}
+
+/// Regression (review of prl-units-tidy, entry 4): the `login` unit a waiting plan awaits was
+/// written into the entry's recipe, and a run that ended before the login answered left an entry
+/// file naming a unit no file holds. A start that adopted it before any plan held a recipe with a
+/// unit without a record, so the waiting plan replaced it: the saved rows went and the role's own
+/// search was due. The awaited unit is never saved, so the restored recipe stays usable.
+#[test]
+fn an_awaited_unit_is_not_saved_so_a_restore_adopted_first_keeps_its_rows() {
+    let dir = ScratchDir::new("lists-awaited-unit-not-saved");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let mine = ListKey { scope: PullRequestScope::CreatedByMe, ..key(StateFilter::Open) };
+    let keep = Keep::AuthoredBy(row(1).author.login.expect("a login"));
+    planned_keeping(&store, &mine, &["mine:involved"], keep);
+    store.merge_answer(&unit_key("mine:involved"), at(0), full(vec![row(1)]));
+    assert_eq!(shown(&store, &mine), [1], "shown, so its entry is saved");
+    store.save(&cold);
+    let waiting = || {
+        let units = vec![unit("mine:created"), unit("login")];
+        Listed { units, keep: Keep::All, awaits: vec![unit("login").id] }
+    };
+    store.set_recipe(&mine, waiting());
+    assert_eq!(units_of(&store, &mine), ["mine:involved", "login"], "the login, never answered");
+    store.save(&cold);
+    cold.flush();
+
+    let second = next_run(&cold, &clock);
+    second.set_recipe(&mine, waiting());
+    assert_eq!(units_of(&second, &mine), ["mine:involved", "login"], "the restored recipe stays");
+    assert_eq!(shown(&second, &mine), [1], "with its saved row");
+    let units: Vec<String> =
+        second.facts().iter().map(|facts| facts.key.unit.to_string()).collect();
+    assert!(!units.iter().any(|id| id == "mine:created"), "the early search is not due: {units:?}");
 }
 
 /// Regression (review of prl-found-units): a list the page planned and showed before the restore
@@ -400,7 +485,8 @@ fn this_runs_recipe_replaces_what_a_saved_unit_reports() {
 
 /// A unit file of the layout before units said what they report is skipped once, the flag or
 /// not, and so is a unit file of this layout without it (malformed): that start shows the list
-/// without the unit's rows. A file of this layout with the flag comes back.
+/// without the unit's rows. A file of this layout with the flag comes back. A file of version 2,
+/// whose unit may carry a planned `Named` and the activity window's key, is skipped once too.
 #[test]
 fn a_unit_file_of_the_old_version_is_skipped() {
     let dir = ScratchDir::new("lists-reports-old-unit");
@@ -422,7 +508,7 @@ fn a_unit_file_of_the_old_version_is_skipped() {
             "connection": { "id": open.connection.id, "digest": open.connection.digest },
             "unit": unit,
             "asked_at": at(0).unix_millis(), "answered_at": at(0).unix_millis(), "full_at": null,
-            "truncated": null, "window": null, "page_size": null, "rows": [[row(1), null]],
+            "truncated": null, "page_size": null, "rows": [[row(1), null]],
         })
     };
     let file = super::unit_file(&open.connection, &unit_key("org").unit);
@@ -432,6 +518,7 @@ fn a_unit_file_of_the_old_version_is_skipped() {
         ("this version with the flag", this, Some(Reports::NOTHING), vec![1]),
         ("the old version without the flag", 1, None, Vec::new()),
         ("the old version with the flag", 1, Some(Reports::NOTHING), Vec::new()),
+        ("version 2, which could hold a planned `Named`", 2, Some(Reports::NOTHING), Vec::new()),
         ("this version without the flag", this, None, Vec::new()),
     ] {
         let payload = serde_json::to_vec(&saved(reports)).ok();
@@ -924,7 +1011,7 @@ fn a_unit_file_whose_rows_carry_no_pair_is_skipped() {
             "unit": { "id": "org", "label": "org", "rank": "Rest", "api": "rest",
                 "kind": "Repository", "repository": null, "batch": 1, "reports": Reports::NOTHING },
             "asked_at": at(0).unix_millis(), "answered_at": at(0).unix_millis(), "full_at": null,
-            "truncated": null, "window": null, "page_size": null, "rows": rows,
+            "truncated": null, "page_size": null, "rows": rows,
         })
     };
 

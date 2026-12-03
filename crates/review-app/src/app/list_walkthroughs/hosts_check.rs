@@ -8,7 +8,6 @@ use reqwest::RequestBuilder;
 use reqwest::header::HeaderMap;
 use review_core::{PullRequestState, PullRequestSummary, WallTime};
 use serde_json::{Value, json};
-use time::format_description::well_known::Rfc3339;
 use tokio::runtime::Runtime;
 
 use super::super::walkthrough::{has, wait_until};
@@ -87,11 +86,6 @@ fn now() -> WallTime {
     WallTime::from_unix_millis(i64::try_from(since.as_millis()).expect("millis fit"))
 }
 
-/// `at` as RFC 3339, as a search's `updated:>=` takes it.
-fn rfc3339(at: WallTime) -> String {
-    at.to_date_time().and_then(|at| at.format(&Rfc3339).ok()).expect("a time in range")
-}
-
 /// `{repository}#{number}` of a list entry whose key `reference` holds before `separator`, or
 /// whose search node names its repository.
 fn key_of(row: &Value, reference: &Value, separator: &str) -> String {
@@ -111,6 +105,12 @@ fn next_link(answer: &Answer) -> Option<String> {
 }
 
 const SEARCH: &str = "query($q: String!, $first: Int!, $cursor: String) { search(type: ISSUE, query: $q, first: $first, after: $cursor) { nodes { number } } }";
+
+/// A search that asks the full node's reviews and the line counts.
+const FULL_SEARCH: &str = "query($q: String!, $first: Int!) { search(type: ISSUE, query: $q, first: $first) { nodes { number additions deletions changedFiles latestReviews { nodes { state } } } } }";
+
+/// A search that asks the slim node's line counts and no reviews.
+const SLIM_SEARCH: &str = "query($q: String!, $first: Int!) { search(type: ISSUE, query: $q, first: $first) { nodes { number additions deletions changedFiles } } }";
 
 /// A GitHub search for `query`: the answer and its rows as `{repository}#{number}`.
 fn search(client: &Client, query: &str, first: u64, cursor: Option<&str>) -> (Answer, Vec<String>) {
@@ -381,6 +381,8 @@ fn an_unchanged_page_answers_304_and_a_changed_one_200() {
     assert_eq!(client.get(unknown).status, 404, "a repository the world lacks");
     host.script().change(|world| world.gone.insert("org-01/repo-01".to_owned()));
     assert_eq!(client.get(pulls).status, 404, "a repository that is gone");
+    let single = "/api/v3/repos/org-01/repo-01/pulls/1";
+    assert_eq!(client.get(single).status, 404, "its pull requests leave with it");
 
     let orgs = client.get("/api/v3/user/orgs");
     let unchanged = client.get_if("/api/v3/user/orgs", orgs.header("etag"));
@@ -439,18 +441,38 @@ fn the_search_follows_its_qualifiers() {
     let (_, rest) = search(&client, "is:pr org:org-01", 100, info["endCursor"].as_str());
     assert_eq!(rest.len(), 5, "the cursor goes on where the page ended");
 
-    let listed_at = now();
+    // The full node (its document asks `latestReviews`) and the slim one both carry the row's
+    // three line counts; the slim one leaves the reviews out.
+    let node = |document: &str| {
+        let variables = json!({ "q": "is:pr repo:org-01/repo-01", "first": 1 });
+        client.graphql(document, &variables).body["data"]["search"]["nodes"][0].clone()
+    };
+    let (full, slim) = (node(FULL_SEARCH), node(SLIM_SEARCH));
+    let number = full["number"].as_u64().expect("a row");
+    let lines = host.script().read(|world| {
+        let row = world.rows.iter().find(|row| {
+            row.summary.repository_key == "org-01/repo-01" && row.summary.number == number
+        });
+        row.expect("the row").lines()
+    });
+    for (name, node) in [("full", &full), ("slim", &slim)] {
+        let counts = ["additions", "deletions", "changedFiles"].map(|field| node[field].as_u64());
+        assert_eq!(counts, [Some(lines.0), Some(lines.1), Some(lines.2)], "the {name} node");
+    }
+    assert!(full.get("latestReviews").is_some(), "the full node's reviews: {full}");
+    assert!(slim.get("latestReviews").is_none(), "the slim node has none: {slim}");
+    // A line count of a REST row reads the pull request alone, with the same counts.
+    let single = client.get(&format!("/api/v3/repos/org-01/repo-01/pulls/{number}"));
+    let counts =
+        ["additions", "deletions", "changed_files"].map(|field| single.body[field].as_u64());
+    assert_eq!((single.status, counts), (200, [Some(lines.0), Some(lines.1), Some(lines.2)]));
+    let gone = client.get("/api/v3/repos/org-01/repo-01/pulls/99");
+    assert_eq!(gone.status, 404, "a pull request the world does not hold");
+
     host.script().change(|world| world.merge("org-01/repo-01", 2));
     assert_eq!(count("is:pr is:merged"), 1);
     assert_eq!(count("is:pr is:closed is:unmerged"), 0);
     assert_eq!(count("is:pr is:open"), 15);
-    let newest = host.script().read(|world| world.newest);
-    let since = |at: WallTime| format!("is:pr org:org-01 updated:>={}", rfc3339(at));
-    assert_eq!(count(&since(newest.plus(Duration::from_hours(24)))), 0, "nothing a day on");
-    let month = WallTime::from_unix_millis(newest.unix_millis() - 30 * 24 * 3_600_000);
-    assert_eq!(count(&since(month)), 8);
-    let delta = format!("{} is:merged", since(listed_at));
-    assert_eq!(count(&delta), 1, "a delta from before the merge finds the merged row");
     let (unknown, _) = search(&client, "is:pr label:bug", 100, None);
     assert!(
         unknown.body["errors"][0]["message"]

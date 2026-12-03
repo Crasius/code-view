@@ -1,6 +1,6 @@
 //! Request building: API roots, GitHub headers, auth and `Link`-header pagination, and what one
 //! connection keeps in memory between list loads: owner kinds (one lookup per owner, shared by the
-//! loads that ask at the same time), the reach, the login, the organization names single sign-on
+//! loads that ask at the same time), the reach, the signed-in user, the organization names single sign-on
 //! hid, when a search last ran out of time at a page size or tried a larger one ([`PAGE_TRIAL_WAIT`]),
 //! and the batch members a grouped search cannot carry ([`ALONE_TTL`]). Nothing of it is saved;
 //! each start learns it again.
@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 
 use reqwest::header::ACCEPT;
 use reqwest::{Client, Method, RequestBuilder, Url};
-use review_core::{Connection, ProviderError, Result, http};
+use review_core::{Connection, ProviderError, Result, UserIdentity, http};
 use serde::de::DeserializeOwned;
 
+use crate::dto::user::UserDto;
+use crate::mapping::identity;
 use crate::owners::{OwnerKind, Reach};
 
 const API_VERSION: &str = "2022-11-28";
@@ -103,8 +105,9 @@ pub(crate) struct GitHubClient {
     /// The signed-in user and their organizations with the time they were looked up; an async
     /// lock so concurrent loads share one lookup.
     reach: tokio::sync::Mutex<Option<(Instant, Reach)>>,
-    /// The signed-in user's login, once any answer named it.
-    login: Mutex<Option<String>>,
+    /// The signed-in user, once any `GET /user` answered: their login plans the lists, the whole
+    /// user answers `current_user` without asking again.
+    user: Mutex<Option<UserIdentity>>,
     /// When a search first had a learned page size, last ran out of time at a page size or tried a
     /// larger one, by its query: a smaller learned size is tried larger [`PAGE_TRIAL_WAIT`] after it.
     page_trials: Mutex<HashMap<String, Instant>>,
@@ -122,7 +125,7 @@ impl GitHubClient {
             roots,
             owner_kinds: Mutex::new(HashMap::new()),
             reach: tokio::sync::Mutex::new(None),
-            login: Mutex::new(None),
+            user: Mutex::new(None),
             page_trials: Mutex::new(HashMap::new()),
             alone: Mutex::new(HashMap::new()),
             organization_logins: Mutex::new(HashMap::new()),
@@ -259,11 +262,19 @@ impl GitHubClient {
 
     /// The signed-in user's login, when an answer named it in this process.
     pub(crate) fn login(&self) -> Option<String> {
-        lock(&self.login).clone()
+        lock(&self.user).as_ref().and_then(|user| user.login.clone())
     }
 
-    pub(crate) fn remember_login(&self, login: &str) {
-        *lock(&self.login) = Some(login.to_owned());
+    /// The signed-in user, when a `GET /user` answered in this process.
+    pub(crate) fn user(&self) -> Option<UserIdentity> {
+        lock(&self.user).clone()
+    }
+
+    /// Keeps the signed-in user `GET /user` answered, and that its login names a user account: all
+    /// a reach lookup reads of `GET /user` (`owners::reach`).
+    pub(crate) fn remember_user(&self, user: &UserDto) {
+        self.remember_owner_kind(&user.login, OwnerKind::User);
+        *lock(&self.user) = Some(identity::user(user.clone()));
     }
 
     /// Whether the search `query`, whose learned page size is smaller than [`PER_PAGE`], tries a

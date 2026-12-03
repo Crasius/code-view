@@ -4,12 +4,12 @@
 //!   one group, one project, one repository. It pages inside one load; nothing pages across time,
 //!   because pages fetched at different moments skip or repeat rows. A unit fails alone: the other
 //!   units of the list keep their rows.
-//! - [`ListAsk`] is what a page shows (scope, state, repository, window); the provider answers it
+//! - [`ListAsk`] is what a page shows (scope, state, repository); the provider answers it
 //!   with [`Listed`], the units and a [`Keep`] rule, without a request. A role list may share the
 //!   units of "All" and keep only its own rows of them, so a role switch needs no request.
 //! - A load asks a [`UnitRequest`] and gets a [`UnitAnswer`]: every row of the unit
 //!   ([`AnswerKind::Full`]) or what changed since a time ([`AnswerKind::Delta`]), whether the unit
-//!   stopped at its row limit ([`Truncated`]), the window it applied, the page size that passed,
+//!   stopped at its row limit ([`Truncated`]), the page size that passed,
 //!   further units the answer found (the owners a reach lookup names; a full answer names all of
 //!   them, a delta only adds) and an access problem that hid part of it (an organisation blocked
 //!   by single sign-on), and the checks and votes its rows brought ([`ListedStatus`]; GitHub's
@@ -43,13 +43,13 @@ use crate::{
 pub struct ListAsk {
     pub scope: PullRequestScope,
     pub state: StateFilter,
-    /// The repository of a repository list, or the repository a role list is narrowed to.
+    /// The repository of a repository page's list (scope [`PullRequestScope::Repository`]); a
+    /// provider reads it under that scope only.
     pub repository: Option<String>,
-    /// Repositories the page names on its own (favorites, a repository filter): each may become a
-    /// unit of rank [`Rank::Named`] or [`Rank::Favorite`].
+    /// Repositories the page names on its own (favorites, a repository filter): each becomes a
+    /// unit of rank [`Rank::Favorite`], the same unit, field by field, as the repository page's
+    /// of that repository under "All".
     pub repositories: Vec<String>,
-    /// Only pull requests active within this window; `None` lists all.
-    pub window: Option<Window>,
 }
 
 /// A provider's answer to a [`ListAsk`], made without a request.
@@ -57,6 +57,20 @@ pub struct ListAsk {
 pub struct Listed {
     pub units: Vec<ListUnit>,
     pub keep: Keep,
+    /// The units of `units` whose answer the provider waits for before its plan is final: an
+    /// answer that changes the plan (GitHub's `login` before it knows the login). Empty for a
+    /// final plan ([`Self::is_final`]). The lists keep a list's recipe until a final plan replaces
+    /// it, once; a plan that is not final sets a recipe only where none is, and over a held one it
+    /// adds only these units, so the answer the provider waits for comes
+    /// (`cv_runtime::lists::ListStore::set_recipe`).
+    pub awaits: Vec<UnitId>,
+}
+
+impl Listed {
+    /// The plan holds for the connection as it is configured: it waits for no answer.
+    pub fn is_final(&self) -> bool {
+        self.awaits.is_empty()
+    }
 }
 
 /// Which rows of its units a list keeps: a role list that shares the units of "All" keeps only
@@ -182,13 +196,22 @@ pub enum ReviewerReport {
 }
 
 /// Order of loads inside one request class, the first the most relevant.
+///
+/// One unit id has one description: a provider plans a unit id with the same [`ListUnit`],
+/// field by field, whatever ask names it, so two recipes that share a unit never rewrite its
+/// record. No provider plans [`Rank::Named`]: the list store gives it to the unit of a repository
+/// a shown lease names, while that lease holds (`cv_runtime::lists`, `store/facts.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Rank {
     /// The owner's own pull requests and review requests.
     Mine,
-    /// A repository the page names: the repository filter, an expanded section, rows on screen.
+    /// A repository a shown page names (the repository filter, the open repository page): given
+    /// by the list store alone, never planned. A repository page the owner left, held only by a
+    /// kept lease that names nothing, ranks as [`Rank::Favorite`] like any other repository: it
+    /// keeps its request class, and its interval stretches only when the connection's hourly room
+    /// binds.
     Named,
-    /// A starred repository.
+    /// A repository's own unit, starred or the repository page's.
     Favorite,
     Rest,
 }
@@ -206,27 +229,20 @@ pub enum UnitKind {
     Repository,
 }
 
-/// An activity window in days: only pull requests active within it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Window {
-    pub days: u32,
-}
-
 /// One load of one unit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnitRequest {
     pub unit: ListUnit,
     pub mode: Mode,
-    pub window: Option<Window>,
     /// The page size that passed last time (after a gateway timeout); `None` starts at the
     /// provider's own.
     pub page_size: Option<usize>,
 }
 
 impl UnitRequest {
-    /// A load of every row of `unit`, without a window, at the provider's page size.
+    /// A load of every row of `unit` at the provider's page size.
     pub fn full(unit: ListUnit) -> Self {
-        Self { unit, mode: Mode::Full, window: None, page_size: None }
+        Self { unit, mode: Mode::Full, page_size: None }
     }
 }
 
@@ -252,8 +268,6 @@ pub struct UnitRows {
     pub kind: AnswerKind,
     /// The unit stopped at its row limit.
     pub truncated: Option<Truncated>,
-    /// The window the answer applied, which may differ from the one asked.
-    pub window: Option<Window>,
     /// The page size that passed, to start the next load with.
     pub page_size: Option<usize>,
     /// Further units the answer names (the owners a reach lookup found). A [`AnswerKind::Full`]
@@ -284,7 +298,6 @@ impl UnitRows {
             rows,
             kind: AnswerKind::Full,
             truncated: None,
-            window: None,
             page_size: None,
             found: Vec::new(),
             access: None,

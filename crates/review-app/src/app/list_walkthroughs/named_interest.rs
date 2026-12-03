@@ -17,10 +17,11 @@ use super::super::walkthrough::{
     wait_until_unsettled,
 };
 use super::frames::{journal, label, rows, slot};
-use super::hosts::{GitHubListHost, GitLabListHost, World};
+use super::hosts::{GitHubListHost, GitLabListHost, START, World};
 use cv_runtime::route::Route;
 use cv_testkit::{Clicks, ScratchDir};
 use egui::accesskit::Role;
+use review_core::PullRequestScope;
 use review_core::http::{Api, Class};
 
 /// Every list request of the GitHub host: the searches, the repositories' pull requests, the user,
@@ -207,6 +208,65 @@ fn switching_role_shows_current_rows_without_a_load() {
     assert!(log.of_kinds("switch", &GITHUB_LISTS).is_empty(), "no list request: {log}");
 }
 
+/// A start in "Created by me" on GitHub before the login is known (review of prl-units-tidy,
+/// entry 8): the first load reads the user once, and once it answered the list is the shared
+/// `involves:@me` search kept by the login. So a refresh sends that search and no `author:@me`
+/// search, and a switch to another role and back sends no list request on the way back. (The
+/// state filter has an "All" of its own, so the role switched to is "Assigned to me".)
+#[test]
+fn a_list_planned_before_the_login_takes_the_shared_search_on_github() {
+    let host = GitHubListHost::start(World::generated(2, 2, 4));
+    let scratch = ScratchDir::new("named-created-first");
+    let connection = host.connection("github", "Scripted GitHub");
+    let paths = saved_paths(&scratch, std::slice::from_ref(&connection));
+    let mut settings = AppSettings::default();
+    settings.list_filters.scope = PullRequestScope::CreatedByMe;
+    settings.save(&paths.settings_file()).expect("save the settings");
+    // A short frame step keeps the way back inside the lease window below at any frame pace: 200
+    // frames for its 20 s (ours), where the way back takes about 35 frames plus the load's.
+    let builder = Harness::builder().with_size([1440.0, 2_000.0]).with_step_dt(0.1);
+    let mut harness = app_with(builder, paths, cv_providers::create_provider);
+    let log = host.script().log();
+    let (mine, asked, other) =
+        (label("org-01/repo-01", 1), label("org-01/repo-01", 4), label("org-01/repo-01", 2));
+    let search = GITHUB_LISTS[0];
+    wait_until_unsettled(&mut harness, "the owner's own rows", |harness| {
+        has(harness, &mine) && !has(harness, &other) && slot(harness).contains("Checked")
+    });
+    settle_background(&mut harness);
+    assert_eq!(log.count(START, GITHUB_LISTS[2]), 1, "one read of the user: {log}");
+
+    log.enter("refresh");
+    let refreshed = harness.ctx.input(|input| input.time);
+    harness.click_at(harness.get_by_label("Refresh (F5)").rect());
+    wait_until(&mut harness, "the refresh's search", |_| log.count("refresh", search) > 0);
+    settle_background(&mut harness);
+    let searches = log.of_kinds("refresh", &[search]);
+    let is_shared = searches.iter().all(|entry| entry.query.contains("involves:@me"));
+    assert!(!searches.is_empty() && is_shared, "the shared search alone: {log}");
+
+    press(&mut harness, "Assigned to me");
+    wait_until_unsettled(&mut harness, "the review requests", |harness| {
+        has(harness, &asked) && !has(harness, &mine) && slot(harness).contains("Checked")
+    });
+    settle_background(&mut harness);
+    log.enter("back");
+    press(&mut harness, "Created by me");
+    // A list whose lease comes back later than this after its last answer loads by the lease rule
+    // (`Cause::Appeared`), not by a new plan: the way back must be inside it.
+    let window = cv_runtime::lists::policy::Schedule::unseen().on_lease.as_secs_f64();
+    let elapsed = harness.ctx.input(|input| input.time) - refreshed;
+    assert!(
+        elapsed < window,
+        "the way back lies inside the lease window of {window} s: {elapsed} s after the refresh"
+    );
+    wait_until_unsettled(&mut harness, "the owner's own rows again", |harness| {
+        has(harness, &mine) && !has(harness, &asked) && !has(harness, &other)
+    });
+    settle_background(&mut harness);
+    assert!(log.of_kinds("back", &GITHUB_LISTS).is_empty(), "no list request: {log}");
+}
+
 /// A GitLab group of 120 merge requests in two projects: its listing reads one page of 100, so the
 /// connection's card is cut and its footer says how many rows show, with "Choose repository" (a
 /// window tall enough to lay the footer out). The
@@ -305,9 +365,9 @@ fn a_repository_page_opens_with_known_rows_and_checks_its_own_unit() {
     // The hold is released: once the work ended, a second ask is in the log and the journal.
     settle_background(&mut harness);
     // The page's person filter offers "Me" and asks the signed-in user for it (`PullRequestListPage::
-    // me`, `Identities`), once a run: the provider learned the login from the reach, but
-    // `current_user` reads `GET /user` again. At most that one; not a list request.
-    assert!(log.count("open", "/api/v3/user") <= 1, "the signed-in user at most once: {log}");
+    // me`, `Identities`): the provider kept the user the overview's reach read, so `current_user`
+    // answers from memory without a request.
+    assert_eq!(log.count("open", "/api/v3/user"), 0, "the signed-in user from memory: {log}");
     let lists = log.of_kinds("open", &GITHUB_LISTS);
     let lists = lists.iter().filter(|entry| !entry.is("/api/v3/user"));
     let paths: Vec<&str> = lists.map(|entry| entry.path.as_str()).collect();

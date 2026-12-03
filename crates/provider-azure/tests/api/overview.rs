@@ -19,13 +19,7 @@ pub(crate) const ME: &str = "me-id";
 
 /// The overview's list of `scope`, open pull requests.
 pub(crate) fn query(scope: PullRequestScope) -> ListAsk {
-    ListAsk {
-        scope,
-        state: StateFilter::Open,
-        repository: None,
-        repositories: Vec::new(),
-        window: None,
-    }
+    ListAsk { scope, state: StateFilter::Open, repository: None, repositories: Vec::new() }
 }
 
 /// Every unit of `ask` loaded as the engine loads them: the planned units at the same time, then
@@ -421,7 +415,7 @@ async fn the_users_part_of_one_repository_is_that_repositorys_listing() {
     for (role, number) in
         [(PullRequestScope::CreatedByMe, 5), (PullRequestScope::ReviewRequested, 6)]
     {
-        let query = ListAsk { repository: Some("north/Web/site".to_owned()), ..query(role) };
+        let query = ListAsk { repositories: vec!["north/Web/site".to_owned()], ..query(role) };
         let rows = list(&provider, &query).await.expect("the user's part of the repository");
         assert_eq!(numbers(&rows), [number], "{role:?}");
     }

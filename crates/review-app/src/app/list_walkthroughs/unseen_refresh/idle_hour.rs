@@ -10,6 +10,8 @@
 //! gate, and the provider's cache of the owner's organizations (`REACH_TTL`, 600 s), so `GET
 //! /user/orgs` goes out once here where a real hour sends it about six times.
 
+use std::collections::BTreeMap;
+
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use review_store::AppSettings;
@@ -82,10 +84,21 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
     // a number of frames that depends on when each answer lands.
     let requests = || log.entries().len();
     frames_until_at_rest(&mut harness, "the first load at rest", requests);
-    // At rest is no proof that nothing of the first load falls due later: its constant reading
-    // (the four lists' searches and a line count per row) is pinned, so a drift fails here.
-    let first_load = (log.count(START, LISTS[0]), log.count(START, ROWS[1]));
-    assert_eq!(first_load, (4, 80), "the first load's searches and line counts: {log}");
+    // At rest is no proof that nothing of the first load falls due later. The four lists' searches
+    // and the 80 listings are pinned exactly. The line counts hold in every order of answers: no
+    // row is read twice, so at most 80 reads. A search row brings its line counts as GitHub's
+    // does, and a listing keeps them, so a starred row a search listed before its count's turn
+    // is read not at all. What decides their number is the count reads' own pace: at most
+    // `MAX_FAVORITES_RUNNING` (two) of them run at once, in the background class behind the
+    // listings, so only the rows whose turn comes before the searches' counts landed are read.
+    assert_eq!(log.count(START, LISTS[0]), 4, "the first load's searches: {log}");
+    assert_eq!(log.count(START, LISTS[1]), 80, "the first load's listings: {log}");
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in log.in_phase(START).into_iter().filter(|entry| entry.is(ROWS[1])) {
+        *counts.entry(entry.path).or_default() += 1;
+    }
+    let is_each_row_once = counts.values().all(|count| *count == 1);
+    assert!(counts.len() <= 80 && is_each_row_once, "the first load's line counts: {log}");
 
     log.enter("hour");
     let mut dates = Dates::new(&harness, requests());
@@ -110,9 +123,14 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
     );
     assert!(count <= CEILING, "{count} list requests in the idle hour, {kinds}");
     assert!(rows[0] <= STATUS_READS, "{} status reads in the idle hour, {kinds}", rows[0]);
+    assert_eq!(rows[1], 0, "no line count in an hour of unchanged rows, {kinds}");
     println!("idle hour: {count} list requests, {kinds}");
     let first = (LISTS.map(|pattern| log.count(START, pattern)), ROWS.map(|p| log.count(START, p)));
     println!("first load: by kind {:?}; about the rows {:?}", first.0, first.1);
+    // The hour reads 54 searches where it read 56 while the first load sent 80 line counts: that
+    // load is at rest sooner, so the hour starts sooner and the sixth away-step ask of each of the
+    // two own searches lands 35 s past its end (printed once by prl-units-tidy-fix4); none is
+    // missing.
 
     // The owner's own search: the interval until the first away step, then the away step's.
     let asked: Vec<f64> = log

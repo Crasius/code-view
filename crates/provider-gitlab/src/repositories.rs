@@ -9,13 +9,14 @@ use base64::engine::general_purpose::STANDARD;
 use review_core::{GitRemote, RepositoryInfo, Result, UserIdentity};
 
 use crate::client::{ApiClient, group_path, project_path};
-use crate::dto::{ProjectDto, UserDto};
+use crate::dto::ProjectDto;
 
 const MAX_REPOSITORIES: usize = 100;
 
+/// The token's user, read once per connection and shared with the listings that need its id
+/// ([`ApiClient::me`]).
 pub(crate) async fn current_user(client: &ApiClient) -> Result<UserIdentity> {
-    client.require_token("Reading the current user")?;
-    Ok(client.get::<UserDto>("/user", &[]).await?.to_identity())
+    Ok(client.me().await?.to_identity())
 }
 
 /// Group projects (with subgroups) per organization, otherwise the projects the token is a
