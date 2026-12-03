@@ -90,10 +90,11 @@ pub trait Provider: Send + Sync {
     }
 
     /// Checks, branch policies and (where the listing had none) reviewer votes of the list rows
-    /// `numbers` of `repo`, in as few requests as the platform allows: none where the latest listing
-    /// brought them (GitHub's search), one for all of them where the platform batches (GraphQL),
-    /// else one per pull request. Pull requests the platform does not report are left out. The
-    /// default reports nothing.
+    /// `numbers` of `repo`, in as few requests as the platform allows: one for all of them where
+    /// the platform batches (GraphQL), else one per pull request; every asked row costs its share,
+    /// also one a listing brought a status for. A listing that brings statuses (GitHub's full
+    /// search node) delivers them in `UnitRows::statuses`, so the lists do not ask for those rows.
+    /// Pull requests the platform does not report are left out. The default reports nothing.
     async fn row_statuses(&self, _repo: &str, _numbers: &[u64]) -> Result<Vec<(u64, RowStatus)>> {
         Ok(Vec::new())
     }

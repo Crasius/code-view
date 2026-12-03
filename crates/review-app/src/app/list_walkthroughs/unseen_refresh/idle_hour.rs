@@ -50,9 +50,9 @@ const LISTS: [&str; 6] = [
 /// The other requests an idle hour may send, about the rows: their statuses, and the line counts
 /// of rows a repository's listing brought (one `GET /repos/{o}/{r}/pulls/{n}` each).
 const ROWS: [&str; 2] = ["/api/graphql#statuses", "/api/v3/repos/*/pulls/*"];
-/// The status reads of an idle hour may not rise above the reading of the round that kept the
-/// search's statuses in the provider (ours: round a of prl-row-status read 793 to 796).
-const STATUS_READS: usize = 796;
+/// The status reads of an idle hour may not rise above the reading of the round that delivered the
+/// search's statuses with its rows (ours: five runs of prl-row-status round b read 720 each).
+const STATUS_READS: usize = 720;
 
 #[test]
 fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {

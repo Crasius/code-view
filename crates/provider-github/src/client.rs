@@ -1,9 +1,7 @@
 //! Request building: API roots, GitHub headers, auth and `Link`-header pagination, and what one
 //! connection keeps in memory between list loads: owner kinds (one lookup per owner, shared by the
 //! loads that ask at the same time), the reach, the login, the organization names single sign-on
-//! hid, the statuses the full-node searches brought (dropped by a REST listing of the same rows,
-//! and by a slim search or the full unit itself once no full unit's latest answer lists the row),
-//! when a search last ran out of time at a page size or tried a larger one ([`PAGE_TRIAL_WAIT`]),
+//! hid, when a search last ran out of time at a page size or tried a larger one ([`PAGE_TRIAL_WAIT`]),
 //! and the batch members a grouped search cannot carry ([`ALONE_TTL`]). Nothing of it is saved;
 //! each start learns it again.
 

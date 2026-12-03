@@ -23,8 +23,9 @@ const STATUSES: &str = "POST /api/graphql statuses";
 /// Regression (prl-row-status round b, point 8): a row of a repository's REST listing was settled
 /// by its host's kind only on Azure DevOps, and a repository page opened over the lane's rows read
 /// their statuses only with its own listing. The lane shows both columns, the page shows them in
-/// its first frame and asks nothing, and a refresh asks once for every row: a GitHub REST row's
-/// listing reports no votes, so it is never settled.
+/// its first frame; the page's own listing may renew once and ask one status batch, no more. A
+/// refresh asks once for every row: a GitHub REST row's listing reports no votes, so it is never
+/// settled.
 #[test]
 fn a_repository_page_and_the_favorites_lane_show_checks_and_votes() {
     let host = Host::start("repository", ProviderKind::GitHub, widgets);

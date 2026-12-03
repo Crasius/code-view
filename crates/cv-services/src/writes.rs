@@ -10,8 +10,8 @@
 //!   still asks the host for what the effect does not model (the merge commit, the timeline,
 //!   policies). The lists take it as an overlay on the row (`Lists::apply_write`): every list
 //!   shows it at once, the units that list the row are asked for a later answer, and the overlay
-//!   lasts until an answer asked after `SETTLE_WINDOW` lands or the owner reloads the lists by
-//!   hand.
+//!   lasts past `SETTLE_WINDOW` until an answer that can show what it wrote ends it, or the owner
+//!   reloads the lists by hand (the rules: `cv_runtime::lists`, `rows/overlays.rs`).
 //! - Views catch up by sequence number ([`Writes::last`]): an open page's session applies the
 //!   writes it has not seen yet when it next polls, also after it was hidden; a list tells a row a
 //!   write moved out of it from one the host changed by it, and the rows written since it last

@@ -177,11 +177,16 @@ async fn a_pull_request_updated_while_a_search_pages_stays_listed() {
     let provider = provider_with_token(&server);
     let involved = unit(&provider, &query(PullRequestScope::Visible), "mine:involved:open");
 
-    let rows = answer(&provider, UnitRequest::full(involved)).await.expect("the rows").rows;
-    let mut listed = numbers(&rows);
+    let answered = answer(&provider, UnitRequest::full(involved)).await.expect("the rows");
+    let mut listed = numbers(&answered.rows);
     assert_eq!(listed.first(), Some(&120), "the moved row, first");
     listed.sort_unstable();
     assert_eq!(listed, (1..=150).collect::<Vec<_>>(), "every row once");
+    // Regression (review of prl-row-status round b2, point 7): the statuses of the second read had
+    // no test. The moved row brings its status from it, and no row brings two.
+    let mut statuses: Vec<u64> = answered.statuses.iter().map(|status| status.number).collect();
+    statuses.sort_unstable();
+    assert_eq!(statuses, (1..=150).collect::<Vec<_>>(), "every row's status once, #120's too");
 }
 
 /// `GET /repos/acme/app/pulls?state=closed`: `rows` closed pull requests by update, pages of 100,
