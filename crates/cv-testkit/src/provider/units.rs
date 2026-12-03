@@ -31,7 +31,7 @@ pub(super) fn ask_of(id: &UnitId) -> Option<ListAsk> {
     let state = StateFilter::from_name(parts.next()?)?;
     let repository = Some(parts.next()?.to_owned()).filter(|key| !key.is_empty());
     let repositories = parts.next()?.split(',').filter(|key| !key.is_empty()).map(str::to_owned);
-    Some(ListAsk { scope, state, repository, repositories: repositories.collect(), window: None })
+    Some(ListAsk { scope, state, repository, repositories: repositories.collect() })
 }
 
 /// A unit named `id` that lists across repositories through REST, answered alone.

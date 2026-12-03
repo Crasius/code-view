@@ -590,7 +590,7 @@ fn a_new_label_reaches_the_views() {
     let version = store.version(&open);
 
     let renamed = ListUnit { label: "acme/app".into(), rank: Rank::Named, ..unit("repo:acme/app") };
-    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All }, None);
+    store.set_recipe(&open, Listed { units: vec![renamed], keep: Keep::All });
     let note = store.view(&open).unwrap().units[0].clone();
     assert_eq!((note.label.as_str(), note.rank), ("acme/app", Rank::Named));
     assert_ne!(store.version(&open), version);
@@ -1203,11 +1203,11 @@ fn a_lease_that_names_a_repository_ranks_its_unit_named() {
         ranked("group:acme", Rank::Rest),
         ranked("repo:acme/own", Rank::Mine),
     ];
-    store.set_recipe(&lane, Listed { units, keep: Keep::All }, None);
+    store.set_recipe(&lane, Listed { units, keep: Keep::All });
     // A list of the same connection that only an unnaming lease holds.
     let side = ListKey { repository: Some("acme/side".into()), ..key(StateFilter::Merged) };
     let side_units = vec![ranked("repo:acme/side", Rank::Favorite)];
-    store.set_recipe(&side, Listed { units: side_units, keep: Keep::All }, None);
+    store.set_recipe(&side, Listed { units: side_units, keep: Keep::All });
     store.set_leases("side", vec![lease(&side)]);
     let rank_of = |id: &str| {
         let facts = store.facts();

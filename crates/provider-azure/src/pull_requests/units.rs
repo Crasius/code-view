@@ -97,8 +97,7 @@
 //!   of a walk is the unit's failure. The deep unit answers nothing and finds nothing only once
 //!   the organization is remembered without the route; before that a 404 is its failure.
 //! - No `ETag` and no changed-since parameter are documented: every answer but a walk's that a
-//!   pause ended is `Full`, and the
-//!   activity window is not applied. A row names every reviewer with their vote and carries no
+//!   pause ended is `Full`. A row names every reviewer with their vote and carries no
 //!   checks and no line counts ([`Reports`]); checks and votes of rows on screen come through the
 //!   row statuses. The gate honours `Retry-After` and `X-RateLimit-*` (\[docs\]
 //!   <https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits?view=azure-devops>).

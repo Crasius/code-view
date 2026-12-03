@@ -1,5 +1,5 @@
 //! The batched units: owner units and repository role units that one load answers with one search
-//! for each role, state and window, the rows split by owner or repository (module doc of
+//! for each role and state, the rows split by owner or repository (module doc of
 //! [`super`], Batches).
 //!
 //! Each member's answer carries the statuses of its own rows only.
@@ -14,7 +14,7 @@
 use std::time::Instant;
 
 use futures_util::future::{join, join_all};
-use review_core::listing::{Truncated, UnitAnswer, UnitId, UnitRequest, UnitRows, Window};
+use review_core::listing::{Truncated, UnitAnswer, UnitId, UnitRequest, UnitRows};
 use review_core::{ProviderError, PullRequestScope, PullRequestSummary, Result, StateFilter};
 
 use super::search::{self, FIRST_REPOSITORY_PAGE, Node, Search, Searched};
@@ -26,7 +26,7 @@ use crate::sso::{self, Blocked};
 /// What the units of one search share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Key {
-    Owners { state: StateFilter, window: Option<Window> },
+    Owners { state: StateFilter },
     Repositories { role: PullRequestScope, state: StateFilter },
 }
 
@@ -139,7 +139,7 @@ impl<'a> Group<'a> {
             Ok(found) if found.rows.iter().all(|row| members.iter().any(|(m, _)| m.owns(row))) => {
                 members
                     .iter()
-                    .map(|(member, _)| self.split(client, member, &found, false))
+                    .map(|(member, _)| Self::split(client, member, &found, false))
                     .collect()
             }
             // A row no member owns (a rename or transfer) or a validation error: each alone.
@@ -169,7 +169,7 @@ impl<'a> Group<'a> {
                 } else {
                     client.keep_renamed(&member.scope);
                 }
-                self.split(client, member, &found, true)
+                Self::split(client, member, &found, true)
             }
             Err(error) => {
                 if search::is_refused_as_a_whole(&error) {
@@ -182,14 +182,12 @@ impl<'a> Group<'a> {
 
     /// The search of `members`.
     async fn search(&self, client: &GitHubClient, members: &[Asked<'_, '_>]) -> Result<Searched> {
-        let (role, state, window) = match self.key {
-            Key::Owners { state, window } => ("", state, window),
-            Key::Repositories { role, state } => (role_qualifier(role), state, None),
+        let (role, state) = match self.key {
+            Key::Owners { state } => ("", state),
+            Key::Repositories { role, state } => (role_qualifier(role), state),
         };
-        let since = window.map(search::updated_since);
         let terms: Vec<&str> = std::iter::once(role)
             .chain(members.iter().map(|(_, qualifier)| qualifier.as_str()))
-            .chain(since.as_deref())
             .collect();
         let query = search::query(state, &terms);
         let page_size = members.iter().filter_map(|(member, _)| member.request.page_size).min();
@@ -215,7 +213,6 @@ impl<'a> Group<'a> {
     /// `member`'s answer from `found`: in a grouped search its own rows and no total, alone every
     /// row and the host's count.
     fn split(
-        &self,
         client: &GitHubClient,
         member: &Member<'_>,
         found: &Searched,
@@ -232,14 +229,9 @@ impl<'a> Group<'a> {
         let total = if is_alone { found.matched } else { None };
         let blocked: Vec<Blocked> =
             found.blocked.iter().filter(|blocked| member.is_hidden_by(blocked)).cloned().collect();
-        let window = match self.key {
-            Key::Owners { window, .. } => window,
-            Key::Repositories { .. } => None,
-        };
         let shown = rows.len();
         let rows = UnitRows {
             truncated: found.has_more.then_some(Truncated { shown, total }),
-            window,
             page_size: found.page_size,
             access: sso::problem(client.connection(), &blocked),
             statuses,

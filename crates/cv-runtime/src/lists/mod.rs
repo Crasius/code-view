@@ -127,7 +127,7 @@ pub(crate) mod fixture {
     /// Plans `units` for `key`, keeping every row, each unit with what its rows report.
     pub(crate) fn planned_reporting(store: &ListStore, key: &ListKey, units: &[(&str, Reports)]) {
         let units = units.iter().map(|&(id, reports)| ListUnit { reports, ..unit(id) }).collect();
-        store.set_recipe(key, Listed { units, keep: Keep::All }, None);
+        store.set_recipe(key, Listed { units, keep: Keep::All });
     }
 
     pub(crate) fn unit_key(id: &str) -> UnitKey {
@@ -141,7 +141,7 @@ pub(crate) mod fixture {
 
     pub(crate) fn planned_keeping(store: &ListStore, key: &ListKey, units: &[&str], keep: Keep) {
         let units = units.iter().map(|id| unit(id)).collect();
-        store.set_recipe(key, Listed { units, keep }, None);
+        store.set_recipe(key, Listed { units, keep });
     }
 
     /// Pull request `number` of `acme/app`, without an update time.
@@ -165,7 +165,6 @@ pub(crate) mod fixture {
             rows,
             kind: AnswerKind::Full,
             truncated: None,
-            window: None,
             page_size: None,
             found: Vec::new(),
             access: None,

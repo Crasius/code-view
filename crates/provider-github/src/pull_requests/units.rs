@@ -421,8 +421,8 @@ fn chosen_owners(client: &GitHubClient) -> impl Iterator<Item = String> + '_ {
     chosen.filter(|owner| !owner.is_empty()).map(str::to_owned)
 }
 
-/// Answers every unit of `requests` in their order: owner and repository role units of one role,
-/// state and window as one search each, every other unit on its own, all side by side.
+/// Answers every unit of `requests` in their order: owner and repository role units of one role
+/// and state as one search each, every other unit on its own, all side by side.
 pub(crate) async fn load(client: &GitHubClient, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
     let mut alone: Vec<(&UnitRequest, BoxFuture<'_, Result<UnitRows>>)> = Vec::new();
     let mut groups: Vec<batch::Group> = Vec::new();
@@ -448,7 +448,7 @@ pub(crate) async fn load(client: &GitHubClient, requests: &[UnitRequest]) -> Vec
             Spec::Reach { state } => reach(client, state).boxed(),
             Spec::Repository { key, state } => repository(client, key, state).boxed(),
             Spec::Owner { name, state } => {
-                group(batch::Key::Owners { state, window: request.window }, name, request);
+                group(batch::Key::Owners { state }, name, request);
                 continue;
             }
             Spec::RepositoryRole { key, role, state } => {

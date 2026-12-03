@@ -1,11 +1,11 @@
 //! What the policy reads about each unit ([`UnitFacts`], `ListStore::facts`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use review_core::WallTime;
-use review_core::listing::{ListUnit, Rank, UnitId, Window};
+use review_core::listing::{ListUnit, Rank, UnitId};
 
-use super::super::entry::{ConnectionStamp, ListKey, UnitKey};
+use super::super::entry::{ConnectionStamp, UnitKey};
 use super::super::state::State;
 use super::super::units::{Origin, Pending, UnitError};
 
@@ -23,11 +23,6 @@ pub struct UnitFacts {
     pub failures: u32,
     pub pending: Option<Pending>,
     pub origin: Option<Origin>,
-    /// The window the unit's last answer applied.
-    pub window: Option<Window>,
-    /// The widest window the leased lists that name the unit ask for; `None` while none asks for
-    /// one, which leaves the window to the provider.
-    pub ask_window: Option<Window>,
     pub page_size: Option<usize>,
 }
 
@@ -45,26 +40,12 @@ pub(super) fn of(state: &State) -> Vec<UnitFacts> {
             named.extend(lease.repositories.iter().map(String::as_str));
         }
     }
-    // Only a leased list asks: an unshown one with a wider window does not widen the loads of
-    // the lists on screen.
-    let leased_lists: HashSet<&ListKey> = state.leases.iter().map(|lease| &lease.key).collect();
-    let mut asked: HashMap<(&ConnectionStamp, &UnitId), Window> = HashMap::new();
-    for (key, entry) in &state.entries {
-        let Some(window) = entry.window.filter(|_| leased_lists.contains(key)) else {
-            continue;
-        };
-        for id in entry.units() {
-            let widest = asked.entry((&key.connection, id)).or_insert(window);
-            *widest = (*widest).max(window);
-        }
-    }
     let mut facts = Vec::new();
     for (stamp, units) in &state.units {
         for (id, record) in units {
             let (class, named) = leased
                 .remove(&(stamp, id))
                 .map_or((None, Vec::new()), |(class, named)| (Some(class), named));
-            let ask_window = asked.get(&(stamp, id)).copied();
             facts.push(UnitFacts {
                 key: UnitKey { connection: stamp.clone(), unit: id.clone() },
                 unit: as_leased(&record.unit, &named),
@@ -76,8 +57,6 @@ pub(super) fn of(state: &State) -> Vec<UnitFacts> {
                 failures: record.failures,
                 pending: record.pending,
                 origin: record.origin,
-                window: record.window,
-                ask_window,
                 page_size: record.page_size,
             });
         }

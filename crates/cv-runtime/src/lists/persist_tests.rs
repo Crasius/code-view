@@ -400,7 +400,8 @@ fn this_runs_recipe_replaces_what_a_saved_unit_reports() {
 
 /// A unit file of the layout before units said what they report is skipped once, the flag or
 /// not, and so is a unit file of this layout without it (malformed): that start shows the list
-/// without the unit's rows. A file of this layout with the flag comes back.
+/// without the unit's rows. A file of this layout with the flag comes back. A file of version 2,
+/// whose unit may carry a planned `Named` and the activity window's key, is skipped once too.
 #[test]
 fn a_unit_file_of_the_old_version_is_skipped() {
     let dir = ScratchDir::new("lists-reports-old-unit");
@@ -422,7 +423,7 @@ fn a_unit_file_of_the_old_version_is_skipped() {
             "connection": { "id": open.connection.id, "digest": open.connection.digest },
             "unit": unit,
             "asked_at": at(0).unix_millis(), "answered_at": at(0).unix_millis(), "full_at": null,
-            "truncated": null, "window": null, "page_size": null, "rows": [[row(1), null]],
+            "truncated": null, "page_size": null, "rows": [[row(1), null]],
         })
     };
     let file = super::unit_file(&open.connection, &unit_key("org").unit);
@@ -432,6 +433,7 @@ fn a_unit_file_of_the_old_version_is_skipped() {
         ("this version with the flag", this, Some(Reports::NOTHING), vec![1]),
         ("the old version without the flag", 1, None, Vec::new()),
         ("the old version with the flag", 1, Some(Reports::NOTHING), Vec::new()),
+        ("version 2, which could hold a planned `Named`", 2, Some(Reports::NOTHING), Vec::new()),
         ("this version without the flag", this, None, Vec::new()),
     ] {
         let payload = serde_json::to_vec(&saved(reports)).ok();
@@ -924,7 +926,7 @@ fn a_unit_file_whose_rows_carry_no_pair_is_skipped() {
             "unit": { "id": "org", "label": "org", "rank": "Rest", "api": "rest",
                 "kind": "Repository", "repository": null, "batch": 1, "reports": Reports::NOTHING },
             "asked_at": at(0).unix_millis(), "answered_at": at(0).unix_millis(), "full_at": null,
-            "truncated": null, "window": null, "page_size": null, "rows": rows,
+            "truncated": null, "page_size": null, "rows": rows,
         })
     };
 

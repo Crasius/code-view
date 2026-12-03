@@ -7,9 +7,7 @@ use std::time::Duration;
 
 use cv_testkit::clock::ManualClock;
 use review_core::http::{self, Class, QuotaReading};
-use review_core::listing::{
-    ErrorKind, Keep, ListUnit, Listed, UnitAnswer, UnitKind, UnitRequest, Window,
-};
+use review_core::listing::{ErrorKind, Keep, ListUnit, Listed, UnitAnswer, UnitKind, UnitRequest};
 use review_core::{Clock, ProviderError, StateFilter};
 
 use super::scripted::{Host, Scripted};
@@ -62,7 +60,7 @@ impl Rig {
     /// Plans `units` for the open list and leases it in the store's `class`.
     fn leased(&self, units: Vec<ListUnit>, class: u8) -> ListKey {
         let open = key(StateFilter::Open);
-        self.store.set_recipe(&open, Listed { units, keep: Keep::All }, None);
+        self.store.set_recipe(&open, Listed { units, keep: Keep::All });
         let lease = Lease { key: open.clone(), class, repositories: Vec::new() };
         self.store.set_leases("page", vec![lease]);
         open
@@ -446,55 +444,6 @@ fn only_an_armed_probe_lets_a_load_through() {
     assert_eq!(fetcher.calls(), [vec!["repo:a".to_owned()]], "the armed probe goes");
 }
 
-/// Regression (review of prl-engine): a load asked with the window the unit's last answer applied,
-/// so the first load asked with none and a widened window was never asked for. The first load
-/// asks with the window its list asks for, and after the page widened it the next load asks with
-/// the wider one.
-#[test]
-fn a_load_asks_with_the_widest_window_of_its_lists() {
-    let fetcher = Scripted::new(rows);
-    let mut rig = Rig::new(fetcher.clone());
-    let (open, merged) = (key(StateFilter::Open), key(StateFilter::Merged));
-    let plan = |store: &ListStore, key: &ListKey, days| {
-        let listed = Listed { units: vec![unit("repo:a")], keep: Keep::All };
-        store.set_recipe(key, listed, Some(Window { days }));
-    };
-    plan(&rig.store, &open, 30);
-    plan(&rig.store, &merged, 7);
-    let lease = Lease { key: open.clone(), class: SHOWN, repositories: Vec::new() };
-    rig.store.set_leases("page", vec![lease]);
-
-    rig.tick();
-    rig.settle();
-    plan(&rig.store, &open, 90);
-    rig.store.want(&[open], Want { by_user: true, class: 0 }, rig.clock.wall());
-    rig.tick();
-    rig.settle();
-
-    assert_eq!(fetcher.windows(), [Some(Window { days: 30 }), Some(Window { days: 90 })]);
-}
-
-/// Regression (review of prl-service): the ask window counted every list that names the unit, so
-/// an old list nobody shows kept widening the loads of the shown one after its page narrowed the
-/// window. Only leased lists ask.
-#[test]
-fn an_unleased_list_does_not_widen_the_window() {
-    let fetcher = Scripted::new(rows);
-    let mut rig = Rig::new(fetcher.clone());
-    let (open, merged) = (key(StateFilter::Open), key(StateFilter::Merged));
-    for (list, days) in [(&open, 7), (&merged, 90)] {
-        let listed = Listed { units: vec![unit("repo:a")], keep: Keep::All };
-        rig.store.set_recipe(list, listed, Some(Window { days }));
-    }
-    let lease = Lease { key: open, class: SHOWN, repositories: Vec::new() };
-    rig.store.set_leases("page", vec![lease]);
-
-    rig.tick();
-    rig.settle();
-
-    assert_eq!(fetcher.windows(), [Some(Window { days: 7 })]);
-}
-
 /// D15 through the engine: a kept list on a host whose quota runs low waits for the reset the host
 /// named, and loads once the window reset.
 #[test]
@@ -527,7 +476,7 @@ fn a_batch_takes_the_most_urgent_class_of_its_units() {
     let (open, closed) = (key(StateFilter::Open), key(StateFilter::Closed));
     for (list, id) in [(&open, "repo:a"), (&closed, "repo:b")] {
         let units = vec![kind(id, UnitKind::Repository, 2)];
-        rig.store.set_recipe(list, Listed { units, keep: Keep::All }, None);
+        rig.store.set_recipe(list, Listed { units, keep: Keep::All });
     }
     let lease = |key: &ListKey| Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
     rig.store.set_leases("page", vec![lease(&open), lease(&closed)]);

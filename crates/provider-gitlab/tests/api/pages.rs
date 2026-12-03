@@ -21,7 +21,6 @@ fn created_by_me(state: StateFilter) -> ListAsk {
         state,
         repository: None,
         repositories: Vec::new(),
-        window: None,
     }
 }
 
@@ -57,7 +56,6 @@ async fn group_cut(total: Option<u64>) -> Option<Truncated> {
         state: StateFilter::Open,
         repository: None,
         repositories: Vec::new(),
-        window: None,
     };
 
     let answers = support::load(&support::provider_on(connection), &ask).await;
@@ -131,7 +129,6 @@ async fn a_second_load_revalidates_the_first_page_and_keeps_the_total() {
         state: StateFilter::Open,
         repository: None,
         repositories: Vec::new(),
-        window: None,
     };
 
     for load in 1..=2 {
@@ -267,7 +264,6 @@ async fn a_busy_project_reads_one_page_in_every_state() {
             state,
             repository: Some("acme/cli".to_owned()),
             repositories: Vec::new(),
-            window: None,
         };
         let answers = support::load(&provider, &ask).await;
         let [answer] = answers.as_slice() else { panic!("one unit: {answers:?}") };

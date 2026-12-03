@@ -826,7 +826,7 @@ mod tests {
             repository: None,
         };
         let units = vec![cv_testkit::provider::unit("mine:open")];
-        services.lists.set_recipe(&list, Listed { units, keep: Keep::All }, None);
+        services.lists.set_recipe(&list, Listed { units, keep: Keep::All });
         let lease = Lease { key: list, class: SHOWN, repositories: Vec::new() };
         cv_testkit::poll_until("the listing", || {
             services.lists.set_leases("page", vec![lease.clone()]);

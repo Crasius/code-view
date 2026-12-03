@@ -18,7 +18,6 @@ pub(super) fn note(id: &UnitId, record: Option<&UnitRecord>) -> UnitNote {
             error: None,
             access: None,
             truncated: None,
-            window: None,
             is_checking: false,
             rev: 0,
         };
@@ -33,7 +32,6 @@ pub(super) fn note(id: &UnitId, record: Option<&UnitRecord>) -> UnitNote {
         error: record.error.clone(),
         access: record.access.clone(),
         truncated: record.truncated,
-        window: record.window,
         is_checking: record.pending.is_some_and(|pending| pending.want.by_user),
         rev: record.rev,
     }

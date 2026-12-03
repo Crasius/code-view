@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::listing::{AnswerKind, ErrorKind, Truncated, UnitRows, Window};
+use review_core::listing::{AnswerKind, ErrorKind, Truncated, UnitRows};
 use review_core::{AccessProblem, ProviderError, PullRequestSummary, StateFilter};
 
 use crate::lists::DetailBy;
@@ -122,7 +122,6 @@ fn a_delta_adds_and_a_full_answer_replaces_the_ids() {
     planned(&store, &all, &["owner"]);
     let unit = unit_key("owner");
     let truncated = Some(Truncated { shown: 2, total: Some(40) });
-    let window = Some(Window { days: 30 });
     let sso = AccessProblem {
         status: 403,
         title: "Blocked by single sign-on".into(),
@@ -130,7 +129,7 @@ fn a_delta_adds_and_a_full_answer_replaces_the_ids() {
         actions: Vec::new(),
     };
     let first = full(vec![row(1), row(2)]);
-    store.merge_answer(&unit, at(0), UnitRows { truncated, window, access: Some(sso), ..first });
+    store.merge_answer(&unit, at(0), UnitRows { truncated, access: Some(sso), ..first });
 
     let renamed = PullRequestSummary { title: "Renamed".into(), ..row(2) };
     let delta = UnitRows { kind: AnswerKind::Delta, ..full(vec![row(3), renamed]) };
@@ -139,12 +138,12 @@ fn a_delta_adds_and_a_full_answer_replaces_the_ids() {
     assert_eq!(shown(&store, &all), [3, 1, 2], "the delta's new row joins, none leaves");
     assert_eq!(store.row(&pr(2)).unwrap().title, "Renamed");
     let note = store.view(&all).unwrap().units[0].clone();
-    assert_eq!((note.truncated, note.window), (truncated, window), "a delta reports neither");
+    assert_eq!(note.truncated, truncated, "a delta reports neither");
     assert!(note.access.is_some(), "nor the access problem");
 
     store.merge_answer(&unit, at(20), full(vec![row(3)]));
     assert_eq!(shown(&store, &all), [3], "rows a full answer leaves out left the unit");
     assert_eq!(store.row(&pr(1)), None, "a row no unit names is dropped");
     let note = store.view(&all).unwrap().units[0].clone();
-    assert_eq!((note.truncated, note.window, note.access), (None, None, None), "a full answer");
+    assert_eq!((note.truncated, note.access), (None, None), "a full answer");
 }

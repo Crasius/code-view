@@ -4,12 +4,12 @@
 //!   one group, one project, one repository. It pages inside one load; nothing pages across time,
 //!   because pages fetched at different moments skip or repeat rows. A unit fails alone: the other
 //!   units of the list keep their rows.
-//! - [`ListAsk`] is what a page shows (scope, state, repository, window); the provider answers it
+//! - [`ListAsk`] is what a page shows (scope, state, repository); the provider answers it
 //!   with [`Listed`], the units and a [`Keep`] rule, without a request. A role list may share the
 //!   units of "All" and keep only its own rows of them, so a role switch needs no request.
 //! - A load asks a [`UnitRequest`] and gets a [`UnitAnswer`]: every row of the unit
 //!   ([`AnswerKind::Full`]) or what changed since a time ([`AnswerKind::Delta`]), whether the unit
-//!   stopped at its row limit ([`Truncated`]), the window it applied, the page size that passed,
+//!   stopped at its row limit ([`Truncated`]), the page size that passed,
 //!   further units the answer found (the owners a reach lookup names; a full answer names all of
 //!   them, a delta only adds) and an access problem that hid part of it (an organisation blocked
 //!   by single sign-on), and the checks and votes its rows brought ([`ListedStatus`]; GitHub's
@@ -50,8 +50,6 @@ pub struct ListAsk {
     /// unit of rank [`Rank::Favorite`], the same unit, field by field, as the repository page's
     /// of that repository under "All".
     pub repositories: Vec<String>,
-    /// Only pull requests active within this window; `None` lists all.
-    pub window: Option<Window>,
 }
 
 /// A provider's answer to a [`ListAsk`], made without a request.
@@ -217,27 +215,20 @@ pub enum UnitKind {
     Repository,
 }
 
-/// An activity window in days: only pull requests active within it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Window {
-    pub days: u32,
-}
-
 /// One load of one unit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnitRequest {
     pub unit: ListUnit,
     pub mode: Mode,
-    pub window: Option<Window>,
     /// The page size that passed last time (after a gateway timeout); `None` starts at the
     /// provider's own.
     pub page_size: Option<usize>,
 }
 
 impl UnitRequest {
-    /// A load of every row of `unit`, without a window, at the provider's page size.
+    /// A load of every row of `unit` at the provider's page size.
     pub fn full(unit: ListUnit) -> Self {
-        Self { unit, mode: Mode::Full, window: None, page_size: None }
+        Self { unit, mode: Mode::Full, page_size: None }
     }
 }
 
@@ -263,8 +254,6 @@ pub struct UnitRows {
     pub kind: AnswerKind,
     /// The unit stopped at its row limit.
     pub truncated: Option<Truncated>,
-    /// The window the answer applied, which may differ from the one asked.
-    pub window: Option<Window>,
     /// The page size that passed, to start the next load with.
     pub page_size: Option<usize>,
     /// Further units the answer names (the owners a reach lookup found). A [`AnswerKind::Full`]
@@ -295,7 +284,6 @@ impl UnitRows {
             rows,
             kind: AnswerKind::Full,
             truncated: None,
-            window: None,
             page_size: None,
             found: Vec::new(),
             access: None,

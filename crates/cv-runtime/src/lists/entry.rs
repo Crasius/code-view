@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use review_core::http::Api;
-use review_core::listing::{Keep, Rank, Truncated, UnitId, Window};
+use review_core::listing::{Keep, Rank, Truncated, UnitId};
 use review_core::{AccessProblem, PullRequestScope, PullRequestSummary, StateFilter, WallTime};
 
 use self::failures::{Marks, is_failure};
@@ -98,8 +98,6 @@ pub struct ListView {
     /// Set when a unit stopped at its row limit (`notes::truncated`): one such unit speaks for the
     /// list as it said; several report the list's own rows, without a total.
     pub truncated: Option<Truncated>,
-    /// The narrowest activity window an answer applied.
-    pub window: Option<Window>,
     /// Set while the rows include rows other lists brought (`known`): whether one of them is this
     /// computer's copy of an earlier run.
     pub known: Option<Origin>,
@@ -126,7 +124,6 @@ pub struct UnitNote {
     pub error: Option<UnitError>,
     pub access: Option<AccessProblem>,
     pub truncated: Option<Truncated>,
-    pub window: Option<Window>,
     /// The owner asked for a load that has not landed yet.
     pub is_checking: bool,
     /// The record's change count; notes of the same unit and count say the same.
@@ -165,9 +162,6 @@ pub(crate) struct Entry {
     /// Units answers found, with their finders (module doc).
     pub(crate) found: FoundUnits,
     pub(crate) keep: Keep,
-    /// The activity window the page asks its units for; `None` leaves it to the provider. Not
-    /// saved: the page sets it again with the recipe.
-    pub(crate) window: Option<Window>,
     /// When a page last read the view.
     pub(crate) shown_at: Option<WallTime>,
     /// Moves when the disk form changed, the shown time aside.
@@ -191,7 +185,6 @@ impl Entry {
             state: ListState::Checked,
             units: Vec::new(),
             truncated: None,
-            window: None,
             known: None,
             known_rows: HashSet::new(),
             peer_notes: Vec::new(),
@@ -201,7 +194,6 @@ impl Entry {
             recipe,
             found: FoundUnits::default(),
             keep,
-            window: None,
             shown_at: None,
             content: 0,
             saved: None,
@@ -349,7 +341,6 @@ impl Entry {
             listed_at,
             state: state_of(&notes),
             truncated: truncated(&notes, own_rows),
-            window: notes.iter().filter_map(|note| note.window).min(),
             units: notes,
             known: known_origin,
             known_rows,
@@ -386,7 +377,6 @@ impl ListView {
             && self.listed_at == other.listed_at
             && self.state == other.state
             && self.truncated == other.truncated
-            && self.window == other.window
             && self.known == other.known
             && self.known_rows == other.known_rows
             && self.failures == other.failures

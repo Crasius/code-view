@@ -104,7 +104,7 @@ impl ConnectionResult {
         if let (Some(key), Some(listed)) = (&key, listed)
             && !services.lists.has_recipe(key)
         {
-            services.lists.set_recipe(key, listed, None);
+            services.lists.set_recipe(key, listed);
         }
         let mut shown = Shown::of_list(services, key.as_ref());
         let repository = key.as_ref().and_then(|key| key.repository.as_deref());

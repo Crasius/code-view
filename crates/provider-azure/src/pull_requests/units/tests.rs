@@ -20,7 +20,7 @@ fn client(token: Option<&str>) -> Client {
 }
 
 fn ask(scope: PullRequestScope, state: StateFilter) -> ListAsk {
-    ListAsk { scope, state, repository: None, repositories: Vec::new(), window: None }
+    ListAsk { scope, state, repository: None, repositories: Vec::new() }
 }
 
 /// Each unit as `id rank kind`, and the keep rule.

@@ -58,7 +58,7 @@ use cv_runtime::lists::{
 };
 use cv_runtime::route::PullRequestKey;
 use egui::Event;
-use review_core::listing::{Listed, Window};
+use review_core::listing::Listed;
 use review_core::{Clock, Connection, Provider, PullRequestSummary, WallTime};
 
 use self::fetch::{Host, Hosts};
@@ -222,9 +222,9 @@ impl Lists {
         self.stamp_lookups.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The units `listed` plans for `key`, asked within `window` (`ListStore::set_recipe`).
-    pub fn set_recipe(&self, key: &ListKey, listed: Listed, window: Option<Window>) {
-        self.store.set_recipe(key, listed, window);
+    /// The units `listed` plans for `key` (`ListStore::set_recipe`).
+    pub fn set_recipe(&self, key: &ListKey, listed: Listed) {
+        self.store.set_recipe(key, listed);
     }
 
     /// The list of `key` has a recipe (`ListStore::has_recipe`).

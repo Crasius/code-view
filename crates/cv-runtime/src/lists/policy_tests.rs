@@ -47,8 +47,6 @@ fn facts(id: &str) -> UnitFacts {
         failures: 0,
         pending: None,
         origin: Some(Origin::Answered),
-        window: None,
-        ask_window: None,
         page_size: None,
     }
 }

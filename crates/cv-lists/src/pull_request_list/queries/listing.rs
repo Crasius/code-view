@@ -96,7 +96,7 @@ pub(in crate::pull_request_list) fn ask(
     state: StateFilter,
     repository: Option<String>,
 ) -> ListAsk {
-    ListAsk { scope, state, repository, repositories: Vec::new(), window: None }
+    ListAsk { scope, state, repository, repositories: Vec::new() }
 }
 
 /// Sets the recipe of each list of `keys` that has none: a kept slot in a state no card of it
@@ -110,7 +110,7 @@ pub(crate) fn set_recipes<'a>(services: &mut Services, keys: impl Iterator<Item 
         }
         let ask = Listing::of_key(key).ask;
         if let Some(provider) = services.provider(&key.connection.id) {
-            services.lists.set_recipe(key, provider.list_units(&ask), None);
+            services.lists.set_recipe(key, provider.list_units(&ask));
         }
     }
 }

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use review_core::listing::{Listed, ListedStatus, UnitId, UnitRows, Window};
+use review_core::listing::{Listed, ListedStatus, UnitId, UnitRows};
 use review_core::{CheckState, Clock, ProviderError, PullRequestSummary, WallTime};
 
 pub use self::facts::UnitFacts;
@@ -77,12 +77,11 @@ impl ListStore {
         state.entries.len() != entries
     }
 
-    /// The units `listed` plans for `key`, asked within `window` (the page's activity window;
-    /// `None` leaves it to the provider): new units join, known ones take the new label and rank.
+    /// The units `listed` plans for `key`: new units join, known ones take the new label and rank.
     /// The units answers found stay while a unit of the new recipe still reaches them as their
     /// finder; the others leave with their rows (`Entry::plan`). A recipe of a connection that
     /// left is dropped.
-    pub fn set_recipe(&self, key: &ListKey, listed: Listed, window: Option<Window>) {
+    pub fn set_recipe(&self, key: &ListKey, listed: Listed) {
         let mut state = self.lock();
         if !state.is_current(&key.connection) {
             return;
@@ -95,7 +94,6 @@ impl ListStore {
             .entries
             .entry(key.clone())
             .or_insert_with(|| Entry::new(Vec::new(), keep.clone()));
-        entry.window = window;
         entry.plan(recipe, keep);
         state.prune();
     }
@@ -292,7 +290,7 @@ impl ListStore {
     /// brought travel with their rows' copies and are learned under `asked` (`rows/status.rs`).
     pub fn merge_answer(&self, unit: &UnitKey, asked: WallTime, answer: UnitRows) -> Merged {
         let now = self.clock.wall();
-        let UnitRows { rows, kind, truncated, window, page_size, found, access, statuses } = answer;
+        let UnitRows { rows, kind, truncated, page_size, found, access, statuses } = answer;
         let brought = brought_statuses(statuses, &rows, asked);
         let weighed: Vec<(PullRequestKey, usize, PullRequestSummary, Option<Brought>)> = rows
             .into_iter()
@@ -325,12 +323,7 @@ impl ListStore {
             }
             ids.push(key);
         }
-        record.answered(
-            asked,
-            now,
-            Answered { ids, kind, truncated, window, page_size, access },
-            tick,
-        );
+        record.answered(asked, now, Answered { ids, kind, truncated, page_size, access }, tick);
         record.weigh(rows);
         // Every unit that lists a row whose saved form moved, the answering one included, is
         // saved again with the table's copy, so the files one save writes agree (`persist.rs`).

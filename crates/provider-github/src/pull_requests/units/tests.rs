@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use review_core::listing::{
     AnswerKind, Keep, ListAsk, ListUnit, Rank, Truncated, UnitAnswer, UnitId, UnitKind,
-    UnitRequest, UnitRows, Window,
+    UnitRequest, UnitRows,
 };
 use review_core::{
     CheckState, Connection, DiffStat, Provider, ProviderError, ProviderKind, PullRequestScope,
@@ -105,13 +105,7 @@ fn unit_ids_name_their_request() {
 
 /// The overview's list of `scope`, open pull requests.
 fn query(scope: PullRequestScope) -> ListAsk {
-    ListAsk {
-        scope,
-        state: StateFilter::Open,
-        repository: None,
-        repositories: Vec::new(),
-        window: None,
-    }
+    ListAsk { scope, state: StateFilter::Open, repository: None, repositories: Vec::new() }
 }
 
 /// `role`'s part of the open pull requests of `repository`, as the app asks a repository's list
@@ -875,37 +869,6 @@ async fn a_role_list_is_kept_from_the_shared_units() {
     for id in ids(&mine.units).into_iter().chain(ids(&review.units)) {
         assert!(shared.iter().any(|known| known == id), "{id} is a unit of All: {shared:?}");
     }
-}
-
-/// An owner unit asks within the window its load carries and says which one it applied; without
-/// one it asks every pull request.
-#[tokio::test]
-async fn an_owner_unit_says_which_window_it_applied() {
-    let server = MockServer::start().await;
-    mount_organization(&server, "acme").await;
-    let first = time::OffsetDateTime::now_utc().date() - time::Duration::days(30);
-    let since =
-        format!("updated:>={:04}-{:02}-{:02}", first.year(), u8::from(first.month()), first.day());
-    graphql(&format!(r#""q":"is:pr is:open org:acme {since} sort:updated""#))
-        .and(body_string_contains("statusCheckRollup { state } }"))
-        .respond_with(results(&[node("acme/app", 7, "2026-10-01T10:00:00Z", None)]))
-        .expect(1)
-        .mount(&server)
-        .await;
-    graphql(r#""q":"is:pr is:open org:acme sort:updated""#)
-        .respond_with(results(&[node("acme/app", 8, "2026-01-01T10:00:00Z", None)]))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let provider = provider(&server, &["acme"], Some(TOKEN));
-    let acme = unit(&provider, &query(PullRequestScope::Visible), "owner:acme:open");
-    let window = Some(Window { days: 30 });
-
-    let recent = UnitRequest { window, ..UnitRequest::full(acme.clone()) };
-    let recent = answer(&provider, recent).await.expect("within 30 days");
-    assert_eq!((numbers(&recent.rows), recent.window), (vec![7], window));
-    let every = answer(&provider, UnitRequest::full(acme)).await.expect("no window");
-    assert_eq!((numbers(&every.rows), every.window), (vec![8], None));
 }
 
 /// A provider on a connection nothing answers for, with `owners` chosen: for plans, which send no
