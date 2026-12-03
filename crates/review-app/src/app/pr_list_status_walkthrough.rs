@@ -40,8 +40,10 @@ fn github_search_rows_bring_their_checks_and_votes() {
     host.enter("listed");
     let mut harness = host.harness(1440.0);
     let row = |number: u64| Row::new(ProviderKind::GitHub, number);
-    wait_until_unsettled(&mut harness, "the checks of the newest rows", |harness| {
+    // The checks of #1 and the votes of #5 come with different units' answers, in either order.
+    wait_until_unsettled(&mut harness, "the checks and votes of the newest rows", |harness| {
         row(1).checks(harness).is_some_and(|text| text.contains("passed, 2 of 2"))
+            && row(5).approvals(harness).is_some()
     });
     wait_idle(&mut harness);
 

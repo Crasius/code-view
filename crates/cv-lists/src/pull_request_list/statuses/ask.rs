@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use cv_base::platform::is_window_visible;
-use cv_runtime::lists::{StatusPart, Under};
+use cv_runtime::lists::{StatusPart, Under, Via};
 use cv_runtime::load::Load;
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
@@ -80,8 +80,8 @@ fn send(services: &Services, rows: &[&StatusRow], request: Request) -> Load<()> 
         .iter()
         .zip(heads)
         .map(|(row, head)| {
-            let under =
-                Under { head, rollup: row.rollup, listed_at: row.listed_at, mark: row.fingerprint };
+            let via = Via::Request { mark: row.fingerprint, listed_at: row.listed_at };
+            let under = Under { head, rollup: row.rollup, via };
             (key_of(row), row.number, under)
         })
         .collect();

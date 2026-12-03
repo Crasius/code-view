@@ -3,7 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::listing::{Reports, ReviewerReport};
+use cv_testkit::clock::ManualClock;
+use review_core::listing::{ListedStatus, Reports, ReviewerReport, UnitRows};
 use review_core::{
     Check, CheckState, DiffStat, Label, PullRequestState, PullRequestSummary, ReviewVote, Reviewer,
     RowStatus, RunStatus, StateFilter, Timestamp, UserIdentity,
@@ -15,7 +16,7 @@ use crate::lists::fixture::{
     at, full, key, planned, planned_reporting, pr, row, shown, store, unit_key, updated,
 };
 use crate::lists::{
-    Checks, HeldStatus, ListStore, Observation, Overlay, Source, StatusPart, Under, Want,
+    Checks, HeldStatus, ListStore, Observation, Overlay, Source, StatusPart, Under, Via, Want,
     WrittenPart, columns,
 };
 
@@ -41,6 +42,9 @@ const SLIM: Reports = Reports { reviewers: ReviewerReport::Unreported, ..FULL };
 
 /// A source that names every reviewer with their vote and no checks (Azure DevOps).
 const VOTES: Reports = Reports { reviewers: ReviewerReport::WithVotes, ..Reports::NOTHING };
+
+/// A status a request for the rows on screen asked, under no listing.
+const REQUESTED: Via = Via::Request { mark: 0, listed_at: None };
 
 fn merged(row: PullRequestSummary) -> PullRequestSummary {
     PullRequestSummary { state: PullRequestState::Merged, ..row }
@@ -1032,7 +1036,7 @@ fn part(
     head: Option<&str>,
     rollup: Option<CheckState>,
 ) -> StatusPart {
-    let under = Under { head: head.map(str::to_owned), rollup, listed_at: None, mark: 0 };
+    let under = Under { head: head.map(str::to_owned), rollup, via: REQUESTED };
     StatusPart { status: Some(status), asked: at(asked), under }
 }
 
@@ -1224,7 +1228,7 @@ fn a_status_the_host_left_out_says_unreported() {
     let store = status_store();
     let listed = PullRequestSummary { reviewers: vec![ann(ReviewVote::Approved)], ..row(1) };
     list(&store, "search", 0, vec![rolled(listed, RunStatus::Failed)]);
-    let under = Under { head: None, rollup: None, listed_at: None, mark: 0 };
+    let under = Under { head: None, rollup: None, via: REQUESTED };
     store.learn_status(vec![(pr(1), StatusPart { status: None, asked: at(10), under })]);
     let (checks, votes, _) = shown_columns(&store, 1);
     assert_eq!(checks, "unreported");
@@ -1434,4 +1438,113 @@ fn a_status_that_names_the_reviewers_ends_a_votes_overlay() {
     assert_eq!(votes(&store, 1), Vec::<String>::new(), "the status's word on the votes");
     assert_eq!(state(&store, 1), PullRequestState::Merged, "a status shows no state");
     assert_ne!(store.changes(), before, "the row lists show changed");
+}
+
+// A status a listing brought with its row (`rows/status.rs`, `Rows::learn_listed`).
+
+/// Lists `rows` through `unit`, asked at `asked` seconds, with the statuses `brought` of their
+/// numbers.
+fn list_bringing(
+    store: &ListStore,
+    unit: &str,
+    asked: u64,
+    rows: Vec<PullRequestSummary>,
+    brought: Vec<(u64, RowStatus)>,
+) {
+    let statuses = brought
+        .into_iter()
+        .map(|(number, status)| ListedStatus { repository_key: "acme/app".into(), number, status })
+        .collect();
+    store.merge_answer(&unit_key(unit), at(asked), UnitRows { statuses, ..full(rows) });
+}
+
+/// A store at 100 s whose open list has two full search units, `involved` and `review`, and a REST
+/// listing `rest`.
+fn bringing_store() -> (ListStore, ManualClock) {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    let units = [("involved", FULL), ("review", FULL), ("rest", REST)];
+    planned_reporting(&store, &key(StateFilter::Open), &units);
+    (store, clock)
+}
+
+/// Regression (prl-row-status round b, correction a): two full units are separate loads with
+/// their own ask times. When the one asked later answers first, the other's status is refused by
+/// its ask order, and the held one is confirmed: without it a page of the second unit's card would
+/// ask at every relist.
+#[test]
+fn a_listed_status_refused_by_its_ask_order_confirms_the_held_one() {
+    let (store, clock) = bringing_store();
+    list_bringing(&store, "involved", 20, vec![row(1)], vec![(1, passed(None))]);
+    clock.advance(Duration::from_secs(50));
+    list_bringing(&store, "review", 10, vec![row(1)], vec![(1, failed())]);
+
+    let held = held(&store, 1).expect("the listed status");
+    assert_eq!(held.part.asked, at(20), "the later ask stays");
+    assert_eq!(held.part.status, Some(passed(None)));
+    assert_eq!(held.landed, Some(at(150)), "the earlier ask's listing confirms it");
+}
+
+/// Regression (prl-row-status round b, correction a): the search cannot ask whether a check is
+/// required, and the verdict counts required checks only, so the verdict flipped between the
+/// listed and the fetched status. A listed status keeps the flags a request named.
+#[test]
+fn a_listed_status_keeps_the_required_flags_a_request_named() {
+    let (store, _clock) = bringing_store();
+    list_bringing(&store, "involved", 0, vec![row(1)], Vec::new());
+    let fetched = RowStatus {
+        checks: vec![
+            Check { is_required: Some(true), ..Check::new("test", CheckState::Passed) },
+            Check { is_required: Some(false), ..Check::new("lint", CheckState::Failed) },
+        ],
+        ..RowStatus::default()
+    };
+    store.learn_status(vec![(pr(1), part(fetched, 10, None, None))]);
+    let listed = RowStatus {
+        checks: vec![
+            Check::new("lint", CheckState::Failed),
+            Check::new("test", CheckState::Passed),
+        ],
+        ..RowStatus::default()
+    };
+    list_bringing(&store, "involved", 20, vec![row(1)], vec![(1, listed)]);
+
+    let held = held(&store, 1).expect("the listed status");
+    let status = held.part.status.as_ref().expect("an answer");
+    let flags: Vec<(&str, Option<bool>)> =
+        status.checks.iter().map(|check| (check.name.as_str(), check.is_required)).collect();
+    assert_eq!(flags, [("test", Some(true)), ("lint", Some(false))], "required checks first");
+    assert_eq!(status.verdict(), Some(CheckState::Passed), "the optional failure does not count");
+}
+
+/// Regression (prl-row-status round b, correction a): a listed status was asked under no head (a
+/// search row names none). It leaves only with a copy that proves another commit: a detail that
+/// names the new head at the update time the search listed keeps it; a REST row of another head at
+/// a later update time drops it.
+#[test]
+fn a_listed_status_goes_only_with_a_copy_that_proves_another_commit() {
+    let (store, _clock) = bringing_store();
+    list_bringing(&store, "involved", 10, vec![updated(row(1), 1)], vec![(1, passed(None))]);
+
+    store.learn_row(&pr(1), at_head("b", updated(row(1), 1)), DetailBy::Page, at(20));
+    assert!(held(&store, 1).is_some(), "the detail names the head the search listed");
+    let rest = at_head("c", updated(row(1), 2));
+    store.merge_answer(&unit_key("rest"), at(30), full(vec![rest]));
+    assert_eq!(held(&store, 1), None, "another commit at a later update time");
+}
+
+/// Regression (prl-row-status round b, correction a): the approvals column of a search row keeps
+/// the reviewers its listed status names when a REST answer at a new update time names only the
+/// pending requests (rule 4 of `columns`), as round a keeps a fetched status's.
+#[test]
+fn a_requests_listing_does_not_replace_the_reviewers_a_status_names() {
+    let (store, _clock) = bringing_store();
+    let approved = vec![ann(ReviewVote::Approved)];
+    let search = naming(1, &approved);
+    list_bringing(&store, "involved", 10, vec![search], vec![(1, passed(Some(approved)))]);
+
+    let rest = reviewed(updated(row(1), 2), &[requested("cy")]);
+    store.merge_answer(&unit_key("rest"), at(30), full(vec![rest]));
+    let (_, reviewers, _) = shown_columns(&store, 1);
+    assert_eq!(reviewers, ["ann:Approved"], "the status's reviewers");
 }

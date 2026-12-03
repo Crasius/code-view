@@ -71,9 +71,9 @@
 //!     each reports; the store did so before units said what they report.
 //!   - Between a REST answer at a new update time and the next full answer at that time the row
 //!     names the pending requests only, so one change on the host can change the row twice, and
-//!     who voted or commented returns with the full answer. Where the row status carries
-//!     reviewers (a fetched status), a listing without votes never overrules it; where it carries
-//!     none (the status a full search row brought), the row shows the requests alone until then.
+//!     who voted or commented returns with the full answer. The row status names its reviewers
+//!     (a fetched one, and the one a full search row brought), and a listing without votes never
+//!     overrules it.
 //!   - The rule for the pending requests rests on both of GitHub's APIs naming one update time
 //!     for one state of a pull request, which the scripted hosts do and nobody observed on the
 //!     host. GitHub writes the update time to the second, so two changes inside one second share
@@ -125,10 +125,11 @@
 //!
 //! Beside its copies a record holds the row's status, its checks and votes as the app last read
 //! them (`status.rs`), with the ask times of the last takeovers that reported the checks and the
-//! votes. A status asked earlier never replaces one asked later (rule 3's ask rule); a status of
-//! another head than the row's goes, at its answer or at the takeover that names the new head; a
-//! status of a row the table does not hold is not kept, and a row that leaves takes its status
-//! with it. The overlays lie on the status's reviewers as they lie on the copy's. A status is held
+//! votes. A status asked earlier never replaces one asked later (rule 3's ask rule); a requested
+//! status of another head than the row's goes, at its answer or at the takeover that names the new
+//! head, and a listed one with a copy that proves another commit; a status of a row the table does
+//! not hold is not kept, and a row that leaves takes its status with it. A listing's status is
+//! learned with its row's copy under the unit's ask time ([`Rows::learn_listed`], `status.rs`). The overlays lie on the status's reviewers as they lie on the copy's. A status is held
 //! in memory only, and a unit's bytes take it in at the unit's next own answer, so they can lag
 //! the statuses until then.
 
@@ -139,13 +140,13 @@ use review_core::listing::{Reports, ReviewerReport};
 use review_core::{PullRequestSummary, Timestamp, WallTime};
 
 pub(crate) use self::merge::is_shared_moved;
-use self::merge::{detail_over, guard, is_newer_ask, listing_over};
+use self::merge::{detail_over, guard, is_newer_ask, is_other_commit, listing_over};
 pub use self::merge::{detail_row, take_shared};
 pub use self::overlays::{Apply, Overlay, WrittenPart};
 pub(crate) use self::overlays::{AskAgain, OVERLAY_BOUND};
 use self::overlays::{Laid, Overlays, Takeover};
-pub use self::status::{AskUnder, Checks, Columns, HeldStatus, StatusPart, Under, columns};
-use self::status::{Status, is_other_head, listed_parts, with_reviewers};
+pub use self::status::{AskUnder, Checks, Columns, HeldStatus, StatusPart, Under, Via, columns};
+use self::status::{Status, is_other_head, listed_parts, with_required_flags, with_reviewers};
 use super::units::Want;
 use crate::route::PullRequestKey;
 
@@ -355,6 +356,19 @@ impl Rows {
         let Some(held) = self.records.get_mut(key) else {
             return Taken::refused(verdict);
         };
+        // A status leaves with another commit (`rows/status.rs`); read before the copy moves.
+        let is_status_gone = held.status.as_ref().is_some_and(|status| {
+            let under = &status.answered.under;
+            match under.via {
+                Via::Request { .. } => {
+                    is_other_head(under.head.as_deref(), row.head_sha.as_deref())
+                }
+                Via::Listing => is_other_commit(&row, &held.observed),
+            }
+        });
+        if is_status_gone {
+            held.status = None;
+        }
         // The file saves the observed copy: a change an overlay masks is still one to save.
         let is_observed_moved = *held.observed != row;
         held.observed = Arc::new(row);
@@ -371,11 +385,6 @@ impl Rows {
         }
         if reports_votes {
             held.votes_listed = Some(asked);
-        }
-        let status_head =
-            held.status.as_ref().and_then(|status| status.answered.under.head.as_deref());
-        if is_other_head(status_head, held.observed.head_sha.as_deref()) {
-            held.status = None;
         }
         let is_shown = replace_if_changed(&mut held.shown, shown);
         // An ended write leaves the status's reviewers too.
@@ -431,9 +440,45 @@ impl Rows {
         let Some(record) = self.records.get_mut(key) else {
             return false;
         };
-        record.status = Some(Status { answered: part, shown, weight });
+        record.status = Some(Status { answered: part, shown, weight, landed: None });
         self.status_rev += 1;
         is_ended && self.reshow(key)
+    }
+
+    /// Takes in the status `part` a listing asked at `part.asked` brought for the row of `key`,
+    /// weighing `weight` bytes, at `now` (`rows/status.rs`, the module doc's four cases): stored
+    /// over none or one asked earlier, with the held one's required flags; a held listed status
+    /// asked later is confirmed; a held requested status asked later stays as it is. Called after
+    /// the row's own copy was taken in, unless the guard found that copy behind the held one.
+    pub(crate) fn learn_listed(
+        &mut self,
+        key: &PullRequestKey,
+        part: StatusPart,
+        weight: usize,
+        now: WallTime,
+    ) {
+        let Some(record) = self.records.get_mut(key) else {
+            return;
+        };
+        if let Some(held) = &mut record.status
+            && !is_newer_ask(part.asked, held.answered.asked, now)
+        {
+            if held.answered.under.via == Via::Listing {
+                held.landed = Some(now);
+                self.status_rev += 1;
+            }
+            return;
+        }
+        let held = record.status.as_ref().and_then(|held| held.answered.status.as_ref());
+        let status = part.status.map(|listed| with_required_flags(listed, held));
+        let part = Arc::new(StatusPart { status, ..part });
+        let observed = Arc::clone(&record.observed);
+        let shown = self.status_shown(key, &observed, &part);
+        let Some(record) = self.records.get_mut(key) else {
+            return;
+        };
+        record.status = Some(Status { answered: part, shown, weight, landed: Some(now) });
+        self.status_rev += 1;
     }
 
     /// The status of `key` as lists show it, with the ask times of the takeovers that reported the
@@ -446,6 +491,7 @@ impl Rows {
             checks_listed: record.checks_listed,
             votes_listed: record.votes_listed,
             awaits: self.overlays.awaits(key),
+            landed: status.landed,
         })
     }
 

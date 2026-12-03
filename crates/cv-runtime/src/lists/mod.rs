@@ -63,7 +63,7 @@ pub use persist::{Restored, restore};
 pub use policy::{Cause, ConnectionFacts, Decision, Presence, Reason, Refusal, Schedule};
 pub use rows::{
     Apply, AskUnder, Checks, Columns, DetailBy, HeldStatus, Observation, Overlay, Source,
-    StatusPart, Under, WrittenPart, columns, detail_row, take_shared,
+    StatusPart, Under, Via, WrittenPart, columns, detail_row, take_shared,
 };
 pub use store::{ListStore, Marks, Merged, UnitFacts};
 pub use units::{Origin, Pending, UnitError, Want};
@@ -167,6 +167,7 @@ pub(crate) mod fixture {
             page_size: None,
             found: Vec::new(),
             access: None,
+            statuses: Vec::new(),
         }
     }
 

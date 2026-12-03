@@ -10,8 +10,9 @@ use crate::mapping::{checks, identity, reviewers, run_status};
 
 /// The row and its checks: the search brings the head commit's check rollup and the review
 /// decision, so the row's checks need no request of their own. `has_reviews`: the node asked the
-/// reviews. A node without them (the slim node) names no reviewer at all, not only the ones still
-/// asked, and its unit says it reports no reviewers (`ReviewerReport::Unreported`, set in
+/// reviews, and the status names the row's reviewers with their votes, as a status request does.
+/// A node without them (the slim node) names no reviewer at all, not only the ones still asked, and
+/// its unit says it reports no reviewers (`ReviewerReport::Unreported`, set in
 /// `pull_requests::units`): the list store keeps the votes a fuller row brought, where the requests
 /// alone would replace them.
 pub(crate) fn summary(
@@ -25,7 +26,9 @@ pub(crate) fn summary(
         .and_then(|node| node.commit.status_check_rollup);
     let checks = rollup.as_ref().map(|rollup| run_status::from_rollup_state(&rollup.state));
     let status = checks::row_status(rollup, dto.review_decision.as_deref());
-    (row(dto, checks, has_reviews), status)
+    let row = row(dto, checks, has_reviews);
+    let reviewers = has_reviews.then(|| row.reviewers.clone());
+    (row, RowStatus { reviewers, ..status })
 }
 
 fn row(
@@ -100,6 +103,7 @@ mod tests {
         assert_eq!(row.target_branch, "trunk");
         assert_eq!(row.labels[0].name, "enhancement");
         assert_eq!(row.reviewers.len(), 2);
+        assert_eq!(status.reviewers.as_ref(), Some(&row.reviewers), "the status names them too");
         assert_eq!(row.author.id, "1");
         assert_eq!(row.checks, Some(RunStatus::Failed));
         assert_eq!(
@@ -107,5 +111,21 @@ mod tests {
             DiffStat::new(1240, 312, 18),
             "line and file counts come with the search"
         );
+    }
+
+    /// Regression (prl-row-status round b, correction a): the status a full search row brought
+    /// named no reviewers, so the approvals column read the row's copy, which a copy asked earlier
+    /// could leave without them. The full node's status names its reviewers; the slim node's none.
+    #[test]
+    fn a_full_nodes_status_names_its_reviewers() {
+        let node = || {
+            let data: SearchData = parse(include_str!("../../tests/fixtures/search.json"));
+            data.search.page.into_nodes().1.into_iter().next().expect("one row")
+        };
+        let (row, status) = summary(node(), true);
+        assert_eq!(status.reviewers.as_deref().map(<[_]>::len), Some(2));
+        assert_eq!(status.reviewers, Some(row.reviewers));
+        let (_, slim) = summary(node(), false);
+        assert_eq!(slim.reviewers, None, "the slim node asks no reviews");
     }
 }

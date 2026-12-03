@@ -1,14 +1,12 @@
 //! The checks of list rows ([`review_core::Provider::row_statuses`]).
 //!
 //! Rows of a full-node search (the role units) bring theirs: the search query selects the head
-//! commit's check rollup with its first page of check runs and statuses, and the review decision,
-//! and the client keeps them ([`GitHubClient::listed_status`]), so those rows cost no request.
-//! Rows of a slim search (the owner units) and of a repository's REST listing have neither checks
-//! nor votes. A kept status is served only while a full unit's latest answer lists its row; a REST
-//! listing drops it at once, a slim page when no full unit lists the row (`units/search.rs` names
-//! the one case this does not cover).
+//! commit's check rollup with its first page of check runs and statuses, the review decision and
+//! the reviews, and the unit's answer carries them (`UnitRows::statuses`), so the list store holds
+//! them and those rows ask no request while a listing renews them. Rows of a slim search (the
+//! owner units) and of a repository's REST listing have neither checks nor votes.
 //!
-//! For the other rows, the ones on screen, one GraphQL request per [`ROWS_PER_QUERY`] asks each
+//! For the rows the lists ask for, the ones on screen, one GraphQL request per [`ROWS_PER_QUERY`] asks each
 //! pull request under an alias (`pr7: pullRequest(number: 7)`), which also tells the required
 //! checks and every user's latest review. `isRequired` takes the pull request as an argument
 //! (\[docs\] GraphQL objects `CheckRun` and `StatusContext`, field `isRequired` with the argument
@@ -54,32 +52,16 @@ struct RowDto {
     commits: Option<Connection<HeadCommitNodeDto>>,
 }
 
+/// The statuses of `numbers` in `repo`, one GraphQL request per [`ROWS_PER_QUERY`] of them; none
+/// without a token (module doc).
 pub(crate) async fn row_statuses(
     client: &GitHubClient,
     repo: &str,
     numbers: &[u64],
 ) -> Result<Vec<(u64, RowStatus)>> {
-    let mut statuses = Vec::new();
-    let mut unlisted = Vec::new();
-    for &number in numbers {
-        match client.listed_status(repo, number) {
-            Some(status) => statuses.push((number, status)),
-            None => unlisted.push(number),
-        }
+    if numbers.is_empty() || !client.has_token() {
+        return Ok(Vec::new());
     }
-    if unlisted.is_empty() || !client.has_token() {
-        return Ok(statuses);
-    }
-    statuses.extend(fetch(client, repo, &unlisted).await?);
-    Ok(statuses)
-}
-
-/// The statuses of `numbers` in `repo`, one GraphQL request per [`ROWS_PER_QUERY`] of them.
-async fn fetch(
-    client: &GitHubClient,
-    repo: &str,
-    numbers: &[u64],
-) -> Result<Vec<(u64, RowStatus)>> {
     let key = RepoKey::parse(repo)?;
     let mut statuses = Vec::new();
     for chunk in numbers.chunks(ROWS_PER_QUERY) {

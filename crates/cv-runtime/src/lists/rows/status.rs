@@ -1,6 +1,27 @@
-//! A row's status: its checks and votes as the app last read them (`Provider::row_statuses`),
-//! beside the copy its listings brought, and the one rule set that decides what a list shows of
-//! the two ([`columns`]).
+//! A row's status: its checks and votes as the app last read them, beside the copy its listings
+//! brought, and the one rule set that decides what a list shows of the two ([`columns`]).
+//!
+//! A status comes two ways ([`Via`]): a request for the rows on screen (`Provider::row_statuses`),
+//! or a listing that brings its rows' statuses with them (GitHub's full search node,
+//! `UnitRows::statuses`), learned at the merge under the unit's ask time (`Rows::learn_listed`):
+//!
+//! - No status held, or the held one was asked earlier: the listed one is stored, and `landed`
+//!   (when a listing last brought or confirmed it) is now.
+//! - The held one is a listed status asked later (another full unit asked later answered first):
+//!   it stays, and its `landed` moves to now: the listing confirms it.
+//! - The held one is a requested status asked later: nothing.
+//! - A listing's copy the merge guard finds behind the held one (rule 2 of `rows.rs`) brings no
+//!   status: its status is older than the row lists show. One refused by its ask order alone
+//!   still brings it.
+//! - A stored listed status takes the required flags of the held status by check name, and sorts
+//!   required checks first: the search cannot ask whether a check is required, and the verdict
+//!   counts required checks only, so the verdict would flip between a listed and a fetched status.
+//!   The flags go stale when a branch protection changes, until the next requested status.
+//!
+//! A requested status leaves when a takeover names another head than the one it was asked under;
+//! a listed one when the taking copy proves another commit than the held copy (both name a head,
+//! they differ, and the held copy is older: `merge.rs`, `is_other_commit`), so a detail that names
+//! a head at the update time the search listed keeps it.
 //!
 //! The status is not part of the row's copy: a status answer never moves the observed or shown
 //! copy, so it never marks a row as changed and never makes a row due by itself. It lives in memory
@@ -46,17 +67,30 @@ pub struct StatusPart {
     pub under: Under,
 }
 
-/// The row as it was when a status request left.
+/// The row as it was when a status was asked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Under {
-    /// The table's head commit when the request began.
+    /// The table's head when a request began; the head the row named for a listed status (a
+    /// search row names none).
     pub head: Option<String>,
-    /// The listing's combined checks state on the asking row.
+    /// The listing's combined checks state: the asking row's, or the row's as its listing
+    /// answered it.
     pub rollup: Option<CheckState>,
-    /// The asking card's listing time: a list asks again when its listing answered since.
-    pub listed_at: Option<WallTime>,
-    /// The asker's mark of the listing's row; the store only keeps it.
-    pub mark: u64,
+    pub via: Via,
+}
+
+/// How a status came (module doc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// A request for the rows on screen.
+    Request {
+        /// The asker's mark of the listing's row; the store only keeps it.
+        mark: u64,
+        /// The asking card's listing time: a list asks again when its listing answered since.
+        listed_at: Option<WallTime>,
+    },
+    /// A listing that brought it with its row.
+    Listing,
 }
 
 /// A row's status as the table holds it, for a list's copy.
@@ -71,6 +105,8 @@ pub struct HeldStatus {
     /// The earliest expiry of a vote or reviewer write of the user's still laid on the row: once
     /// it passed, the row asks for a status asked after it (`rows/overlays.rs`).
     pub awaits: Option<WallTime>,
+    /// When a listing last brought or confirmed the status; `None` for a requested one.
+    pub landed: Option<WallTime>,
 }
 
 /// What a status request for a row would leave under: the ask time of the status held and the
@@ -87,6 +123,8 @@ pub(super) struct Status {
     pub(super) shown: Arc<StatusPart>,
     /// The bytes of the answer, weighed by the caller before the lock.
     pub(super) weight: usize,
+    /// When a listing last brought or confirmed it; `None` for a requested one.
+    pub(super) landed: Option<WallTime>,
 }
 
 impl Status {
@@ -174,6 +212,20 @@ pub(super) fn listed_parts(source: Source) -> (bool, bool) {
         Source::Saved => (true, true),
         Source::Detail(_) => (false, false),
     }
+}
+
+/// `listed` with the required flags `held` names for its checks, by check name, and its required
+/// checks first (module doc).
+pub(super) fn with_required_flags(mut listed: RowStatus, held: Option<&RowStatus>) -> RowStatus {
+    let Some(held) = held else {
+        return listed;
+    };
+    for check in listed.checks.iter_mut().filter(|check| check.is_required.is_none()) {
+        let known = held.checks.iter().find(|known| known.name == check.name);
+        check.is_required = known.and_then(|known| known.is_required);
+    }
+    listed.checks.sort_by_key(|check| check.is_required != Some(true));
+    listed
 }
 
 /// Both name a head, and the heads differ.

@@ -92,7 +92,8 @@
 //!   the list drops an organization the reach no longer names, with its rows.
 //! - Repositories list through the conditional cache (a page answered 304 brings its cached
 //!   body). Their rows carry neither checks nor votes: rows on screen get both through
-//!   `row_statuses`, and the listing forgets what an earlier search kept for its rows.
+//!   `row_statuses`. A full search unit brings its rows' statuses with them
+//!   (`UnitRows::statuses`).
 //! - Rows: what a unit's rows report ([`Reports`]) follows its node. The full node (a `mine:` unit,
 //!   a repository role unit) reports the head commit's rollup, the line counts and every reviewer
 //!   with their vote (`mapping::search`: `from_search` over the review requests and both review
@@ -527,16 +528,13 @@ async fn mine(
         }
         found => found?,
     };
-    client.settle_full_listing(
-        request.unit.id.as_str(),
-        found.rows.iter().map(search::row_key).collect(),
-    );
     let access = found.access(client);
     let shown = found.rows.len();
     Ok(UnitRows {
         truncated: found.has_more.then_some(Truncated { shown, total: found.matched }),
         page_size: found.page_size,
         access,
+        statuses: found.statuses,
         ..UnitRows::full(found.rows)
     })
 }

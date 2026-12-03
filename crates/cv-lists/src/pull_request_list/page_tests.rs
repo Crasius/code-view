@@ -18,7 +18,7 @@ use cv_testkit::provider::{
 use cv_testkit::{ScratchDir, samples};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use review_core::listing::{Keep, ListAsk, Listed, Rank, UnitRequest, UnitRows};
+use review_core::listing::{Keep, ListAsk, Listed, ListedStatus, Rank, UnitRequest, UnitRows};
 use review_core::{
     Check, CheckState, Clock, Connection, ProviderError, ProviderKind, PullRequestDetail,
     PullRequestScope, PullRequestState, PullRequestSummary, RepositoryInfo, Reviewer, RowStatus,
@@ -32,6 +32,9 @@ use super::queries::{ConnectionQueries, ConnectionResult, Moment, card_freshness
 use super::{ListSource, PullRequestListPage};
 
 const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
+
+/// The statuses a scripted unit's answer brings, per row number.
+type Brought = Vec<(u64, RowStatus)>;
 
 /// A scripted unit's answer, as `async_trait` shapes `Script::load_unit` (this crate does not
 /// depend on the macro).
@@ -65,6 +68,9 @@ struct Host {
     detail_asks: Arc<Mutex<Vec<u64>>>,
     /// Holds every detail answer until released.
     detail_hold: Arc<Mutex<Option<Hold>>>,
+    /// The statuses a unit's answer brings with its rows, per unit id, as GitHub's full search
+    /// node does.
+    brings: Arc<Mutex<Vec<(String, Brought)>>>,
 }
 
 /// The unit a [`Host`] that `replans` gives the ask that planned `unit` before.
@@ -131,6 +137,13 @@ impl Host {
     /// From now on every detail answer waits for `hold`.
     fn hold_details(&self, hold: &Hold) {
         *self.detail_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold.clone());
+    }
+
+    /// From now on the answers of `unit` bring `statuses` with their rows.
+    fn bring(&self, unit: &str, statuses: Vec<(u64, RowStatus)>) {
+        let mut brings = self.brings.lock().unwrap_or_else(PoisonError::into_inner);
+        brings.retain(|(id, _)| id != unit);
+        brings.push((unit.to_owned(), statuses));
     }
 
     /// How many detail requests of pull request `number` the host was sent.
@@ -241,7 +254,21 @@ impl Script for Host {
     {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.unit.id.to_string());
         let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        Box::pin(async move { answers.answer(request).await })
+        let brings = self.brings.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = request.unit.id.as_str();
+        let brought =
+            brings.iter().find(|(unit, _)| unit == id).map(|(_, brought)| brought.clone());
+        Box::pin(async move {
+            let mut rows = answers.answer(request).await?;
+            for (number, status) in brought.unwrap_or_default() {
+                let row = rows.rows.iter().find(|row| row.number == number);
+                let Some(repository_key) = row.map(|row| row.repository_key.clone()) else {
+                    continue;
+                };
+                rows.statuses.push(ListedStatus { repository_key, number, status });
+            }
+            Ok(rows)
+        })
     }
 }
 
@@ -3278,7 +3305,8 @@ fn a_frame_without_a_change_reads_no_status() {
     {
         let services = harness.state_mut().services();
         let asked = services.wall_now();
-        let under = cv_runtime::lists::Under { head: None, rollup: None, listed_at: None, mark: 0 };
+        let via = cv_runtime::lists::Via::Request { mark: 0, listed_at: None };
+        let under = cv_runtime::lists::Under { head: None, rollup: None, via };
         let failed = RowStatus {
             checks: vec![Check::new("build", CheckState::Failed)],
             ..RowStatus::default()
@@ -3615,4 +3643,94 @@ fn a_page_opened_over_a_read_ahead_detail_counts_as_seen() {
     wait_for_background(&mut harness);
     assert_eq!(host.detail_requests_of(2), 1, "the page asked no detail of its own");
     assert!(!harness.state().card("gl").changes().is_changed("acme/app", 2), "seen on the page");
+}
+
+// Statuses a listing brings with its rows (`cv_runtime::lists`, `rows/status.rs`).
+
+/// Regression (prl-row-status round b, correction a): the provider's cache answered the status
+/// request a slim answer's rows sent before the full ones landed; without the cache they sent a
+/// real one. Rows wait while a unit of their card is on its first load, and the full answer then
+/// brings the status: no request, and the columns show it.
+#[test]
+fn a_slim_answer_before_the_full_ones_asks_no_status() {
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows("mine:a", vec![row("acme/app", 1)])
+        .rows("mine:b", vec![row("acme/app", 1)])
+        .held("mine:b", &hold);
+    let host = Host { is_split: true, ..Host::new(answers) };
+    host.bring("mine:b", vec![(1, passed(None))]);
+    host.answer_statuses(vec![(1, passed(None))]);
+    let mut harness = page("lists-status-slim-first", Setup::new(&[("gl", &host)]));
+    step_until(&mut harness, "the slim answer's row", |harness| has(harness, "Change 1"));
+    harness.run_steps(5);
+    assert_eq!(host.status_requests(), 0, "a unit of the card is on its first load");
+
+    hold.release();
+    step_until(&mut harness, "the brought status", |harness| has(harness, PASSED));
+    settle(&mut harness);
+    harness.run_steps(5);
+    assert_eq!(host.status_requests(), 0, "the full answer brought it");
+}
+
+/// Regression (prl-row-status round b, correction a): a full search answer's rows show their checks
+/// in the frame they land, and ask nothing.
+#[test]
+fn rows_that_bring_their_status_show_it_in_their_first_frame_and_ask_nothing() {
+    let open = overview_unit(StateFilter::Open);
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![row("acme/app", 1)]));
+    host.bring(&open, vec![(1, passed(None))]);
+    host.answer_statuses(vec![(1, passed(None))]);
+    let mut harness = page("lists-status-brought", Setup::new(&[("gl", &host)]));
+    step_until(&mut harness, "the row", |harness| has(harness, "Change 1"));
+    assert!(has(&harness, PASSED), "the row's first frame shows its checks");
+    settle(&mut harness);
+    harness.run_steps(5);
+    assert_eq!(host.status_requests(), 0, "the listing brought the status");
+}
+
+/// Regression (prl-row-status round b, correction a): the provider's cache served a search's
+/// status whatever copy of the row the table held. A search that lags a detail brings an older
+/// status than the row shows: it is not learned, so the card asks once per relist, and nothing
+/// once the search lists the detail's update time.
+#[test]
+fn a_search_that_lags_a_detail_costs_one_status_request_per_relist_and_none_after() {
+    let open = overview_unit(StateFilter::Open);
+    let searched = PullRequestSummary {
+        updated_at: Some(row("acme/app", 1).created_at),
+        ..row("acme/app", 1)
+    };
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![searched.clone()]));
+    host.bring(&open, vec![(1, passed(None))]);
+    host.answer_statuses(vec![(1, passed(None))]);
+    let mut harness = page("lists-status-lagging-search", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    step_until(&mut harness, "the brought status", |harness| has(harness, PASSED));
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    let commented = PullRequestSummary {
+        updated_at: searched.updated_at.map(|at| at + Duration::from_secs(60)),
+        ..searched
+    };
+    {
+        let services = harness.state_mut().services();
+        let asked = services.wall_now();
+        let detail = commented.clone();
+        services.lists.learn_detail(&pr("gl", 1), detail, cv_runtime::lists::DetailBy::Page, asked);
+    }
+    harness.run_steps(5);
+    assert_eq!(host.status_requests(), 0, "the detail names no other commit");
+
+    next_listing(&mut harness, &host, 2);
+    harness.run_steps(5);
+    assert_eq!(host.status_requests(), 1, "the lagging search brought an older status");
+    next_listing(&mut harness, &host, 3);
+    harness.run_steps(5);
+    assert_eq!(host.status_requests(), 2, "one per relist while it lags");
+
+    host.answer(UnitAnswers::default().rows(&open, vec![commented]));
+    next_listing(&mut harness, &host, 4);
+    harness.run_steps(5);
+    assert_eq!(host.status_requests(), 2, "the search lists the detail's update time");
+    assert!(has(&harness, PASSED));
 }

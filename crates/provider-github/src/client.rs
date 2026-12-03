@@ -7,13 +7,13 @@
 //! and the batch members a grouped search cannot carry ([`ALONE_TTL`]). Nothing of it is saved;
 //! each start learns it again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::header::ACCEPT;
 use reqwest::{Client, Method, RequestBuilder, Url};
-use review_core::{Connection, ProviderError, Result, RowStatus, http};
+use review_core::{Connection, ProviderError, Result, http};
 use serde::de::DeserializeOwned;
 
 use crate::owners::{OwnerKind, Reach};
@@ -113,23 +113,7 @@ pub(crate) struct GitHubClient {
     /// The batch members asked outside their group, by their lowercase owner or repository.
     alone: Mutex<HashMap<String, Alone>>,
     organization_logins: Mutex<HashMap<u64, String>>,
-    /// The checks of the rows the full-node units listed, by repository and number: what a list
-    /// row's checks are answered from without a request. Each full answer replaces its rows'
-    /// entries; a REST listing drops them, and so do a slim search and a full unit that no longer
-    /// lists a row, unless a full unit's latest answer still lists it. At most
-    /// [`MAX_LISTED_STATUSES`] are kept.
-    listed_statuses: Mutex<HashMap<(String, u64), RowStatus>>,
-    /// The rows each full-node unit listed in its latest answer, by the unit's id (a batch member
-    /// with its own rows, whatever the batch it was asked in): whether a remembered status is still
-    /// as current as the latest listing of its row.
-    full_listings: Mutex<HashMap<String, HashSet<RowKey>>>,
 }
-
-/// A row of a listing: its repository and number.
-pub(crate) type RowKey = (String, u64);
-
-/// Search results are capped at 1000 per search; a few searches' worth of rows stay known.
-const MAX_LISTED_STATUSES: usize = 5000;
 
 impl GitHubClient {
     pub(crate) fn new(connection: Connection, http: Client) -> Self {
@@ -144,8 +128,6 @@ impl GitHubClient {
             page_trials: Mutex::new(HashMap::new()),
             alone: Mutex::new(HashMap::new()),
             organization_logins: Mutex::new(HashMap::new()),
-            listed_statuses: Mutex::new(HashMap::new()),
-            full_listings: Mutex::new(HashMap::new()),
         }
     }
 
@@ -350,55 +332,6 @@ impl GitHubClient {
 
     pub(crate) fn remember_organization_login(&self, id: u64, login: &str) {
         lock(&self.organization_logins).insert(id, login.to_owned());
-    }
-
-    /// Keeps the checks a search listed with its rows; a full cache starts over.
-    pub(crate) fn remember_statuses(&self, statuses: Vec<((String, u64), RowStatus)>) {
-        let mut cache = lock(&self.listed_statuses);
-        if cache.len() + statuses.len() > MAX_LISTED_STATUSES {
-            cache.clear();
-        }
-        cache.extend(statuses);
-    }
-
-    /// Drops what a search listed for `rows`: a later listing without checks (REST) shows them, so
-    /// their checks are asked for again instead of answered from an older search.
-    pub(crate) fn forget_statuses<'a>(&self, rows: impl IntoIterator<Item = (&'a str, u64)>) {
-        let mut cache = lock(&self.listed_statuses);
-        for (repo, number) in rows {
-            cache.remove(&(repo.to_owned(), number));
-        }
-    }
-
-    /// The full-node unit `unit` answered with `rows`: the rows that left it lose their
-    /// remembered status unless another full unit's latest answer lists them.
-    pub(crate) fn settle_full_listing(&self, unit: &str, rows: HashSet<RowKey>) {
-        let mut listings = lock(&self.full_listings);
-        let left = listings.insert(unit.to_owned(), rows).unwrap_or_default();
-        let mut cache = lock(&self.listed_statuses);
-        for key in left {
-            if !listings.values().any(|listed| listed.contains(&key)) {
-                cache.remove(&key);
-            }
-        }
-    }
-
-    /// A listing without checks (a slim search node) names `rows`: each loses its remembered
-    /// status unless a full unit's latest answer lists it too, whose status is then as current.
-    /// Deterministic whichever of the two answered first.
-    pub(crate) fn forget_unlisted_statuses(&self, rows: impl IntoIterator<Item = RowKey>) {
-        let listings = lock(&self.full_listings);
-        let mut cache = lock(&self.listed_statuses);
-        for key in rows {
-            if !listings.values().any(|listed| listed.contains(&key)) {
-                cache.remove(&key);
-            }
-        }
-    }
-
-    /// The checks the latest listing of the pull request `number` of `repo` brought.
-    pub(crate) fn listed_status(&self, repo: &str, number: u64) -> Option<RowStatus> {
-        lock(&self.listed_statuses).get(&(repo.to_owned(), number)).cloned()
     }
 }
 

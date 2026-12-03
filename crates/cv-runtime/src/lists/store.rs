@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use review_core::listing::{Listed, UnitId, UnitRows, Window};
-use review_core::{Clock, ProviderError, PullRequestSummary, WallTime};
+use review_core::listing::{Listed, ListedStatus, UnitId, UnitRows, Window};
+use review_core::{CheckState, Clock, ProviderError, PullRequestSummary, WallTime};
 
 pub use self::facts::UnitFacts;
 use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
@@ -18,7 +18,7 @@ use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
 use super::rows::{
-    AskUnder, DetailBy, Guard, HeldStatus, Incoming, Observation, Overlay, StatusPart,
+    AskUnder, DetailBy, Guard, HeldStatus, Incoming, Observation, Overlay, StatusPart, Under, Via,
     is_shared_moved,
 };
 use super::state::{State, key_of};
@@ -288,10 +288,12 @@ impl ListStore {
 
     /// Takes in the answer of `unit` to a fetch sent at `asked`. When it changed what a unit file
     /// saves of a row, every unit that lists the row is saved again with it, as [`Self::learn_row`]
-    /// does for a detail; an answer that changes nothing saved marks nothing.
+    /// does for a detail; an answer that changes nothing saved marks nothing. The statuses it
+    /// brought are learned beside their rows under `asked` (`rows/status.rs`).
     pub fn merge_answer(&self, unit: &UnitKey, asked: WallTime, answer: UnitRows) -> Merged {
         let now = self.clock.wall();
-        let UnitRows { rows, kind, truncated, window, page_size, found, access } = answer;
+        let UnitRows { rows, kind, truncated, window, page_size, found, access, statuses } = answer;
+        let mut statuses = listed_parts(statuses, &rows, asked);
         let weighed: Vec<(PullRequestKey, usize, PullRequestSummary)> = rows
             .into_iter()
             .map(|row| (key_of(&unit.connection, &row), debug_weight(&row), row))
@@ -314,9 +316,17 @@ impl ListStore {
         // disk form, not of what the lists show (module doc of `rows.rs`).
         let mut saved = HashSet::new();
         for (key, weight, row) in weighed {
+            let number = row.number;
             let incoming = Incoming::Listed(row, reports);
-            if rows.observe(&key, incoming, asked, weight, now).is_saved {
+            let taken = rows.observe(&key, incoming, asked, weight, now);
+            if taken.is_saved {
                 saved.insert(key.clone());
+            }
+            // A copy behind the held one brings an older status than the row shows.
+            if taken.guard != Guard::Behind
+                && let Some((part, weight)) = statuses.remove(&(key.repository_key.clone(), number))
+            {
+                rows.learn_listed(&key, part, weight, now);
             }
             ids.push(key);
         }
@@ -537,6 +547,29 @@ impl ListStore {
         state.expire(now);
         state
     }
+}
+
+/// The statuses a listing asked at `asked` brought, as status parts with their weight, by the
+/// repository and number of their rows; a status of no row of the answer is dropped. Each is asked
+/// under its row as the listing answered it (`Via::Listing`).
+fn listed_parts(
+    statuses: Vec<ListedStatus>,
+    rows: &[PullRequestSummary],
+    asked: WallTime,
+) -> HashMap<(String, u64), (StatusPart, usize)> {
+    statuses
+        .into_iter()
+        .filter_map(|listed| {
+            let row = rows.iter().find(|row| {
+                row.number == listed.number && row.repository_key == listed.repository_key
+            })?;
+            let rollup = row.checks.map(CheckState::from);
+            let under = Under { head: row.head_sha.clone(), rollup, via: Via::Listing };
+            let part = StatusPart { status: Some(listed.status), asked, under };
+            let weight = debug_weight(&part);
+            Some(((listed.repository_key, listed.number), (part, weight)))
+        })
+        .collect()
 }
 
 #[cfg(test)]

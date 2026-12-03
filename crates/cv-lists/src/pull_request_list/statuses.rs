@@ -23,7 +23,12 @@
 //! status's request ([`StatusRow::listed_at`]) asks again ([`RowStatuses::is_due`]), and so does a
 //! row whose listing overrules its status (a unit that is not the card's oldest brought a new
 //! rollup or votes) and changed since the status's request; never while a request for it runs. A
-//! list that opens over rows with a status asked after its listing asks nothing for them. GitHub and GitLab rows ask on every relist: a
+//! list that opens over rows with a status asked after its listing asks nothing for them. A status
+//! a listing brought with its row (GitHub's full search node, `Via::Listing`) is renewed by the
+//! listing; a row asks for it only once its card's listing answered after the status last landed
+//! (a card without a bringing unit, as a starred repository's), with no overrule and no set-back
+//! clause: a slim answer that overrules it lands just before the full answer that brings the new
+//! one. GitHub and GitLab rows ask on every relist: a
 //! vote need not change their listing. Azure DevOps lists votes but no update time, so its rows ask
 //! while not settled: the last attempt failed, the verdict is not passed (a failed row may have a
 //! check running; no checks counts as settled), or the listing changed (head, state, votes,
@@ -33,9 +38,10 @@
 //! (it was set back), any listing other than the one the request saw counts as a relist, though
 //! the clock stamped it earlier (`is_relisted`).
 //!
-//! Rows of a card that shows a saved copy of an earlier run wait for the card's own listing
-//! ([`StatusRow::waits_for_listing`]), unless it failed: asked before it lands, GitHub and GitLab
-//! rows would ask again right after.
+//! Rows of a card that shows a saved copy of an earlier run, or one a unit of which is on its first
+//! load, wait for the card's own listing ([`StatusRow::waits_for_listing`]), unless it failed:
+//! asked before it lands, GitHub and GitLab rows would ask again right after, and a GitHub search
+//! row would ask for the status its full unit brings.
 //!
 //! Status requests per relist of a card with n rows on screen (`[observed]` in `request_budget`,
 //! `pr_list_status_walkthrough`): GitHub none for search rows, GitLab one per project, Azure DevOps
@@ -55,7 +61,7 @@ mod row;
 
 use std::collections::HashMap;
 
-use cv_runtime::lists::{Checks, StatusPart};
+use cv_runtime::lists::{Checks, StatusPart, Via};
 use cv_runtime::load::Load;
 use cv_services::lists::Flight;
 use review_core::{CheckState, RowStatus, WallTime};
@@ -196,9 +202,16 @@ impl RowStatuses {
         if row.awaits.is_some_and(|at| at <= row.now && held.asked < at) {
             return true;
         }
-        // An overrule asks once: the request leaves under the overruling listing's mark.
-        let is_overruled = row.is_overruled && held.under.mark != row.fingerprint;
-        let is_renewed = is_relisted(row, held.asked, held.under.listed_at) || is_overruled;
+        let is_renewed = match held.under.via {
+            // An overrule asks once: the request leaves under the overruling listing's mark.
+            Via::Request { mark, listed_at } => {
+                is_relisted(row, held.asked, listed_at)
+                    || (row.is_overruled && mark != row.fingerprint)
+            }
+            // A listing renews it; a card's listing answered since it last brought or confirmed
+            // it asks once.
+            Via::Listing => row.listed_at > row.landed,
+        };
         is_renewed && !is_settled(row, held)
     }
 
@@ -304,11 +317,15 @@ fn is_current(asked: &Asked, row: &StatusRow) -> bool {
 }
 
 /// An Azure DevOps row whose listing did not change since the status's request and whose verdict
-/// is passed or none: a relist asks nothing for it.
+/// is passed or none: a relist asks nothing for it. A status a listing brought is never settled:
+/// listings renew it.
 fn is_settled(row: &StatusRow, held: &StatusPart) -> bool {
+    let Via::Request { mark, .. } = held.under.via else {
+        return false;
+    };
     let verdict = || held.status.as_ref().and_then(RowStatus::verdict);
     lists_votes(row.kind)
-        && held.under.mark == row.fingerprint
+        && mark == row.fingerprint
         && verdict().is_none_or(|verdict| verdict == CheckState::Passed)
 }
 

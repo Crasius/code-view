@@ -24,8 +24,8 @@ pub(crate) struct StatusRow {
     pub listed_at: Option<WallTime>,
     /// The listing's combined checks state, where it carries one.
     pub rollup: Option<CheckState>,
-    /// The row is a saved copy of an earlier run whose card's own listing has not answered or
-    /// failed yet: it waits for that listing (the parent module's doc).
+    /// The row's card shows a saved copy of an earlier run, or a unit of it is on its first load,
+    /// and its listing has not failed: the row waits for that listing (the parent module's doc).
     pub waits_for_listing: bool,
     /// What the listing tells about the pull request: head, update time, state, votes, rollup.
     pub fingerprint: u64,
@@ -36,6 +36,8 @@ pub(crate) struct StatusRow {
     /// The earliest expiry of a vote or reviewer write of the user's still laid on the row
     /// (`HeldStatus::awaits`): past it the row asks once for a status asked after it.
     pub awaits: Option<WallTime>,
+    /// When a listing last brought or confirmed the held status; `None` for a requested one.
+    pub landed: Option<WallTime>,
     /// The wall clock of the frame that reads the row: its renewal and its failure are decided
     /// against it (the parent module's doc).
     pub now: WallTime,
@@ -61,11 +63,13 @@ impl StatusRow {
             storage_key,
             listed_at: card.answered_wall(),
             rollup: summary.checks.map(CheckState::from),
-            waits_for_listing: card.is_saved() && card.refresh_error().is_none(),
+            waits_for_listing: (card.is_saved() || card.is_unanswered())
+                && card.refresh_error().is_none(),
             fingerprint: fingerprint(summary),
             held: held.map(|held| Arc::clone(&held.part)),
             is_overruled: columns.is_overruled,
             awaits: held.and_then(|held| held.awaits),
+            landed: held.and_then(|held| held.landed),
             now,
         }
     }

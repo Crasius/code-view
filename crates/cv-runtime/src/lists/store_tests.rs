@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use review_core::http::Api;
 use review_core::listing::{
-    AnswerKind, ErrorKind, Keep, ListUnit, Listed, Rank, Reports, ReviewerReport, UnitId, UnitRows,
+    AnswerKind, ErrorKind, Keep, ListUnit, Listed, ListedStatus, Rank, Reports, ReviewerReport,
+    UnitId, UnitRows,
 };
 use review_core::{
     AccessProblem, Clock, Label, ProviderError, PullRequestScope, PullRequestState,
@@ -20,7 +21,7 @@ use crate::lists::fixture::{
 };
 use crate::lists::{
     ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Observation, Origin, Overlay,
-    Source, UnitKey, Want, WrittenPart, restore,
+    Source, UnitKey, Via, Want, WrittenPart, columns, restore,
 };
 
 fn repository(name: &str) -> ListKey {
@@ -1336,13 +1337,16 @@ fn a_row_fails_only_when_every_unit_that_names_it_failed() {
 
 // Row statuses beside the rows (`rows/status.rs`).
 
+/// A status a request for the rows on screen asked, under no listing.
+const REQUESTED: crate::lists::Via = crate::lists::Via::Request { mark: 0, listed_at: None };
+
 /// A status of pull request `number` that passed, asked at `asked` seconds.
 fn status_of(asked: u64) -> crate::lists::StatusPart {
     let status = review_core::RowStatus {
         checks: vec![review_core::Check::new("build", review_core::CheckState::Passed)],
         ..review_core::RowStatus::default()
     };
-    let under = crate::lists::Under { head: None, rollup: None, listed_at: None, mark: 0 };
+    let under = crate::lists::Under { head: None, rollup: None, via: REQUESTED };
     crate::lists::StatusPart { status: Some(status), asked: at(asked), under }
 }
 
@@ -1546,4 +1550,83 @@ fn an_overlay_ends_when_no_unit_lists_its_row_any_more() {
 
     store.merge_answer(&unit_key("all"), at(141), full(vec![row(2)]));
     assert_eq!(store.row(&pr(1)), None, "no unit lists it: the write ended and the row left");
+}
+
+// A status a listing brought with its row (`rows/status.rs`, `ListStore::merge_answer`).
+
+/// `rows` as a full answer that brings a passed status for each of `numbers`.
+fn bringing(rows: Vec<PullRequestSummary>, numbers: &[u64], reviewers: &[Reviewer]) -> UnitRows {
+    let status = review_core::RowStatus {
+        checks: vec![review_core::Check::new("build", review_core::CheckState::Passed)],
+        reviewers: Some(reviewers.to_vec()),
+        ..review_core::RowStatus::default()
+    };
+    let listed = |number: &u64| ListedStatus {
+        repository_key: "acme/app".into(),
+        number: *number,
+        status: status.clone(),
+    };
+    UnitRows { statuses: numbers.iter().map(listed).collect(), ..full(rows) }
+}
+
+/// Regression (prl-row-status round b, correction a): the statuses a full search brought lived in
+/// the provider's cache, without the time their listing was asked. They are learned with the
+/// answer, under the unit's ask time, and `landed` names when the listing brought them.
+#[test]
+fn a_listing_that_brings_statuses_stores_them_under_its_ask_time() {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    planned(&store, &key(StateFilter::Open), &["search"]);
+    store.merge_answer(&unit_key("search"), at(10), bringing(vec![row(1), row(2)], &[1], &[]));
+
+    let held = store.statuses(&[pr(1), pr(2)]).1;
+    let first = held[0].as_ref().expect("the brought status");
+    assert_eq!(first.part.asked, at(10), "the unit's ask time");
+    assert_eq!(first.part.under.via, Via::Listing);
+    assert_eq!(first.landed, Some(at(100)), "when the listing brought it");
+    assert_eq!(held[1], None, "the row it brought none for");
+}
+
+/// Regression (prl-row-status round b, correction a): a copy the merge guard finds behind the held
+/// one (an older update time) brings an older status than the row shows: it is not kept.
+#[test]
+fn a_status_of_a_copy_that_lags_is_not_kept() {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    planned(&store, &key(StateFilter::Open), &["rest", "search"]);
+    store.merge_answer(&unit_key("rest"), at(10), full(vec![updated(row(1), 5)]));
+
+    let lagging = bringing(vec![updated(row(1), 2)], &[1], &[]);
+    store.merge_answer(&unit_key("search"), at(20), lagging);
+    assert_eq!(store.statuses(&[pr(1)]).1, [None], "behind the held copy");
+}
+
+/// Regression (prl-row-status round b, point 9): a full unit asked earlier answered after a slim
+/// one asked later at the same update time; its copy is refused by its ask order alone, and its
+/// status was lost, so the approvals column stayed empty. The status still comes with that copy.
+#[test]
+fn a_status_comes_with_a_copy_another_unit_asked_later_keeps_out() {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    planned(&store, &key(StateFilter::Open), &["slim", "full"]);
+    store.merge_answer(&unit_key("slim"), at(20), full(vec![updated(row(1), 1)]));
+
+    let ann = Reviewer {
+        identity: UserIdentity {
+            id: "ann".into(),
+            display_name: "Ann".into(),
+            login: None,
+            avatar_url: None,
+        },
+        vote: ReviewVote::Approved,
+        is_required: false,
+        is_group: false,
+    };
+    let full_answer = bringing(vec![updated(row(1), 1)], &[1], std::slice::from_ref(&ann));
+    store.merge_answer(&unit_key("full"), at(10), full_answer);
+    assert_eq!(store.observation(&pr(1)).map(|seen| seen.asked), Some(at(20)), "the slim copy");
+    let held = store.statuses(&[pr(1)]).1.remove(0);
+    let row = store.row(&pr(1)).expect("listed");
+    let columns = columns(&row, held.as_ref());
+    assert_eq!(columns.reviewers, [ann], "the status's reviewers show");
 }

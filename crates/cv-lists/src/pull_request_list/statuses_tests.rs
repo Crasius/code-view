@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use cv_runtime::background::Task;
-use cv_runtime::lists::Under;
+use cv_runtime::lists::{Under, Via};
 use review_core::http::Api;
 use review_core::{Check, ProviderError, ProviderKind, RunStatus};
 
@@ -27,6 +27,7 @@ fn row(kind: ProviderKind, has_token: bool) -> StatusRow {
         held: None,
         is_overruled: false,
         awaits: None,
+        landed: None,
         now: NOW,
     }
 }
@@ -57,8 +58,8 @@ fn answered(row: StatusRow, status: Option<RowStatus>) -> StatusRow {
 
 /// `row` with the lists holding `status` for it, asked at `asked`, under the row's listing.
 fn asked_at(row: StatusRow, status: Option<RowStatus>, asked: WallTime) -> StatusRow {
-    let under =
-        Under { head: None, rollup: row.rollup, listed_at: row.listed_at, mark: row.fingerprint };
+    let via = Via::Request { mark: row.fingerprint, listed_at: row.listed_at };
+    let under = Under { head: None, rollup: row.rollup, via };
     let held = Some(Arc::new(StatusPart { status, asked, under }));
     StatusRow { held, ..row }
 }
@@ -440,4 +441,73 @@ fn a_vote_past_its_window_asks_the_status_once() {
     assert!(due(&statuses, &expired), "at the expiry");
     let renewed = asked_at(expired, Some(status(CheckState::Passed)), at(41));
     assert!(!due(&statuses, &renewed), "not twice");
+}
+
+/// `row` with a status its card's listing brought (asked at 10 s), brought or confirmed last at
+/// `landed` seconds.
+fn brought(row: StatusRow, landed: i64) -> StatusRow {
+    let under = Under { head: None, rollup: row.rollup, via: Via::Listing };
+    let part = StatusPart { status: Some(status(CheckState::Passed)), asked: at(10), under };
+    StatusRow { held: Some(Arc::new(part)), landed: Some(at(landed)), ..row }
+}
+
+/// Regression (prl-row-status round b, correction a): a status a full search brought was asked
+/// before the card's listing answered (the unit's ask time), so the listing that brought it would
+/// count as a relist since it. A listed status is renewed by the listing alone.
+#[test]
+fn a_status_its_listing_brought_is_not_asked_again_by_that_listing() {
+    let statuses = RowStatuses::default();
+    let row = StatusRow { listed_at: Some(at(20)), ..row(ProviderKind::GitHub, true) };
+    assert!(!due(&statuses, &brought(row, 20)), "the card answered when the status landed");
+}
+
+/// Regression (prl-row-status round b, correction a): a card whose own listing answered after a
+/// listed status last landed (a starred repository's card, which brings none) asks once; the
+/// requested status it gets then is not due again until the card answers again.
+#[test]
+fn a_list_whose_own_listing_answered_after_a_listed_status_asks_once() {
+    let statuses = RowStatuses::default();
+    let row = StatusRow { listed_at: Some(at(30)), ..row(ProviderKind::GitHub, true) };
+    assert!(due(&statuses, &brought(row.clone(), 20)), "the card answered since it landed");
+    let requested = asked_at(row, Some(status(CheckState::Passed)), at(31));
+    assert!(!due(&statuses, &requested), "asked once");
+}
+
+/// Regression (prl-row-status round b, correction a): a slim answer at a new update time lands a
+/// moment before the full ones and overrules a listed status; the full answer brings the new one,
+/// so the overrule asks nothing until the card relists.
+#[test]
+fn a_listing_that_overrules_a_listed_status_asks_nothing_before_the_cards_relist() {
+    let statuses = RowStatuses::default();
+    let overruled = StatusRow {
+        listed_at: Some(at(20)),
+        is_overruled: true,
+        fingerprint: 2,
+        ..row(ProviderKind::GitHub, true)
+    };
+    assert!(!due(&statuses, &brought(overruled, 20)));
+}
+
+/// Regression (prl-row-status round b, correction a): with the set-back clause of a requested
+/// status, a card that brings its rows' statuses would be due at every frame while the wall clock
+/// stood below its listing's time. A listed status has no such clause.
+#[test]
+fn a_clock_set_back_below_a_listed_status_asks_nothing() {
+    let statuses = RowStatuses::default();
+    let set_back =
+        StatusRow { listed_at: Some(at(20)), now: at(5), ..row(ProviderKind::GitHub, true) };
+    assert!(!due(&statuses, &brought(set_back, 20)));
+}
+
+/// Regression (prl-row-status round b, correction a): the provider's cache answered the status
+/// request a slim answer's rows sent before the full ones landed; without it they sent a real one.
+/// Rows wait while a unit of their card has neither answered nor failed in this run.
+#[test]
+fn rows_wait_while_a_unit_of_their_card_is_on_its_first_load() {
+    let statuses = RowStatuses::default();
+    let first_load = card(ProviderKind::GitHub, 10, false).unanswered_for_test();
+    let waiting = row_of(&first_load);
+    assert!(waiting.waits_for_listing);
+    assert!(!due(&statuses, &waiting), "a unit of the card is on its first load");
+    assert!(due(&statuses, &row_of(&card(ProviderKind::GitHub, 10, false))), "all answered");
 }
