@@ -106,6 +106,12 @@ fn next_link(answer: &Answer) -> Option<String> {
 
 const SEARCH: &str = "query($q: String!, $first: Int!, $cursor: String) { search(type: ISSUE, query: $q, first: $first, after: $cursor) { nodes { number } } }";
 
+/// A search that asks the full node's reviews and the line counts.
+const FULL_SEARCH: &str = "query($q: String!, $first: Int!) { search(type: ISSUE, query: $q, first: $first) { nodes { number additions deletions changedFiles latestReviews { nodes { state } } } } }";
+
+/// A search that asks the slim node's line counts and no reviews.
+const SLIM_SEARCH: &str = "query($q: String!, $first: Int!) { search(type: ISSUE, query: $q, first: $first) { nodes { number additions deletions changedFiles } } }";
+
 /// A GitHub search for `query`: the answer and its rows as `{repository}#{number}`.
 fn search(client: &Client, query: &str, first: u64, cursor: Option<&str>) -> (Answer, Vec<String>) {
     let answer = client.graphql(SEARCH, &json!({ "q": query, "first": first, "cursor": cursor }));
@@ -432,6 +438,34 @@ fn the_search_follows_its_qualifiers() {
     assert_eq!((first.len(), info["hasNextPage"].as_bool()), (3, Some(true)));
     let (_, rest) = search(&client, "is:pr org:org-01", 100, info["endCursor"].as_str());
     assert_eq!(rest.len(), 5, "the cursor goes on where the page ended");
+
+    // The full node (its document asks `latestReviews`) and the slim one both carry the row's
+    // three line counts; the slim one leaves the reviews out.
+    let node = |document: &str| {
+        let variables = json!({ "q": "is:pr repo:org-01/repo-01", "first": 1 });
+        client.graphql(document, &variables).body["data"]["search"]["nodes"][0].clone()
+    };
+    let (full, slim) = (node(FULL_SEARCH), node(SLIM_SEARCH));
+    let number = full["number"].as_u64().expect("a row");
+    let lines = host.script().read(|world| {
+        let row = world.rows.iter().find(|row| {
+            row.summary.repository_key == "org-01/repo-01" && row.summary.number == number
+        });
+        row.expect("the row").lines()
+    });
+    for (name, node) in [("full", &full), ("slim", &slim)] {
+        let counts = ["additions", "deletions", "changedFiles"].map(|field| node[field].as_u64());
+        assert_eq!(counts, [Some(lines.0), Some(lines.1), Some(lines.2)], "the {name} node");
+    }
+    assert!(full.get("latestReviews").is_some(), "the full node's reviews: {full}");
+    assert!(slim.get("latestReviews").is_none(), "the slim node has none: {slim}");
+    // A line count of a REST row reads the pull request alone, with the same counts.
+    let single = client.get(&format!("/api/v3/repos/org-01/repo-01/pulls/{number}"));
+    let counts =
+        ["additions", "deletions", "changed_files"].map(|field| single.body[field].as_u64());
+    assert_eq!((single.status, counts), (200, [Some(lines.0), Some(lines.1), Some(lines.2)]));
+    let gone = client.get("/api/v3/repos/org-01/repo-01/pulls/99");
+    assert_eq!(gone.status, 404, "a pull request the world does not hold");
 
     host.script().change(|world| world.merge("org-01/repo-01", 2));
     assert_eq!(count("is:pr is:merged"), 1);

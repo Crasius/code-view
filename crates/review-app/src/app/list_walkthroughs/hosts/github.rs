@@ -3,8 +3,9 @@
 //! from the script's world: `GET /user`, `GET /user/orgs` (paged by its `Link` header,
 //! SSO-blocked organisations left out and named in `x-github-sso`), `GET /users/{owner}`,
 //! `GET /organizations/{id}`, the GraphQL `search(type: ISSUE ...)` filtered by its qualifiers
-//! and paged by cursor, `GET /repos/{o}/{r}/pulls` paged with an `ETag` and 304, and the GraphQL
-//! row statuses. Other requests get 404 and land in the log like every request.
+//! and paged by cursor, `GET /repos/{o}/{r}/pulls` paged with an `ETag` and 304,
+//! `GET /repos/{o}/{r}/pulls/{n}` with its line counts, and the GraphQL row statuses. Other
+//! requests get 404 and land in the log like every request.
 //!
 //! The routes sit in one table at the end of the file, the extension section: a later lane adds
 //! a route there and leaves the script and the log alone.
@@ -170,6 +171,27 @@ fn pulls(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     let body: Vec<Value> = rows.iter().map(|row| pull(ask.origin, row)).collect();
     let answer = conditional(ask, &Value::Array(body));
     Some(if has_next { answer.insert_header("link", ask.next_link(number + 1)) } else { answer })
+}
+
+/// `GET /repos/{o}/{r}/pulls/{n}`: one pull request with its line counts ([`Row::lines`]), as a
+/// line count of a REST row reads it; 404 for a pull request the world does not hold.
+fn pull_request(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
+    let path = ask.path.strip_prefix(&format!("{REST}/repos/"))?;
+    let (repository, number) = path.rsplit_once("/pulls/")?;
+    let number: u64 = number.parse().ok()?;
+    let row = world
+        .rows
+        .iter()
+        .find(|row| row.summary.repository_key == repository && row.summary.number == number);
+    let Some(row) = row else {
+        return Some(not_found());
+    };
+    let mut body = pull(ask.origin, row);
+    let (additions, deletions, files) = row.lines();
+    body["additions"] = json!(additions);
+    body["deletions"] = json!(deletions);
+    body["changed_files"] = json!(files);
+    Some(ok(&body))
 }
 
 /// GraphQL `search(type: ISSUE ...)`: the rows its qualifiers keep, by creation or update, paged
@@ -446,4 +468,5 @@ const UNITS: &[(&str, &str)] =
     &[("search(type: ISSUE", "search"), ("pullRequest(number:", "statuses")];
 
 /// Every route, tried in order; a request none takes gets 404.
-const ROUTES: &[Route] = &[user, user_orgs, owner, organization, pulls, search, statuses];
+const ROUTES: &[Route] =
+    &[user, user_orgs, owner, organization, pulls, pull_request, search, statuses];
