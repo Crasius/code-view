@@ -16,10 +16,12 @@
 //!   host's time, for GitLab's `Retry-After` and GitHub's GraphQL `RATE_LIMITED` body.
 //! - [`idle_hour`]: an idle hour with 80 starred repositories under 10 owners stays at or under
 //!   1,000 list requests (ours).
+//! - [`anchor`]: a refresh that brings a row above the screen moves nothing on it.
 //!
 //! The host counts on the old fixture are `request_budget`'s (the minimized window's slow load and
 //! its catch-up, the slowed list and its click, a start in the background).
 
+mod anchor;
 mod clock;
 mod hidden;
 mod idle_hour;

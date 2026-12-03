@@ -31,6 +31,9 @@ use super::list_rows::ListAction;
 use super::queries::{ConnectionQueries, ConnectionResult, Moment, card_freshness};
 use super::{ListSource, PullRequestListPage};
 
+#[path = "anchor_tests.rs"]
+mod anchor;
+
 const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
 
 /// The statuses a scripted unit's answer brings, per row number.
@@ -489,9 +492,19 @@ fn page(name: &str, setup: Setup) -> Harness<'static, Scene> {
 }
 
 fn page_in(dir: Arc<ScratchDir>, setup: Setup, size: [f32; 2]) -> Harness<'static, Scene> {
+    page_of(ListSource::Overview, dir, setup, size)
+}
+
+/// The page of `source`, as [`page_in`] makes the overview.
+fn page_of(
+    source: ListSource,
+    dir: Arc<ScratchDir>,
+    setup: Setup,
+    size: [f32; 2],
+) -> Harness<'static, Scene> {
     let state = Scene {
         services: None,
-        page: PullRequestListPage::new(ListSource::Overview),
+        page: PullRequestListPage::new(source),
         navigator: Navigator::default(),
         setup,
         clock: ManualClock::new(START),

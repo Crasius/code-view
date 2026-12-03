@@ -57,6 +57,11 @@ impl Section<'_> {
         SECTION_HEIGHT * self.presence
     }
 
+    /// Its connection and repository while it stays; none while it closes up with its last rows.
+    pub(crate) fn identity(&self) -> Option<(&str, &str)> {
+        (self.presence >= 1.0).then_some((self.result.connection_id.as_str(), self.repository_key))
+    }
+
     fn key(&self) -> SectionKey {
         SectionKey {
             card: self.card,
