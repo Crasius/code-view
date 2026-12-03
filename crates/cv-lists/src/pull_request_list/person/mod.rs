@@ -3,11 +3,16 @@
 //! per state tab, so another request per person would cost a round trip for every pick, and the
 //! loaded rows already name their author and their reviewers.
 //!
-//! The rows hold what the listing names (`PullRequestSummary::reviewers`): Azure DevOps lists
-//! every reviewer with their vote, GitLab the assigned reviewers, GitHub the reviewers asked for and
-//! everyone whose review is in (the provider adds them to its REST listing with a token; without
-//! one only those still asked for). The listing reaches as far as the host's page limit, so the
-//! filter narrows those rows, not the repository's whole history.
+//! The rows hold the row table's merged copy (`PullRequestSummary::reviewers`), not one listing's
+//! answer. Azure DevOps lists every reviewer with their vote, GitLab the assigned reviewers.
+//! GitHub's repository listing names only the reviewers still asked for, with or without a token;
+//! everyone whose review is in comes from a search that lists the pull request, and stays on the
+//! row while the repository listing names the update time the search named them for
+//! (`cv_runtime::lists`, `rows.rs`). So on GitHub "Reviewed by" finds the pending requests, the
+//! reviewers of rows a search named for their current update time, and the user's own vote while
+//! its write still shows. The votes of a row's status (the approvals column) are not read here. The
+//! listing reaches as far as the host's page limit, so the filter narrows those rows, not the
+//! repository's whole history.
 //!
 //! The choice lives in the settings (`ListFilters::repository_role` and `repository_person`), the
 //! same in every repository, like the state tab. "Me" is the signed-in user of each repository's
