@@ -15,9 +15,10 @@
 //! never goes into the `repositories` of the overview's own ask: every provider reads a non-empty
 //! `repositories` as the Favorites recipe and leaves the overview's units out. A plan the provider
 //! does not call final yet (GitHub before it knows the login, `Listed::awaits`) sets a recipe
-//! only where none is, and over one only the units it awaits; the final plan replaces it once, in
-//! the frame it comes ([`set_recipes`] for every list a page keeps), and one key's final plan is
-//! one plan, so none comes after it.
+//! only where none is, and over one only the units it awaits, beside it; the final plan replaces
+//! it once, in the frame after the awaited answer that makes it final ([`set_recipes`] for every
+//! list a page keeps), and one key's final plan is one plan, so none comes after it until the
+//! connection is saved again.
 //!
 //! **Two keys that name one unit give it one description**: the repository page's key and the
 //! Favorites lane's key under "All" name one unit id, and every provider plans it alike, field by
@@ -104,29 +105,39 @@ pub(in crate::pull_request_list) fn ask(
     ListAsk { scope, state, repository, repositories: Vec::new() }
 }
 
-/// The lists of `keys` without a final recipe of this run (`ListStore::has_final_recipe`), which
-/// [`set_recipes`] plans: once per frame for every list a page keeps. A kept slot in a state no
-/// card of it showed yet has none and loads nothing without it; a list whose connection changed or
-/// that was evicted gets it again; a restored one, or one planned while its provider waited
-/// (GitHub before the login), takes the final plan in the frame it comes, also while its card
-/// stays. A list planned finally is left alone (setting a recipe moves the store), so once every
-/// kept list is, the frame copies no key and asks no provider.
+/// The lists of `keys` the page plans now (`ListStore::needs_plan`), asked of the store once, under
+/// one lock: once per frame for every list a page keeps. A kept slot in a state no card of it
+/// showed yet has no recipe and loads nothing without it; a list that was evicted gets it again; a
+/// restored one takes the provider's plan in the frame after the restore. A list whose last plan
+/// waited (GitHub before the login) is planned again once a unit that plan awaits answered or
+/// failed, or once its connection was saved, so it takes the final plan in the frame after the
+/// answer that makes it final, also while its card stays. A list planned finally, one that waits
+/// with nothing new, and one of a connection stamp the store no longer holds (a hidden page after
+/// the connection changed) are left alone: a frame that has none to plan copies no key and asks no
+/// provider.
 pub(crate) fn unplanned<'a>(
     lists: &Lists,
-    keys: impl Iterator<Item = &'a ListKey>,
+    keys: impl IntoIterator<Item = &'a ListKey>,
 ) -> Vec<ListKey> {
-    keys.filter(|key| !lists.has_final_recipe(key)).cloned().collect()
+    lists.unplanned(keys)
 }
 
-/// Plans each list of `keys`, the ones [`unplanned`] names. A plan that is not final sets nothing
-/// over a recipe but the units it awaits (`ListStore::set_recipe`).
+/// Plans each list of `keys`, the ones [`unplanned`] names: the providers are asked here, outside
+/// the store's lock, and their plans land in one store call with one prune
+/// (`ListStore::set_recipes`). A plan that is not final sets nothing over a recipe but the units
+/// it awaits.
 pub(crate) fn set_recipes(services: &mut Services, keys: Vec<ListKey>) {
+    if keys.is_empty() {
+        return;
+    }
+    let mut plans = Vec::with_capacity(keys.len());
     for key in keys {
         let ask = Listing::of_key(&key).ask;
         if let Some(provider) = services.provider(&key.connection.id) {
-            services.lists.set_recipe(&key, provider.list_units(&ask));
+            plans.push((key, provider.list_units(&ask)));
         }
     }
+    services.lists.set_recipes(plans);
 }
 
 /// The overview's repository filter as the cards follow it (module doc): the filter in force and

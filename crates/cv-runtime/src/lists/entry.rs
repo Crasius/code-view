@@ -157,14 +157,30 @@ pub enum ListState {
     Checked,
 }
 
+/// How far this run planned a list (`ListStore::set_recipe`); in memory only, so a restored recipe
+/// waits for the provider's final plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Planned {
+    /// Not in this run, or its connection was saved since (`ListStore::replan`): the next frame
+    /// plans it.
+    Not,
+    /// Its last plan was not final (`Listed::awaits`), made at the store's change count `at`: it
+    /// is planned again once a unit of `awaits` answered or failed after `at`.
+    Waiting { awaits: Vec<UnitId>, at: u64 },
+    /// A final plan of this run (`Listed::is_final`): one key's final plan is one plan.
+    Final,
+}
+
 pub(crate) struct Entry {
     pub(crate) recipe: Vec<UnitId>,
+    /// The units a plan that is not final awaits beside the recipe (GitHub's `login` unit): they
+    /// load, lease and stay as the recipe's do, but in memory only. The disk form and its content
+    /// mark never name them, and a final plan ends them.
+    awaited: Vec<UnitId>,
     /// Units answers found, with their finders (module doc).
     pub(crate) found: FoundUnits,
     pub(crate) keep: Keep,
-    /// The recipe is a final plan of this run (`Listed::is_final`); in memory only, so a restored
-    /// recipe waits for the provider's final plan.
-    pub(crate) is_final: bool,
+    pub(crate) planned: Planned,
     /// When a page last read the view.
     pub(crate) shown_at: Option<WallTime>,
     /// Moves when the disk form changed, the shown time aside.
@@ -195,9 +211,10 @@ impl Entry {
         };
         Self {
             recipe,
+            awaited: Vec::new(),
             found: FoundUnits::default(),
             keep,
-            is_final: false,
+            planned: Planned::Not,
             shown_at: None,
             content: 0,
             saved: None,
@@ -207,18 +224,19 @@ impl Entry {
         }
     }
 
-    /// The recipe's units, then the found ones.
+    /// The recipe's units, the awaited ones, then the found ones.
     pub(crate) fn units(&self) -> impl Iterator<Item = &UnitId> + '_ {
-        self.recipe.iter().chain(self.found.ids())
+        self.recipe.iter().chain(&self.awaited).chain(self.found.ids())
     }
 
     /// [`Self::units`] as the unit keys of `key`'s connection: one shared slice, built again only
-    /// after the units changed (a new recipe, a found unit that joined or left), so a card's
-    /// per-frame reads copy no key.
+    /// after the units changed (a new recipe, an awaited unit that joined or left, a found unit
+    /// that joined or left), so a card's per-frame reads copy no key.
     pub(crate) fn unit_keys(&mut self, key: &ListKey) -> Arc<[UnitKey]> {
         let unit = |id: &UnitId| UnitKey { connection: key.connection.clone(), unit: id.clone() };
-        let Self { keys, recipe, found, .. } = self;
-        keys.get_or_insert_with(|| recipe.iter().chain(found.ids()).map(unit).collect()).clone()
+        let Self { keys, recipe, awaited, found, .. } = self;
+        let units = || recipe.iter().chain(&*awaited).chain(found.ids()).map(unit).collect();
+        keys.get_or_insert_with(units).clone()
     }
 
     pub(crate) fn names(&self, unit: &UnitId) -> bool {
@@ -227,10 +245,12 @@ impl Entry {
 
     /// Plans `recipe` and `keep`. Found units the recipe names now are no longer found ones, and
     /// those whose finders all left with the old recipe leave; a change of the keep alone keeps
-    /// them, since what a unit finds depends on its id.
+    /// them, since what a unit finds depends on its id. An awaited unit the recipe names now is
+    /// the recipe's.
     pub(crate) fn plan(&mut self, recipe: Vec<UnitId>, keep: Keep) {
         if self.recipe != recipe {
             self.found.plan(&recipe);
+            self.awaited.retain(|id| !recipe.contains(id));
             self.recipe = recipe;
             self.units_changed();
         }
@@ -238,6 +258,20 @@ impl Entry {
             self.keep = keep;
             self.content += 1;
         }
+    }
+
+    /// The units a plan that is not final awaits beside the recipe are `awaited` from now on
+    /// (`ListStore::set_recipe`); an empty set ends the wait. The disk form does not move.
+    pub(crate) fn await_units(&mut self, awaited: Vec<UnitId>) {
+        if self.awaited != awaited {
+            self.awaited = awaited;
+            self.keys = None;
+        }
+    }
+
+    /// The units the list awaits beside its recipe.
+    pub(crate) fn awaited(&self) -> &[UnitId] {
+        &self.awaited
     }
 
     /// `finder`'s delta found `unit`: it joins, or gains a finder, unless the recipe names it.

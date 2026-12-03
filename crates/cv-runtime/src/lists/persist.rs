@@ -5,7 +5,9 @@
 //! compare equal after a round trip), when it was asked for
 //! and answered, its truncation, page size, label, rank and what its rows report) and one
 //! per entry (its recipe, the units answers found as (finder, unit) pairs, its keep rule, when it
-//! was last shown). Errors are not saved: a new run asks again. Neither is a row's status (its
+//! was last shown; never the units a plan that is not final awaits beside the recipe, which live
+//! in memory only, so a start or its end before they answer writes no entry for them). Errors are
+//! not saved: a new run asks again. Neither is a row's status (its
 //! checks and votes as the app last read them, `rows/status.rs`): it lives in memory only, and a
 //! new run asks the rows on screen again.
 //!
@@ -75,7 +77,7 @@ use review_core::listing::{Keep, ListUnit, Truncated, UnitId};
 use review_core::{PullRequestSummary, Timestamp, WallTime};
 use serde_json::{Value, json};
 
-use super::entry::{ConnectionStamp, Entry, ListKey};
+use super::entry::{ConnectionStamp, Entry, ListKey, Planned};
 use super::rows::{Incoming, Saved};
 use super::state::{State, key_of};
 use super::units::{Origin, SavedMark, UnitRecord};
@@ -189,6 +191,15 @@ pub(crate) fn snapshot(state: &mut State, now: WallTime) -> Snapshot {
 }
 
 impl Snapshot {
+    /// The units it writes, and the entries with their recipes.
+    #[cfg(test)]
+    pub(crate) fn written(&self) -> (Vec<UnitId>, Vec<(ListKey, Vec<UnitId>)>) {
+        let units = self.units.iter().map(|form| form.unit.id.clone()).collect();
+        let entries =
+            self.entries.iter().map(|form| (form.key.clone(), form.recipe.clone())).collect();
+        (units, entries)
+    }
+
     /// Queues the writes; each encodes on the writer thread. `unwritten` counts the units queued
     /// until the writer has written them.
     pub(crate) fn write(self, cold: &ColdTier, unwritten: &Arc<AtomicUsize>) {
@@ -304,14 +315,14 @@ pub(crate) fn adopt(state: &mut State, restored: Restored, now: WallTime) {
         // may hold another recipe, keep or shown time, so the next save writes it once.
         // A plan that is not final sets nothing over a recipe (`ListStore::set_recipe`), also when
         // it came first: the saved recipe, whose units bring their rows, replaces it, when every
-        // unit it names came back with its record. One without them would name units nothing
-        // loads, so the waiting plan stays.
+        // unit it names came back with its record; the units the plan awaits stay beside it. One
+        // without them would name units nothing loads, so the waiting plan stays.
         let is_usable = recipe.iter().all(|id| held.is_some_and(|held| held.contains_key(id)));
         let is_held = state.entries.contains_key(&key);
         let entry = match state.entries.entry(key) {
             hash_map::Entry::Occupied(held) => {
                 let entry = held.into_mut();
-                if !entry.is_final && is_usable {
+                if entry.planned != Planned::Final && is_usable {
                     entry.plan(recipe, keep);
                 }
                 entry

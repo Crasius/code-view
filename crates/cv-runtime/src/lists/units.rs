@@ -129,6 +129,9 @@ pub(crate) struct UnitRecord {
     pub(crate) bytes: usize,
     /// The store's change count when the record last changed.
     pub(crate) rev: u64,
+    /// The store's change count when its last answer or failure landed: a list that awaits the
+    /// unit is planned again once it moved past that list's plan (`Planned::Waiting`).
+    pub(crate) landed: u64,
     /// Moves when something the disk form holds changed, the answer time aside.
     pub(crate) content: u64,
     pub(crate) saved: SavedMark,
@@ -151,6 +154,7 @@ impl UnitRecord {
             origin: None,
             bytes: 0,
             rev: 0,
+            landed: 0,
             content: 0,
             saved: SavedMark::default(),
         }
@@ -201,6 +205,7 @@ impl UnitRecord {
         }
         self.served(asked, now);
         self.rev = rev;
+        self.landed = rev;
     }
 
     /// Takes in the failure of a fetch sent at `asked`: ids, rows and the answer time stay. The
@@ -226,6 +231,7 @@ impl UnitRecord {
         self.error = Some(UnitError { kind, error, asked, at: now });
         self.served(asked, now);
         self.rev = rev;
+        self.landed = rev;
     }
 
     /// Its connection's sign-in was saved again: drops a sign-in failure and asks for a load with

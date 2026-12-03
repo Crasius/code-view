@@ -213,7 +213,7 @@ fn a_plan_that_is_not_final_gives_way_to_the_saved_recipe() {
     let second = ListStore::new(std::sync::Arc::new(clock.clone()));
     second.set_recipe(&open, waiting());
     second.adopt(restore(&cold, clock.wall()));
-    assert_eq!(units_of(&second, &open), ["shared"]);
+    assert_eq!(units_of(&second, &open), ["shared", "search"], "the awaited unit stays beside it");
     assert_eq!(shown(&second, &open), [4], "the saved rows");
     assert!(!second.has_final_recipe(&open), "the final plan replaces it once it comes");
 
@@ -225,6 +225,40 @@ fn a_plan_that_is_not_final_gives_way_to_the_saved_recipe() {
     third.adopt(restore(&cold, clock.wall()));
     assert_eq!(units_of(&third, &open), ["search"], "the saved recipe came without its unit");
     assert!(third.has_recipe(&open), "the waiting plan's unit is there to load");
+}
+
+/// Regression (review of prl-units-tidy, entry 4): the `login` unit a waiting plan awaits was
+/// written into the entry's recipe, and a run that ended before the login answered left an entry
+/// file naming a unit no file holds. A start that adopted it before any plan held a recipe with a
+/// unit without a record, so the waiting plan replaced it: the saved rows went and the role's own
+/// search was due. The awaited unit is never saved, so the restored recipe stays usable.
+#[test]
+fn an_awaited_unit_is_not_saved_so_a_restore_adopted_first_keeps_its_rows() {
+    let dir = ScratchDir::new("lists-awaited-unit-not-saved");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let mine = ListKey { scope: PullRequestScope::CreatedByMe, ..key(StateFilter::Open) };
+    let keep = Keep::AuthoredBy(row(1).author.login.expect("a login"));
+    planned_keeping(&store, &mine, &["mine:involved"], keep);
+    store.merge_answer(&unit_key("mine:involved"), at(0), full(vec![row(1)]));
+    assert_eq!(shown(&store, &mine), [1], "shown, so its entry is saved");
+    store.save(&cold);
+    let waiting = || {
+        let units = vec![unit("mine:created"), unit("login")];
+        Listed { units, keep: Keep::All, awaits: vec![unit("login").id] }
+    };
+    store.set_recipe(&mine, waiting());
+    assert_eq!(units_of(&store, &mine), ["mine:involved", "login"], "the login, never answered");
+    store.save(&cold);
+    cold.flush();
+
+    let second = next_run(&cold, &clock);
+    second.set_recipe(&mine, waiting());
+    assert_eq!(units_of(&second, &mine), ["mine:involved", "login"], "the restored recipe stays");
+    assert_eq!(shown(&second, &mine), [1], "with its saved row");
+    let units: Vec<String> =
+        second.facts().iter().map(|facts| facts.key.unit.to_string()).collect();
+    assert!(!units.iter().any(|id| id == "mine:created"), "the early search is not due: {units:?}");
 }
 
 /// Regression (review of prl-found-units): a list the page planned and showed before the restore

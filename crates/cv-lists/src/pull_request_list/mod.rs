@@ -262,10 +262,12 @@ impl PullRequestListPage {
     /// before the lists tick (`list_pages::end_frame`), so no route change leaves a frame in which
     /// the lists a page keeps are leased by nobody. The overview keeps the cards and the lane it
     /// leased last, the lane's only while the settings star them; a repository page notes its own
-    /// list first among the ones used last and keeps those. Every list it keeps without a final
-    /// recipe is planned again (`queries::unplanned`, `queries::set_recipes`), so a card planned
-    /// before its provider's plan was final (GitHub before the login) takes the final one in the
-    /// frame it comes; a frame whose lists are all planned finally copies no key.
+    /// list first among the ones used last and keeps those. The lists it keeps are asked of the
+    /// store once, under one lock, which names the ones to plan (`queries::unplanned`); their plans
+    /// land in one store call (`queries::set_recipes`). So a card planned before its provider's
+    /// plan was final (GitHub before the login) takes the final one in the frame after the answer
+    /// that makes it final, and a frame with nothing to plan (every list final, or waiting with
+    /// nothing new) takes that one lock and copies no key.
     pub fn keep(&mut self, services: &mut Services) {
         if self.source.is_overview() {
             let cards = self.queries.leasing();

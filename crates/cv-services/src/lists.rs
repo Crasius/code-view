@@ -24,7 +24,8 @@
 //!   [`Lists::release`]: the policy reads the hold (`ConnectionFacts::is_held`) and journals each
 //!   held unit once. The leases stay, so its lists still show and keep what they hold, and the
 //!   release loads only what is due. A renewed token keeps the connection's stamp (`fetch.rs`);
-//!   [`Lists::connection_saved`] lets the units it refused before load once more.
+//!   [`Lists::connection_saved`] lets the units it refused before load once more and plans the
+//!   connection's lists again.
 //! - **Disk**: a background task reads the saved units at start. Until it lands a tick only looks
 //!   for it: the engine decides nothing (a shown list would load before its saved answer is known)
 //!   and nothing is saved (an early recipe would overwrite the saved one). What changed is saved
@@ -227,7 +228,23 @@ impl Lists {
         self.store.set_recipe(key, listed);
     }
 
+    /// The plans of one frame, under one lock with one prune (`ListStore::set_recipes`).
+    pub fn set_recipes(&self, plans: Vec<(ListKey, Listed)>) {
+        self.store.set_recipes(plans);
+    }
+
+    /// Of `keys`, the lists a page plans now, under one lock (`ListStore::unplanned`).
+    pub fn unplanned<'a>(&self, keys: impl IntoIterator<Item = &'a ListKey>) -> Vec<ListKey> {
+        self.store.unplanned(keys)
+    }
+
+    /// The list of `key` is planned now (`ListStore::needs_plan`).
+    pub fn needs_plan(&self, key: &ListKey) -> bool {
+        self.store.needs_plan(key)
+    }
+
     /// The list of `key` has a recipe from a final plan of this run (`ListStore::has_final_recipe`).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_final_recipe(&self, key: &ListKey) -> bool {
         self.store.has_final_recipe(key)
     }
@@ -259,7 +276,11 @@ impl Lists {
     /// tick when a lease reaches them, when their lease appears otherwise. The want is not the
     /// owner's: the list does not say it is checking. A unit whose fetch with the old token still
     /// runs loads once more after it as well, so a refusal it lands late does not stay. A new token
-    /// keeps the stamp (`fetch.rs`), so nothing else of the lists notices.
+    /// keeps the stamp (`fetch.rs`), but it can belong to another account: every list of the
+    /// connection is planned once more with the new client (`ListStore::replan`). On GitHub its
+    /// waiting plan awaits the `login` unit beside the held recipe, whose rows stay, and the final
+    /// plan replaces keep and recipe where the account differs; a renewal of the same account costs
+    /// one `GET /user` and changes no row.
     pub fn connection_saved(&self, connection_id: &str) {
         let Some(stamp) = self.hosts.stamp(connection_id) else {
             return;
@@ -273,6 +294,7 @@ impl Lists {
             .filter(|key| key.connection == stamp && self.engine.is_in_flight(key))
             .collect();
         self.store.forget_refusals(&stamp, &flying, Want { by_user: false, class: KEPT });
+        self.store.replan(&stamp);
     }
 
     /// What the list of `key` shows now; `None` before its recipe is set.
@@ -295,6 +317,12 @@ impl Lists {
     /// reading again only when it moved.
     pub fn changes(&self) -> u64 {
         self.store.changes()
+    }
+
+    /// The units saved and not yet written (`ListStore::unwritten`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unwritten(&self) -> usize {
+        self.store.unwritten()
     }
 
     /// The change count and the row statuses' count (module doc): a list's read of its statuses

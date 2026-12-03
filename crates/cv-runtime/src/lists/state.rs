@@ -35,6 +35,9 @@ pub(crate) struct State {
     pub(crate) units: HashMap<ConnectionStamp, HashMap<UnitId, UnitRecord>>,
     pub(crate) entries: HashMap<ListKey, Entry>,
     pub(crate) leases: Leases,
+    /// How often [`Self::prune`] ran: the tests' count of a batch's prunes.
+    #[cfg(test)]
+    pub(crate) prunes: usize,
 }
 
 impl State {
@@ -225,6 +228,10 @@ impl State {
     /// Drops the units no entry names and the rows no unit names, except a row a write's overlay
     /// still waits on (`Rows::retain`).
     pub(crate) fn prune(&mut self) {
+        #[cfg(test)]
+        {
+            self.prunes += 1;
+        }
         let State { units, entries, rows, .. } = self;
         let listed: HashSet<(&ConnectionStamp, &UnitId)> = entries
             .iter()

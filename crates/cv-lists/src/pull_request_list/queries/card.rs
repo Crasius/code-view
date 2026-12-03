@@ -86,13 +86,13 @@ impl ConnectionResult {
 
     /// A card for `connection` showing `listing`, whose key and recipe come from one place
     /// (`listing.rs`); a connection the lists hold no stamp of gives no key. The recipe is set
-    /// here, as `listing::set_recipes` sets it, only for a list without a final recipe of this run
-    /// (`ListStore::has_final_recipe`): one with none, one restored, one planned while the provider
-    /// waited (GitHub before it knows the login). The store keeps a recipe against a plan that is
-    /// not final, adding only the units that plan awaits, so a restored one shows its rows until
-    /// the final plan replaces it once. Another holder of the key (the Favorites lane under the
-    /// overview's repository filter) that planned it finally already is left alone. A changed
-    /// connection is a new key.
+    /// here, as `listing::set_recipes` sets it, only for a list the store says is planned now
+    /// (`ListStore::needs_plan`): one with none, one restored, one whose waiting plan (GitHub
+    /// before it knows the login) can have changed since. The store keeps a recipe against a plan
+    /// that is not final, adding only the units that plan awaits beside it, so a restored one
+    /// shows its rows until the final plan replaces it once. Another holder of the key (the
+    /// Favorites lane under the overview's repository filter) that planned it already is left
+    /// alone. A changed connection is a new key.
     pub(in crate::pull_request_list) fn new(
         services: &mut Services,
         connection: &Connection,
@@ -103,7 +103,7 @@ impl ConnectionResult {
         let apis = listed.iter().flat_map(|listed| &listed.units).map(|unit| unit.api).collect();
         let key = services.lists.stamp(&connection.id).map(|stamp| listing.key(stamp));
         if let (Some(key), Some(listed)) = (&key, listed)
-            && !services.lists.has_final_recipe(key)
+            && services.lists.needs_plan(key)
         {
             services.lists.set_recipe(key, listed);
         }
