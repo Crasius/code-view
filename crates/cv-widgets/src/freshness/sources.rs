@@ -69,7 +69,7 @@ fn action_of(
             Some((icons::STAR, action::REMOVE_STAR, ChipAction::RemoveStarOf(index)))
         }
         SourceAction::OpenRepositories => {
-            Some((icons::BOOKS, action::OPEN_REPOSITORIES, ChipAction::OpenRepositories))
+            Some((icons::BOOKS, action::OPEN_REPOSITORIES, ChipAction::OpenRepositoriesOf(index)))
         }
         SourceAction::None => None,
     }

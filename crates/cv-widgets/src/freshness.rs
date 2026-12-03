@@ -126,6 +126,7 @@ pub enum ChipAction {
     RetrySource(usize),
     AuthorizeSource(usize),
     RemoveStarOf(usize),
+    OpenRepositoriesOf(usize),
     RetryAll,
 }
 

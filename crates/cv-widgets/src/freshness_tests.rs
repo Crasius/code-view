@@ -391,6 +391,36 @@ fn a_partly_failed_list_lists_each_source_with_its_action() {
     assert!(harness.query_by_label("Retry all").is_none(), "nothing to retry");
 }
 
+/// Regression (review of prl-interest-b-fix2): a gone repository's line answered
+/// `OpenRepositories`, which names no line, so with gone repositories of two connections the page
+/// could not tell whose repositories to open. Each line's button names its line.
+#[test]
+fn each_gone_repository_line_names_its_line() {
+    const GONE: &[FailedSource<'static>] = &[
+        FailedSource {
+            name: "contoso/gone",
+            message: "not found",
+            age: None,
+            action: SourceAction::OpenRepositories,
+        },
+        FailedSource {
+            name: "octo/gone",
+            message: "not found",
+            age: None,
+            action: SourceAction::OpenRepositories,
+        },
+    ];
+    let partly = Freshness::PartlyFailed { failed: 2, of: 2, sources: GONE, can_retry: false };
+    let mut harness = chip(partly);
+    for (button, action) in [
+        ("Open repositories contoso/gone", ChipAction::OpenRepositoriesOf(0)),
+        ("Open repositories octo/gone", ChipAction::OpenRepositoriesOf(1)),
+    ] {
+        press(&mut harness, "Show Overview");
+        assert_eq!(press(&mut harness, button), [action], "{button}");
+    }
+}
+
 /// The list behind "Show" stays open when a widget appears before the chip, as a badge in a card
 /// header does: the chip's ids hang on the list's name, not on the slot's place.
 #[test]

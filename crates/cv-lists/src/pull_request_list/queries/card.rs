@@ -26,12 +26,11 @@ pub(in crate::pull_request_list) fn failed_keys(results: &[ConnectionResult]) ->
     failed.filter_map(|card| card.key().cloned()).collect()
 }
 
-/// A card shows no answer of its own (rows other lists brought are none), a saved copy, or one
-/// older than a lease that appears loads: the owner expanding it asks for a load.
+/// A card shows a saved copy, an answer older than a lease that appears loads, or no answer of its
+/// own: a preview of rows other lists brought has no age. The owner expanding it asks for a load.
 pub(in crate::pull_request_list) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
     let on_lease = Schedule::unseen().on_lease;
-    !card.has_own_answer()
-        || card.is_saved()
+    card.is_saved()
         || card.answered_wall().is_none_or(|at| services.wall_now().since(at) > on_lease)
 }
 
@@ -204,8 +203,9 @@ impl ConnectionResult {
         self.rows().is_some() && !self.has_own_answer() && self.shown.notes.failure.is_none()
     }
 
-    /// Why the row `number` of `repository` was not updated: every unit of the list that names
-    /// it failed; "{source}: {failure}".
+    /// Why the row `number` of `repository` was not updated: every unit that names or brings it
+    /// failed (`cv_runtime::lists::ListView::failure`); for a known row the source is a unit of
+    /// another list; "{source}: {failure}".
     pub(crate) fn row_failure(&self, repository: &str, number: u64) -> Option<&str> {
         self.shown.row_failures.get(repository)?.get(&number).map(String::as_str)
     }

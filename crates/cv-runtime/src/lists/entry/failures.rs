@@ -3,7 +3,10 @@
 //! - A row of the list's own units failed when every unit of the list that names it failed (a
 //!   host's rate limit aside); the mark names the first of them in recipe order.
 //! - A known row failed when every unit that brings it failed (`known`); the mark names the first
-//!   of them by id, a unit of another list, whose note the view carries beside its own.
+//!   of them by id, a unit of another list, whose note the view carries beside its own. A retry on
+//!   its row asks the card's own list, not that unit: once the own list answers in this run the
+//!   known rows leave (`known`), and the mark with them; while the own list fails too, the card's
+//!   chip says so and the mark stays.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as Slot;

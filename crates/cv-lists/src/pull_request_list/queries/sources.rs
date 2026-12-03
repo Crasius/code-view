@@ -289,22 +289,14 @@ pub(super) fn way_out(state: &CardFreshness, action: ChipAction) -> Option<WayOu
         (CardFreshness::NotFound { connection_id, .. }, ChipAction::OpenRepositories) => {
             Some(WayOut::OpenRepositories(Some(connection_id.clone())))
         }
-        // A line's button names no line: the gone repositories' connection, when they share one.
-        (CardFreshness::PartlyFailed { lines, .. }, ChipAction::OpenRepositories) => {
-            let mut gone = lines.iter().filter_map(|line| match &line.way {
-                Some(WayOut::OpenRepositories(connection_id)) => Some(connection_id.as_ref()),
-                _ => None,
-            });
-            let first = gone.next().flatten();
-            let shared = first.filter(|first| gone.all(|other| other == Some(*first)));
-            Some(WayOut::OpenRepositories(shared.cloned()))
-        }
         (_, ChipAction::OpenRepositories) => Some(WayOut::OpenRepositories(None)),
+        // Each line's button names its line, so a gone repository opens its own connection's page.
         (
             CardFreshness::PartlyFailed { lines, .. },
             ChipAction::RetrySource(index)
             | ChipAction::AuthorizeSource(index)
-            | ChipAction::RemoveStarOf(index),
+            | ChipAction::RemoveStarOf(index)
+            | ChipAction::OpenRepositoriesOf(index),
         ) => lines.get(index)?.way.clone(),
         (CardFreshness::PartlyFailed { lines, .. }, ChipAction::RetryAll) => {
             let units = lines.iter().filter(|line| line.action == SourceAction::Retry);

@@ -166,3 +166,27 @@ fn cards_on_their_first_load_count_none_done() {
     });
     assert_eq!(counts, Some((0, 2)), "{state:?}");
 }
+
+/// Regression (review of prl-interest-b-fix2): with gone repositories of two connections behind
+/// "Partly failed", a line's "Open repositories" named no line and opened no connection's page.
+/// Each line's button opens its own line's connection.
+#[test]
+fn a_gone_repository_line_opens_its_own_connection() {
+    use cv_widgets::freshness::{ChipAction, SourceAction};
+
+    use super::sources::{Line, WayOut};
+
+    let gone = |name: &str, connection_id: &str| Line {
+        name: name.into(),
+        message: "not found".into(),
+        age: None,
+        action: SourceAction::OpenRepositories,
+        way: Some(WayOut::OpenRepositories(Some(connection_id.into()))),
+    };
+    let lines = vec![gone("acme/gone", "gl"), gone("octo/gone", "gh")];
+    let state = card_freshness::CardFreshness::PartlyFailed { of: 2, lines };
+    for (index, connection_id) in [(0, "gl"), (1, "gh")] {
+        let way = state.way_out(ChipAction::OpenRepositoriesOf(index));
+        assert_eq!(way, Some(WayOut::OpenRepositories(Some(connection_id.into()))), "line {index}");
+    }
+}
