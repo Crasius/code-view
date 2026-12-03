@@ -42,7 +42,8 @@
 //! the clock stamped it earlier (`is_relisted`).
 //!
 //! Rows wait for their card's own listing while a unit of it has neither answered nor failed in
-//! this run, and while the card shows a saved copy of an earlier run until its refresh fails
+//! this run and no host's pause holds its API, and while the card shows a saved copy of an earlier
+//! run until its refresh fails
 //! ([`StatusRow::waits_for_listing`], one rule in `row.rs`): asked before it lands, GitHub and
 //! GitLab rows would ask again right after, and a GitHub search row would ask for the status its
 //! full unit brings.

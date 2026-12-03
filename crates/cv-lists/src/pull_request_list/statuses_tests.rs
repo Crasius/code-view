@@ -73,11 +73,16 @@ fn card(kind: ProviderKind, seconds: i64, is_saved: bool) -> ConnectionResult {
     ConnectionResult::loaded_for_test("c", kind, rows).answered_at_for_test(at(seconds), is_saved)
 }
 
-/// The row of pull request 7 as `card` shows it, without a status.
+/// The row of pull request 7 as `card` shows it, without a status, while no pause holds a request.
 fn row_of(card: &ConnectionResult) -> StatusRow {
+    row_under(card, &Pauses::default())
+}
+
+/// The row of pull request 7 as `card` shows it, without a status, while `pauses` hold requests.
+fn row_under(card: &ConnectionResult, pauses: &Pauses) -> StatusRow {
     let summary = cv_testkit::samples::summary("group/app", 7);
     let columns = cv_runtime::lists::columns(&summary, None);
-    StatusRow::new(card, "c|group/app|7".into(), &summary, None, &columns, NOW)
+    StatusRow::new(card, "c|group/app|7".into(), &summary, None, &columns, pauses, NOW)
 }
 
 #[test]
@@ -559,43 +564,76 @@ fn rows_of_a_card_previewing_known_rows_wait_for_its_own_listing() {
 /// answered is the one the page runs.
 #[test]
 fn rows_of_a_card_previewing_known_rows_do_not_wait_for_a_rate_limited_unit() {
+    use review_core::listing::ErrorKind;
+
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 60 };
+    let note = own_note(Api::GraphQl, Some(limited));
+    let kind = note.error.as_ref().map(|error| error.kind);
+    assert_eq!((note.origin, kind), (None, Some(ErrorKind::RateLimited)), "never answered");
+
+    let preview = card(ProviderKind::GitHub, 10, false).known_for_test().own_unit_for_test(&note);
+    let row = row_of(&preview);
+    assert!(!row.waits_for_listing, "the limit ended its first load");
+}
+
+/// Regression (closing review of prl-row-status round b, entry 2): a unit a host's pause keeps
+/// from being sent has neither an answer nor an error, so the rows of a repository page opened
+/// during a REST pause waited for the whole pause, although their statuses go out over GraphQL.
+/// An unanswered unit holds the rows only while no pause holds its API for the card's connection.
+#[test]
+fn rows_of_a_card_previewing_known_rows_do_not_wait_for_a_unit_its_paused_api_holds() {
+    let statuses = RowStatuses::default();
+    let note = own_note(Api::Rest, None);
+    assert_eq!((note.origin, note.error.is_none()), (None, true), "never sent");
+    let preview = card(ProviderKind::GitHub, 10, false).known_for_test().own_unit_for_test(&note);
+
+    let paused = row_under(&preview, &Pauses::of_test("c", Api::Rest));
+    assert!(!paused.waits_for_listing, "the listing's API is paused");
+    assert!(due(&statuses, &paused), "its status goes out over GraphQL");
+
+    let free = row_under(&preview, &Pauses::default());
+    assert!(free.waits_for_listing, "no pause: the unit's load follows");
+    assert!(!due(&statuses, &free));
+
+    let other_api = row_under(&preview, &Pauses::of_test("c", Api::GraphQl));
+    assert!(other_api.waits_for_listing, "only the status's API is paused");
+    let other_connection = row_under(&preview, &Pauses::of_test("other", Api::Rest));
+    assert!(other_connection.waits_for_listing, "another connection's pause");
+}
+
+/// The note of the one unit, loading through `api`, of a list the store planned for connection
+/// `c`, after its load failed with `failure` (`None`: never sent). Read from the store, so the
+/// rule that makes a unit answered is the one the page runs.
+fn own_note(api: Api, failure: Option<ProviderError>) -> cv_runtime::lists::UnitNote {
     use cv_runtime::lists::{ConnectionStamp, ListKey, ListStore, UnitKey};
-    use review_core::listing::{
-        ErrorKind, Keep, ListUnit, Listed, Rank, Reports, UnitId, UnitKind,
-    };
+    use review_core::listing::{Keep, ListUnit, Listed, Rank, Reports, UnitId, UnitKind};
     use review_core::{PullRequestScope, StateFilter};
 
     let clock = cv_testkit::clock::ManualClock::new(at(0));
     let store = ListStore::new(Arc::new(clock));
     let connection = ConnectionStamp::new("c", "00ff");
-    let scope = PullRequestScope::Visible;
     let key = ListKey {
         connection: connection.clone(),
-        scope,
+        scope: PullRequestScope::Visible,
         state: StateFilter::Open,
         repository: None,
     };
     let unit = ListUnit {
-        id: UnitId::new("search"),
-        label: "search".into(),
+        id: UnitId::new("own"),
+        label: "own".into(),
         rank: Rank::Rest,
-        api: Api::GraphQl,
+        api,
         kind: UnitKind::Repository,
         repository: None,
         batch: 1,
         reports: Reports::NOTHING,
     };
     store.set_recipe(&key, Listed { units: vec![unit], keep: Keep::All }, None);
-    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 60 };
-    store.fail_unit(&UnitKey { connection, unit: UnitId::new("search") }, at(0), limited);
+    if let Some(failure) = failure {
+        store.fail_unit(&UnitKey { connection, unit: UnitId::new("own") }, at(0), failure);
+    }
     let view = store.view(&key).expect("planned");
-    let note = &view.units[0];
-    let kind = note.error.as_ref().map(|error| error.kind);
-    assert_eq!((note.origin, kind), (None, Some(ErrorKind::RateLimited)), "never answered");
-
-    let preview = card(ProviderKind::GitHub, 10, false).known_for_test().own_unit_for_test(note);
-    let row = row_of(&preview);
-    assert!(!row.waits_for_listing, "the limit ended its first load");
+    view.units[0].clone()
 }
 
 /// Regression (review of prl-row-status round b2, entry 7): a full answer asked before another
@@ -636,8 +674,8 @@ fn a_row_whose_listing_reports_no_votes_is_never_settled() {
         };
         let relisted = |held: &HeldStatus| {
             let card = card(kind, 30, false);
-            let row =
-                StatusRow::new(&card, "c|group/app|7".into(), &summary, Some(held), &columns, NOW);
+            let (key, pauses) = ("c|group/app|7".into(), Pauses::default());
+            let row = StatusRow::new(&card, key, &summary, Some(held), &columns, &pauses, NOW);
             StatusRow { fingerprint: asked.fingerprint, ..row }
         };
         let without_votes = relisted(&held(None));

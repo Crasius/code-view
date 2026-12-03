@@ -369,6 +369,7 @@ impl ConnectionResult {
             access: None,
             answered_at: None,
             is_unanswered: true,
+            api: None,
             truncated: None,
         };
         self.shown.notes.sources.push(source);
@@ -439,6 +440,7 @@ impl ConnectionResult {
             access: None,
             answered_at: self.shown.notes.age,
             is_unanswered: false,
+            api: None,
             truncated: None,
         };
         self.shown.notes.sources.push(source);
