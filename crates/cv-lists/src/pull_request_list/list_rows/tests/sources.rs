@@ -207,6 +207,17 @@ fn prepared(
     host: &Host,
     (stars, prepare): (&[&'static str], fn(&mut Services)),
 ) -> Harness<'static, Scene> {
+    let dir = Arc::new(ScratchDir::new(name));
+    prepared_in(dir, (source, repositories), host, (stars, prepare))
+}
+
+/// [`prepared`] in the data folder `dir`: a second harness on the same folder is the next run.
+fn prepared_in(
+    dir: Arc<ScratchDir>,
+    (source, repositories): (ListSource, Vec<RepositoryInfo>),
+    host: &Host,
+    (stars, prepare): (&[&'static str], fn(&mut Services)),
+) -> Harness<'static, Scene> {
     let state = Scene {
         services: None,
         page: PullRequestListPage::new(source),
@@ -217,7 +228,7 @@ fn prepared(
         prepare,
         is_hidden: false,
         clock: ManualClock::new(START),
-        dir: Arc::new(ScratchDir::new(name)),
+        dir,
     };
     Harness::builder().with_size([1280.0, 900.0]).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, scene: &mut Scene| {

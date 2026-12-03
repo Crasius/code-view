@@ -257,7 +257,8 @@ impl Entry {
     /// known rows (`known`).
     pub(crate) fn view(
         &mut self,
-        (key, tick): (&ListKey, u64),
+        key: &ListKey,
+        tick: u64,
         units: Option<&HashMap<UnitId, UnitRecord>>,
         rows: &Rows,
         peers: &Peers,

@@ -27,10 +27,10 @@ pub(crate) use self::connections::cache_stamp;
 use self::connections::takes_part;
 pub(super) use self::connections::{knows_me, signature};
 use self::leases::{Leasing, Names};
+use self::listing::Filtered;
 #[cfg(test)]
 pub(super) use self::listing::ask;
-use self::listing::{Asked, Filtered};
-pub(super) use self::listing::{Listing, set_recipes};
+pub(super) use self::listing::{Asked, Listing, set_recipes};
 use super::ListSource;
 use super::changes::RowChanges;
 
@@ -110,12 +110,14 @@ pub(crate) struct ConnectionQueries {
 impl ConnectionQueries {
     /// Builds the cards when the role or state filter or the connections changed; each sets its
     /// list's recipe. The overview's repository filter swaps one card (`listing::Filtered`).
-    /// `by_hand`: the shown page follows the owner (`Leasing::rebuilt`), not a read-ahead.
+    /// `asked`: the shown page follows the owner, the app reads ahead (`Leasing::rebuilt`).
     pub(crate) fn ensure(
         &mut self,
-        (services, source): (&mut Services, &ListSource),
-        (scope, state): (PullRequestScope, StateFilter),
-        by_hand: bool,
+        services: &mut Services,
+        source: &ListSource,
+        scope: PullRequestScope,
+        state: StateFilter,
+        asked: Asked,
     ) {
         let connections = services.connections.all().iter();
         let stamped = connections.map(|it| (signature(it), services.lists.stamp(&it.id)));
@@ -125,8 +127,7 @@ impl ConnectionQueries {
         let filter = filter.filter(|_| source.is_overview());
         if self.key.as_ref() == Some(&key) {
             let cards = (&mut self.results[..], &mut self.leasing);
-            self.filtered.follow(services, cards, (scope, state), filter.as_ref(), Asked::ByOwner);
-            return;
+            return self.filtered.follow(services, cards, (scope, state), filter.as_ref(), asked);
         }
         if self.key.as_ref().is_some_and(|old| old.state != key.state) {
             self.leasing.switch_state();
@@ -156,7 +157,8 @@ impl ConnectionQueries {
         self.filtered.rebuilt(services, cards, (scope, state), filter.as_ref());
         let cards = self.results.iter().chain(self.filtered.own());
         let keys: HashSet<&ListKey> = cards.filter_map(|it| it.key()).collect();
-        self.leasing.rebuilt(services, &keys, by_hand && !self.collapsible);
+        let asked = if self.collapsible { Asked::AsItAppears } else { asked };
+        self.leasing.rebuilt(services, &keys, asked);
     }
 
     /// A group was expanded (a user action): the owner asks for it unless a fresh answer shows.
@@ -194,10 +196,8 @@ impl ConnectionQueries {
     /// for this frame, beside the filter's card its connection's own; a lease of a repository's
     /// list (the filter's, the repository page's) names the repository.
     pub(crate) fn lease(&mut self, services: &mut Services, on_screen: &BTreeSet<String>) {
-        let shown = self.cards_and_own().filter(|result| {
-            !self.is_collapsed(services, &result.connection_id)
-                && on_screen.contains(&result.connection_id)
-        });
+        let is_open = |id: &String| on_screen.contains(id) && !self.is_collapsed(services, id);
+        let shown = self.cards_and_own().filter(|result| is_open(&result.connection_id));
         let keys = shown.filter_map(|result| result.key().cloned()).collect();
         self.leasing.set(services, self.holder, keys, Names::Repository);
     }

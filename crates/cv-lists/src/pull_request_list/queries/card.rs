@@ -26,11 +26,12 @@ pub(in crate::pull_request_list) fn failed_keys(results: &[ConnectionResult]) ->
     failed.filter_map(|card| card.key().cloned()).collect()
 }
 
-/// A card shows no answer, a saved copy, or one older than a lease that appears loads: the owner
-/// expanding it asks for a load.
+/// A card shows no answer of its own (rows other lists brought are none), a saved copy, or one
+/// older than a lease that appears loads: the owner expanding it asks for a load.
 pub(in crate::pull_request_list) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
     let on_lease = Schedule::unseen().on_lease;
-    card.is_saved()
+    !card.is_counted()
+        || card.is_saved()
         || card.answered_wall().is_none_or(|at| services.wall_now().since(at) > on_lease)
 }
 
@@ -176,32 +177,23 @@ impl ConnectionResult {
         self.shown.rows.as_deref()
     }
 
-    /// The rows include rows other lists brought, while the card's own units have not answered
-    /// in this run (`cv_runtime::lists::ListView::known`).
-    pub(crate) fn shows_known(&self) -> bool {
-        !self.shown.known_rows.is_empty()
-    }
-
     /// A header counts the card's rows: a unit of its list answered in this run or came from
     /// disk. Until then its rows (those other lists brought) are a preview without a count.
     pub(crate) fn is_counted(&self) -> bool {
         self.shown.is_counted
     }
 
-    /// `row` is one other lists brought ([`Self::shows_known`]): a header never counts it.
+    /// `row` is one other lists brought (`cv_runtime::lists::ListView::known`): a header never
+    /// counts it.
     pub(crate) fn is_known_row(&self, row: &PullRequestSummary) -> bool {
-        let known = &self.shown.known_rows;
-        !known.is_empty() && known.contains(&(row.repository_key.clone(), row.number))
+        let known = self.shown.known_rows.get(row.repository_key.as_str());
+        known.is_some_and(|numbers| numbers.contains(&row.number))
     }
 
     /// Why the row `number` of `repository` was not updated: every unit of the list that names
     /// it failed; "{source}: {failure}".
     pub(crate) fn row_failure(&self, repository: &str, number: u64) -> Option<&str> {
-        let failures = &self.shown.row_failures;
-        if failures.is_empty() {
-            return None;
-        }
-        failures.get(&(repository.to_owned(), number)).map(String::as_str)
+        self.shown.row_failures.get(repository)?.get(&number).map(String::as_str)
     }
 
     /// Why the card has no rows: a unit failed and none answered.
@@ -336,6 +328,17 @@ impl ConnectionResult {
     #[cfg(test)]
     pub(crate) fn leased_for_test(mut self) -> Self {
         self.shown.is_leased = true;
+        self
+    }
+
+    /// The card's rows are rows other lists brought: no unit of its own has an origin.
+    #[cfg(test)]
+    pub(crate) fn known_for_test(mut self) -> Self {
+        self.shown.is_counted = false;
+        for row in self.shown.rows.iter().flatten() {
+            let numbers = self.shown.known_rows.entry(row.repository_key.clone()).or_default();
+            numbers.insert(row.number);
+        }
         self
     }
 

@@ -158,7 +158,7 @@ impl ListStore {
         if is_shown {
             entry.shown_at = Some(now);
         }
-        Some(entry.view((key, *tick), units.get(&key.connection), rows, &peers).clone())
+        Some(entry.view(key, *tick, units.get(&key.connection), rows, &peers).clone())
     }
 
     /// The units the list of `key` names now, the found ones included; none before its recipe is

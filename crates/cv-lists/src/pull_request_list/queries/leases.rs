@@ -25,9 +25,12 @@
 //!   are owed as by the owner's refresh, so the first frame that leases them asks them by the owner;
 //!   the rows other lists brought show meanwhile (`Lists::view`, known rows). Opened by hand means
 //!   the shown page built its cards for the first time (a navigation: the menu, a row's or a
-//!   section's arrow, a footer, back and forward) or for a state the owner switched to. A rebuild
-//!   the app makes asks in the class its lease gives: a connection or token change, the lists'
-//!   epoch, a read-ahead (`warm`), a page kept or caught up while another shows.
+//!   section's arrow, a footer, back and forward) or for a state the owner switched to on it
+//!   (`listing::Asked::ByOwner`). A first build without a list (no stamp of the connection yet)
+//!   opens nothing; the owner's first build that has one does. A rebuild the app makes asks in the
+//!   class its lease gives: a connection or token change, the lists' epoch, a read-ahead (`warm`,
+//!   also of a state switched elsewhere), a page kept or caught up while another shows. A page is
+//!   shown before a read-ahead builds it: a read-ahead warms the pages the owner left.
 //! - **The page's Retry of failed cards**: a failed card collapsed or below the fold is what the
 //!   header's "Not updated" speaks of. The page's Retry leases it with the shown ones until its
 //!   load landed, answered or failed, and asks it by the owner; a healthy card off screen is still
@@ -40,6 +43,8 @@ use cv_runtime::lists::{ConnectionStamp, Lease, ListKey, Origin, UnitNote, Want}
 use cv_services::Services;
 use cv_services::lists::Lists;
 use review_core::WallTime;
+
+use super::listing::Asked;
 
 /// The owner's refresh and retry.
 pub(crate) const BY_USER: Want = Want { by_user: true, class: 0 };
@@ -67,9 +72,14 @@ pub(crate) struct Leasing {
     retrying: HashSet<ListKey>,
     /// The cards of the last-used other state filter, kept current in the background.
     other: Vec<ListKey>,
-    /// The cards were built once: a later rebuild is no opening of the page.
+    /// The cards were built by the owner's hand with a list (`Asked::ByOwner`, a key): a later
+    /// rebuild is no opening of the page. A build by the app or one without a key (no stamp of
+    /// the connection yet) leaves it, so the owner's first build that has a list opens the page.
     is_built: bool,
-    /// The state filter switched since the cards were built last.
+    /// The state filter switched: set by [`Self::switch_state`] and consumed by the
+    /// [`Self::rebuilt`] of the same rebuild, which opens the page only when the shown page
+    /// follows the owner (`Asked::ByOwner`); a switch a read-ahead follows opens nothing, and the
+    /// page shown later has its cards already.
     is_switched: bool,
 }
 
@@ -215,12 +225,15 @@ impl Leasing {
     }
 
     /// The cards were rebuilt for `keys`: only the debts to cards that are still there stay. A
-    /// repository page the owner opened (`by_hand`: the shown page, on its first build or a state
-    /// switch) owes its lists without an answer of their own in this run the owner's refresh; a
-    /// rebuild the app makes (a connection changed, a read-ahead) asks nothing (module doc).
-    pub(crate) fn rebuilt(&mut self, services: &Services, keys: &HashSet<&ListKey>, by_hand: bool) {
-        let is_first = !std::mem::replace(&mut self.is_built, true);
+    /// repository page the owner opened (`Asked::ByOwner`: the shown page, on its first build with
+    /// a list or the owner's state switch) owes its lists without an answer of their own in this
+    /// run the owner's refresh; a rebuild the app makes (a connection changed, a read-ahead, the
+    /// overview's, whose groups ask when expanded) asks nothing (module doc).
+    pub(super) fn rebuilt(&mut self, services: &Services, keys: &HashSet<&ListKey>, asked: Asked) {
         let is_switch = std::mem::take(&mut self.is_switched);
+        let by_hand = asked == Asked::ByOwner && !keys.is_empty();
+        let is_first = by_hand && !self.is_built;
+        self.is_built |= by_hand;
         self.keep_owed(keys);
         if by_hand && (is_first || is_switch) {
             let is_answered = |key: &ListKey| {

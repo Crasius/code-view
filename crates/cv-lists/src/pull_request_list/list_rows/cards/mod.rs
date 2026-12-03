@@ -75,7 +75,7 @@ pub(crate) fn connection<'a>(
             }
             keep_skeleton_height(&mut body, is_held);
         }
-        body.extend(Footer::of(result, false).map(Row::Footer));
+        body.extend(Footer::of(result).map(Row::Footer));
     } else if result.error().is_some() {
         body.push(Row::Message(result));
         if result.is_unanswered() {
@@ -170,7 +170,7 @@ pub(crate) fn favorites<'a>(
             sections::split(&mut body, SectionCard::Favorites, grouping);
         }
         body.extend(unanswered);
-        body.extend(cards.iter().filter_map(|card| Footer::of(card, true)).map(Row::Footer));
+        body.extend(cards.iter().filter_map(Footer::in_lane).map(Row::Footer));
         if !is_complete {
             // Only paused repositories left: their notes say why, and nothing shimmers on.
             let is_held = cards.iter().filter(|card| card.is_unanswered()).all(is_waiting);

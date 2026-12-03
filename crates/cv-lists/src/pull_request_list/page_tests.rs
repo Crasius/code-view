@@ -2568,6 +2568,46 @@ fn a_pick_keeps_the_recipe_another_card_planned() {
     assert_eq!(rows(harness.state().card("gl")), Some(1), "the filter's card shows them");
 }
 
+/// A card plans only a list without a recipe, also when it is the one card of that list: a
+/// rebuilt lane keeps the recipe its starred repository's list was planned with, though the
+/// provider plans the ask anew since (GitHub, once it knows the login). The cost, accepted in
+/// round b's fix (review should-fix 3): such a list keeps its first plan for the life of its
+/// entry; the gain: a recipe restored from disk is not replanned before the login is known,
+/// which would drop its saved rows. A list planned after the change takes the new plan.
+#[test]
+fn a_rebuilt_card_keeps_the_recipe_its_list_was_planned_with() {
+    let open = favorite_unit("acme/app");
+    let merged = favorite_unit_of("acme/app", PullRequestScope::Visible, StateFilter::Merged);
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&overview_unit(StateFilter::Merged), Vec::new())
+        .rows(&open, vec![row("acme/app", 1)])
+        .rows(&replanned_unit(&merged), Vec::new());
+    let host = Host::new(answers);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/app"]);
+    let mut harness = page("lists-rebuilt-keeps-recipe", setup);
+    settle(&mut harness);
+    let open_key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+
+    *host.replans.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    let filters = |harness: &mut Harness<'_, Scene>, state| {
+        harness.state_mut().services().settings.list_filters.state = state;
+    };
+    filters(&mut harness, StateFilter::Merged);
+    settle(&mut harness);
+    let merged_key = harness.state().favorite("acme/app").key().cloned().expect("merged");
+    filters(&mut harness, StateFilter::Open);
+    settle(&mut harness);
+    let services = harness.state().services.as_ref().expect("made");
+    let units = |key: &ListKey| -> Vec<String> {
+        let view = services.lists.view(key).expect("planned");
+        view.units.iter().map(|note| note.id.to_string()).collect()
+    };
+    assert_eq!(units(&open_key), [open], "the rebuilt card keeps its list's recipe");
+    assert_eq!(units(&merged_key), [replanned_unit(&merged)], "a new list takes the new plan");
+    assert!(has(&harness, "Change 1"), "the lane's rows stay");
+}
+
 /// Regression (second review of prl-interest-a, entry 14): under "All" the filter on a starred
 /// repository showed the repository page's list, whose recipe plans the lane's unit as `Named`: a
 /// second entry for one repository's rows, the unit rewritten by each such pick, and a starred

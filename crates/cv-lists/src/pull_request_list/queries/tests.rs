@@ -7,7 +7,7 @@ use cv_testkit::{ScratchDir, samples};
 use review_core::http::Api;
 use review_core::{Connection, ProviderKind, PullRequestScope, StateFilter};
 
-use super::{ConnectionQueries, ConnectionResult, Moment, cache_stamp, card_freshness};
+use super::{Asked, ConnectionQueries, ConnectionResult, Moment, cache_stamp, card_freshness};
 use crate::pull_request_list::ListSource;
 use crate::pull_request_list::pauses::Pauses;
 
@@ -36,8 +36,8 @@ fn github(token: Option<&str>) -> Connection {
 /// The overview's one card of `services`' connection.
 fn overview_card(services: &mut Services) -> ConnectionResult {
     let mut queries = ConnectionQueries::default();
-    let filters = (PullRequestScope::Visible, StateFilter::Open);
-    queries.ensure((services, &ListSource::Overview), filters, true);
+    let (scope, state) = (PullRequestScope::Visible, StateFilter::Open);
+    queries.ensure(services, &ListSource::Overview, scope, state, Asked::ByOwner);
     let mut cards = std::mem::take(&mut queries.results);
     assert_eq!(cards.len(), 1);
     cards.remove(0)

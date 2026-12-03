@@ -115,6 +115,82 @@ fn a_collapsed_lane_counts_no_known_row() {
     assert_eq!(host.asked(&favorite_unit("acme/app")), 0, "a collapsed lane asks nothing");
 }
 
+/// Regression (review of round b's fix, should-fix 1): the collapsed Favorites lane, never loaded,
+/// whose starred repository's rows the overview's copy from the last run brought, said "Saved
+/// {age}" with the age of the overview's list. Rows other lists brought from disk are a preview
+/// too: the lane names no count and no state of its own.
+#[test]
+fn a_collapsed_lane_over_saved_known_rows_names_no_state() {
+    let hold = Hold::default();
+    let answers =
+        UnitAnswers::default().rows(&overview_unit(), vec![samples::summary("acme/app", 1)]);
+    let host = Host::new(answers.clone());
+    let collapse = |services: &mut Services| services.settings.favorites.is_collapsed = true;
+    let dir = Arc::new(ScratchDir::new("sources-known-lane-saved"));
+    let source = || (ListSource::Overview, Vec::new());
+    {
+        let mut harness = prepared_in(dir.clone(), source(), &host, (&["acme/app"], collapse));
+        settle(&mut harness);
+        assert!(has(&harness, "Change 1"), "the overview's row");
+    }
+
+    host.answer(answers.held(&overview_unit(), &hold));
+    let mut harness = prepared_in(dir, source(), &host, (&["acme/app"], collapse));
+    cv_testkit::poll_until("the saved row on the lane's card", || {
+        harness.step();
+        let lane = harness.state().page.favorites.cards();
+        lane.first().is_some_and(|card| card.rows().is_some())
+    });
+    harness.run_steps(2);
+    let state = harness.state();
+    let lane =
+        card_freshness::roll_up(state.page.favorites.cards(), &Moment::at(state.clock.wall()));
+    assert_eq!(lane, None, "no age and no saved copy of other lists");
+    let name = harness.query_by_role_and_label(Role::Button, "Favorites (1 repository), collapsed");
+    assert!(name.is_some(), "no count of other lists");
+    assert_eq!(host.asked(&favorite_unit("acme/app")), 0, "a collapsed lane asks nothing");
+    hold.release();
+}
+
+/// Regression (review of round b's fix, should-fix 2): a card whose own list never answered and
+/// whose unit our quota guard held said "Checked {age} · slowed" with the age of the rows other
+/// lists brought. Without an answer of its own it names no age, also when they came from disk.
+#[test]
+fn a_held_own_list_under_known_rows_names_no_age() {
+    use crate::pull_request_list::queries::ConnectionResult;
+    let now = START.plus(std::time::Duration::from_secs(600));
+    let moment = Moment::at(now);
+    let known = |is_saved| {
+        let rows = vec![samples::summary("acme/app", 1)];
+        ConnectionResult::loaded_for_test("gl", ProviderKind::GitLab, rows)
+            .answered_at_for_test(START, is_saved)
+            .known_for_test()
+    };
+    let slowed = known(false).slowed_for_test(now.plus(std::time::Duration::from_secs(300)));
+    assert_eq!(card_freshness::of(&slowed, &moment), None, "held by the guard");
+    assert_eq!(card_freshness::of(&known(true), &moment), None, "rows from disk");
+    assert_eq!(card_freshness::of(&known(false), &moment), None, "rows of this run");
+    let mut loading = known(true);
+    loading.loading_for_test(false);
+    let state = card_freshness::of(&loading, &moment);
+    assert_eq!(state, Some(CardFreshness::Loading { done: 0, of: 1, pending: Vec::new() }));
+}
+
+/// Regression (review of round b's fix, should-fix 5): nothing pinned that the owner's state
+/// switch on a shown repository page asks the new state's list by the owner (class `User`).
+#[test]
+fn a_state_switch_by_hand_asks_the_repository_page_as_the_owner() {
+    let site = repository_unit("acme/app");
+    let host = Host::new(UnitAnswers::default().rows(&site, vec![samples::summary("acme/app", 1)]));
+    let mut harness = page("sources-switch-by-hand", repository_page("acme/app"), &host, &[]);
+    settle(&mut harness);
+    assert_eq!(load_classes(&mut harness, "acme/app"), ["user"], "opened by hand");
+
+    harness.state_mut().services().settings.list_filters.repository_state = StateFilter::Merged;
+    settle(&mut harness);
+    assert_eq!(load_classes(&mut harness, "acme/app"), ["user", "user"]);
+}
+
 /// Regression: a token edit rebuilt the repository page's card for the connection's new stamp and
 /// asked its list as if the owner had opened the page: class `User`, ahead of everything else
 /// that waits. The app's own rebuild loads as the page's lease says (class `Visible`).

@@ -36,12 +36,17 @@ pub(crate) struct Footer<'a> {
 }
 
 impl<'a> Footer<'a> {
-    /// The footer of `card`, when a unit of its list is cut; `names_repository` in the Favorites
-    /// card, where the rows of several repositories mix.
-    pub(crate) fn of(card: &'a ConnectionResult, names_repository: bool) -> Option<Self> {
+    /// The footer of `card`, when a unit of its list is cut.
+    pub(crate) fn of(card: &'a ConnectionResult) -> Option<Self> {
         let truncated = card.truncated()?;
         let repository = card.repository().map(|key| (key, card.web_url()));
-        Some(Self { truncated, repository, names_repository })
+        Some(Self { truncated, repository, names_repository: false })
+    }
+
+    /// The footer of the Favorites card's `card`, when a unit of its list is cut: the rows of
+    /// several repositories mix there, so the text names the cut one.
+    pub(crate) fn in_lane(card: &'a ConnectionResult) -> Option<Self> {
+        Some(Self { names_repository: true, ..Self::of(card)? })
     }
 
     /// What the footer says.

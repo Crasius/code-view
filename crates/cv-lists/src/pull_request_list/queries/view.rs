@@ -62,14 +62,15 @@ pub(crate) struct Shown {
     /// `Some` once a unit of the list has an origin (answered, or restored from disk), or the
     /// list shows rows other lists brought (`known_rows`).
     pub(super) rows: Option<Vec<PullRequestSummary>>,
-    /// The rows other lists brought (module doc), (repository, number): a header counts none of
-    /// them.
-    pub(super) known_rows: HashSet<(String, u64)>,
+    /// The rows other lists brought (module doc), their numbers per repository: a header counts
+    /// none of them. Keyed by repository first, so a lookup borrows the row's.
+    pub(super) known_rows: HashMap<String, HashSet<u64>>,
     /// A unit of the list has an origin of its own (answered in this run or restored from disk):
     /// the headers count the card's own rows.
     pub(super) is_counted: bool,
-    /// Per row (repository, number) every unit that names failed: "{source}: {failure}".
-    pub(super) row_failures: HashMap<(String, u64), String>,
+    /// Per repository and row number, where every unit that names the row failed:
+    /// "{source}: {failure}".
+    pub(super) row_failures: HashMap<String, HashMap<u64, String>>,
     /// The web address of the repository the card lists, where the page cache held it.
     pub(super) web_url: Option<String>,
     /// What the view's unit notes say.
@@ -296,7 +297,10 @@ fn take_notes(card: &mut ConnectionResult, view: &ListView, has_rows: bool) {
     });
     card.shown.notes.age = view.age;
     let known = view.rows.iter().filter(|row| view.is_known(&key_of(&card.connection_id, row)));
-    card.shown.known_rows = known.map(|row| (row.repository_key.clone(), row.number)).collect();
+    card.shown.known_rows.clear();
+    for row in known {
+        card.shown.known_rows.entry(row.repository_key.clone()).or_default().insert(row.number);
+    }
     card.shown.notes.is_saved =
         notes.iter().any(Source::is_saved) || view.known == Some(Origin::Restored);
     card.shown.notes.is_checking = notes.iter().any(|note| note.is_checking);
@@ -313,14 +317,18 @@ fn take_notes(card: &mut ConnectionResult, view: &ListView, has_rows: bool) {
 
 /// The rows of `view`, listed by `connection_id`, that every unit naming them failed, each with
 /// the source and the failure that say so.
-fn row_failures(connection_id: &str, view: &ListView) -> HashMap<(String, u64), String> {
-    let failed = view.rows.iter().filter_map(|row| {
-        let note = view.failure(&key_of(connection_id, row))?;
-        let error = note.error.as_ref()?;
-        let text = format!("{}: {}", note.label, error.error);
-        Some(((row.repository_key.clone(), row.number), text))
-    });
-    failed.collect()
+fn row_failures(connection_id: &str, view: &ListView) -> HashMap<String, HashMap<u64, String>> {
+    let mut failures: HashMap<String, HashMap<u64, String>> = HashMap::new();
+    for row in view.rows.iter() {
+        let Some(note) = view.failure(&key_of(connection_id, row)) else {
+            continue;
+        };
+        if let Some(error) = &note.error {
+            let text = format!("{}: {}", note.label, error.error);
+            failures.entry(row.repository_key.clone()).or_default().insert(row.number, text);
+        }
+    }
+    failures
 }
 
 #[cfg(test)]
