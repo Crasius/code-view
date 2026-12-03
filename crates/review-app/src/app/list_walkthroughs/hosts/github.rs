@@ -204,8 +204,13 @@ fn search(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     let first = variables["first"].as_u64().and_then(|first| usize::try_from(first).ok());
     let offset: usize =
         variables["cursor"].as_str().and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
-    let nodes: Vec<Value> =
-        kept.iter().skip(offset).take(first.unwrap_or(100)).map(|row| search_node(row)).collect();
+    let is_full = ask.document().contains("latestReviews");
+    let nodes: Vec<Value> = kept
+        .iter()
+        .skip(offset)
+        .take(first.unwrap_or(100))
+        .map(|row| search_node(row, is_full))
+        .collect();
     let end = offset + nodes.len();
     let has_next = end < kept.len();
     let search = json!({ "issueCount": kept.len(), "pageInfo": { "hasNextPage": has_next, "endCursor": end.to_string() }, "nodes": nodes });
@@ -325,11 +330,22 @@ impl Filter {
     }
 }
 
-/// One search node of `row`: [`search_row`] with the row's state, times, author and review
-/// requests.
-fn search_node(row: &Row) -> Value {
+/// One search node of `row`: [`search_row`] with the row's state, times, author, review requests
+/// and line counts ([`Row::lines`]). The slim node (`is_full` false, an owner search) carries what
+/// the slim query asks: no reviews and no review decision. Neither query asks for the head.
+fn search_node(row: &Row, is_full: bool) -> Value {
     let summary = &row.summary;
     let mut node = search_row(summary.number, &summary.title, &summary.repository_key);
+    if !is_full {
+        let fields = node.as_object_mut().expect("an object");
+        for field in ["latestOpinionatedReviews", "latestReviews", "reviewDecision"] {
+            fields.remove(field);
+        }
+    }
+    let (additions, deletions, files) = row.lines();
+    node["additions"] = json!(additions);
+    node["deletions"] = json!(deletions);
+    node["changedFiles"] = json!(files);
     node["state"] = json!(match summary.state {
         PullRequestState::Open => "OPEN",
         PullRequestState::Merged => "MERGED",

@@ -3,7 +3,10 @@
 //! GitHub's search rows bring them along. Elsewhere they cost requests, so they are asked for only
 //! for rows on screen and only while the window is visible, and kept per pull request with the
 //! revision (head commit) they were counted for: an unchanged pull request is never asked again,
-//! and a pushed one never shows the numbers of its older head.
+//! and a pushed one never shows the numbers of its older head. A row listed without a head is
+//! counted under its update time, and that count stays the row's when a later listing or detail
+//! names its head at the same update time (a GitHub search row of a host that answered no line
+//! counts, a GitLab or Azure DevOps row listed before its head was known).
 //!
 //! - GitLab: one GraphQL request (`diffStatsSummary`) for every listed merge request of a project.
 //!   Without a token GitLab allows few GraphQL requests an hour, so anonymous rows wait for the
@@ -74,6 +77,10 @@ pub struct StatRow {
     pub storage_key: String,
     /// What counts are valid for: the head commit, else the last update.
     pub revision: Option<String>,
+    /// The last update, in the form [`Self::revision`] takes without a head: a count kept under it
+    /// still answers for the row once a listing or a detail named its head, as long as the update
+    /// time did not move (`Entry::is_for`).
+    pub updated: Option<String>,
     pub head_sha: Option<String>,
     pub target_sha: Option<String>,
     /// What the listing reported.
@@ -89,10 +96,8 @@ impl StatRow {
         storage_key: String,
         summary: &PullRequestSummary,
     ) -> Self {
-        let revision = summary
-            .head_sha
-            .clone()
-            .or_else(|| summary.updated_at.map(|at| at.unix_timestamp_nanos().to_string()));
+        let updated = summary.updated_at.map(|at| at.unix_timestamp_nanos().to_string());
+        let revision = summary.head_sha.clone().or_else(|| updated.clone());
         Self {
             connection_id: connection_id.to_owned(),
             kind,
@@ -102,6 +107,7 @@ impl StatRow {
             number: summary.number,
             storage_key,
             revision,
+            updated,
             head_sha: summary.head_sha.clone(),
             target_sha: summary.target_sha.clone(),
             listed: summary.diff_stat,
@@ -155,6 +161,17 @@ struct Entry {
     state: State,
 }
 
+impl Entry {
+    /// The entry is `row`'s current one: kept for its revision, or kept under its update time
+    /// while it had no head and the row now names one at the same update time (a row a search
+    /// listed without a head and without line counts, which its repository's listing or a detail
+    /// then lists with its head). A head never reads like an update time.
+    fn is_for(&self, row: &StatRow) -> bool {
+        self.revision == row.revision
+            || (row.head_sha.is_some() && self.revision.is_some() && self.revision == row.updated)
+    }
+}
+
 enum State {
     Running,
     /// What the platform and git told; parts may be missing (a platform that has not worked them out).
@@ -201,8 +218,7 @@ impl DiffStats {
         if row.listed.lines.is_some() {
             return Shown::Counted(row.listed);
         }
-        let entry =
-            self.entries.get(&row.storage_key).filter(|entry| entry.revision == row.revision);
+        let entry = self.entries.get(&row.storage_key).filter(|entry| entry.is_for(row));
         match entry.map(|entry| &entry.state) {
             Some(State::Done(stat)) if stat.lines.is_some() => Shown::Counted(stat.or(row.listed)),
             Some(State::Done(stat) | State::Skipped(stat)) => {
@@ -224,16 +240,15 @@ impl DiffStats {
     fn is_due(&self, row: &StatRow) -> bool {
         row.listed.lines.is_none()
             && self.entries.get(&row.storage_key).is_none_or(|entry| {
-                entry.revision != row.revision
-                    || (row.is_favorite && matches!(entry.state, State::Skipped(_)))
+                !entry.is_for(row) || (row.is_favorite && matches!(entry.state, State::Skipped(_)))
             })
     }
 
     /// A count of `row`'s current revision is on its way.
     pub fn is_running(&self, row: &StatRow) -> bool {
-        self.entries.get(&row.storage_key).is_some_and(|entry| {
-            entry.revision == row.revision && matches!(entry.state, State::Running)
-        })
+        self.entries
+            .get(&row.storage_key)
+            .is_some_and(|entry| entry.is_for(row) && matches!(entry.state, State::Running))
     }
 
     /// `row`'s lines, from the file list its page was prepared with ahead of time.
@@ -629,10 +644,41 @@ mod tests {
             number: 7,
             storage_key: "c|group/app|7".into(),
             revision: Some("head1".into()),
+            updated: Some(UPDATED.into()),
             head_sha: Some("head1".into()),
             target_sha: None,
             listed,
         }
+    }
+
+    /// The update time of [`row`], in the form a revision takes.
+    const UPDATED: &str = "1700000000000000000";
+
+    /// [`row`] as a search lists it on a host that names neither its head nor its line counts.
+    fn headless(kind: ProviderKind) -> StatRow {
+        let listed = row(kind, true, DiffStat::default());
+        StatRow { revision: Some(UPDATED.into()), head_sha: None, ..listed }
+    }
+
+    /// Regression (prl-units-tidy-fix3, point 7): a row listed without a head and without line
+    /// counts was counted under its update time, and once its repository's listing named its head,
+    /// counted again under the head: two reads of one pull request. A count kept under the update
+    /// time answers for the row with its head while the update time stands; a new update time asks
+    /// again.
+    #[test]
+    fn a_count_kept_under_the_update_time_answers_once_the_row_has_a_head() {
+        let mut stats = DiffStats::default();
+        let listed = headless(ProviderKind::GitHub);
+        let favorite = StatRow { is_favorite: true, ..listed };
+        assert!(stats.is_due(&favorite));
+        arrived(&mut stats, &favorite, Arrival::Done(DiffStat::new(5, 1, 2)));
+
+        let with_head =
+            StatRow { is_favorite: true, ..row(ProviderKind::GitHub, true, DiffStat::default()) };
+        assert_eq!(stats.shown(&with_head), Shown::Counted(DiffStat::new(5, 1, 2)));
+        assert!(!stats.is_due(&with_head), "the same pull request is not counted again");
+        let updated = StatRow { updated: Some("1700000000000000001".into()), ..with_head };
+        assert!(stats.is_due(&updated), "a later update time asks again");
     }
 
     #[test]

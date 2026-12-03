@@ -85,19 +85,19 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
     let requests = || log.entries().len();
     frames_until_at_rest(&mut harness, "the first load at rest", requests);
     // At rest is no proof that nothing of the first load falls due later. The four lists' searches
-    // are pinned exactly; the line counts only loosely: all 80 rows, each read once or twice, so a
-    // row read three times fails here but a doubling of every row passes. A row the connection
-    // card's search shows before its repository's listing landed is read twice: the scripted
-    // search rows bring neither line counts nor a head (GitHub's bring the counts), so its first
-    // count is kept under its update time, and the listing's head asks for it again. The order is
-    // not fixed here: while a hold kept the searches' answers back, no line count read went out.
+    // and the 80 listings are pinned exactly. The line counts hold in every order of answers: no
+    // row is read twice, so at most 80 reads. Their number depends on which answer lands first: a
+    // search row brings its line counts as GitHub's does, and a listing keeps them, so a starred
+    // row a search of the connection's card listed before its repository's listing landed is read
+    // not at all; one the listing brought first is read once, and the search's counts land after.
     assert_eq!(log.count(START, LISTS[0]), 4, "the first load's searches: {log}");
+    assert_eq!(log.count(START, LISTS[1]), 80, "the first load's listings: {log}");
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for entry in log.in_phase(START).into_iter().filter(|entry| entry.is(ROWS[1])) {
         *counts.entry(entry.path).or_default() += 1;
     }
-    let is_each_row_once_or_twice = counts.values().all(|count| (1..=2).contains(count));
-    assert!(counts.len() == 80 && is_each_row_once_or_twice, "the first load's line counts: {log}");
+    let is_each_row_once = counts.values().all(|count| *count == 1);
+    assert!(counts.len() <= 80 && is_each_row_once, "the first load's line counts: {log}");
 
     log.enter("hour");
     let mut dates = Dates::new(&harness, requests());

@@ -47,6 +47,13 @@ impl Row {
         format!("{short:0>40}")
     }
 
+    /// The lines it adds and deletes and the files it changes, as a search node reports them: made
+    /// up from its number and pushes, so a push moves them.
+    pub(crate) fn lines(&self) -> (u64, u64, u64) {
+        let size = self.summary.number + u64::from(self.pushes);
+        (10 + size, size % 7, 1 + size % 5)
+    }
+
     /// The owner part of the repository key.
     pub(crate) fn owner(&self) -> &str {
         owner_of(&self.summary.repository_key)
