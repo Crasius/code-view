@@ -70,12 +70,14 @@ pub enum Landing {
 }
 
 /// How a route was asked for: from the page shown, whose trail it then continues, or from
-/// outside it (a link from another app, the search, the rail), with a trail of its own structure
-/// ([`super::trail`]).
+/// outside it (a link from another app, the search) or the rail, with a trail of its own
+/// structure ([`super::trail`]). Only the rail's entry of the page shown, clicked again, refreshes
+/// that page: the same route asked for any other way changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Page,
     Outside,
+    Rail,
 }
 
 /// A route asked for, where it lands and how it was asked for.
@@ -102,10 +104,16 @@ impl Navigator {
         self.ask(route, Landing::Default, Origin::Page);
     }
 
-    /// Goes to `route` from outside the page shown (a link from another app, the search, the
-    /// rail): the trail is the route's structure.
+    /// Goes to `route` from outside the page shown (a link from another app, the search): the
+    /// trail is the route's structure.
     pub fn jump(&mut self, route: Route) {
         self.ask(route, Landing::Default, Origin::Outside);
+    }
+
+    /// A click on the rail's entry of `route`: as [`Self::jump`], and the page shown when it is
+    /// `route` refreshes (the owner's Refresh).
+    pub fn enter_from_rail(&mut self, route: Route) {
+        self.ask(route, Landing::Default, Origin::Rail);
     }
 
     /// Opens a pull request straight on its Files tab; history and breadcrumb as for [`Self::go`].

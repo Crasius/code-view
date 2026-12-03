@@ -4,7 +4,7 @@
 //! A set of cards (the Favorites card, the page) shows what its failed sources need first; without
 //! one, the state that must be seen first, the oldest answer among equals; an age from the cards
 //! the user looks at, while one of them has a state ([`roll_up`]). The page's slot takes an age
-//! from those cards alone: with none leased it names no age ([`page_slot`]).
+//! and a host's pause from those cards alone: with none leased it names neither ([`page_slot`]).
 //!
 //! The chip borrows its texts; [`CardFreshness`] owns them, so the page builds it once a frame.
 //! A way out the chip offers beyond a refresh ([`CardFreshness::way_out`]) names what it acts on:
@@ -261,9 +261,12 @@ pub(crate) fn roll_up<'a>(
     rolled(cards, moment, Ages::OfLeasedFirst)
 }
 
-/// What the page's slot shows: [`roll_up`], but an age only from a leased card. With no card
-/// leased (all collapsed or scrolled off) the slot names no age, which would only grow while
-/// nothing refreshes it; a click on it would ask nothing either.
+/// What the page's slot shows: [`roll_up`], but an age and a host's pause only from a leased card.
+/// With no card leased (all collapsed or scrolled off) the slot names no age, which would only grow
+/// while nothing refreshes it; a click on it would ask nothing either. A pause counts the same way:
+/// its "Retry now" and F5 load the leased cards alone, so the slot's pause always names a card whose
+/// load carries the probe (review of prl-schedule's fix rounds, finding 6). The card's own header
+/// and a lane's roll-up still name its pause.
 pub(crate) fn page_slot<'a>(
     cards: impl IntoIterator<Item = &'a ConnectionResult>,
     moment: &Moment,
@@ -297,7 +300,7 @@ pub(crate) fn one_per_list<'a>(
 enum Ages {
     /// The leased cards', the others' while none of the leased ones has a state.
     OfLeasedFirst,
-    /// The leased cards' alone.
+    /// The leased cards' alone, and their pauses alone.
     OfLeasedOnly,
 }
 
@@ -321,9 +324,11 @@ fn rolled<'a>(
     let mut states: Vec<CardFreshness> = quiet
         .into_iter()
         .filter(|(card, state)| {
-            !is_any_leased
-                || card.is_leased()
-                || !state.as_ref().is_some_and(CardFreshness::tells_age)
+            let is_leased_only = |state: &CardFreshness| match state {
+                CardFreshness::Waiting { .. } => ages == Ages::OfLeasedOnly,
+                state => state.tells_age(),
+            };
+            !is_any_leased || card.is_leased() || !state.as_ref().is_some_and(is_leased_only)
         })
         .filter_map(|(_, state)| state)
         .collect();

@@ -252,9 +252,8 @@ impl PullRequestListPage {
     /// list first among the ones used last and keeps those.
     pub fn keep(&mut self, services: &mut Services) {
         if self.source.is_overview() {
-            let kept: Vec<ListKey> = self.queries.leasing().leased().cloned().collect();
-            let other = self.queries.leasing().other().to_vec();
-            Leasing::keep(services, KEPT_OVERVIEW, &kept, &other);
+            let cards = self.queries.leasing();
+            Leasing::keep(&mut services.lists, KEPT_OVERVIEW, cards.leased(), cards.other());
             let favorites = &services.settings.favorites;
             let is_starred = |key: &&ListKey| {
                 key.repository
@@ -262,9 +261,9 @@ impl PullRequestListPage {
                     .is_some_and(|repository| favorites.contains(&key.connection.id, repository))
             };
             let lane = self.favorites.leasing();
-            let kept: Vec<ListKey> = lane.leased().filter(is_starred).cloned().collect();
-            let other: Vec<ListKey> = lane.other().iter().filter(is_starred).cloned().collect();
-            Leasing::keep(services, KEPT_LANE, &kept, &other);
+            let (kept, other) =
+                (lane.leased().filter(is_starred), lane.other().iter().filter(is_starred));
+            Leasing::keep(&mut services.lists, KEPT_LANE, kept, other);
             return;
         }
         // One slot per repository, in the state in force: the state filter is one setting for
@@ -287,7 +286,7 @@ impl PullRequestListPage {
         let background = self.former.filter(|former| *former != state).map(in_state);
         let background = background.unwrap_or_default();
         queries::set_recipes(services, kept.iter().chain(&background));
-        Leasing::keep(services, KEPT_REPOSITORIES, &kept, &background);
+        Leasing::keep(&mut services.lists, KEPT_REPOSITORIES, &kept, &background);
     }
 
     /// Brings every card up to date with its view.

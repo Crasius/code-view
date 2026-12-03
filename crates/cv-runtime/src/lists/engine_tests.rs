@@ -28,7 +28,7 @@ struct Rig {
     host: Arc<Host>,
     ctx: egui::Context,
     /// Dropped last: the loads run on it.
-    _background: Background,
+    background: Background,
 }
 
 impl Rig {
@@ -51,7 +51,7 @@ impl Rig {
             schedule,
             seed: 7,
         });
-        Self { store, clock, engine, host, ctx, _background: background }
+        Self { store, clock, engine, host, ctx, background }
     }
 
     /// Plans `units` for the open list and leases it as a shown card.
@@ -768,21 +768,205 @@ fn a_wall_clock_that_ran_ahead_decides_at_the_next_tick() {
     rig.settle();
     assert_eq!(fetcher.calls().len(), 1);
 
+    // Each step counts what reached the fetcher once the loads landed: a load that started and
+    // already landed is not missed (review of prl-schedule's fix rounds, finding 14).
     rig.clock.advance(Duration::from_secs(30));
     rig.tick();
-    assert!(!rig.engine.is_in_flight(&unit_key("repo:a")), "fresh 30 s after its answer");
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 1, "fresh 30 s after its answer");
     // The wall clock moves 3 h, the monotonic one stands: a wake from sleep where it stops.
     rig.clock.jump_wall(3 * 3_600_000);
     rig.tick();
-    assert!(rig.engine.is_in_flight(&unit_key("repo:a")), "due by the wall clock: loads now");
     rig.settle();
-    assert_eq!(fetcher.calls().len(), 2);
+    assert_eq!(fetcher.calls().len(), 2, "due by the wall clock: loads now");
 
     // Back by 3 h: the monotonic due time stands as it was, nothing loads before it.
     rig.clock.jump_wall(-3 * 3_600_000);
     rig.clock.advance(Duration::from_secs(30));
     rig.tick();
-    assert!(!rig.engine.is_in_flight(&unit_key("repo:a")), "a clock set back loads nothing");
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 2, "a clock set back loads nothing");
+}
+
+/// Gates that run a test's hook once, at the next connection read after it was armed: the engine
+/// reads them while it decides, after the facts and the clock.
+#[derive(Default)]
+struct HookedGates {
+    host: Host,
+    hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl HookedGates {
+    fn arm(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+}
+
+impl super::Gates for HookedGates {
+    fn connection(&self, connection: &crate::lists::ConnectionStamp) -> super::ConnectionFacts {
+        let hook = self.hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        self.host.connection(connection)
+    }
+
+    fn pause(
+        &self,
+        connection: &crate::lists::ConnectionStamp,
+        api: http::Api,
+    ) -> Option<http::Pause> {
+        self.host.pause(connection, api)
+    }
+
+    fn quota(
+        &self,
+        connection: &crate::lists::ConnectionStamp,
+        api: http::Api,
+    ) -> Option<QuotaReading> {
+        self.host.quota(connection, api)
+    }
+}
+
+/// Regression (review of prl-schedule's fix rounds, finding 5): a decision read the store's facts
+/// before the flight, so a load that landed between the two reads was neither answered in the facts
+/// nor in flight, and loaded a second time. The engine reads the flight first: a load that lands
+/// while it decides (here inside the gates' read) is still in flight for that decision, and the
+/// unit is not asked again.
+#[test]
+fn a_load_that_lands_while_the_engine_decides_is_not_sent_again() {
+    let fetcher = Scripted::held(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let gates = Arc::new(HookedGates::default());
+    rig.engine = Engine::new(Parts {
+        store: rig.store.clone(),
+        fetcher: fetcher.clone(),
+        gates: gates.clone(),
+        spawner: rig.background.spawner(),
+        clock: Arc::new(rig.clock.clone()),
+        schedule: Schedule { interval_jitter: 0.0, ..Schedule::unseen() },
+        seed: 7,
+    });
+    rig.shown(vec![unit("repo:a")]);
+    rig.tick();
+    sent(&fetcher, 1);
+
+    let (shared, landing) = (rig.engine.shared.clone(), fetcher.clone());
+    gates.arm(move || {
+        landing.release();
+        cv_testkit::poll_until("the load to land", || shared.flight().units.is_empty());
+    });
+    rig.engine.decide_again();
+    rig.tick();
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 1, "one load: {:?}", fetcher.calls());
+    let view = rig.store.view(&key(StateFilter::Open)).expect("planned");
+    assert_eq!(view.age, Some(at(0)), "the load landed");
+}
+
+/// A manual clock that runs a test's hook once, inside the next wall read after it was armed, and
+/// moves 1 ms on before the hook: the tick's first read of the clock returns the time before.
+struct HookedClock {
+    clock: ManualClock,
+    hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl HookedClock {
+    fn arm(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+}
+
+impl Clock for HookedClock {
+    fn wall(&self) -> review_core::WallTime {
+        let wall = self.clock.wall();
+        let hook = self.hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(hook) = hook {
+            self.clock.advance(Duration::from_millis(1));
+            hook();
+        }
+        wall
+    }
+
+    fn mono(&self) -> Duration {
+        self.clock.mono()
+    }
+}
+
+/// Regression (review of prl-schedule's fix rounds, finding 5, the clock's half): a decision that
+/// took its `now` before reading the facts saw an answer that landed in between dated after that
+/// `now`, took it for a clock set back and asked the unit again. The load lands at the tick's
+/// first read of the clock, dated 1 ms after what that read returned; the decision reads the
+/// clock after the facts, finds the answer fresh and asks nothing.
+#[test]
+fn a_load_that_lands_after_the_ticks_clock_read_is_fresh_for_the_decision() {
+    let fetcher = Scripted::held(rows);
+    let mut rig = Rig::new(fetcher.clone());
+    let clock =
+        Arc::new(HookedClock { clock: rig.clock.clone(), hook: std::sync::Mutex::default() });
+    rig.engine = Engine::new(Parts {
+        store: rig.store.clone(),
+        fetcher: fetcher.clone(),
+        gates: rig.host.clone(),
+        spawner: rig.background.spawner(),
+        clock: clock.clone(),
+        schedule: Schedule { interval_jitter: 0.0, ..Schedule::unseen() },
+        seed: 7,
+    });
+    rig.shown(vec![unit("repo:a")]);
+    rig.tick();
+    sent(&fetcher, 1);
+
+    let (shared, landing) = (rig.engine.shared.clone(), fetcher.clone());
+    clock.arm(move || {
+        landing.release();
+        cv_testkit::poll_until("the load to land", || shared.flight().units.is_empty());
+    });
+    rig.engine.decide_again();
+    rig.tick();
+    rig.settle();
+    assert_eq!(fetcher.calls().len(), 1, "one load: {:?}", fetcher.calls());
+    let waiting = rig.engine.waiting(&unit_key("repo:a")).map(|(_, reason)| reason);
+    assert_eq!(waiting, Some(Reason::Fresh), "the answer is fresh for the decision");
+}
+
+/// Regression (review of prl-schedule's fix rounds, finding 9): no test failed when the tick
+/// stopped asking egui for the frame of its next due time, the only wake of an idle or minimized
+/// window for its lists. The tick asks for that frame, at the delay it returns. Frames that follow
+/// without a change ask for that frame only, never for one at once: a wake due at once would draw
+/// frames on end (the handover's item on the engine's repaint wake).
+#[test]
+fn the_tick_asks_egui_for_the_frame_of_the_next_due_time() {
+    let fetcher = Scripted::new(rows);
+    let mut rig = Rig::new(fetcher);
+    rig.shown(vec![unit("repo:a")]);
+    rig.tick();
+    rig.settle();
+    let delays = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&delays);
+    rig.ctx.set_repaint_observer(move |info| {
+        seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(info.delay);
+    });
+    let take =
+        || std::mem::take(&mut *delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+
+    rig.clock.advance(Duration::from_secs(1));
+    rig.engine.decide_again();
+    let tick = rig.engine.tick(SEEN, &rig.ctx);
+    let next = tick.next.expect("a next due time");
+    assert_eq!(next, Duration::from_secs(119), "the interval from the answer");
+    let asked = take();
+    assert!(asked.contains(&next), "the frame of the next due time: {asked:?}");
+
+    for frame in 0..5 {
+        let tick = rig.engine.tick(SEEN, &rig.ctx);
+        assert_eq!(tick.next, Some(next), "frame {frame}: the same due time");
+        let asked = take();
+        assert!(
+            !asked.is_empty() && asked.iter().all(|delay| *delay == next),
+            "frame {frame}: only the frame of the next due time: {asked:?}"
+        );
+    }
 }
 
 /// Regression (review of prl-schedule, its lane's report): the in-flight bound divided the units in
