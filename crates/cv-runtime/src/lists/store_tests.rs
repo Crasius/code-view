@@ -637,7 +637,7 @@ fn a_plan_that_is_not_final_sets_no_recipe_over_one() {
 fn a_held_recipe_takes_the_unit_a_waiting_plan_awaits() {
     let (store, _clock) = store();
     let open = key(StateFilter::Open);
-    let keep = Keep::AuthoredBy(row(1).author.login.clone().expect("a login"));
+    let keep = Keep::AuthoredBy(row(1).author.login.expect("a login"));
     let shared = Listed { units: vec![unit("shared")], keep, awaits: Vec::new() };
     store.set_recipe(&open, shared.clone());
     store.merge_answer(&unit_key("shared"), at(0), full(vec![row(1)]));
