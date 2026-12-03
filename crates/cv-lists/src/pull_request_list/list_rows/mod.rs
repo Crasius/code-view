@@ -8,17 +8,16 @@
 //! a hairline, a button that opens the pull request on its Files tab. The right columns have fixed widths, so
 //! they line up from row to row and across cards. The size column keeps its place while its
 //! numbers load ([`cv_services::diff_stats`]), so nothing moves when they arrive. A row the
-//! pointer rests on ([`dwell`]) goes to the page, which warms its pull request. J and K move the
-//! keyboard focus from row to row ([`keys`]). A 2 px edge on a row's left says how current it is
-//! ([`edge`]); a bar on a card's header says the card's listing is refreshing ([`refresh_bar`]).
-//! Both live in [`freshness`]. Rows that come or go above the screen by themselves move nothing on
-//! it ([`anchor`]).
+//! pointer rests on ([`dwell`]) goes to the page, which warms its pull request. A 2 px edge on a
+//! row's left says how current it is ([`edge`]); a bar on a card's header says the card's listing
+//! is refreshing ([`refresh_bar`]). Both live in [`freshness`]. J and K move the keyboard focus
+//! from row to row, and rows that come or go above the screen by themselves move nothing on it;
+//! both set the scroll offset ([`scroll`]).
 //!
 //! The overview can group each card's rows by repository ([`cards::sections`], an option on by
 //! default):
 //! a header per repository names it once, so the repository's column shows only the branches.
 
-mod anchor;
 mod cards;
 mod chip;
 mod column;
@@ -28,10 +27,10 @@ mod freshness;
 mod header;
 mod indicators;
 mod item;
-mod keys;
 mod leaving;
 mod notes;
 mod pending;
+mod scroll;
 mod size;
 
 use std::collections::BTreeSet;
@@ -48,7 +47,6 @@ use egui::{Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use review_core::{ProviderKind, PullRequestSummary};
 use review_store::{Favorites, RepositorySections, SectionKey};
 
-use self::anchor::Anchor;
 use self::cards::footer::Footer;
 use self::cards::sections::{self, Section};
 use self::chip::{chip_width, paint_chip};
@@ -57,7 +55,8 @@ pub(crate) use self::filter::RowFilter;
 use self::freshness::edge;
 use self::freshness::refresh_bar::{self, CardRefresh};
 use self::item::{ItemRow, RepositoryName, RowPick};
-use self::keys::RowKeys;
+use self::scroll::anchor::{self, Anchor};
+use self::scroll::keys::RowKeys;
 use super::favorites::{FavoriteQueries, HiddenFavorites};
 use super::filters::BROWSE_REPOSITORIES;
 use super::interest::Interest;

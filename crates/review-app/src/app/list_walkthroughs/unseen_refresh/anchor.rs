@@ -1,5 +1,5 @@
 //! A refresh the owner did not ask for moves nothing they look at (`cv_lists`
-//! `list_rows/anchor.rs`): the overview with the Favorites lane and two GitLab cards, scrolled into
+//! `list_rows/scroll/anchor.rs`): the overview with the Favorites lane and two GitLab cards, scrolled into
 //! the second card, while the first card's scheduled refresh brings a new pull request above.
 
 use egui::accesskit::Role;

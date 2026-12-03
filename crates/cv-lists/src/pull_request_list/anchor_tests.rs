@@ -1,5 +1,5 @@
 //! What the owner looks at stays where it is while the list changes above it by itself
-//! (`list_rows/anchor.rs`): real pages over scripted hosts, scrolled by the wheel into a lower
+//! (`list_rows/scroll/anchor.rs`): real pages over scripted hosts, scrolled by the wheel into a lower
 //! card, a row's rectangle on screen checked in every frame.
 
 use std::sync::Arc;

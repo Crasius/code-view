@@ -29,7 +29,7 @@ use std::collections::BTreeSet;
 use egui::scroll_area::State;
 use egui::{Context, Id, Rect};
 
-use super::{FavoritesLane, GROUP_GAP, Group, HEADER_HEIGHT, Row, RowFilter, row_height};
+use super::super::{FavoritesLane, GROUP_GAP, Group, HEADER_HEIGHT, Row, RowFilter, row_height};
 use crate::pull_request_list::queries::ConnectionQueries;
 
 /// The rows of the last frame's screen that are kept, from its top edge down: our bound, more than
@@ -54,7 +54,7 @@ struct Kept {
 
 /// What the list kept of its last frame, in egui's memory between frames (module doc).
 #[derive(Clone, Default)]
-pub(super) struct Anchor {
+pub(in super::super) struct Anchor {
     /// The pass it was kept in.
     pass: u64,
     /// What the page listed then ([`listed`]) and the rows' filter.
@@ -72,18 +72,18 @@ pub(super) struct Anchor {
 
 impl Anchor {
     /// Takes what the list kept out of egui's memory; [`Self::store`] puts it back.
-    pub(super) fn load(ctx: &Context, id: Id) -> Self {
+    pub(in super::super) fn load(ctx: &Context, id: Id) -> Self {
         ctx.data_mut(|data| std::mem::take(data.get_temp_mut_or_default::<Self>(id)))
     }
 
-    pub(super) fn store(self, ctx: &Context, id: Id) {
+    pub(in super::super) fn store(self, ctx: &Context, id: Id) {
         ctx.data_mut(|data| data.insert_temp(id, self));
     }
 
     /// The offset that keeps the row at the top edge in place this frame, when the list changed
     /// above it by itself (module doc); `listed` and `filter` say what the page lists, and `jumps`
     /// that J or K scrolls to a row this frame.
-    pub(super) fn placed(
+    pub(in super::super) fn placed(
         &mut self,
         ctx: &Context,
         groups: &[Group<'_>],
@@ -113,7 +113,7 @@ impl Anchor {
 
     /// Keeps the rows of `viewport` (the list's content as the frame showed it) and the offset
     /// `state` ended the frame with.
-    pub(super) fn keep(&mut self, groups: &[Group<'_>], viewport: Rect, state: &State) {
+    pub(in super::super) fn keep(&mut self, groups: &[Group<'_>], viewport: Rect, state: &State) {
         self.offset = state.unclamped_offset().y;
         self.is_pulled = state.clamped_offset() != state.unclamped_offset();
         self.rows.clear();
@@ -161,7 +161,7 @@ impl Anchor {
 /// What the page lists, as far as the owner chooses it: its cards' lists (role, state, the
 /// repository filter's own list, the repository page's, the starred repositories), the collapsed
 /// cards and the Favorites lane's state. A change of it is the owner's (module doc).
-pub(super) fn listed(
+pub(in super::super) fn listed(
     queries: &ConnectionQueries,
     lane: Option<&FavoritesLane<'_>>,
     collapsed: &BTreeSet<String>,
