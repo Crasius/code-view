@@ -2956,7 +2956,7 @@ fn show_repository_page(harness: &mut Harness<'_, Scene>) {
 /// Regression (prl-row-status): each page kept its own answers, so a repository page opened from
 /// the overview asked again and painted empty columns until its own answer landed. The lists hold
 /// one status per pull request: the second page shows the columns on its first frame and asks
-/// nothing.
+/// nothing until its own listing lands after the status, which renews the status once.
 #[test]
 fn two_lists_show_the_same_checks_for_one_pull_request() {
     let hold = Hold::default();
@@ -2965,13 +2965,15 @@ fn two_lists_show_the_same_checks_for_one_pull_request() {
     assert!(has(&harness, PASSED), "its first frame shows the overview's answer");
     harness.run_steps(5);
     assert_eq!(host.status_requests(), 1, "no request of its own");
+    harness.state().clock.advance(Duration::from_secs(5));
     hold.release();
     step_until(&mut harness, "the page's own listing", |_| {
         asked(&host, &repository_unit("acme/app")) == 1
     });
-    settle(&mut harness);
+    step_until(&mut harness, "the renewal", |_| host.status_requests() == 2);
+    harness.run_steps(5);
     assert!(has(&harness, PASSED));
-    assert_eq!(host.status_requests(), 1, "its own listing at the same time asks nothing either");
+    assert_eq!(host.status_requests(), 2, "the page's own later listing renews the status once");
 }
 
 /// The user's write shows on the reviewers a status brought, on every list that shows the row: the
@@ -3073,8 +3075,15 @@ fn an_answer_after_its_page_left_reaches_the_lists() {
     step_until(&mut harness, "the status request", |_| host.status_requests() == 1);
 
     harness.state_mut().page = PullRequestListPage::new(ListSource::Overview);
+    let granted = |harness: &Harness<'_, Scene>| {
+        harness.state().services.as_ref().map(|services| services.lists.status_feed().requests())
+    };
+    let waiting = "Updating the checks and approvals of";
+    step_until(&mut harness, "the row waits for the request", |harness| has(harness, waiting));
     harness.run_steps(5);
+    assert!(has(&harness, waiting), "the new page shows the request under way");
     assert!(!has(&harness, PASSED));
+    assert_eq!(granted(&harness), Some(1), "no request granted while it waits");
     assert_eq!(host.status_requests(), 1, "the new page waits for the request under way");
     hold.release();
     step_until(&mut harness, "the answer", |harness| has(harness, PASSED));
@@ -3113,7 +3122,7 @@ fn a_frame_without_a_change_reads_no_status() {
             ..RowStatus::default()
         };
         let part = cv_runtime::lists::StatusPart { status: Some(failed), asked, under };
-        services.lists.learn_status(vec![(pr("gl", 1), part)]);
+        services.lists.status_feed().learn(vec![(pr("gl", 1), part)]);
     }
     harness.run_steps(3);
     assert!(!has(&harness, PASSED), "the newer status shows");

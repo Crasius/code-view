@@ -229,14 +229,25 @@ fn a_row_the_listing_overrules_asks_once() {
     let mut statuses = RowStatuses::default();
     let held = answered(row(ProviderKind::GitHub, true), Some(status(CheckState::Failed)));
     assert!(!due(&statuses, &held), "not relisted");
-    let overruled = StatusRow { is_overruled: true, ..held };
+    let overruled = StatusRow { is_overruled: true, fingerprint: 2, ..held };
     assert!(due(&statuses, &overruled));
     statuses.running_for_test(&overruled);
     assert!(!due(&statuses, &overruled), "asked");
 
     let azure = answered(row(ProviderKind::AzureDevOps, true), Some(status(CheckState::Passed)));
-    let overruled = StatusRow { is_overruled: true, ..azure };
+    let overruled = StatusRow { is_overruled: true, fingerprint: 2, ..azure };
     assert!(!due(&RowStatuses::default(), &overruled), "settled");
+}
+
+/// A status asked under the overruling listing that is still overruled (the wall clock was set
+/// back, so the listing's ask time stays later than the request's) asks no more: else each answer
+/// would ask again until the next listing.
+#[test]
+fn an_overrule_the_status_was_asked_under_asks_nothing() {
+    let statuses = RowStatuses::default();
+    let held = answered(row(ProviderKind::GitHub, true), Some(status(CheckState::Failed)));
+    let overruled = StatusRow { is_overruled: true, ..held };
+    assert!(!due(&statuses, &overruled), "asked under this listing's mark");
 }
 
 /// The host answered and left the pull request out: the row says so and asks again only with the
@@ -252,18 +263,24 @@ fn a_row_the_host_left_out_says_so_and_is_not_asked_again() {
 }
 
 /// A failure of this page's shows until a status asked after it is in the lists; then it shows
-/// nothing and makes nothing due.
+/// nothing, makes nothing due, and leaves: a status dropped later does not bring it back.
 #[test]
 fn a_failure_older_than_the_held_status_is_forgotten() {
     let mut statuses = RowStatuses::default();
     let listed = row(ProviderKind::GitLab, true);
     statuses.failed_for_test(&listed, "403 Forbidden");
     assert_eq!(statuses.failure(&listed), Some("403 Forbidden"));
+    // Relisted after the failure: the failure alone would ask again.
+    let relisted = StatusRow { listed_at: Some(at(15)), ..listed };
     let answer = status(CheckState::Passed);
-    let newer = asked_at(listed, Some(answer.clone()), at(20));
+    let newer = asked_at(relisted, Some(answer.clone()), at(20));
     assert_eq!(statuses.failure(&newer), None, "another list's answer is newer");
     assert_eq!(statuses.checks(&newer, Checks::Known(&answer)), ChecksShown::Known(&answer));
     assert!(!due(&statuses, &newer), "the newer status is current");
+
+    statuses.forget_stale(std::slice::from_ref(&newer));
+    let dropped = StatusRow { held: None, ..newer };
+    assert_eq!(statuses.failure(&dropped), None, "the failure left with the newer status");
 }
 
 /// Rows another page's request holds wait for it: they run, ask nothing, and are free once its

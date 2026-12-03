@@ -81,7 +81,7 @@ fn an_idle_list_with_status_answers_writes_no_file() {
         rig.clock.advance(Duration::from_mins(1));
         let asked = rig.services.wall_now();
         let parts = vec![(pr("gh", 1), part(None, asked)), (pr("gh", 2), part(None, asked))];
-        rig.services.lists.learn_status(parts);
+        rig.services.lists.status_feed().learn(parts);
         rig.frame();
         assert_eq!(rig.services.lists.changes(), changes, "minute {minute}: no change count");
     }
@@ -117,7 +117,7 @@ fn a_request_does_not_leave_over_a_status_the_page_has_not_read() {
     let dir = ScratchDir::new("lists-status-moved");
     let (rig, _units) = listed(&dir);
     let asked = rig.services.wall_now();
-    rig.services.lists.learn_status(vec![(pr("gh", 1), part(None, asked))]);
+    rig.services.lists.status_feed().learn(vec![(pr("gh", 1), part(None, asked))]);
     let feed = rig.services.lists.status_feed();
     assert!(matches!(feed.begin(vec![(pr("gh", 1), None)]), Begun::Moved), "a newer status");
     assert!(matches!(feed.begin(vec![(pr("gh", 9), None)]), Begun::Moved), "no such row");
@@ -157,7 +157,7 @@ fn adding_me_as_reviewer_shows_me_where_the_answer_brought_the_reviewers() {
     let dir = ScratchDir::new("lists-status-add-me");
     let (mut rig, _units) = listed(&dir);
     let asked = rig.services.wall_now();
-    rig.services.lists.learn_status(vec![
+    rig.services.lists.status_feed().learn(vec![
         (pr("gh", 1), part(Some(Vec::new()), asked)),
         (pr("gh", 2), part(None, asked)),
     ]);
@@ -175,7 +175,7 @@ fn adding_me_as_reviewer_shows_me_where_the_answer_brought_the_reviewers() {
     // A later answer that does not show the write yet still shows it.
     rig.clock.advance(Duration::from_secs(5));
     let later = rig.services.wall_now();
-    rig.services.lists.learn_status(vec![(pr("gh", 1), part(Some(Vec::new()), later))]);
+    rig.services.lists.status_feed().learn(vec![(pr("gh", 1), part(Some(Vec::new()), later))]);
     assert_eq!(status_reviewers(&rig, 1).map(|shown| shown.len()), Some(1));
 }
 
@@ -197,7 +197,7 @@ fn a_removed_reviewer_stays_removed_from_a_rows_status() {
         is_group: false,
     }];
     let asked = rig.services.wall_now();
-    rig.services.lists.learn_status(vec![(pr("gh", 1), part(Some(votes), asked))]);
+    rig.services.lists.status_feed().learn(vec![(pr("gh", 1), part(Some(votes), asked))]);
     let removed = Effect::ReviewerRemoved("3".into());
     assert!(writes::record(&mut rig.services, &pr("gh", 1), removed, None));
     assert_eq!(status_reviewers(&rig, 1), Some(Vec::new()));

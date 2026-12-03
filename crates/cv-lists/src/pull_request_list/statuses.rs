@@ -22,7 +22,7 @@
 //! catch-up with another page's answer): a row whose card's listing answered after the held
 //! status's request ([`StatusRow::listed_at`]) asks again ([`RowStatuses::is_due`]), and so does a
 //! row whose listing overrules its status (a unit that is not the card's oldest brought a new
-//! rollup or votes); never while a request for it runs. A list that opens over rows with a status
+//! rollup or votes) and changed since the status's request; never while a request for it runs. A list that opens over rows with a status
 //! asked after its listing asks nothing for them. GitHub and GitLab rows ask on every relist: a
 //! vote need not change their listing. Azure DevOps lists votes but no update time, so its rows ask
 //! while not settled: the last attempt failed, the verdict is not passed (a failed row may have a
@@ -187,9 +187,26 @@ impl RowStatuses {
         let Some(held) = &row.held else {
             return true;
         };
-        let is_renewed =
-            is_relisted(row, held.asked, held.under.listed_at, now) || row.is_overruled;
+        // An overrule asks once: the request leaves under the overruling listing's mark.
+        let is_overruled = row.is_overruled && held.under.mark != row.fingerprint;
+        let is_renewed = is_relisted(row, held.asked, held.under.listed_at, now) || is_overruled;
         is_renewed && !is_settled(row, held)
+    }
+
+    /// Forgets the failures of `rows` that a status asked after them in the lists outdated: a
+    /// status dropped later (another head) does not bring them back.
+    fn forget_stale(&mut self, rows: &[StatusRow]) {
+        if self.asked.is_empty() {
+            return;
+        }
+        for row in rows {
+            let is_stale = self.asked.get(&row.storage_key).is_some_and(|asked| {
+                matches!(asked.phase, Phase::Failed(_)) && !is_current(asked, row)
+            });
+            if is_stale {
+                self.asked.remove(&row.storage_key);
+            }
+        }
     }
 
     /// Notes `rows` as asked at `now` by `asker`.

@@ -13,7 +13,7 @@ use review_core::http::{self, Class};
 use review_core::{Provider, WallTime};
 
 use super::plan::{Plan, plan};
-use super::{Asker, MAX_RUNNING, Phase, RowStatuses, StatusRow, is_current};
+use super::{Asker, MAX_RUNNING, RowStatuses, StatusRow};
 
 /// Asks for the checks of the rows on screen that need them, unless the window is not visible (then
 /// they wait). Rows of one repository that a platform batches go out in one request; a request
@@ -23,16 +23,7 @@ pub(crate) fn want(statuses: &mut RowStatuses, services: &mut Services, visible:
     if !is_visible {
         return;
     }
-    if !statuses.asked.is_empty() {
-        for row in visible {
-            let stale = statuses.asked.get(&row.storage_key).is_some_and(|asked| {
-                matches!(asked.phase, Phase::Failed(_)) && !is_current(asked, row)
-            });
-            if stale {
-                statuses.asked.remove(&row.storage_key);
-            }
-        }
-    }
+    statuses.forget_stale(visible);
     let now = services.wall_now();
     for row in visible {
         if statuses.running.len() >= MAX_RUNNING || !statuses.is_due(row, now) {

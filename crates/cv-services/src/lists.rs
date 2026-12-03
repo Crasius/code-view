@@ -53,7 +53,7 @@ use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
     Apply, ConnectionStamp, Engine, HeldStatus, Lease, ListKey, ListStore, ListView, Marks, Parts,
-    Presence, Reason, Restored, Schedule, Source, StatusPart, UnitKey, Want,
+    Presence, Reason, Restored, Schedule, Source, UnitKey, Want,
 };
 use cv_runtime::route::PullRequestKey;
 use egui::Event;
@@ -315,12 +315,6 @@ impl Lists {
     #[cfg(any(test, feature = "test-support"))]
     pub fn status_reads(&self) -> u64 {
         self.status_reads.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Takes in one status answer read on this thread (`ListStore::learn_status`); a request's task
-    /// writes through [`StatusFeed::learn`].
-    pub fn learn_status(&self, parts: Vec<(PullRequestKey, StatusPart)>) {
-        self.status_feed.learn(parts);
     }
 
     /// The row status requests of every page (`status.rs`).
