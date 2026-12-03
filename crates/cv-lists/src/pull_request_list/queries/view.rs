@@ -209,6 +209,14 @@ impl Shown {
     }
 }
 
+#[cfg(test)]
+impl ConnectionResult {
+    /// The card holds a status for the row stored under `storage_key`, as last read.
+    pub(in crate::pull_request_list) fn holds_status_for_test(&self, storage_key: &str) -> bool {
+        self.shown.statuses.get(storage_key).is_some()
+    }
+}
+
 /// Brings `card` up to date with its view (module doc) as `reader` reads it; `is_leased`: the
 /// page's last lease set holds it. A card without a key (no stamp, or a test card) keeps what it
 /// has.

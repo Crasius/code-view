@@ -38,6 +38,7 @@ fn at(seconds: i64) -> WallTime {
     WallTime::from_unix_millis(seconds * 1000)
 }
 
+/// Whether `row` asks for its status, by the wall clock the rows carry (`NOW`).
 fn due(statuses: &RowStatuses, row: &StatusRow) -> bool {
     statuses.is_due(row)
 }
@@ -367,8 +368,15 @@ fn running_checks_and_failures_ask_again_with_the_next_listing() {
     statuses.failed_for_test(&listed, "403");
     let shown = statuses.checks(&listed, Checks::Known(&pending));
     assert_eq!(shown, ChecksShown::Known(&pending), "a status asked at the failure's time");
+    assert!(!due(&statuses, &listed), "not before the next listing");
+    // A renewal of the held status that failed later, under the next listing: it is shown and
+    // asks again only with the listing after it.
+    let failed = StatusRow { listed_at: Some(at(20)), ..listed.clone() };
+    statuses.failed_for_test(&failed, "403");
+    let shown = statuses.checks(&failed, Checks::Known(&pending));
+    assert_eq!(shown, ChecksShown::Unknown("403"), "a failure later than the held status");
+    assert!(!due(&statuses, &failed), "not before the next listing");
     assert!(due(&statuses, &relisted), "a failure is tried again with the next listing");
-    assert!(!due(&statuses, &listed), "not before");
 }
 
 /// A pause holds a row's request back only where it pauses the kind the request goes out with:

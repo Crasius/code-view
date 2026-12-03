@@ -3071,6 +3071,27 @@ fn back_from_a_pull_request_asks_the_rows_status_once() {
     assert_eq!(host.status_requests(), 2, "the second list asks nothing");
 }
 
+/// A kept page whose list loaded behind another page drops its rows' statuses with the keys, which
+/// place them, and reads them again at its next shown sync (`queries/view.rs`, module doc).
+#[test]
+fn a_kept_sync_over_a_moved_view_drops_statuses_and_the_next_shown_sync_reads_them() {
+    let hold = Hold::default();
+    let (mut harness, host) = overview_with_status("lists-status-kept-sync", passed(None), &hold);
+    let ctx = harness.ctx.clone();
+    let key = "gl|acme/app|1";
+    assert!(harness.state().card("gl").holds_status_for_test(key), "read by the shown sync");
+    {
+        let Scene { services, page, clock, .. } = harness.state_mut();
+        let services = services.as_mut().expect("made in the first frame");
+        clock.advance(longest_interval());
+        kept_frames(clock, page, services, &ctx);
+    }
+    assert_eq!(asked(&host, &overview_unit(StateFilter::Open)), 2, "the kept list loaded");
+    assert!(!harness.state().card("gl").holds_status_for_test(key), "dropped with the keys");
+    harness.step();
+    assert!(harness.state().card("gl").holds_status_for_test(key), "read at the shown sync");
+}
+
 /// The pull request page read a new head: the status the lists held was asked under the old one,
 /// so it goes and the row asks at once, before the next listing.
 #[test]
@@ -3099,9 +3120,10 @@ fn a_new_head_read_on_the_page_asks_the_rows_status_at_once() {
     // The host lists the push too; its next listing renews the status once, as every listing does.
     host.answer(UnitAnswers::default().rows(&open, vec![pushed(headed)]));
     next_listing(&mut harness, &host, 2);
+    step_until(&mut harness, "the listing's renewal", |_| host.status_requests() == 3);
     harness.run_steps(5);
     assert_eq!(granted(&harness), 3, "one request at the next listing");
-    step_until(&mut harness, "the listing's renewal", |_| host.status_requests() == 3);
+    assert_eq!(host.status_requests(), 3, "one request at the next listing");
 }
 
 /// The page that asked is gone before the answer lands: the request's own task writes it, and the
@@ -3159,7 +3181,9 @@ fn a_failure_of_the_filtered_connections_own_card_survives_the_filter() {
     filter(&mut harness, Some("acme/app"));
     step_until(&mut harness, "the filter's renewal", |_| host.status_requests_of(1) == 2);
     settle(&mut harness);
-    harness.run_steps(5);
+    // The renewal ended; one frame polls it while the connection's card is still set aside.
+    wait_for_background(&mut harness);
+    harness.step();
     let asked_before = granted(&harness);
 
     filter(&mut harness, None);
