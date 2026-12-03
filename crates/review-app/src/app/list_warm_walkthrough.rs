@@ -193,9 +193,11 @@ fn searches(host: &GitHubHost) -> usize {
 
 /// The host merged the pull request after the list showed it. A pointer resting on its row reads
 /// the merge ahead: the row leaves the open list without a list request, and the page then opened
-/// from the title bar's search shows the detail read ahead without asking for it again.
+/// from the title bar's search opens over the detail read ahead, with no wait for one of its own.
+/// That the page asks no detail of its own is pinned by
+/// `a_page_opened_over_a_read_ahead_detail_counts_as_seen` (cv-lists), not here.
 #[test]
-fn a_merge_read_ahead_leaves_the_list_and_the_page_opens_without_a_request() {
+fn a_merge_read_ahead_leaves_the_list_and_the_page_opens_over_it() {
     let scratch = ScratchDir::new("list-warm-merge");
     let host = GitHubHost::with_pull_request(scratch.path());
     let mut harness = app(&scratch, &[host.connection("gh", "Acme")]);
@@ -222,7 +224,6 @@ fn a_merge_read_ahead_leaves_the_list_and_the_page_opens_without_a_request() {
         harness.step();
         frames += 1;
     }
-    // The live probe may ask the host meanwhile; the page itself asks for no detail.
     for _ in 0..10 {
         assert!(harness.query_by_label(TITLE).is_some(), "the header shows the pull request");
         assert!(harness.query_by_label("Updating…").is_none(), "over the detail read ahead");

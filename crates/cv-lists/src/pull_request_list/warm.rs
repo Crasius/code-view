@@ -100,9 +100,15 @@ enum Stage {
     Git(Load<Option<Arc<Vec<ChangedFile>>>>),
 }
 
-/// One pull request being read ahead, what it was planned under, and when its detail was asked
-/// for: [`Services::now`] for the page cache, the wall clock for the lists.
+/// One pull request being read ahead: what the read carries, and what it waits for now.
 struct Reading {
+    ask: Ask,
+    stage: Stage,
+}
+
+/// What a read carries through its stages: the row, what it was planned under, and when its detail
+/// was asked for: [`Services::now`] for the page cache, the wall clock for the lists.
+struct Ask {
     row: StatRow,
     at: ReadAt,
     /// What the landed detail named, once it landed.
@@ -110,7 +116,6 @@ struct Reading {
     depth: Depth,
     asked_at: f64,
     asked: WallTime,
-    stage: Stage,
 }
 
 #[derive(Default)]
@@ -185,7 +190,7 @@ impl Warming {
             (read.planned == *at || read.landed.as_ref() == Some(at)) && read.depth >= depth
         });
         let is_reading =
-            self.reading.iter().any(|reading| reading.row.storage_key == row.storage_key);
+            self.reading.iter().any(|reading| reading.ask.row.storage_key == row.storage_key);
         depth > Depth::Nothing
             && row.has_token
             && !is_read
@@ -212,7 +217,7 @@ impl Warming {
     /// goes that deep and its detail just came. A failure is not retried by resting again: the
     /// page the click opens shows it, with Retry.
     fn land(&mut self, services: &mut Services, reading: Reading) -> Option<Reading> {
-        let Reading { row, at, mut landed, depth, asked_at, asked, stage } = reading;
+        let Reading { ask: Ask { row, at, mut landed, depth, asked_at, asked }, stage } = reading;
         let key = key_of(&row);
         let now = services.now();
         match stage {
@@ -228,16 +233,9 @@ impl Warming {
                     services.cache.put_answer(&part, detail.clone(), asked_at, now);
                     read_images(services, &row, &detail);
                     if depth == Depth::Full && detail.summary.state == PullRequestState::Open {
-                        // Counted for the head the detail names: the row's once the lists took it.
-                        let row = StatRow {
-                            revision: Some(detail.head_sha.clone()),
-                            head_sha: Some(detail.head_sha.clone()),
-                            target_sha: Some(detail.target_sha.clone()),
-                            ..row
-                        };
-                        let stage = Stage::Detail(Box::new(Load::Idle));
-                        let reading = Reading { row, at, landed, depth, asked_at, asked, stage };
-                        return start_git(services, reading, detail);
+                        let row = counted_as(services, &key, row, &detail);
+                        let ask = Ask { row, at, landed, depth, asked_at, asked };
+                        return start_git(services, ask, detail);
                     }
                 }
             }
@@ -263,12 +261,12 @@ fn start(services: &mut Services, row: StatRow, at: ReadAt, depth: Depth) -> Opt
         if services.cache.is_stale(&part, now) { None } else { services.cache.get(&part) };
     if let Some(detail) = cached {
         read_images(services, &row, &detail);
-        let is_open = detail.summary.state == PullRequestState::Open;
-        let stage = Stage::Detail(Box::new(Load::Idle));
-        let reading = Reading { row, at, landed: None, depth, asked_at: now, asked, stage };
-        return (depth == Depth::Full && is_open)
-            .then(|| start_git(services, reading, detail))
-            .flatten();
+        if depth != Depth::Full || detail.summary.state != PullRequestState::Open {
+            return None;
+        }
+        // Counted as listed: the row carries the head this detail planted if the lists took it.
+        let ask = Ask { row, at, landed: None, depth, asked_at: now, asked };
+        return start_git(services, ask, detail);
     }
     let provider = services.provider(&row.connection_id)?;
     let (repository, number) = (row.repository_key.clone(), row.number);
@@ -279,20 +277,40 @@ fn start(services: &mut Services, row: StatRow, at: ReadAt, depth: Depth) -> Opt
             provider.pull_request(&repository, number).await
         }),
     );
-    let stage = Stage::Detail(Box::new(load));
-    Some(Reading { row, at, landed: None, depth, asked_at: now, asked, stage })
+    let ask = Ask { row, at, landed: None, depth, asked_at: now, asked };
+    Some(Reading { ask, stage: Stage::Detail(Box::new(load)) })
 }
 
-/// The git part of `reading`: the commits of `detail` in the mirror, and a small pull request's
-/// counted files.
-fn start_git(
-    services: &mut Services,
-    reading: Reading,
-    detail: PullRequestDetail,
-) -> Option<Reading> {
-    let provider = services.provider(&reading.row.connection_id)?;
+/// The row a landed `detail` of `key` is counted for: with the commits the detail names once the
+/// lists took them, so the count is the row's; else the row as listed (the lists refused the
+/// detail, or no longer hold the row).
+fn counted_as(
+    services: &Services,
+    key: &PullRequestKey,
+    row: StatRow,
+    detail: &PullRequestDetail,
+) -> StatRow {
+    let is_taken = services
+        .lists
+        .row(key)
+        .is_some_and(|held| held.head_sha.as_deref() == Some(detail.head_sha.as_str()));
+    if !is_taken {
+        return row;
+    }
+    StatRow {
+        revision: Some(detail.head_sha.clone()),
+        head_sha: Some(detail.head_sha.clone()),
+        target_sha: Some(detail.target_sha.clone()),
+        ..row
+    }
+}
+
+/// The git part of the read `ask`: the commits of `detail` in the mirror, and a small pull
+/// request's counted files.
+fn start_git(services: &mut Services, ask: Ask, detail: PullRequestDetail) -> Option<Reading> {
+    let provider = services.provider(&ask.row.connection_id)?;
     let mirrors = services.mirrors.clone();
-    let task_row = reading.row.clone();
+    let task_row = ask.row.clone();
     let mut load = Load::Idle;
     load.start(
         &services.background,
@@ -300,7 +318,7 @@ fn start_git(
             diff_stats::warm(detail, provider.as_ref(), &mirrors, &task_row).await
         }),
     );
-    Some(Reading { stage: Stage::Git(load), ..reading })
+    Some(Reading { ask, stage: Stage::Git(load) })
 }
 
 /// Reads the web images of `detail`'s description ahead.

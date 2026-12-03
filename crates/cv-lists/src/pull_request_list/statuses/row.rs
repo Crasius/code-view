@@ -69,7 +69,7 @@ impl StatusRow {
 
 /// What the listing tells about a pull request, as one number: two rows with the same one show
 /// the same head, update time, state, draft flag, votes and combined checks.
-pub(in crate::pull_request_list) fn fingerprint(summary: &PullRequestSummary) -> u64 {
+pub(super) fn fingerprint(summary: &PullRequestSummary) -> u64 {
     let mut hasher = DefaultHasher::new();
     summary.head_sha.hash(&mut hasher);
     summary.updated_at.hash(&mut hasher);

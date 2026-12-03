@@ -429,7 +429,10 @@ impl Lists {
 
     /// The pull request page of `key` opened over the read-ahead's fresh detail and asked none of
     /// its own: the lists' copy, when that detail is it, counts as the page's from now on, so a
-    /// mark on the row goes as after a read of the page's own (`ListStore::seen_on_page`).
+    /// mark on the row goes as after a read of the page's own (`ListStore::seen_on_page`). Left, by
+    /// our own choice: a listing that took the row over since the read-ahead (one that answered
+    /// inside the page cache's freshness window) ends it, and the mark stays on Back although the
+    /// page showed the change.
     pub fn seen_on_page(&self, key: &PullRequestKey) {
         self.store.seen_on_page(key);
     }

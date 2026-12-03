@@ -37,10 +37,13 @@
 //!   that lists the row for saving (`ListStore::merge_answer`, `ListStore::learn_row`), and an
 //!   answer that changes nothing saved marks nothing. A detail marks them only when a field a
 //!   listing shares with it moved: one that names only the commits saves no unit, and a restart
-//!   learns them again with the next detail. So the files one save writes agree on every
-//!   row, and neither wall times nor the order of adoption decide between them: not a clock set
-//!   back between two answers, not two answers in one millisecond, not a unit that stopped listing
-//!   the row after it brought the newest copy.
+//!   learns them again with the next detail. So the files agree on every row in all but the
+//!   commits and what a new commit clears (checks, line counts), and neither wall times nor the
+//!   order of adoption decide between them: not a clock set back between two answers, not two
+//!   answers in one millisecond, not a unit that stopped listing the row after it brought the
+//!   newest copy. Left, by our own choice: files of two saves can differ in the commits a detail
+//!   planted, and a push only a detail saw (a row without an update time, as Azure DevOps lists
+//!   them) restores with the old head and its checks until the row's first listing answers.
 //! - At adoption each saved row reaches the row merge as a saved copy with its saved `named_for`;
 //!   the unit's saved report does not decide how it merges. A saved copy is the table's merged
 //!   copy at the file's write, so the guard's copy stands whole (the module doc of `rows.rs`).

@@ -3529,7 +3529,8 @@ fn a_row_read_ahead_is_not_read_again_for_the_time_its_detail_named() {
     harness.state_mut().services().cache.mark_outdated("pr|gl|acme/app|1|");
     rest_on(&mut harness, 1);
     harness.run_steps(40);
-    cv_testkit::let_threads_run(Duration::from_millis(200));
+    // A read the rest started is in flight until the host counted it.
+    wait_for_background(&mut harness);
     assert_eq!(host.detail_requests_of(1), 1, "read for the time its detail named");
 }
 
@@ -3610,7 +3611,8 @@ fn a_page_opened_over_a_read_ahead_detail_counts_as_seen() {
     let page = cv_pr_session::session::PullRequestSession::open(pr("gl", 2), services);
     assert!(page.is_ok(), "the page opens");
     harness.run_steps(2);
-    cv_testkit::let_threads_run(Duration::from_millis(100));
+    // A detail the page started is in flight until the host counted it.
+    wait_for_background(&mut harness);
     assert_eq!(host.detail_requests_of(2), 1, "the page asked no detail of its own");
     assert!(!harness.state().card("gl").changes().is_changed("acme/app", 2), "seen on the page");
 }

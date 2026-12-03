@@ -349,7 +349,8 @@ impl Rows {
 
     /// The pull request page opened over the detail the read-ahead read last of `key` and asked
     /// none of its own (module doc): the row's last copy becomes the page's, so lists count it as
-    /// seen. True when it did; a row whose last copy came from elsewhere stays as it is.
+    /// seen. True when it did; a row whose last copy came from elsewhere stays as it is, also one a
+    /// listing took over since the read-ahead, so its mark stays although the page showed it.
     pub(crate) fn seen_on_page(&mut self, key: &PullRequestKey) -> bool {
         let Some(record) = self.records.get_mut(key) else {
             return false;

@@ -34,12 +34,12 @@
 //! and a mark it carried goes in the next sync, whether or not the read moved the view. A
 //! read-ahead's detail was seen by nobody: a row it changed is marked like a listing's change,
 //! until rested on or opened; a page opened over it counts it as the page's
-//! (`Lists::seen_on_page`). A unit whose rows the store evicted, one
-//! that comes back after that and a unit's first rows (another unit of the list answered before
-//! it) are followed: a reload of unchanged rows marks nothing, and first rows are the baseline. A
-//! page syncs its cards every frame, also while it is hidden (`PullRequestListPage::catch_up`, a
-//! read that does not count as showing the lists: [`Reader::Kept`]), so a write is followed in its
-//! own frame; a card not synced for longer than a row takes to leave lets no row leave.
+//! (`Lists::seen_on_page`). A unit whose rows the store evicted, one that comes back after that
+//! and a unit's first rows (another unit of the list answered before it) are followed: a reload of
+//! unchanged rows marks nothing, and first rows are the baseline. A page syncs its cards every
+//! frame, also while it is hidden (`PullRequestListPage::catch_up`, a read that does not count as
+//! showing the lists: [`Reader::Kept`]), so a write is followed in its own frame; a card not synced
+//! for longer than a row takes to leave lets no row leave.
 //!
 //! Row statuses ([`HeldStatuses`]): the card keeps the statuses the lists hold for its rows and its
 //! leaving rows, read in one call when the lists' marks moved (`Lists::marks`: the change count or

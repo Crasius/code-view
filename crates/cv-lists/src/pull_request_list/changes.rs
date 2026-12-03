@@ -7,12 +7,12 @@
 //! what each kind of answer reports (checks, votes, a head a detail or a REST answer adds), and the
 //! checks have their own indicator. Two limits follow: an Azure DevOps row whose listing names no
 //! source commit is marked once when a detail first names it, and two changes within one second of
-//! GitHub's clock share an update time and are marked once. The first rows a listing shows (from the page cache or its
-//! first answer) are the baseline and mark nothing, and the user's own writes move the baseline
-//! with them, so a vote of theirs never marks its row. A row stays marked until the pointer rests
-//! on it or it is opened, or until the host stops listing it. The row the pointer rested on in the
-//! last frame is followed, not marked: a change that lands under it (a read-ahead of its own
-//! detail, a listing) is never painted as a mark ([`RowChanges::take_rest`]).
+//! GitHub's clock share an update time and are marked once. The first rows a listing shows (from
+//! the page cache or its first answer) are the baseline and mark nothing, and the user's own
+//! writes move the baseline with them, so a vote of theirs never marks its row. A row stays marked
+//! until the pointer rests on it or it is opened, or until the host stops listing it. The row the
+//! pointer rested on in the last frame is followed, not marked: a change that lands under it (a
+//! read-ahead of its own detail, a listing) is never painted as a mark ([`RowChanges::take_rest`]).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
