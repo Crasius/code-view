@@ -4,7 +4,8 @@
 //! - **When the view's version moved**: the rows (one clone per change, never per frame), what the
 //!   unit notes say (each unit as a source, `sources.rs`; the first failure, the age, a saved copy,
 //!   the owner's pending refresh, a unit on its first load, the APIs, the row limit a unit
-//!   reached), the rows every unit that names them failed, the changed marks and the leaving
+//!   reached), the rows every unit that names or brings them failed (for a known row a unit of
+//!   another list, `ListView::failure`), the changed marks and the leaving
 //!   rows, and the retention of the merged and closed rows a new answer lists. A repository's list
 //!   whose own units have not answered in this run shows the rows other lists brought
 //!   (`ListView::known`): a preview in the card's body. It names no age, since the view's age is
@@ -70,8 +71,8 @@ pub(crate) struct Shown {
     /// A unit of the list has an origin of its own (answered in this run or restored from disk):
     /// the headers count the card's own rows.
     pub(super) has_own_answer: bool,
-    /// Per repository and row number, where every unit that names the row failed:
-    /// "{source}: {failure}".
+    /// Per repository and row number, where every unit that names or brings the row failed (for a
+    /// known row a unit of another list): "{source}: {failure}".
     pub(super) row_failures: HashMap<String, HashMap<u64, String>>,
     /// The web address of the repository the card lists, where the page cache held it.
     pub(super) web_url: Option<String>,
@@ -317,8 +318,9 @@ fn take_notes(card: &mut ConnectionResult, view: &ListView, has_rows: bool) {
     }
 }
 
-/// The rows of `view`, listed by `connection_id`, that every unit naming them failed, each with
-/// the source and the failure that say so.
+/// The rows of `view`, listed by `connection_id`, that every unit naming or bringing them failed
+/// (for a known row the source is a unit of another list, `ListView::failure`), each with the
+/// source and the failure that say so.
 fn row_failures(connection_id: &str, view: &ListView) -> HashMap<String, HashMap<u64, String>> {
     let mut failures: HashMap<String, HashMap<u64, String>> = HashMap::new();
     for row in view.rows.iter() {

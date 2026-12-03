@@ -372,16 +372,14 @@ fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
     }
     // Rows other lists brought, in this run or from disk, are a preview while no unit of the
     // card's own has an origin: their age and their saved copy are not the list's. The card
-    // says its own first load or the owner's refresh, and nothing else, as one without rows.
+    // says its own first load or the owner's refresh, and nothing else, as one without rows:
+    // a preview has no age of its own, so it ends at the answer time below.
     let is_preview = !card.has_own_answer();
     if card.is_loading() && (card.is_unanswered() || is_preview) {
         return Some(loading);
     }
     if card.is_checking() {
         return Some(CardFreshness::Checking { host });
-    }
-    if is_preview {
-        return None;
     }
     let answered = card.answered_wall()?;
     let exact = answered.to_date_time().map(time_text::exact).unwrap_or_default();

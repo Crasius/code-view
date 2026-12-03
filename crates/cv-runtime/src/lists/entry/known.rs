@@ -11,8 +11,11 @@
 //!
 //! The own units' answer is the list once one of them answered in this run: the known rows leave
 //! then, those its answer does not bring for good, by the store's rules. A saved own answer is the
-//! list already for every row older than it: only a unit that answered after the list's newest own
-//! answer brings a known row, so a row the own answer dropped does not come back from an older one.
+//! list already for every row older than it: only a unit whose last full answer came after the
+//! list's newest own answer brings a known row, so a row the own answer dropped does not come back
+//! from an older one. A unit's time is its last full answer, not its last answer: a delta adds ids
+//! and lists none of the old ones again, so it proves nothing about them. The rows a delta found
+//! show as known rows once their unit answers in full.
 //!
 //! A known row failed when every unit that brings it failed, whatever the list's own units do; the
 //! mark names the first of them by id. Known rows come by number, the newest first: the same rows
@@ -52,10 +55,11 @@ pub(crate) struct Known<'a> {
     pub(crate) origin: Option<Origin>,
 }
 
-/// Per row: the freshest answer among the units that bring it, and the first failed one of them
-/// while all failed.
+/// Per row: the freshest full answer among the units that bring it, and the first failed one of
+/// them while all failed.
 struct Bringers<'a> {
     row: &'a Arc<PullRequestSummary>,
+    /// That unit's last full answer.
     answered: WallTime,
     origin: Origin,
     is_all_failed: bool,
@@ -95,7 +99,7 @@ pub(crate) fn of<'a>(
     };
     let mut found: HashMap<&PullRequestKey, Bringers<'a>> = HashMap::new();
     for (id, record) in units.iter().filter(|(id, _)| !is_own(id)) {
-        let (Some(answered), Some(origin)) = (record.answered_at, record.origin) else {
+        let (Some(answered), Some(origin)) = (record.full_at, record.origin) else {
             continue;
         };
         if own_newest.is_some_and(|own| answered <= own) {

@@ -151,6 +151,34 @@ fn a_saved_own_answer_keeps_out_known_rows_older_than_it() {
     assert_eq!(view.age, Some(at(5)), "a known row names no age");
 }
 
+/// Regression (review of round b's fix2, entry 3): a delta of the overview's unit, later than the
+/// list's own saved answer, brought back after a restart a row the own answer had dropped: a delta
+/// adds ids and lists none of the old ones again, yet moved the unit's answer time. Only a unit's
+/// last full answer dates the rows it holds.
+#[test]
+fn a_peer_delta_after_the_own_answer_brings_back_no_dropped_row() {
+    let dir = ScratchDir::new("lists-known-delta");
+    let (lists, clock) = store();
+    let (overview, site) = (key(StateFilter::Open), repository("acme/app"));
+    planned(&lists, &overview, &["search"]);
+    planned(&lists, &site, &["repo:acme/app"]);
+    lists.merge_answer(&unit_key("search"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(5));
+    lists.merge_answer(&unit_key("repo:acme/app"), at(5), full(vec![row(2)]));
+    clock.advance(Duration::from_secs(4));
+    let delta = UnitRows { kind: AnswerKind::Delta, ..full(vec![row(2)]) };
+    lists.merge_answer(&unit_key("search"), at(9), delta);
+    assert_eq!((shown(&lists, &overview), shown(&lists, &site)), (vec![1, 2], vec![2]));
+
+    let next = restarted(&lists, &clock, &dir);
+    let view = next.view(&site).expect("restored");
+    assert!(
+        !view.is_known(&pr(1)),
+        "the overview's delta lists row 1 no newer than the own answer"
+    );
+    assert_eq!(shown(&next, &site), [2]);
+}
+
 /// A full answer of pull requests `numbers` that stopped at its row limit.
 fn cut_of(numbers: &[u64], total: Option<u64>) -> UnitRows {
     let rows: Vec<_> = numbers.iter().copied().map(row).collect();
@@ -201,6 +229,36 @@ fn a_known_row_fails_only_when_the_units_that_bring_it_failed() {
     lists.fail_unit(&unit_key("a"), at(2), ProviderError::Network("reset".into()));
     assert_eq!(failed(&site).as_deref(), Some("a"), "the unit that brings it failed");
     assert_eq!(failed(&site), failed(&overview), "one mark on every list that shows it");
+}
+
+/// Review of round b's fix2, entry 4: a known row two units bring is marked only once both failed.
+/// Each fails alone once, so whichever of the two a map visits first, one of the cases has the
+/// healthy one behind the failed one; both failed, the mark names the first by id.
+#[test]
+fn a_known_row_with_one_healthy_bringer_is_not_failed() {
+    let (lists, _clock) = store();
+    let (overview, site) = (key(StateFilter::Open), repository("acme/app"));
+    planned(&lists, &overview, &["a", "b"]);
+    planned(&lists, &site, &["repo:acme/app"]);
+    for id in ["a", "b"] {
+        lists.merge_answer(&unit_key(id), at(0), full(vec![row(1)]));
+    }
+    let fail = |id: &str, asked| {
+        lists.fail_unit(&unit_key(id), at(asked), ProviderError::Network("reset".into()));
+    };
+    let failed = || {
+        let view = lists.view(&site).expect("planned");
+        view.failure(&pr(1)).map(|note| note.id.to_string())
+    };
+    fail("repo:acme/app", 1);
+
+    fail("b", 2);
+    assert_eq!(failed(), None, "a still brings it");
+    lists.merge_answer(&unit_key("b"), at(3), full(vec![row(1)]));
+    fail("a", 4);
+    assert_eq!(failed(), None, "b still brings it");
+    fail("b", 5);
+    assert_eq!(failed().as_deref(), Some("a"), "both failed: the first by id");
 }
 
 /// Regression (review of round b's last round, entries 5 and 15): a preview named the age of the
