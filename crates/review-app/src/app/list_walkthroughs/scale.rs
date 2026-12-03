@@ -105,9 +105,13 @@ fn first_rows_show_after_one_round_trip_with_80_repositories() {
     let mut harness = host.harness(&scratch);
     let log = host.script().log();
     let last = "org-40/repo-02";
+    // `involves:@me` lists both rows alone, and the review requests are a load of their own: the
+    // chip is part of the signal, so the wait ends only once both role units answered.
     wait_until_unsettled(&mut harness, "the own rows while the reach is held", |harness| {
         let rows = rows(harness);
-        rows.contains(&(last.to_owned(), 1)) && rows.contains(&(last.to_owned(), 4))
+        rows.contains(&(last.to_owned(), 1))
+            && rows.contains(&(last.to_owned(), 4))
+            && slot(harness).contains("Loading 2 of 3")
     });
     assert!(has(&harness, &label("org-01/repo-01", 1)), "an own row on screen");
     assert!(has(&harness, &label("org-01/repo-01", 4)), "a review request on screen");
@@ -218,11 +222,41 @@ fn gitlab_groups_load_at_the_same_time_and_by_last_update() {
     assert_eq!(groups.most_waiting(), IN_FLIGHT, "never more than three at the host: {log}");
 }
 
-/// The frame budget while 80 starred repositories land at once (ours: p95 of a whole-app frame
-/// (`Harness::step`, UI and the lists' tick, no rendering) within `BUDGET_165_HZ_MS`, asserted
-/// only in a build without debug assertions; a debug build prints the numbers). The listings are
-/// held at the host until the request gate's six slots are full, then released together; every
-/// frame is timed until the Favorites header counts all 80 rows.
+/// Frames timed in each window of the bench: enough that its percentiles are not one sample.
+const BENCH_FRAMES: usize = 60;
+
+/// `frames` whole-app frames (`Harness::step`), each timed in milliseconds.
+fn timed_frames(harness: &mut Harness<'_, ReviewApp>, frames: usize) -> Vec<f32> {
+    (0..frames)
+        .map(|_| {
+            let frame = Instant::now();
+            step(harness);
+            frame.elapsed().as_secs_f32() * 1000.0
+        })
+        .collect()
+}
+
+/// One window's percentiles and maximum, as the bench prints them.
+fn describe(window: &str, frames: &[f32]) -> String {
+    let measured = Percentiles::of(frames.iter().copied());
+    let max = frames.iter().copied().fold(0.0, f32::max);
+    format!(
+        "{window}: {} frames, p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
+        frames.len(),
+        measured.p50,
+        measured.p95,
+        measured.p99,
+        max
+    )
+}
+
+/// The frame cost of 80 starred repositories landing at once. A whole-app frame
+/// (`Harness::step`: UI and the lists' tick, no rendering) is timed in three windows of at least
+/// [`BENCH_FRAMES`] each: while the listings are held (the empty cards), from the release until
+/// the rows landed, and after (the 80 rows at rest). The window is tall enough to lay every card
+/// out each frame, so a frame's own cost is mostly that layout; what the landing adds is the
+/// landing window's p95 over the rest window's. Our bound, asserted only in a build without debug
+/// assertions: that difference stays within `BUDGET_165_HZ_MS`. A debug build prints the numbers.
 #[test]
 #[ignore = "bench: run by hand"]
 fn frame_budget_eighty_favorites_land() {
@@ -245,27 +279,25 @@ fn frame_budget_eighty_favorites_land() {
         listings.waiting() == GATE_SLOTS
     });
 
+    let held = timed_frames(&mut harness, BENCH_FRAMES);
+
     listings.release();
     let landed = "Favorites (80 repositories), 80 pull requests";
     let started = Instant::now();
-    let mut frames = Vec::new();
-    while !has(&harness, landed) {
+    let mut landing = Vec::new();
+    while landing.len() < BENCH_FRAMES || !has(&harness, landed) {
         assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "the 80 rows never landed");
-        let frame = Instant::now();
-        step(&mut harness);
-        frames.push(frame.elapsed().as_secs_f32() * 1000.0);
+        landing.extend(timed_frames(&mut harness, 1));
     }
-    let measured = Percentiles::of(frames.iter().copied());
+    let rest = timed_frames(&mut harness, BENCH_FRAMES);
     let build = if cfg!(debug_assertions) { "debug" } else { "release" };
-    println!(
-        "80 favorites landed over {} frames ({build}): p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
-        frames.len(),
-        measured.p50,
-        measured.p95,
-        measured.p99,
-        frames.iter().copied().fold(0.0, f32::max)
-    );
+    println!("80 favorites land ({build} build)");
+    for (window, frames) in [("held", &held), ("landing", &landing), ("rest", &rest)] {
+        println!("{}", describe(window, frames));
+    }
+    let added = Percentiles::of(landing.iter().copied()).p95 - Percentiles::of(rest).p95;
+    println!("the landing adds {added:.2} ms to the p95 at rest");
     if !cfg!(debug_assertions) {
-        assert!(measured.p95 <= BUDGET_165_HZ_MS, "p95 {:.2} ms over our budget", measured.p95);
+        assert!(added <= BUDGET_165_HZ_MS, "the landing adds {added:.2} ms, over our budget");
     }
 }

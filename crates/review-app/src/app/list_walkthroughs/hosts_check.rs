@@ -329,6 +329,23 @@ fn the_log_picks_requests_by_their_query() {
 }
 
 #[test]
+fn the_log_picks_a_phases_requests_of_several_kinds() {
+    let host = GitHubListHost::start(World::generated(2, 1, 2));
+    let client = Client::to(host.uri());
+    let log = host.script().log();
+    client.get("/api/v3/user");
+    log.enter("later");
+    client.get("/api/v3/users/org-01");
+    client.get("/api/v3/repos/org-01/repo-01/pulls?state=open");
+    client.get("/api/v3/user/orgs?per_page=100");
+    let kinds = ["/api/v3/user", "/api/v3/repos/*/pulls"];
+    let picked = log.of_kinds("later", &kinds);
+    let paths: Vec<&str> = picked.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, ["/api/v3/repos/org-01/repo-01/pulls"], "the phase and the kinds: {log}");
+    assert_eq!(log.of_kinds(START, &kinds).len(), 1, "the earlier phase's own: {log}");
+}
+
+#[test]
 #[should_panic(expected = "one hold at a time")]
 fn a_second_open_hold_is_refused() {
     let host = GitHubListHost::start(World::generated(1, 1, 1));

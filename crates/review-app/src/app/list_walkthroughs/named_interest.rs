@@ -60,13 +60,18 @@ fn counts(harness: &Harness<'_, ReviewApp>) -> bool {
         || harness.query_all_by_label_contains(" pull request, ").next().is_some()
 }
 
-/// Whether a label that holds `name` says its list loads ("Pull requests: Loading", a card's
-/// header "…, expanded, loading").
+/// The labels that hold `name`, joined: a status ("org-01/repo-02: Loading") or a card's header
+/// ("Scripted GitHub, expanded, loading").
+fn labels(harness: &Harness<'_, ReviewApp>, name: &str) -> String {
+    let nodes = harness.query_all_by_label_contains(name);
+    let labels: Vec<String> =
+        nodes.map(|node| node.accesskit_node().label().unwrap_or_default()).collect();
+    labels.join(" | ")
+}
+
+/// Whether a label that holds `name` says its list loads.
 fn says_loading(harness: &Harness<'_, ReviewApp>, name: &str) -> bool {
-    harness.query_all_by_label_contains(name).any(|node| {
-        let label = node.accesskit_node().label().unwrap_or_default();
-        label.to_lowercase().contains("loading")
-    })
+    labels(harness, name).to_lowercase().contains("loading")
 }
 
 /// Ten owners with a repository each on GitHub, nine of them starred, their listings held until
@@ -94,16 +99,14 @@ fn a_repository_filter_loads_that_repository_first() {
     wait_until_unsettled(&mut harness, "the filter's card loading", |harness| {
         says_loading(harness, "Scripted GitHub, ")
     });
-    assert!(log.in_phase("filter").is_empty(), "the gate's slots are full: {log}");
+    // The own rows' checks may still reach the host: only list requests count.
+    let held = log.of_kinds("filter", &GITHUB_LISTS);
+    assert!(held.is_empty(), "the gate's slots are full: {log}");
     listings.release_one();
     wait_until_unsettled(&mut harness, "the filtered repository's rows", |harness| {
         has(harness, &label(filtered, 2)) && has(harness, &label(filtered, 1))
     });
-    let lists: Vec<_> = log
-        .in_phase("filter")
-        .into_iter()
-        .filter(|entry| GITHUB_LISTS.iter().any(|pattern| entry.is(pattern)))
-        .collect();
+    let lists = log.of_kinds("filter", &GITHUB_LISTS);
     let first = lists.first().map(|entry| entry.path.clone()).unwrap_or_default();
     assert_eq!(first, format!("/api/v3/repos/{filtered}/pulls"), "the filter's first: {log}");
     assert!(listings.waiting() >= 5, "the rest is held: {log}");
@@ -172,12 +175,7 @@ fn switching_role_shows_current_rows_without_a_load() {
         has(harness, &asked) && !has(harness, &mine) && !has(harness, &other)
     });
     assert!(slot(&harness).contains("Checked"), "still checked: {}", slot(&harness));
-    let lists: Vec<_> = log
-        .in_phase("switch")
-        .into_iter()
-        .filter(|entry| GITHUB_LISTS.iter().any(|pattern| entry.is(pattern)))
-        .collect();
-    assert!(lists.is_empty(), "no list request: {log}");
+    assert!(log.of_kinds("switch", &GITHUB_LISTS).is_empty(), "no list request: {log}");
 }
 
 /// A GitLab group of 120 merge requests in two projects: its listing reads one page of 100, so the
@@ -251,26 +249,29 @@ fn a_repository_page_opens_with_known_rows_and_checks_its_own_unit() {
     step(&mut harness);
     let known = (1..=4).all(|number| has(&harness, &label(repository, number)));
     assert!(known, "the known rows on the first frame");
+    // The page counts its rows nowhere today; this pins "no count from a preview" for the day it
+    // gets a header count.
     assert!(!counts(&harness), "no count from known rows");
     wait_until_unsettled(&mut harness, "the page's own listing held", |_| page.waiting() == 1);
-    assert!(says_loading(&harness, ""), "the page says it loads: {}", slot(&harness));
-    assert!(!counts(&harness), "no count while its own unit has not answered");
+    let status = format!("{repository}: ");
+    assert!(
+        says_loading(&harness, &status),
+        "the page says it loads: {}",
+        labels(&harness, &status)
+    );
     page.release();
-    // The page has no header that counts its rows: its own status says it checked.
     let checked = format!("{repository}: Checked");
     wait_until_unsettled(&mut harness, "its own unit checked", |harness| {
         harness.query_all_by_label_contains(&checked).next().is_some()
     });
     assert!((1..=4).all(|number| has(&harness, &label(repository, number))), "the rows stay");
-    assert!(!counts(&harness), "no count on the repository page");
-    // `GET /user` is no list: the page reads the signed-in user (reported, not pinned here).
-    let lists: Vec<_> = log
-        .in_phase("open")
-        .into_iter()
-        .filter(|entry| GITHUB_LISTS.iter().any(|pattern| entry.is(pattern)))
-        .filter(|entry| !entry.is("/api/v3/user"))
-        .collect();
-    let paths: Vec<&str> = lists.iter().map(|entry| entry.path.as_str()).collect();
+    // The page's person filter offers "Me" and asks the signed-in user for it (`PullRequestListPage::
+    // me`, `Identities`), once a run: the provider learned the login from the reach, but
+    // `current_user` reads `GET /user` again. At most that one; not a list request.
+    assert!(log.count("open", "/api/v3/user") <= 1, "the signed-in user at most once: {log}");
+    let lists = log.of_kinds("open", &GITHUB_LISTS);
+    let lists = lists.iter().filter(|entry| !entry.is("/api/v3/user"));
+    let paths: Vec<&str> = lists.map(|entry| entry.path.as_str()).collect();
     assert_eq!(paths, [format!("/api/v3/repos/{repository}/pulls")], "its own unit once: {log}");
     let journal = journal(&harness);
     let own = journal.lines().filter(|line| line.contains(repository) && line.contains(" loaded "));

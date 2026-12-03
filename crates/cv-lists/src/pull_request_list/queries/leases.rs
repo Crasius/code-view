@@ -296,9 +296,13 @@ impl Leasing {
         let mut served = Vec::new();
         let mut owed = Vec::new();
         for (key, at) in &self.asked {
+            // A landing writes the store before it leaves the flight: read in the other order, a
+            // load that lands between the reads shows as neither served nor flying and the card's
+            // ask is owed a second time.
+            let is_flying = lists.is_loading(key);
             if lists.is_served(key, *at) {
                 served.push(key.clone());
-            } else if keys.contains(key) && !lists.is_checking(key) && !lists.is_loading(key) {
+            } else if keys.contains(key) && !is_flying && !lists.is_checking(key) {
                 owed.push(key.clone());
             }
         }
