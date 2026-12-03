@@ -34,11 +34,16 @@ pub(crate) fn optional_user(dto: Option<UserDto>) -> UserIdentity {
     dto.map_or_else(ghost, user)
 }
 
-/// GraphQL actor; bots and mannequins without a database id use their login as id.
+/// GraphQL actor; bots and mannequins without a database id use their login as id. The reserved
+/// login of deleted accounts maps to `ghost()` here as in `user`, so the rule holds for both APIs
+/// whether GraphQL names that account as null or as an object.
 pub(crate) fn actor(dto: Option<ActorDto>) -> UserIdentity {
     let Some(dto) = dto else {
         return ghost();
     };
+    if dto.login == GHOST_LOGIN {
+        return ghost();
+    }
     UserIdentity {
         id: dto.database_id.map_or_else(|| dto.login.clone(), |id| id.to_string()),
         display_name: dto.name.filter(|name| !name.is_empty()).unwrap_or_else(|| dto.login.clone()),
@@ -121,6 +126,8 @@ mod tests {
         let deleted = r#"{"id":10137,"login":"ghost","avatar_url":"https://a/u/10137?v=4"}"#;
         assert_eq!(user(parse(deleted)), actor(None));
         assert_eq!(optional_user(Some(parse(deleted))), optional_user(None));
+        let named = r#"{"login":"ghost","databaseId":10137,"avatarUrl":"https://a/u/10137?v=4"}"#;
+        assert_eq!(actor(Some(parse(named))), actor(None));
     }
 
     #[test]
