@@ -17,8 +17,9 @@
 //! gone, and the next row takes its part; two or more rows at the top edge that move together (a
 //! repository's section that moves up as a block) keep their place. A card's header that moved is
 //! followed as it is: cards keep their order and nothing in a card is ordered above its header, so
-//! it moves only by a change above it. When the last rows still found moved differently, nothing
-//! is placed, rows that came or went above included. When the row at the top edge did not move,
+//! it moves only by a change above it; a header that takes a dropped row's part is followed so too.
+//! When the last rows still found are body rows that moved differently, nothing is placed, rows
+//! that came or went above included. When the row at the top edge did not move,
 //! nothing is placed, so whatever changes below it (a card or a section that opens or closes, a
 //! row that leaves) changes on screen as it does without the anchor.
 //!
@@ -361,16 +362,17 @@ mod tests {
         Kept { card, index, id, place, top: 0.0 }
     }
 
-    /// A card's height summed in `f64` is the paint's `f32` height within the rounding of an
-    /// `f32` sum (each addition off by at most one step of its result), open, closed and in
-    /// between.
+    /// A card's height summed in `f64` is the paint's `f32` height within four `f32` steps of the
+    /// height, open, closed and in between: the rows' heights are whole points but the leaving
+    /// row's, so the `f32` sum of the body rounds only where it crosses a power of two, then once
+    /// for the opening and once for the header.
     #[test]
     fn a_cards_height_in_f64_is_its_painted_height_within_the_f32_rounding() {
         let cards = Cards::new();
         for opening in [1.0, 0.0, 0.37] {
             let group = cards.first(0.41, opening);
             let (painted, summed) = (f64::from(group.height()), group.height_as::<f64>());
-            let bound = f64::from(f32::EPSILON) * summed * f64::from(ROWS + 3);
+            let bound = 4.0 * f64::from(f32::EPSILON) * summed;
             assert!((painted - summed).abs() <= bound, "opening {opening}: {painted} {summed}");
         }
     }

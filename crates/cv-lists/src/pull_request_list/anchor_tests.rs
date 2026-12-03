@@ -349,14 +349,16 @@ fn a_collapsed_card_at_the_top_edge(name: &str) -> (Harness<'static, Scene>, [Ho
 }
 
 /// The owner expands `gl-2`; frame by frame until the rows drawn stand still ([`Stillness`]),
-/// within [`OPENING_CAP`] frames, `gl-2`'s header keeps its rectangle. `before_frame` runs before
-/// each frame with its number.
+/// within [`OPENING_CAP`] frames, `gl-2`'s header keeps its rectangle, and once they rest `gl-3`'s
+/// first row (201) stands lower than before, or below the screen: the card opened. `before_frame`
+/// runs before each frame with its number.
 fn opens_in_place(
     harness: &mut Harness<'_, Scene>,
     what: &str,
     mut before_frame: impl FnMut(&mut Harness<'_, Scene>, usize),
 ) {
     let before = header(harness, "gl-2");
+    let below = place(harness, 201).expect("gl-3's first row drawn below the closed card");
     harness.state_mut().apply(ListAction::ToggleConnectionCard("gl-2".into()));
     let mut stillness = Stillness::default();
     for frame in 0..OPENING_CAP {
@@ -368,6 +370,11 @@ fn opens_in_place(
             "{what}, frame {frame}: the header at {now:?}, was at {before:?}"
         );
         if stillness.after_frame(harness) {
+            let now = place(harness, 201);
+            assert!(
+                now.is_none_or(|now| now.top() > below.top() + 0.5),
+                "{what}: gl-3's first row at {now:?}, was at {below:?}: the card did not open"
+            );
             return;
         }
     }
@@ -399,8 +406,8 @@ fn a_card_opening_below_its_header_at_the_top_edge_keeps_it_when_a_row_lands_abo
 }
 
 /// (q) As (o), with nothing changing above: the header keeps its rectangle in every frame of the
-/// card's eased opening. Passes before the change too, by design: the header did not move, so
-/// nothing is placed.
+/// card's eased opening, and the opening moves the next card's rows down. Passes before the change
+/// too, by design: the header did not move, so nothing is placed.
 #[test]
 fn a_card_opening_below_its_header_at_the_top_edge_leaves_the_header_in_place() {
     let (mut harness, [opened, above]) =
