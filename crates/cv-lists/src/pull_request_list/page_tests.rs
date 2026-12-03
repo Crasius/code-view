@@ -1314,6 +1314,9 @@ fn kept_frames(
         hidden_frame(page, services, ctx);
         services.lists.quiet() && services.background.running() == 0
     });
+    // A load can land after the last frame's catch-up and before its check: one more frame lets
+    // the kept page sync what landed.
+    hidden_frame(page, services, ctx);
 }
 
 /// The journal's load lines of `unit`, oldest first.

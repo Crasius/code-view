@@ -14,8 +14,8 @@ workspace = true
 doctest = false
 
 [features]
-# The gate's slot reading (`http::slots`) for other crates' tests. Enabled only from
-# [dev-dependencies].
+# The gate's test seams for other crates' tests: the slot reading (`http::slots`) and the aging
+# setter (`http::set_aging`). Enabled only from [dev-dependencies].
 test-support = []
 
 [dependencies]

@@ -147,6 +147,38 @@ async fn a_background_request_goes_first_in_its_own_room_after_the_aging_bound()
     later.await.expect("the later visible request");
 }
 
+/// The aging is a field of each gate, which the test seam `budget::set_aging` sets for one host
+/// and API: switched off, a visible request that waited 11 s does not pass a new user request; at
+/// the default it does.
+#[tokio::test(start_paused = true)]
+async fn aging_switched_off_keeps_the_order_of_classes() {
+    let cases = [
+        ("https://aging-default.test", None, Class::Visible),
+        ("https://aging-off.test", Some(Duration::MAX), Class::User),
+    ];
+    for (origin, aging, first) in cases {
+        if let Some(aging) = aging {
+            budget::set_aging(origin, Api::Rest, aging);
+        }
+        let gate = super::of(origin, Api::Rest);
+        let busy = hold(&gate, Class::Visible, 6).await;
+        let order = Arc::new(AtomicUsize::new(0));
+        let visible = queue(&gate, Class::Visible, &order);
+        settle().await;
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let user = queue(&gate, Class::User, &order);
+        settle().await;
+        let mut busy = busy.into_iter();
+        drop(busy.next());
+        settle().await;
+        drop(busy);
+        let (visible_turn, _visible) = visible.await.expect("the visible request");
+        let (user_turn, _user) = user.await.expect("the user request");
+        let turn = if first == Class::User { user_turn } else { visible_turn };
+        assert_eq!(turn, 0, "{origin}: the {first:?} request takes the first free slot");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn retry_now_sends_one_probe_and_keeps_the_pause_on_a_limit_answer() {
     let gate = gate();

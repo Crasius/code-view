@@ -630,9 +630,21 @@ impl Held {
         self.gate.open();
     }
 
+    /// Lets one held answer go out, whichever the relay's threads wake first; the others keep
+    /// waiting. An answer must wait: a release with none held would let the next one pass.
+    pub(crate) fn release_one(&self) {
+        self.gate.release_one();
+    }
+
     /// How many answers wait right now.
     pub(crate) fn waiting(&self) -> usize {
         self.gate.state().waiting
+    }
+
+    /// The most answers that waited at one time since the hold began: how many requests of the
+    /// paths it names were in flight together.
+    pub(crate) fn most_waiting(&self) -> usize {
+        self.gate.state().most_waiting
     }
 }
 
@@ -646,7 +658,8 @@ impl Drop for Held {
     }
 }
 
-/// Closed until [`Gate::open`]; [`Gate::wait`] blocks the relay's thread until then.
+/// Closed until [`Gate::open`]; [`Gate::wait`] blocks the relay's thread until then, or until a
+/// permit of [`Gate::release_one`] lets it pass.
 #[derive(Default)]
 struct Gate {
     state: Mutex<GateState>,
@@ -658,6 +671,10 @@ struct GateState {
     is_open: bool,
     /// Relay threads blocked in [`Gate::wait`].
     waiting: usize,
+    /// The most threads blocked at one time.
+    most_waiting: usize,
+    /// Threads [`Gate::release_one`] let pass that have not passed yet.
+    permits: usize,
 }
 
 impl Gate {
@@ -674,12 +691,38 @@ impl Gate {
         self.changed.notify_all();
     }
 
+    fn release_one(&self) {
+        let mut state = self.state();
+        assert!(state.waiting > state.permits, "no held answer to release");
+        state.permits += 1;
+        self.changed.notify_all();
+    }
+
     fn wait(&self) {
         let mut state = self.state();
         state.waiting += 1;
-        while !state.is_open {
+        state.most_waiting = state.most_waiting.max(state.waiting);
+        while !state.is_open && state.permits == 0 {
             state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        if !state.is_open {
+            state.permits -= 1;
         }
         state.waiting -= 1;
     }
+}
+
+/// A release past the held answers is refused: with one answer held, a second `release_one` would
+/// leave a permit that lets the next request through unheld (`Held::release_one`).
+#[test]
+fn a_release_past_the_held_answers_is_refused() {
+    let gate = Gate::default();
+    gate.state().waiting = 1;
+    gate.release_one();
+    assert_eq!(gate.state().permits, 1, "the release of the one held answer is taken");
+    let past = std::panic::catch_unwind(|| gate.release_one());
+    let message = past.expect_err("a second release is refused");
+    let message = message.downcast_ref::<&str>().copied().unwrap_or_default();
+    assert_eq!(message, "no held answer to release");
+    assert_eq!(gate.state().permits, 1, "the refused release leaves no permit");
 }
