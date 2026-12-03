@@ -108,10 +108,16 @@ impl ListStore {
         state.prune();
     }
 
-    /// The list of `key` has a recipe: [`Self::set_recipe`] set one, or the saved units brought
-    /// it, and no change of its connection and no eviction dropped it since.
+    /// The list of `key` is planned and can load: it has a recipe ([`Self::set_recipe`] set one, or
+    /// the saved entries brought it) and the store holds a record of every unit the recipe names.
+    /// A list restored without its units (only answered units are saved) is planned again.
     pub fn has_recipe(&self, key: &ListKey) -> bool {
-        self.lock().entries.contains_key(key)
+        let state = self.lock();
+        let Some(entry) = state.entries.get(key) else {
+            return false;
+        };
+        let held = state.units.get(&key.connection);
+        entry.recipe.iter().all(|id| held.is_some_and(|units| units.contains_key(id)))
     }
 
     /// Replaces `holder`'s whole lease set. The owner's wants of the units only the old set reached

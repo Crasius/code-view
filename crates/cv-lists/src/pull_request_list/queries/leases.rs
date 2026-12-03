@@ -23,7 +23,9 @@
 //!   back is not asked a second time.
 //! - **A repository page the owner opened**: its lists without an answer of their own in this run
 //!   are owed as by the owner's refresh, so the first frame that leases them asks them by the owner;
-//!   the rows other lists brought show meanwhile (`Lists::view`, known rows). Opened by hand means
+//!   one whose load flies (the Favorites lane's, or the page's own before the owner left and came
+//!   back) is not asked again, its load answers it. The rows other lists brought show meanwhile
+//!   (`Lists::view`, known rows). Opened by hand means
 //!   the shown page built its cards for the first time (a navigation: the menu, a row's or a
 //!   section's arrow, a footer, back and forward) or for a state the owner switched to on it
 //!   (`listing::Asked::ByOwner`). A first build without a list (no stamp of the connection yet)
@@ -227,8 +229,9 @@ impl Leasing {
     /// The cards were rebuilt for `keys`: only the debts to cards that are still there stay. A
     /// repository page the owner opened (`Asked::ByOwner`: the shown page, on its first build with
     /// a list or the owner's state switch) owes its lists without an answer of their own in this
-    /// run the owner's refresh; a rebuild the app makes (a connection changed, a read-ahead, the
-    /// overview's, whose groups ask when expanded) asks nothing (module doc).
+    /// run the owner's refresh, unless a load of theirs flies: that load answers them, and a second
+    /// request would ask the host the same again. A rebuild the app makes (a connection changed, a
+    /// read-ahead, the overview's, whose groups ask when expanded) asks nothing (module doc).
     pub(super) fn rebuilt(&mut self, services: &Services, keys: &HashSet<&ListKey>, asked: Asked) {
         let is_switch = std::mem::take(&mut self.is_switched);
         let by_hand = asked == Asked::ByOwner && !keys.is_empty();
@@ -240,7 +243,8 @@ impl Leasing {
                 let answered = |note: &UnitNote| note.origin == Some(Origin::Answered);
                 services.lists.view(key).is_some_and(|view| view.units.iter().any(answered))
             };
-            let unanswered = keys.iter().filter(|key| !is_answered(key)).map(|key| (*key).clone());
+            let is_waiting = |key: &&&ListKey| !is_answered(key) && !services.lists.is_loading(key);
+            let unanswered = keys.iter().filter(is_waiting).map(|key| (*key).clone());
             self.refresh(services, unanswered.collect::<Vec<_>>());
         }
     }

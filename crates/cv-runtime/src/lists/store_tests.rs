@@ -1153,6 +1153,38 @@ fn sorted(store: &ListStore, key: &ListKey) -> Vec<u64> {
     numbers
 }
 
+/// Regression (review of round b's last round, entry 7): a list shown in the last run whose unit
+/// never answered came back from disk without its unit (only an answered unit is saved), and
+/// `has_recipe` said it was planned, so no card planned it again: no request ever left and an ask
+/// by hand did nothing. A list is planned only while the store holds every unit its recipe names.
+#[test]
+fn a_restored_entry_without_its_unit_is_planned_again() {
+    let dir = cv_testkit::ScratchDir::new("lists-restored-without-unit");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let site = repository("acme/app");
+    planned(&store, &site, &["repo:acme/app"]);
+    assert!(store.has_recipe(&site));
+    store.fail_unit(&unit_key("repo:acme/app"), at(0), ProviderError::Network("offline".into()));
+    assert_eq!(shown(&store, &site), Vec::<u64>::new(), "shown, so its entry is saved");
+    store.save(&cold);
+    cold.flush();
+
+    let restarted = ListStore::new(Arc::new(clock.clone()));
+    restarted.adopt(restore(&cold, clock.wall()));
+    assert!(!restarted.has_recipe(&site), "its unit did not come back");
+    // What a card does: it plans a list without a recipe.
+    planned(&restarted, &site, &["repo:acme/app"]);
+    assert!(restarted.has_recipe(&site));
+    let facts = |store: &ListStore| {
+        store.facts().into_iter().find(|facts| facts.key == unit_key("repo:acme/app"))
+    };
+    assert!(facts(&restarted).is_some(), "the engine sees the unit");
+    restarted.want(std::slice::from_ref(&site), Want { by_user: true, class: 0 }, at(1));
+    let pending = facts(&restarted).and_then(|facts| facts.pending);
+    assert!(pending.is_some_and(|pending| pending.want.by_user), "an ask by hand reaches it");
+}
+
 /// A repository's list whose own unit has not answered in this run shows the rows the store
 /// already holds for that repository, with the age and origin of the units that brought them. A
 /// role list takes only rows that prove the role: those a list of the same role kept, never rows

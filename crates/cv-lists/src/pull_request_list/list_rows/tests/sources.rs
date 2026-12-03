@@ -28,6 +28,7 @@ use crate::pull_request_list::queries::{CardFreshness, Moment, card_freshness};
 use crate::pull_request_list::{ListSource, PullRequestListPage};
 
 mod known;
+mod opening;
 
 const START: WallTime = WallTime::from_unix_millis(1_700_000_000_000);
 
@@ -43,6 +44,9 @@ struct Host {
     whole: Arc<Mutex<HashMap<String, UnitRows>>>,
     asked: Arc<Mutex<Vec<String>>>,
     overview: Vec<&'static str>,
+    /// The repository page and the Favorites lane list a repository through one unit
+    /// ([`shared_unit`]), as every provider plans it.
+    shares_units: bool,
 }
 
 impl Host {
@@ -69,6 +73,11 @@ impl Script for Host {
     fn list_units(&self, ask: &ListAsk) -> Listed {
         let named = ask.repository.clone().or_else(|| ask.repositories.first().cloned());
         let units = match named {
+            Some(label) if self.shares_units => {
+                let id = format!("repo:{label}:{}", ask.state.name());
+                let id = review_core::listing::UnitId::new(&id);
+                vec![review_core::listing::ListUnit { id, label, ..ask_unit(ask) }]
+            }
             Some(label) => vec![review_core::listing::ListUnit { label, ..ask_unit(ask) }],
             None if self.overview.is_empty() => vec![ask_unit(ask)],
             None => self.overview.iter().map(|id| unit(id)).collect(),
@@ -116,6 +125,11 @@ fn favorite_unit(repository: &str) -> String {
         ..crate::pull_request_list::queries::ask(PullRequestScope::Visible, StateFilter::Open, None)
     };
     ask_unit(&ask).id.to_string()
+}
+
+/// The one unit of `repository` in state Open of a host that [`Host::shares_units`].
+fn shared_unit(repository: &str) -> String {
+    format!("repo:{repository}:{}", StateFilter::Open.name())
 }
 
 /// The repository page's unit of `repository` in its default filters.
