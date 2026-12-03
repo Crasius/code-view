@@ -223,20 +223,18 @@ fn a_current_status_in_the_store_is_not_asked_again() {
 }
 
 /// A unit that is not the card's oldest brought a rollup that overrules the status, while the
-/// card's age stood: the row asks once. A settled Azure DevOps row does not.
+/// card's age stood: the row asks once, on Azure DevOps too (the changed listing unsettles it).
 #[test]
 fn a_row_the_listing_overrules_asks_once() {
-    let mut statuses = RowStatuses::default();
-    let held = answered(row(ProviderKind::GitHub, true), Some(status(CheckState::Failed)));
-    assert!(!due(&statuses, &held), "not relisted");
-    let overruled = StatusRow { is_overruled: true, fingerprint: 2, ..held };
-    assert!(due(&statuses, &overruled));
-    statuses.running_for_test(&overruled);
-    assert!(!due(&statuses, &overruled), "asked");
-
-    let azure = answered(row(ProviderKind::AzureDevOps, true), Some(status(CheckState::Passed)));
-    let overruled = StatusRow { is_overruled: true, fingerprint: 2, ..azure };
-    assert!(!due(&RowStatuses::default(), &overruled), "settled");
+    for kind in [ProviderKind::GitHub, ProviderKind::AzureDevOps] {
+        let mut statuses = RowStatuses::default();
+        let held = answered(row(kind, true), Some(status(CheckState::Passed)));
+        assert!(!due(&statuses, &held), "{kind:?}: not relisted");
+        let overruled = StatusRow { is_overruled: true, fingerprint: 2, ..held };
+        assert!(due(&statuses, &overruled), "{kind:?}");
+        statuses.running_for_test(&overruled);
+        assert!(!due(&statuses, &overruled), "{kind:?}: asked");
+    }
 }
 
 /// A status asked under the overruling listing that is still overruled (the wall clock was set

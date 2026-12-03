@@ -22,8 +22,8 @@
 //! catch-up with another page's answer): a row whose card's listing answered after the held
 //! status's request ([`StatusRow::listed_at`]) asks again ([`RowStatuses::is_due`]), and so does a
 //! row whose listing overrules its status (a unit that is not the card's oldest brought a new
-//! rollup or votes) and changed since the status's request; never while a request for it runs. A list that opens over rows with a status
-//! asked after its listing asks nothing for them. GitHub and GitLab rows ask on every relist: a
+//! rollup or votes) and changed since the status's request; never while a request for it runs. A
+//! list that opens over rows with a status asked after its listing asks nothing for them. GitHub and GitLab rows ask on every relist: a
 //! vote need not change their listing. Azure DevOps lists votes but no update time, so its rows ask
 //! while not settled: the last attempt failed, the verdict is not passed (a failed row may have a
 //! check running; no checks counts as settled), or the listing changed (head, state, votes,
