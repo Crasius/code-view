@@ -1,7 +1,13 @@
 //! Which rows of a listing changed since the user last saw them; the row's left edge says so
-//! (`list_rows::edge`). A row counts as changed when an answer of the host shows it new, or with
-//! another head, update time, state, draft flag or votes than the rows shown before
-//! ([`super::statuses::fingerprint`]). The first rows a listing shows (from the page cache or its
+//! (`list_rows::edge`). A row counts as changed when an answer of the host shows it new, or in
+//! another state of the host's than the rows shown before ([`host_state`]): where the row carries
+//! an update time, that time, its state and its draft flag; where it carries none (Azure DevOps),
+//! its head, state, draft flag and each reviewer's vote. One change of the host is marked once,
+//! whichever answer shows it first: the copies that follow at the same update time differ only in
+//! what each kind of answer reports (checks, votes, a head a detail or a REST answer adds), and the
+//! checks have their own indicator. Two limits follow: an Azure DevOps row whose listing names no
+//! source commit is marked once when a detail first names it, and two changes within one second of
+//! GitHub's clock share an update time and are marked once. The first rows a listing shows (from the page cache or its
 //! first answer) are the baseline and mark nothing, and the user's own writes move the baseline
 //! with them, so a vote of theirs never marks its row. A row stays marked until the pointer rests
 //! on it or it is opened, or until the host stops listing it. The row the pointer rested on in the
@@ -9,17 +15,16 @@
 //! detail, a listing) is never painted as a mark ([`RowChanges::take_rest`]).
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use review_core::PullRequestSummary;
-
-use super::statuses::fingerprint;
 
 /// A row of one listing: its repository and number.
 pub(crate) type RowKey = (String, u64);
 
 #[derive(Default)]
 pub(crate) struct RowChanges {
-    /// The fingerprint of every row shown; `None` before the first rows.
+    /// The host state of every row shown; `None` before the first rows.
     shown: Option<HashMap<RowKey, u64>>,
     changed: HashSet<RowKey>,
     /// The lists' change count at the last look for the page's reads ([`Self::seen_on_page`]);
@@ -32,17 +37,17 @@ pub(crate) struct RowChanges {
 impl RowChanges {
     /// `rows`, if any, are the baseline.
     pub(crate) fn new(rows: Option<&[PullRequestSummary]>) -> Self {
-        Self { shown: rows.map(fingerprints), changed: HashSet::new(), looked_at: None, rest: None }
+        Self { shown: rows.map(host_states), changed: HashSet::new(), looked_at: None, rest: None }
     }
 
     /// The rows on screen changed by the user's own writes: the new baseline, nothing marked.
     pub(crate) fn follow(&mut self, rows: &[PullRequestSummary]) {
-        self.shown = Some(fingerprints(rows));
+        self.shown = Some(host_states(rows));
     }
 
     /// An answer of the host: marks the rows it shows new or changed against the rows shown before.
     pub(crate) fn answered(&mut self, rows: &[PullRequestSummary]) {
-        let now = fingerprints(rows);
+        let now = host_states(rows);
         if let Some(before) = &self.shown {
             let changed = now.iter().filter(|(key, print)| before.get(*key) != Some(*print));
             let count = self.changed.len();
@@ -94,13 +99,31 @@ impl RowChanges {
     }
 }
 
-fn fingerprints(rows: &[PullRequestSummary]) -> HashMap<RowKey, u64> {
-    rows.iter().map(|row| ((row.repository_key.clone(), row.number), fingerprint(row))).collect()
+fn host_states(rows: &[PullRequestSummary]) -> HashMap<RowKey, u64> {
+    rows.iter().map(|row| ((row.repository_key.clone(), row.number), host_state(row))).collect()
+}
+
+/// What of `row` only a change on the host moves, as one number (module doc): its state and draft
+/// flag, and its update time, or, for a row without one, its head and each reviewer's vote.
+fn host_state(row: &PullRequestSummary) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    row.state.hash(&mut hasher);
+    row.is_draft.hash(&mut hasher);
+    if let Some(updated_at) = row.updated_at {
+        updated_at.hash(&mut hasher);
+    } else {
+        row.head_sha.hash(&mut hasher);
+        for reviewer in &row.reviewers {
+            reviewer.identity.id.hash(&mut hasher);
+            reviewer.vote.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 #[cfg(test)]
 mod tests {
-    use review_core::{ReviewVote, Reviewer, UserIdentity};
+    use review_core::{PullRequestSummary, ReviewVote, Reviewer, UserIdentity};
 
     use super::RowChanges;
     use crate::pull_request_list::list_rows::tests::row;
@@ -132,6 +155,69 @@ mod tests {
         changes.follow(&[voted.clone(), pushed.clone(), row(3)]);
         changes.answered(&[voted, pushed, row(3)]);
         assert!(!changes.is_changed("group/app", 1), "the user's own vote");
+    }
+
+    /// Row `number` with the update time `seconds` after its creation.
+    fn updated(number: u64, seconds: u64) -> PullRequestSummary {
+        let row = row(number);
+        let updated_at = Some(row.created_at + std::time::Duration::from_secs(seconds));
+        PullRequestSummary { updated_at, ..row }
+    }
+
+    fn approved_by(id: &str) -> Reviewer {
+        Reviewer {
+            identity: UserIdentity { id: id.into(), ..UserIdentity::default() },
+            vote: ReviewVote::Approved,
+            is_required: false,
+            is_group: false,
+        }
+    }
+
+    /// A vote moved the update time. One listing answers the new time without the votes, checks or
+    /// head (a REST answer), the next at the same time with all of them (the full search): one
+    /// change of the host, marked once.
+    #[test]
+    fn a_change_two_listings_answer_in_turn_is_marked_once() {
+        let mut changes = RowChanges::new(Some(&[updated(1, 0)]));
+        let rest = PullRequestSummary { head_sha: None, ..updated(1, 60) };
+        changes.answered(std::slice::from_ref(&rest));
+        assert!(changes.is_changed("group/app", 1), "the vote moved the update time");
+        changes.seen("group/app", 1);
+
+        let full = PullRequestSummary {
+            reviewers: vec![approved_by("ada")],
+            checks: Some(review_core::RunStatus::Succeeded),
+            ..updated(1, 60)
+        };
+        changes.answered(&[full]);
+        assert!(
+            !changes.is_changed("group/app", 1),
+            "the same change, as the full search shows it"
+        );
+    }
+
+    /// Two changes of the host, the first seen before the second came: each is marked.
+    #[test]
+    fn two_changes_of_the_host_are_marked_twice() {
+        let mut changes = RowChanges::new(Some(&[updated(1, 0)]));
+        changes.answered(&[updated(1, 60)]);
+        assert!(changes.is_changed("group/app", 1), "the first change");
+        changes.seen("group/app", 1);
+        changes.answered(&[updated(1, 60)]);
+        assert!(!changes.is_changed("group/app", 1), "seen and unchanged since");
+        changes.answered(&[updated(1, 120)]);
+        assert!(changes.is_changed("group/app", 1), "the second change");
+    }
+
+    /// A row without an update time (Azure DevOps) is marked by its head and its votes.
+    #[test]
+    fn a_row_without_an_update_time_is_marked_by_its_head_and_votes() {
+        let mut changes = RowChanges::new(Some(&[row(1), row(2)]));
+        let pushed = PullRequestSummary { head_sha: Some("pushed".into()), ..row(1) };
+        let voted = PullRequestSummary { reviewers: vec![approved_by("ada")], ..row(2) };
+        changes.answered(&[pushed, voted]);
+        assert!(changes.is_changed("group/app", 1), "a push");
+        assert!(changes.is_changed("group/app", 2), "a vote");
     }
 
     #[test]

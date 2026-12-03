@@ -64,7 +64,8 @@ use super::pauses::Pauses;
 pub(crate) use ask::want;
 use plan::{Plan, lists_votes, plan};
 pub(crate) use row::StatusRow;
-pub(super) use row::fingerprint;
+#[cfg(test)]
+use row::fingerprint;
 
 /// Requests of a page in flight at once; further rows wait their turn.
 const MAX_RUNNING: usize = 4;

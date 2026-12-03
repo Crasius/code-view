@@ -3546,3 +3546,49 @@ fn a_row_a_detail_moved_out_of_the_filter_leaves_eased() {
     });
     assert_eq!(numbers(&harness), Some(vec![1]));
 }
+
+/// A card of two units that both list row 1. A vote moved its update time; the first unit answers
+/// the new time without votes, checks or head, the second, held until the user saw the mark, at
+/// the same time with all of them. One change of the host: marked once.
+#[test]
+fn one_host_change_two_units_answer_in_turn_is_marked_once() {
+    let at = |seconds| searched_at(row("acme/app", 1), seconds);
+    let answers = |first: PullRequestSummary, second: PullRequestSummary| {
+        UnitAnswers::default().rows("mine:a", vec![first]).rows("mine:b", vec![second])
+    };
+    let host = Host { is_split: true, ..Host::new(answers(at(0), at(0))) };
+    let mut harness = page("lists-one-change-two-units", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+
+    let hold = Hold::default();
+    let full = PullRequestSummary {
+        reviewers: vec![Reviewer {
+            identity: someone_else(),
+            vote: review_core::ReviewVote::Approved,
+            is_required: false,
+            is_group: false,
+        }],
+        checks: Some(review_core::RunStatus::Succeeded),
+        head_sha: Some("a".repeat(40)),
+        ..at(60)
+    };
+    host.answer(answers(at(60), full).held("mine:b", &hold));
+    harness.state().clock.advance(Duration::from_secs(5));
+    harness.state_mut().apply(ListAction::RefreshCard("gl".into()));
+    step_until(&mut harness, "the first unit's answer", |harness| {
+        harness.state().card("gl").changes().is_changed("acme/app", 1)
+    });
+    harness.state_mut().page.queries.seen(&pr("gl", 1));
+    // The sync after the look takes no new copy: the next one is not the looked-at row's.
+    harness.run_steps(2);
+    assert!(!harness.state().card("gl").changes().is_changed("acme/app", 1), "seen");
+
+    hold.release();
+    step_until(&mut harness, "the second unit's answer", |harness| {
+        let services = harness.state().services.as_ref().expect("made in the first frame");
+        services.lists.row(&pr("gl", 1)).is_some_and(|row| row.checks.is_some())
+    });
+    settle(&mut harness);
+    let card = harness.state().card("gl");
+    assert!(!card.changes().is_changed("acme/app", 1), "the same change, not a second one");
+}
