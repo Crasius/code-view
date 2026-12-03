@@ -70,10 +70,18 @@ fn files(dir: &Path) -> Vec<(String, u64, Option<SystemTime>)> {
 
 /// Regression for the brief's decision 1: a status is never saved, so status answers on an idle
 /// list write no file, also once the time-only save of an unchanged unit would be due.
+///
+/// The shown list's own refresh falls due inside the six minutes (its interval, 120 s and its
+/// jitter) and its answer moves the change count from the background task, whenever that runs: the
+/// host holds that answer until the end, so only the status answers can move the count here.
 #[test]
 fn an_idle_list_with_status_answers_writes_no_file() {
     let dir = ScratchDir::new("lists-status-no-file");
-    let (mut rig, _units) = listed(&dir);
+    let (mut rig, units) = listed(&dir);
+    let hold = Hold::default();
+    units.answer_with(
+        UnitAnswers::default().rows("mine:open", vec![row(1), row(2)]).held("mine:open", &hold),
+    );
     assert!(rig.services.lists.cold.flush_within(Duration::from_secs(30)), "the writer is stuck");
     let before = files(dir.path());
     let changes = rig.services.lists.changes();
@@ -85,8 +93,11 @@ fn an_idle_list_with_status_answers_writes_no_file() {
         rig.frame();
         assert_eq!(rig.services.lists.changes(), changes, "minute {minute}: no change count");
     }
+    assert!(!rig.services.lists.quiet(), "the list's own refresh fell due and is held");
     assert!(rig.services.lists.cold.flush_within(Duration::from_secs(30)), "the writer is stuck");
     assert_eq!(files(dir.path()), before);
+    hold.release();
+    rig.settle();
 }
 
 /// Two pages want one row: the second waits for the first's request, and the row is free again
