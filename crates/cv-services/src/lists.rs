@@ -298,9 +298,10 @@ impl Lists {
     /// The owner's save also asks every unit of the connection for one load with the same want:
     /// after a token of another account every list follows at once, whatever its role and host,
     /// and a list kept by the login does not hold the old account's answer under the new one. A
-    /// renewal sends no list request beyond the read of the user (one `GET /user` on GitHub) and
-    /// changes no row. Its limit: an account switched outside the app behind a renewal (the Azure
-    /// CLI signed in as someone else) reaches each list at its next load.
+    /// renewal asks no unit for a load beyond those above (a refused unit, one whose fetch flies,
+    /// an awaited `login`): a unit with a current answer is not loaded again and its rows stay.
+    /// Its limit: an account switched outside the app behind a renewal (the Azure CLI signed in
+    /// as someone else) reaches each list at its next load.
     pub fn connection_saved(&self, connection_id: &str, by: SavedBy) {
         let Some(stamp) = self.hosts.stamp(connection_id) else {
             return;

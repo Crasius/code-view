@@ -381,6 +381,8 @@ fn an_unchanged_page_answers_304_and_a_changed_one_200() {
     assert_eq!(client.get(unknown).status, 404, "a repository the world lacks");
     host.script().change(|world| world.gone.insert("org-01/repo-01".to_owned()));
     assert_eq!(client.get(pulls).status, 404, "a repository that is gone");
+    let single = "/api/v3/repos/org-01/repo-01/pulls/1";
+    assert_eq!(client.get(single).status, 404, "its pull requests leave with it");
 
     let orgs = client.get("/api/v3/user/orgs");
     let unchanged = client.get_if("/api/v3/user/orgs", orgs.header("etag"));

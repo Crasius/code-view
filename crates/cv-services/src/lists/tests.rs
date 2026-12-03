@@ -716,8 +716,8 @@ fn a_refusal_that_lands_after_the_save_is_asked_again() {
 
 /// Regression (closing review of prl-units-tidy, entry 1): after the owner saved a token of
 /// another account, a list whose units held a fresh answer of the old account kept it until the
-/// unit's interval. A renewal asks no unit but the one a waiting plan awaits (the login); the
-/// owner's save asks every unit of the connection once.
+/// unit's interval. A renewal asks no unit with a current answer, only the one a waiting plan
+/// awaits (the login); the owner's save asks every unit of the connection once.
 #[test]
 fn a_renewal_asks_only_the_awaited_unit_and_the_owners_save_every_unit() {
     let dir = ScratchDir::new("lists-saved-by");

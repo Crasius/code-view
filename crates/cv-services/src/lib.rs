@@ -91,7 +91,8 @@ pub struct Services {
     pub writes: writes::Writes,
     /// Pull requests checked out locally, the checkouts that run and their upkeep.
     pub checkouts: Checkouts,
-    /// The signed-in user of each connection, learned once per run.
+    /// The signed-in user of each connection, read again after a save of the connection or a
+    /// failed read's wait (type doc).
     pub identities: self_review::Identities,
 }
 

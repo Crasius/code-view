@@ -96,9 +96,10 @@ impl ListStore {
         set_all(&mut state, vec![(key.clone(), listed)], asked);
     }
 
-    /// The units each plan names for its key, under one lock, with one prune at the end (a start
-    /// in "Created by me" brings the final plans of every starred list in one frame). New units
-    /// join, known ones take the new label and rank. The units answers found stay while a unit of
+    /// The units each plan names for its key, under one lock, with at most one prune at the end,
+    /// none when every plan created its entry (a start in "Created by me" brings the final plans
+    /// of every starred list in one frame). New units join, known ones take the new label and
+    /// rank. The units answers found stay while a unit of
     /// the new recipe still reaches them as their finder; the others leave with their rows
     /// (`Entry::plan`). A plan that is not final (`Listed::awaits`: the provider waits for an
     /// answer, GitHub for the login) keeps the units it awaits beside the recipe, in memory only

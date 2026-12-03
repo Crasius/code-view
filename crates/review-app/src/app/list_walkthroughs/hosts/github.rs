@@ -174,11 +174,15 @@ fn pulls(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
 }
 
 /// `GET /repos/{o}/{r}/pulls/{n}`: one pull request with its line counts ([`Row::lines`]), as a
-/// line count of a REST row reads it; 404 for a pull request the world does not hold.
+/// line count of a REST row reads it; 404 for a repository that is gone and for a pull request
+/// the world does not hold.
 fn pull_request(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
     let path = ask.path.strip_prefix(&format!("{REST}/repos/"))?;
     let (repository, number) = path.rsplit_once("/pulls/")?;
     let number: u64 = number.parse().ok()?;
+    if !world.has_repository(repository) {
+        return Some(not_found());
+    }
     let row = world
         .rows
         .iter()
