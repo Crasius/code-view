@@ -1021,7 +1021,8 @@ fn rows_without_an_update_time_follow_the_later_ask() {
     assert_eq!(store.row(&pr(2)).unwrap().title, "renamed on the host");
 }
 
-// The row status beside the row (`rows/status.rs`): what a list shows of it and of the listing.
+// The row status beside the row (`rows/status.rs`, `rows/columns.rs`): what a list shows of it and
+// of the listing.
 
 /// A status that passed its one check, with `reviewers` where it names them.
 fn passed(reviewers: Option<Vec<Reviewer>>) -> RowStatus {
@@ -1505,21 +1506,76 @@ fn a_refused_full_copy_at_the_update_time_before_the_write_ends_no_vote() {
     assert_eq!(votes(&store, 1), Vec::<String>::new(), "a later copy: the host's word");
 }
 
-/// Regression (review of prl-row-status round b2, entry 1): a requested status asked after the
-/// expiry was refused by its ask order alone, because the status held was asked later still, and
-/// returned before it ended the vote: rule 2 asks only that it names reviewers and was asked at or
-/// after the expiry. The held status here was brought by a copy at the update time the vote was
-/// laid over, which ends nothing by rule 1.
+/// The status asked at `asked` seconds that names Ann's approval, as the host shows the vote.
+fn approved_by_ann(asked: u64) -> StatusPart {
+    part(passed(Some(vec![ann(ReviewVote::Approved)])), asked, None, None)
+}
+
+/// Regression (closing review of prl-row-status round b, entries 3 and 4): a requested status
+/// asked after the expiry, refused by its ask order because a lagging full copy at the update time
+/// the vote was laid over brought a status asked later still, ended the vote under that status: the
+/// approvals column fell back to the lagging node's reviewers. A requested status ends a write
+/// over a listed one only once the row's copy passed that update time (`overlays.rs`, rule 2).
 #[test]
-fn a_requested_status_asked_after_the_expiry_ends_the_vote_under_a_later_listed_one() {
+fn a_requested_status_under_a_lagging_listed_one_keeps_the_vote() {
     let store = overlay_store();
     search_bringing(&store, 0, vec![updated(row(1), 5)]);
     store.overlay(vote_on(1, 10), AFTER_WRITE);
     search_bringing(&store, 145, vec![updated(row(1), 5)]);
     assert_eq!(votes(&store, 1), ["ann:Approved"], "the copy is no later than the write's");
 
+    store.learn_status(vec![(pr(1), approved_by_ann(140))]);
+    let held = held(&store, 1).expect("the listed status");
+    assert_eq!(held.part.asked, at(145), "the later ask stays");
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the lagging copy passed no update time");
+    assert_eq!(shown_columns(&store, 1).1, ["ann:Approved"], "the column shows the write");
+    assert!(held.awaits.is_some_and(|awaits| awaits <= held.part.asked), "asked after it");
+}
+
+/// The twin of the test above in the other landing order: the requested status lands first, over
+/// the listed status of the copy the vote was laid over, then the lagging full copy. Neither ends
+/// the vote.
+#[test]
+fn a_requested_status_before_a_lagging_listed_one_keeps_the_vote() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+
+    store.learn_status(vec![(pr(1), approved_by_ann(140))]);
+    assert_eq!(held(&store, 1).map(|held| held.part.asked), Some(at(140)), "stored");
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the row's copy passed no update time");
+    search_bringing(&store, 145, vec![updated(row(1), 5)]);
+    assert_eq!(held(&store, 1).map(|held| held.part.asked), Some(at(145)), "asked later");
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the index lags at the old time");
+    assert_eq!(shown_columns(&store, 1).1, ["ann:Approved"], "the column shows the write");
+}
+
+/// A row a listing that reports no votes moved past the update time the vote was laid over: a
+/// requested status over the listed one of the old copy ends the vote.
+#[test]
+fn a_requested_status_ends_the_vote_once_the_row_passed_its_update_time() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    list(&store, "rest", 150, vec![updated(row(1), 6)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "a listing without reviewers cannot show it");
+
     store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 140, None, None))]);
-    assert_eq!(held(&store, 1).map(|held| held.part.asked), Some(at(145)), "the later ask stays");
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "past the write's update time");
+}
+
+/// Where the held status was requested (no listing brings one: GitLab, Azure DevOps, REST and slim
+/// rows), a requested status asked after the expiry ends the vote as it comes, also at the update
+/// time the write was laid over.
+#[test]
+fn a_requested_status_over_a_requested_one_ends_the_vote() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 20, None, None))]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "asked before the expiry");
+
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 140, None, None))]);
     assert_eq!(votes(&store, 1), Vec::<String>::new(), "asked after the expiry: the host's word");
 }
 
@@ -1631,6 +1687,27 @@ fn a_listed_status_asked_before_a_requested_one_confirms_it() {
     let held = held(&store, 1).expect("the requested status");
     assert_eq!(held.part.asked, at(20), "the later ask stays");
     assert_eq!(held.landed, Some(at(150)), "the earlier listing confirms it");
+}
+
+/// Regression (closing review of prl-row-status round b, entry 1): the twin of the test above in
+/// the other landing order. The full answer, asked before the request, landed while it flew; the
+/// requested status replaced its status with `landed` gone, and the full unit's card asked again.
+/// A listing that landed before the request left confirms nothing of it.
+#[test]
+fn a_listed_status_that_landed_while_a_request_flew_confirms_it() {
+    let (store, clock) = bringing_store();
+    list(&store, "rest", 0, vec![row(1), row(2)]);
+    list_bringing(&store, "review", 5, vec![row(2)], vec![(2, failed())]);
+    clock.advance(Duration::from_secs(50));
+    list_bringing(&store, "involved", 10, vec![row(1)], vec![(1, failed())]);
+    assert_eq!(held(&store, 1).and_then(|held| held.landed), Some(at(150)), "listed");
+
+    let requested = |number| (pr(number), part(passed(None), 120, None, None));
+    store.learn_status(vec![requested(1), requested(2)]);
+    let held_of = |number| held(&store, number).expect("the requested status");
+    assert_eq!(held_of(1).part.asked, at(120), "the later ask replaces it");
+    assert_eq!(held_of(1).landed, Some(at(150)), "the listing landed while the request flew");
+    assert_eq!(held_of(2).landed, None, "landed at 100, before the request left");
 }
 
 /// Regression (review of prl-row-status round b2, entry 15): a full answer that no longer lists a

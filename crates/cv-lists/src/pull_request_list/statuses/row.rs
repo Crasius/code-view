@@ -40,7 +40,8 @@ pub(crate) struct StatusRow {
     /// (`HeldStatus::awaits`): past it the row asks once for a status asked after it.
     pub awaits: Option<WallTime>,
     /// When a listing last brought or confirmed the held status; `None` for a requested one no
-    /// listing asked before it confirmed.
+    /// listing confirmed: one asked before the request confirms it whether it landed before or
+    /// after the request's answer.
     pub landed: Option<WallTime>,
     /// The wall clock of the frame that reads the row: its renewal and its failure are decided
     /// against it (the parent module's doc).
@@ -91,7 +92,9 @@ impl StatusRow {
 /// limit's included), and when its saved copy of an earlier run is restored (then the second
 /// clause holds the rows); it is unanswered again when its rows are evicted or a failure of a unit
 /// that never answered is forgotten. A unit the store holds no record of counts as unanswered: the
-/// card plans every unit of its recipe, so its load follows.
+/// card plans every unit of its recipe, so its load follows. Not while a host's rate-limit pause
+/// holds its API: the policy sends it no load and records no error, so it has neither an answer
+/// nor an error until the pause ends or "Retry now" sends its probe, and the rows wait that long.
 fn waits_for_listing(card: &ConnectionResult) -> bool {
     let is_first_load = card.sources().iter().any(|source| source.is_unanswered);
     is_first_load || (card.is_saved() && card.refresh_error().is_none())

@@ -168,10 +168,13 @@ impl Rows {
     /// Takes in the requested status `part`, weighing `weight` bytes, for the row of `key` at `now`
     /// (module doc): nothing for a row the table does not hold, for a status asked under another
     /// head than the row's, or over a held status asked later. Touches neither copy nor the
-    /// observation. One that names reviewers ends the vote and reviewer writes on the row that
-    /// expired by its ask (`overlays.rs`, rule 2), also when it is refused by its ask order alone
-    /// and the held status, asked later still, names reviewers too: that one is what the approvals
-    /// column reads. True when the copy lists show changed by that.
+    /// observation. Stored, it keeps the held status's `landed` where that lies at or after its own
+    /// ask: a listing that landed while the request flew confirms it (`rows/status.rs`). One that
+    /// names reviewers ends the vote and reviewer writes on the row that expired by its ask
+    /// (`overlays.rs`, rule 2), also when refused by its ask order alone while the held status,
+    /// asked later still, names reviewers: the approvals column reads that one. Over a listed one
+    /// it ends them only once the row's copy passed the update time they were laid over. True when
+    /// the copy lists show changed by that.
     pub(crate) fn learn_status(
         &mut self,
         key: &PullRequestKey,
@@ -183,6 +186,8 @@ impl Rows {
             return false;
         };
         let names_reviewers = part.names_reviewers();
+        let laid_over = record.status.listed_copy_time(record.observed.updated_at);
+        let landed = record.status.landed().filter(|landed| *landed >= part.asked);
         match record.status.requested_over(&part, record.observed.head_sha.as_deref(), now) {
             RequestedOver::Replaces => {}
             RequestedOver::OtherHead => return false,
@@ -190,11 +195,11 @@ impl Rows {
                 let is_held_shown = record.status.reviewers_asked().is_some();
                 let is_ended = names_reviewers
                     && is_held_shown
-                    && self.overlays.end_by_status(key, part.asked, None);
+                    && self.overlays.end_by_status(key, part.asked, laid_over);
                 return is_ended && self.reshow(key);
             }
         }
-        let is_ended = names_reviewers && self.overlays.end_by_status(key, part.asked, None);
+        let is_ended = names_reviewers && self.overlays.end_by_status(key, part.asked, laid_over);
         let Some(record) = self.records.get(key) else {
             return false;
         };
@@ -202,7 +207,7 @@ impl Rows {
         let Some(record) = self.records.get_mut(key) else {
             return false;
         };
-        record.status.store(part, shown, weight, None);
+        record.status.store(part, shown, weight, landed);
         self.status_rev += 1;
         is_ended && self.reshow(key)
     }

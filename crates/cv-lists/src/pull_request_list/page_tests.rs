@@ -4006,6 +4006,48 @@ fn a_full_answer_after_another_cards_status_request_asks_nothing_more() {
     assert_eq!(host.status_requests(), 1, "the full answer confirmed the lane's status");
 }
 
+/// Regression (closing review of prl-row-status round b, entry 1): the twin of the test above in
+/// the other landing order. The overview's full answer lands while the lane's status request is
+/// still on its way; the requested status then replaced the listed one and dropped the time the
+/// listing landed, and the overview's card asked again for the row its own unit brings.
+#[test]
+fn a_full_answer_during_another_cards_status_request_asks_nothing_more() {
+    let (full, lane, answer) = (Hold::default(), Hold::default(), Hold::default());
+    let open = overview_unit(StateFilter::Open);
+    let starred = favorite_unit("acme/app");
+    let answers = UnitAnswers::default()
+        .rows(&open, vec![row("acme/app", 1)])
+        .rows(&starred, vec![row("acme/app", 1)])
+        .held(&open, &full)
+        .held(&starred, &lane);
+    let host = Host::new(answers);
+    host.bring(&open, vec![(1, passed(None))]);
+    host.answer_statuses(vec![(1, passed(None))]);
+    host.hold_statuses(&answer);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/app"]);
+    let mut harness = page("lists-status-confirmed-in-flight", setup);
+    step_until(&mut harness, "both loads", |_| asked(&host, &open) + asked(&host, &starred) == 2);
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    lane.release();
+    step_until(&mut harness, "the lane's request", |_| host.status_requests() == 1);
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    full.release();
+    step_until(&mut harness, "the overview's rows", |harness| {
+        harness.state().card("gl").rows().is_some_and(|rows| !rows.is_empty())
+    });
+    harness.state().clock.advance(Duration::from_secs(5));
+    answer.release();
+    // The request's task writes its answer into the lists before it ends.
+    wait_for_background(&mut harness);
+    settle(&mut harness);
+    wait_for_background(&mut harness);
+    harness.run_steps(5);
+    assert_eq!(granted(&harness), 1, "the full answer confirmed the lane's status");
+    assert_eq!(host.status_requests(), 1, "the full answer confirmed the lane's status");
+}
+
 /// Regression (review of prl-row-status round b2, entries 2 and 13): only a hand-built row held a
 /// vote's expiry, so nothing proved that a laid vote makes its row ask. A vote on a row of a card
 /// of two units, of which only one lists the row, asks the row's status once at its expiry: that

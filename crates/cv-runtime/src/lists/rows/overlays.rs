@@ -18,7 +18,7 @@
 //!    later: a search index that still answers the state before the write can take the record over
 //!    by its ask order at the same update time. For a vote or a reviewer write the status that
 //!    names reviewers after the answer was not asked before the expiry: the approvals column reads
-//!    that status (`rows/status.rs`, rule 4), so the write would vanish from it until a new status
+//!    that status (`rows/columns.rs`, rule 4), so the write would vanish from it until a new status
 //!    came. That status is the one the answer brought where it names reviewers (GitHub's full
 //!    search node), asked with the copy, otherwise the one the row holds.
 //! 2. A status that names reviewers, asked at or after the expiry, ends the vote and reviewer
@@ -28,8 +28,17 @@
 //!    than the one the write was laid over: a lagging index node at the old time names the old
 //!    reviewers, whichever copy landed first. A requested one refused only because the held
 //!    status was asked later still ends them too when the held one names reviewers: the column
-//!    reads that one, asked later still. A listed status whose copy took over ends nothing by
-//!    itself: the copy does, by rule 1.
+//!    reads that one, asked later still. Where the held status came by a listing (a full search
+//!    brings the row's status), a requested one, stored or refused, ends them only once the row's
+//!    copy passed the update time the write was laid over, as in rule 1: a listing that still
+//!    answers the state before the write ends nothing, whichever answer lands first, and the write
+//!    stays on whichever status the column reads until a copy at a later update time takes over
+//!    or [`OVERLAY_BOUND`]. Where the held status was requested, or the row holds none (GitLab,
+//!    Azure DevOps, rows only a REST or slim unit lists), a requested one ends them as it comes. A
+//!    listed status whose copy took over ends nothing by itself: the copy does, by rule 1. Left:
+//!    a row whose status once came by a listing and whose listing no longer brings it keeps the
+//!    write while no copy passes that update time, until a requested status lands over a
+//!    requested one or the bound ends it.
 //! 3. No unit lists the row any more: checked at the expiry and after each unit answer while an
 //!    overlay past its expiry exists. A row that left one unit does not end it: a merge stays merged
 //!    on the list whose unit has not answered.
@@ -214,7 +223,8 @@ impl Overlays {
     /// Ends the vote and reviewer overlays of `key` that expired at or before `asked`, the ask
     /// time of a status that names reviewers (module doc, rule 2); true when one ended. A status a
     /// listing's copy brought passes `updated_at`, that copy's update time, and ends no overlay
-    /// laid over a copy at that time or later; a requested status passes `None`.
+    /// laid over a copy at that time or later; a requested status passes the row's copy's where
+    /// the held status came by a listing, otherwise `None`.
     pub(super) fn end_by_status(
         &mut self,
         key: &PullRequestKey,

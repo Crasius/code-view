@@ -10,7 +10,9 @@
 //! - The held one was asked later, listed (another full unit asked later answered first) or
 //!   requested (a card asked while this listing's request was on its way): it stays, and its
 //!   `landed` moves to now: the listing confirms it, so the card of the unit that brings the
-//!   row's status asks nothing for it (`statuses.rs` of the list pages).
+//!   row's status asks nothing for it (`statuses.rs` of the list pages). The other landing order
+//!   confirms it too: a requested status that replaces a held one keeps the held one's `landed`
+//!   where that lies at or after the request's ask (a listing landed while the request flew).
 //! - A listing's copy the merge guard finds behind the held one (rule 2 of `merge.rs`) brings no
 //!   status: its status is older than the row lists show. One refused by its ask order alone
 //!   still brings it.
@@ -37,7 +39,7 @@
 use std::sync::Arc;
 
 use review_core::listing::ReviewerReport;
-use review_core::{CheckState, PullRequestSummary, Reviewer, RowStatus, WallTime};
+use review_core::{CheckState, PullRequestSummary, Reviewer, RowStatus, Timestamp, WallTime};
 
 use super::Source;
 use super::merge::{is_newer_ask, is_other_commit};
@@ -98,7 +100,7 @@ pub struct HeldStatus {
     /// it passed, the row asks for a status asked after it (`rows/overlays.rs`).
     pub awaits: Option<WallTime>,
     /// When a listing last brought or confirmed the status (module doc); `None` for a requested one
-    /// no listing asked before it confirmed.
+    /// no listing confirmed, before or after the request's answer landed.
     pub landed: Option<WallTime>,
 }
 
@@ -162,8 +164,8 @@ struct Status {
     shown: Arc<StatusPart>,
     /// The bytes of the answer, weighed by the caller before the lock.
     weight: usize,
-    /// When a listing last brought or confirmed it; `None` for a requested one no listing asked
-    /// before it confirmed.
+    /// When a listing last brought or confirmed it; `None` for a requested one no listing
+    /// confirmed (module doc).
     landed: Option<WallTime>,
 }
 
@@ -210,6 +212,19 @@ impl StatusRecord {
     /// When the held status was asked.
     pub(super) fn asked(&self) -> Option<WallTime> {
         self.status.as_ref().map(|status| status.answered.asked)
+    }
+
+    /// When a listing last brought or confirmed the held status.
+    pub(super) fn landed(&self) -> Option<WallTime> {
+        self.status.as_ref()?.landed
+    }
+
+    /// `updated_at`, the update time of the row's copy, where the held status came by a listing:
+    /// a requested status then ends a vote or reviewer write only past the update time the write
+    /// was laid over (`overlays.rs`, rule 2). `None` where it was requested or none is held.
+    pub(super) fn listed_copy_time(&self, updated_at: Option<Timestamp>) -> Option<Timestamp> {
+        let status = self.status.as_ref()?;
+        updated_at.filter(|_| status.answered.under.via == Via::Listing)
     }
 
     /// The held status as the host answered it.
