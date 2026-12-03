@@ -553,6 +553,51 @@ fn rows_of_a_card_previewing_known_rows_wait_for_its_own_listing() {
     assert!(!due(&statuses, &waiting));
 }
 
+/// Review of prl-row-status round b2, entry 8, second case: a unit whose first load a host's rate
+/// limit stopped is no longer on its first load, so the rows of a card previewing known rows do
+/// not wait for it. The source is read from the store's own note, so the rule that makes it
+/// answered is the one the page runs.
+#[test]
+fn rows_of_a_card_previewing_known_rows_do_not_wait_for_a_rate_limited_unit() {
+    use cv_runtime::lists::{ConnectionStamp, ListKey, ListStore, UnitKey};
+    use review_core::listing::{
+        ErrorKind, Keep, ListUnit, Listed, Rank, Reports, UnitId, UnitKind,
+    };
+    use review_core::{PullRequestScope, StateFilter};
+
+    let clock = cv_testkit::clock::ManualClock::new(at(0));
+    let store = ListStore::new(Arc::new(clock));
+    let connection = ConnectionStamp::new("c", "00ff");
+    let scope = PullRequestScope::Visible;
+    let key = ListKey {
+        connection: connection.clone(),
+        scope,
+        state: StateFilter::Open,
+        repository: None,
+    };
+    let unit = ListUnit {
+        id: UnitId::new("search"),
+        label: "search".into(),
+        rank: Rank::Rest,
+        api: Api::GraphQl,
+        kind: UnitKind::Repository,
+        repository: None,
+        batch: 1,
+        reports: Reports::NOTHING,
+    };
+    store.set_recipe(&key, Listed { units: vec![unit], keep: Keep::All }, None);
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 60 };
+    store.fail_unit(&UnitKey { connection, unit: UnitId::new("search") }, at(0), limited);
+    let view = store.view(&key).expect("planned");
+    let note = &view.units[0];
+    let kind = note.error.as_ref().map(|error| error.kind);
+    assert_eq!((note.origin, kind), (None, Some(ErrorKind::RateLimited)), "never answered");
+
+    let preview = card(ProviderKind::GitHub, 10, false).known_for_test().own_unit_for_test(note);
+    let row = row_of(&preview);
+    assert!(!row.waits_for_listing, "the limit ended its first load");
+}
+
 /// Regression (review of prl-row-status round b2, entry 7): a full answer asked before another
 /// card's status request landed after it: its status was kept out, and the card of the full unit
 /// asked again for the rows it brings. Such an answer confirms the requested status: a card whose

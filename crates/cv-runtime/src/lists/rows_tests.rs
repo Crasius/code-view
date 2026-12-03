@@ -1488,6 +1488,23 @@ fn a_full_copy_refused_by_ask_order_ends_the_vote_its_status_shows() {
     assert_eq!(held.awaits, None, "no write waits for a status any more");
 }
 
+/// Review of prl-row-status round b fix 2: a full copy refused by its ask order at the update time
+/// the vote was laid over comes from an index node that still lags, and its status names the old
+/// reviewers. It ends the vote no more than the same copy taking the record over would (rule 1),
+/// whichever copy landed first.
+#[test]
+fn a_refused_full_copy_at_the_update_time_before_the_write_ends_no_vote() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    list(&store, "rest", 150, vec![updated(row(1), 5)]);
+
+    search_bringing(&store, 145, vec![updated(row(1), 5)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the index lags at the old time");
+    search_bringing(&store, 146, vec![updated(row(1), 6)]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "a later copy: the host's word");
+}
+
 /// Regression (review of prl-row-status round b2, entry 1): a requested status asked after the
 /// expiry was refused by its ask order alone, because the status held was asked later still, and
 /// returned before it ended the vote: rule 2 asks only that it names reviewers and was asked at or

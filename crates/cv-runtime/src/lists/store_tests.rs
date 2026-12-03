@@ -217,6 +217,51 @@ fn the_list_age_is_its_oldest_unit() {
     assert_eq!((view.age, view.state), (Some(at(60)), ListState::Checked));
 }
 
+/// The rows' listing time follows the units that answer: a unit whose last load failed holds it
+/// back no longer, while the list's age keeps that unit's old answer. With every unit failed the
+/// two are one again.
+#[test]
+fn a_failing_unit_holds_the_listing_time_back_no_longer_while_the_age_keeps_it() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["a", "b"]);
+    let missing = || ProviderError::Status { status: 404, path: "/x".into(), body: String::new() };
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("a"), at(10), full(vec![row(1)]));
+    store.merge_answer(&unit_key("b"), at(10), full(vec![row(2)]));
+    clock.advance(Duration::from_secs(10));
+    store.fail_unit(&unit_key("b"), at(20), missing());
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("a"), at(30), full(vec![row(1)]));
+
+    let view = store.view(&open).unwrap();
+    assert_eq!((view.listed_at, view.age), (Some(at(30)), Some(at(10))));
+    clock.advance(Duration::from_secs(10));
+    store.fail_unit(&unit_key("a"), at(40), missing());
+    let view = store.view(&open).unwrap();
+    assert_eq!(view.listed_at, view.age, "every unit failed");
+}
+
+/// A unit a host's rate limit holds counts as paused, not failed: its answer still holds the
+/// listing time, so its pause asks no status batch that would queue behind it.
+#[test]
+fn a_rate_limited_unit_holds_the_listing_time_at_its_answer() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["a", "b"]);
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("a"), at(10), full(vec![row(1)]));
+    store.merge_answer(&unit_key("b"), at(10), full(vec![row(2)]));
+    clock.advance(Duration::from_secs(10));
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 300 };
+    store.fail_unit(&unit_key("b"), at(20), limited);
+    clock.advance(Duration::from_secs(10));
+    store.merge_answer(&unit_key("a"), at(30), full(vec![row(1)]));
+
+    let view = store.view(&open).unwrap();
+    assert_eq!((view.listed_at, view.age), (Some(at(10)), Some(at(10))));
+}
+
 /// "Created by me" shares the units of "All" and keeps the rows its author wrote; switching the
 /// role needs no answer of its own.
 #[test]

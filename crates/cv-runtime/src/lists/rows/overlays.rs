@@ -24,7 +24,9 @@
 //! 2. A status that names reviewers, asked at or after the expiry, ends the vote and reviewer
 //!    writes of its row when the approvals column reads it after the answer: a requested one
 //!    stored (`Rows::learn_status`), and a listed one stored although the guard refused its copy
-//!    by its ask order alone (`Rows::observe`). A requested one refused only because the held
+//!    by its ask order alone (`Rows::observe`) when, as in rule 1, that copy's update time is later
+//!    than the one the write was laid over: a lagging index node at the old time names the old
+//!    reviewers, whichever copy landed first. A requested one refused only because the held
 //!    status was asked later still ends them too when the held one names reviewers: the column
 //!    reads that one, asked later still. A listed status whose copy took over ends nothing by
 //!    itself: the copy does, by rule 1.
@@ -131,6 +133,17 @@ pub(super) struct Laid {
     before: Option<Timestamp>,
 }
 
+impl Laid {
+    /// A copy at `updated_at` lies past the copy this overlay was laid over: true unless both name
+    /// an update time and the copy's is no later (module doc, rules 1 and 2).
+    fn is_passed_by(&self, updated_at: Option<Timestamp>) -> bool {
+        match (self.before, updated_at) {
+            (Some(before), Some(updated)) => updated > before,
+            _ => true,
+        }
+    }
+}
+
 /// A row whose overlay reached its expiry: its units are asked once more with `want`, for a load
 /// sent at or after `at`.
 pub(crate) struct AskAgain {
@@ -187,28 +200,32 @@ impl Overlays {
     pub(super) fn end_by_copy(&mut self, key: &PullRequestKey, copy: &Takeover) -> bool {
         let ends = |laid: &Laid| {
             let overlay = &laid.overlay;
-            let is_later = match (laid.before, copy.updated_at) {
-                (Some(before), Some(updated)) => updated > before,
-                _ => true,
-            };
             let is_shown_by_status = overlay.part.is_on_reviewers()
                 && copy.reviewers_asked.is_some_and(|asked| asked < overlay.expires);
             overlay.row == *key
                 && overlay.expires <= copy.asked
                 && overlay.part.is_carried_by(copy.reports)
-                && is_later
+                && laid.is_passed_by(copy.updated_at)
                 && !is_shown_by_status
         };
         !self.take(ends).is_empty()
     }
 
     /// Ends the vote and reviewer overlays of `key` that expired at or before `asked`, the ask
-    /// time of a requested status that names reviewers (module doc, rule 2); true when one ended.
-    pub(super) fn end_by_status(&mut self, key: &PullRequestKey, asked: WallTime) -> bool {
+    /// time of a status that names reviewers (module doc, rule 2); true when one ended. A status a
+    /// listing's copy brought passes `updated_at`, that copy's update time, and ends no overlay
+    /// laid over a copy at that time or later; a requested status passes `None`.
+    pub(super) fn end_by_status(
+        &mut self,
+        key: &PullRequestKey,
+        asked: WallTime,
+        updated_at: Option<Timestamp>,
+    ) -> bool {
         let ends = |laid: &Laid| {
             laid.overlay.row == *key
                 && laid.overlay.part.is_on_reviewers()
                 && laid.overlay.expires <= asked
+                && laid.is_passed_by(updated_at)
         };
         !self.take(ends).is_empty()
     }

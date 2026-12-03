@@ -86,9 +86,11 @@ pub struct ListView {
     /// (`statuses.rs` of the list pages): the oldest answer among the own units whose last load
     /// did not fail, else [`Self::age`]. A unit that keeps failing keeps its old answer, which
     /// would hold `age`, and so every renewal, back until it answers again; the age, the card's
-    /// chips and its freshness still go by `age`. It moves only with the units' records (an answer,
-    /// a failure, a restore, an eviction), never with a status answer, so a renewal asks once per
-    /// move.
+    /// chips and its freshness still go by `age`. A unit a host's rate limit holds does not count
+    /// as failing (`failures::is_failure`): its old answer still holds the time back, so a pause
+    /// asks no status batch that would only queue behind it. It moves only with the units'
+    /// records (an answer, a failure, a restore, an eviction), never with a status answer, so a
+    /// renewal asks once per move.
     pub listed_at: Option<WallTime>,
     pub state: ListState,
     /// One note per unit of the recipe, in recipe order.
@@ -338,7 +340,7 @@ impl Entry {
         // known rows theirs (`known`).
         shown.sort_by_key(|row| std::cmp::Reverse(row.created_at));
         let age = notes.iter().filter_map(|note| note.answered_at).min();
-        let answering = notes.iter().filter(|note| note.error.is_none());
+        let answering = notes.iter().filter(|note| !is_failure(note.error.as_ref()));
         let listed_at = answering.filter_map(|note| note.answered_at).min().or(age);
         ListView {
             rows: shown.into(),

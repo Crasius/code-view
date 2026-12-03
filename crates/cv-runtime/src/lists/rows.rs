@@ -101,9 +101,11 @@ impl Rows {
         if verdict != Guard::Took {
             // A copy refused by its ask order alone still brings its status; one that names the
             // reviewers is what the approvals column reads from now on, asked with the copy, so it
-            // ends the vote and reviewer writes that expired by then (`overlays.rs`, rule 2).
+            // ends the vote and reviewer writes that expired by then and that the copy's update
+            // time lies past (`overlays.rs`, rule 2).
             if verdict == Guard::AskedEarlier && self.learn_listed(key, brought, now) {
-                let is_shown = self.overlays.end_by_status(key, asked) && self.reshow(key);
+                let ended = self.overlays.end_by_status(key, asked, row.updated_at);
+                let is_shown = ended && self.reshow(key);
                 return Taken { guard: verdict, is_shown, is_saved: false };
             }
             return Taken::refused(verdict);
@@ -188,11 +190,11 @@ impl Rows {
                 let is_held_shown = record.status.reviewers_asked().is_some();
                 let is_ended = names_reviewers
                     && is_held_shown
-                    && self.overlays.end_by_status(key, part.asked);
+                    && self.overlays.end_by_status(key, part.asked, None);
                 return is_ended && self.reshow(key);
             }
         }
-        let is_ended = names_reviewers && self.overlays.end_by_status(key, part.asked);
+        let is_ended = names_reviewers && self.overlays.end_by_status(key, part.asked, None);
         let Some(record) = self.records.get(key) else {
             return false;
         };

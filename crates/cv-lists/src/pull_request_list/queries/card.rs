@@ -375,6 +375,13 @@ impl ConnectionResult {
         self
     }
 
+    /// A unit of the card's own list as the store's `note` says it ([`Source::of`]).
+    #[cfg(test)]
+    pub(crate) fn own_unit_for_test(mut self, note: &cv_runtime::lists::UnitNote) -> Self {
+        self.shown.notes.sources.push(Source::of(note));
+        self
+    }
+
     /// The card's rows answered at `at`; `is_saved`: in an earlier run.
     #[cfg(test)]
     pub(crate) fn answered_at_for_test(mut self, at: WallTime, is_saved: bool) -> Self {
