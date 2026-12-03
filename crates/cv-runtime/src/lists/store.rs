@@ -5,24 +5,27 @@
 //! context lock). Rows are decoded and weighed by the caller's task before the lock is taken.
 //! The state behind the lock and its memory budget are in `state.rs`.
 
-use std::cmp;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use review_core::listing::{ListUnit, Listed, Rank, UnitId, UnitRows, Window};
+use review_core::listing::{Listed, UnitId, UnitRows, Window};
 use review_core::{Clock, ProviderError, PullRequestSummary, WallTime};
 
+pub use self::facts::UnitFacts;
 use super::entry::{ConnectionStamp, Entry, ListKey, ListView, UnitKey};
 use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
 use super::rows::{AskUnder, HeldStatus, Incoming, Observation, Overlay, StatusPart};
 use super::state::{State, key_of};
-use super::units::{Answered, Origin, Pending, UnitError, Want};
+use super::units::{Answered, Want};
 use crate::cache::cold::ColdTier;
 use crate::cache::memory::debug_weight;
 use crate::route::PullRequestKey;
+
+mod facts;
+mod search;
 
 /// What became of an answer or a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,28 +43,6 @@ pub enum Merged {
 pub struct Marks {
     pub changes: u64,
     pub statuses: u64,
-}
-
-/// What the policy reads about one unit.
-#[derive(Debug, Clone)]
-pub struct UnitFacts {
-    pub key: UnitKey,
-    pub unit: ListUnit,
-    /// The most urgent class of the leases that reach the unit; `None`: no lease, never loaded.
-    pub class: Option<u8>,
-    pub asked_at: Option<WallTime>,
-    pub answered_at: Option<WallTime>,
-    pub full_at: Option<WallTime>,
-    pub error: Option<UnitError>,
-    pub failures: u32,
-    pub pending: Option<Pending>,
-    pub origin: Option<Origin>,
-    /// The window the unit's last answer applied.
-    pub window: Option<Window>,
-    /// The widest window the leased lists that name the unit ask for; `None` while none asks for
-    /// one, which leaves the window to the provider.
-    pub ask_window: Option<Window>,
-    pub page_size: Option<usize>,
 }
 
 /// The lists' shared state; cheap to clone, every clone the same store.
@@ -293,22 +274,7 @@ impl ListStore {
         text: &str,
         limit: usize,
     ) -> Vec<(PullRequestKey, Arc<PullRequestSummary>)> {
-        let needle = text.trim().to_lowercase();
-        let number = needle.trim_start_matches(['#', '!']).parse::<u64>().ok();
-        let state = self.expired();
-        let mut found: Vec<Found<'_>> = state
-            .rows
-            .iter()
-            .filter_map(|(key, row)| Some((rank(row, &needle, number)?, key, row)))
-            .collect();
-        let numbers = found.iter().filter(|(rank, ..)| *rank == SearchRank::Number).count();
-        let kept = limit.max(numbers);
-        if found.len() > kept {
-            found.select_nth_unstable_by(kept, in_search_order);
-            found.truncate(kept);
-        }
-        found.sort_by(in_search_order);
-        found.into_iter().map(|(_, key, row)| (key.clone(), Arc::clone(row))).collect()
+        search::search(&self.expired(), text, limit)
     }
 
     /// Takes in the answer of `unit` to a fetch sent at `asked`. When it changed what a unit file
@@ -489,57 +455,7 @@ impl ListStore {
     /// repository page): it loads first within its class and at the interval of the owner's own
     /// lists. Its record keeps the rank its recipe gave.
     pub fn facts(&self) -> Vec<UnitFacts> {
-        let state = self.expired();
-        let mut leased: HashMap<(&ConnectionStamp, &UnitId), (u8, Vec<&str>)> = HashMap::new();
-        for lease in state.leases.iter() {
-            let Some(entry) = state.entries.get(&lease.key) else {
-                continue;
-            };
-            for id in entry.units() {
-                let (class, named) =
-                    leased.entry((&lease.key.connection, id)).or_insert((lease.class, Vec::new()));
-                *class = (*class).min(lease.class);
-                named.extend(lease.repositories.iter().map(String::as_str));
-            }
-        }
-        // Only a leased list asks: an unshown one with a wider window does not widen the loads of
-        // the lists on screen.
-        let leased_lists: HashSet<&ListKey> = state.leases.iter().map(|lease| &lease.key).collect();
-        let mut asked: HashMap<(&ConnectionStamp, &UnitId), Window> = HashMap::new();
-        for (key, entry) in &state.entries {
-            let Some(window) = entry.window.filter(|_| leased_lists.contains(key)) else {
-                continue;
-            };
-            for id in entry.units() {
-                let widest = asked.entry((&key.connection, id)).or_insert(window);
-                *widest = (*widest).max(window);
-            }
-        }
-        let mut facts = Vec::new();
-        for (stamp, units) in &state.units {
-            for (id, record) in units {
-                let (class, named) = leased
-                    .remove(&(stamp, id))
-                    .map_or((None, Vec::new()), |(class, named)| (Some(class), named));
-                let ask_window = asked.get(&(stamp, id)).copied();
-                facts.push(UnitFacts {
-                    key: UnitKey { connection: stamp.clone(), unit: id.clone() },
-                    unit: as_leased(&record.unit, &named),
-                    class,
-                    asked_at: record.asked_at,
-                    answered_at: record.answered_at,
-                    full_at: record.full_at,
-                    error: record.error.clone(),
-                    failures: record.failures,
-                    pending: record.pending,
-                    origin: record.origin,
-                    window: record.window,
-                    ask_window,
-                    page_size: record.page_size,
-                });
-            }
-        }
-        facts
+        facts::of(&self.expired())
     }
 
     /// Queues what changed since the last save for the disk tier; the encoding runs on its
@@ -577,61 +493,6 @@ impl ListStore {
         state.expire(now);
         state
     }
-}
-
-/// `unit` as the policy reads it under leases that name the repositories `named`: a `Favorite` or
-/// `Rest` unit of a named repository counts as `Named` ([`ListStore::facts`]).
-fn as_leased(unit: &ListUnit, named: &[&str]) -> ListUnit {
-    let is_named = unit.repository.as_deref().is_some_and(|repository| named.contains(&repository));
-    match unit.rank {
-        Rank::Favorite | Rank::Rest if is_named => ListUnit { rank: Rank::Named, ..unit.clone() },
-        _ => unit.clone(),
-    }
-}
-
-/// How a row matches the search's text, the best first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum SearchRank {
-    /// Its number is the text.
-    Number,
-    /// Its title starts with the text.
-    TitleStart,
-    /// The text is in its title, author, repository or a label.
-    Other,
-}
-
-/// A row the search found, by reference into the store.
-type Found<'a> = (SearchRank, &'a PullRequestKey, &'a Arc<PullRequestSummary>);
-
-/// How `row` matches `needle` (trimmed and lowercased; `number`: the number it names, without
-/// `#`/`!`); `None` when it does not. Every row matches an empty needle.
-fn rank(row: &PullRequestSummary, needle: &str, number: Option<u64>) -> Option<SearchRank> {
-    if number == Some(row.number) {
-        return Some(SearchRank::Number);
-    }
-    let title = row.title.to_lowercase();
-    if title.starts_with(needle) {
-        return Some(SearchRank::TitleStart);
-    }
-    let contains = |text: &str| text.to_lowercase().contains(needle);
-    let is_match = title.contains(needle)
-        || contains(&row.author.display_name)
-        || contains(&row.repository_key)
-        || row.labels.iter().any(|label| contains(&label.name));
-    is_match.then_some(SearchRank::Other)
-}
-
-/// The search's order: by [`SearchRank`], then the newest created, then by repository and number.
-fn in_search_order(a: &Found<'_>, b: &Found<'_>) -> cmp::Ordering {
-    let (a_rank, a_key, a_row) = a;
-    let (b_rank, b_key, b_row) = b;
-    a_rank.cmp(b_rank).then_with(|| {
-        (b_row.created_at, &a_key.repository_key, a_row.number).cmp(&(
-            a_row.created_at,
-            &b_key.repository_key,
-            b_row.number,
-        ))
-    })
 }
 
 #[cfg(test)]

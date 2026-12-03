@@ -116,15 +116,8 @@
 //!   stay, as every field a detail does not own; a detail that is a row's first copy (only a
 //!   direct call of [`Rows::observe`] makes one) names no time.
 //!
-//! An overlay is a write of the user's that succeeded: it is applied to every observation. No
-//! observation inside its window retires it, not even one that shows the write: lists come from
-//! endpoints that lag apart, and a later answer of another source that still lags would win by
-//! rule 3 (rows without an update time) and put the old state back inside the window. Its expiry
-//! (the time the caller gave) does not drop it on the clock alone, since the answer asked right
-//! after the write may still lag and nothing asks again before the next interval: at the expiry
-//! the units that list its row are asked once more, and the overlay ends when one of them takes an
-//! answer asked at or after the expiry, at a reload by hand, or at [`OVERLAY_BOUND`] past the
-//! expiry.
+//! An overlay is a write of the user's that succeeded: it is applied to every observation until it
+//! ends (`overlays.rs`).
 //!
 //! Beside its copies a record holds the row's status, its checks and votes as the app last read
 //! them (`status.rs`), with the ask times of the last takeovers that reported the checks and the
@@ -136,27 +129,24 @@
 //! the statuses until then.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use review_core::listing::{Reports, ReviewerReport};
 use review_core::{PullRequestSummary, Timestamp, WallTime};
 
 pub use self::merge::take_shared;
 use self::merge::{detail_over, is_newer_ask, listing_over, takes_over};
+pub use self::overlays::{Apply, Overlay};
+pub(crate) use self::overlays::{AskAgain, OVERLAY_BOUND};
+use self::overlays::{Laid, Overlays};
 pub use self::status::{AskUnder, Checks, Columns, HeldStatus, StatusPart, Under, columns};
 use self::status::{Status, is_other_head, listed_parts, with_reviewers};
 use super::units::Want;
 use crate::route::PullRequestKey;
 
 mod merge;
+mod overlays;
 mod status;
-
-/// How long an overlay past its expiry waits at most for an answer asked after it: our number.
-/// Ten minutes leave a focused window several retries of a unit that fails, and keep a unit that
-/// keeps failing, or a row no unit lists any more, from holding the write on its row for good.
-pub(crate) const OVERLAY_BOUND: Duration = Duration::from_secs(600);
 
 /// Where an observation of a row came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,30 +233,6 @@ pub struct Observation {
     pub source: Source,
 }
 
-/// Applies a write to a row; true when it changed the row, false when the row shows it already.
-pub type Apply = Arc<dyn Fn(&mut PullRequestSummary) -> bool + Send + Sync>;
-
-/// A write of the user's on one row, applied on top of every observation of it.
-#[derive(Clone)]
-pub struct Overlay {
-    pub row: PullRequestKey,
-    pub apply: Apply,
-    /// When the write succeeded.
-    pub written: WallTime,
-    /// When it stops being applied (`cv_services::writes::SETTLE_WINDOW` after `written`).
-    pub expires: WallTime,
-}
-
-impl fmt::Debug for Overlay {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Overlay")
-            .field("row", &self.row)
-            .field("written", &self.written)
-            .field("expires", &self.expires)
-            .finish_non_exhaustive()
-    }
-}
-
 struct RowRecord {
     observed: Arc<PullRequestSummary>,
     shown: Arc<PullRequestSummary>,
@@ -284,28 +250,11 @@ struct RowRecord {
     votes_listed: Option<WallTime>,
 }
 
-/// An overlay as the row table holds it.
-struct Laid {
-    overlay: Overlay,
-    /// What asks for the units that list its row, again at its expiry.
-    want: Want,
-    /// The expiry passed and its units were asked once more.
-    is_asked_again: bool,
-}
-
-/// A row whose overlay reached its expiry: its units are asked once more with `want`, for a load
-/// sent at or after `at`.
-pub(crate) struct AskAgain {
-    pub(crate) row: PullRequestKey,
-    pub(crate) want: Want,
-    pub(crate) at: WallTime,
-}
-
 /// Every row the store holds, and the overlays on them.
 #[derive(Default)]
 pub(crate) struct Rows {
     records: HashMap<PullRequestKey, RowRecord>,
-    overlays: Vec<Laid>,
+    overlays: Overlays,
     /// Moves with every status stored ([`Self::learn_status`]).
     status_rev: u64,
 }
@@ -441,29 +390,21 @@ impl Rows {
     /// the shown copy changed.
     pub(crate) fn add_overlay(&mut self, overlay: Overlay, want: Want) -> bool {
         let key = overlay.row.clone();
-        self.overlays.push(Laid { overlay, want, is_asked_again: false });
+        self.overlays.push(overlay, want);
         self.reshow(&key)
     }
 
     /// Drops every overlay (a reload by hand: the rows take the host's word); true when a shown
     /// copy changed.
     pub(crate) fn retire_overlays(&mut self) -> bool {
-        let keys: Vec<PullRequestKey> =
-            self.overlays.drain(..).map(|laid| laid.overlay.row).collect();
+        let keys = self.overlays.drain();
         keys.iter().fold(false, |is_changed, key| self.reshow(key) | is_changed)
     }
 
     /// At `now`: the overlays that reached their expiry ask their units once more (returned), and
     /// those past [`OVERLAY_BOUND`] after it are dropped; true when a shown copy changed.
     pub(crate) fn expire(&mut self, now: WallTime) -> (bool, Vec<AskAgain>) {
-        let mut asks = Vec::new();
-        for laid in self.overlays.iter_mut().filter(|laid| laid.overlay.expires <= now) {
-            if !laid.is_asked_again {
-                laid.is_asked_again = true;
-                let at = laid.overlay.expires;
-                asks.push(AskAgain { row: laid.overlay.row.clone(), want: laid.want, at });
-            }
-        }
+        let asks = self.overlays.asks_at(now);
         let is_over = |laid: &Laid| laid.overlay.expires.plus(OVERLAY_BOUND) <= now;
         (self.drop_overlays(is_over), asks)
     }
@@ -480,12 +421,8 @@ impl Rows {
 
     /// Drops the overlays `ends` picks; true when a shown copy changed.
     fn drop_overlays(&mut self, ends: impl Fn(&Laid) -> bool) -> bool {
-        if !self.overlays.iter().any(&ends) {
-            return false;
-        }
-        let (ended, active): (Vec<Laid>, Vec<Laid>) = self.overlays.drain(..).partition(ends);
-        self.overlays = active;
-        ended.iter().fold(false, |is_changed, laid| self.reshow(&laid.overlay.row) | is_changed)
+        let ended = self.overlays.take(ends);
+        ended.iter().fold(false, |is_changed, key| self.reshow(key) | is_changed)
     }
 
     /// The copy lists show.
@@ -526,17 +463,11 @@ impl Rows {
     /// Keeps the rows `keep` names and those an overlay is still waiting for.
     pub(crate) fn retain(&mut self, keep: impl Fn(&PullRequestKey) -> bool) {
         let overlays = &self.overlays;
-        self.records
-            .retain(|key, _| keep(key) || overlays.iter().any(|laid| laid.overlay.row == *key));
+        self.records.retain(|key, _| keep(key) || overlays.is_on(key));
     }
 
     fn overlaid(&self, key: &PullRequestKey, row: &PullRequestSummary) -> PullRequestSummary {
-        let mut row = row.clone();
-        for laid in self.overlays.iter().filter(|laid| laid.overlay.row == *key) {
-            // A write that is already shown changes nothing; its answer is not needed here.
-            let _shown_already = (laid.overlay.apply)(&mut row);
-        }
-        row
+        self.overlays.applied(key, row)
     }
 
     /// `answered`'s reviewers with the overlays of `key` on them, `observed` the row's copy they
@@ -549,7 +480,7 @@ impl Rows {
         answered: &Arc<StatusPart>,
     ) -> Arc<StatusPart> {
         let reviewers = answered.status.as_ref().and_then(|status| status.reviewers.as_ref());
-        let is_overlaid = self.overlays.iter().any(|laid| laid.overlay.row == *key);
+        let is_overlaid = self.overlays.is_on(key);
         let Some(reviewers) = reviewers.filter(|_| is_overlaid) else {
             return Arc::clone(answered);
         };
