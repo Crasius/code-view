@@ -350,9 +350,10 @@ pub(crate) fn show(
     let mut keys = RowKeys::load(ui.ctx(), keys_id);
     keys.read(ui, || groups.iter().map(Group::focusable_rows).sum());
     let mut drawn = Drawn { navigator, painted: visible, keys, next_row: 0 };
-    let anchor_id = ui.make_persistent_id("pull_request_rows_anchor");
+    let anchor_id = anchor::id(ui);
     let mut anchor = Anchor::load(ui.ctx(), anchor_id);
-    let listed = anchor::listed(queries, lane, hosts.collapsed);
+    anchor.measure(&groups);
+    let listed = anchor::listed(queries, lane, hosts);
     let jumps = drawn.keys.target().is_some();
     let placed = anchor.placed(ui.ctx(), &groups, (listed, filter), jumps);
     let mut action = None;
@@ -690,6 +691,7 @@ pub(super) mod tests {
     use review_core::{DiffStat, ProviderKind, PullRequestSummary, UserIdentity};
     use review_store::{Favorites, RepositorySections, SectionCard, SectionKey};
 
+    use super::scroll::anchor::{self, Anchor};
     use super::{
         Columns, EmptyOffer, Hosts, ListAction, ListInput, Painted, ROW_HEIGHT, RowFilter, show,
     };
@@ -697,6 +699,7 @@ pub(super) mod tests {
     use crate::pull_request_list::queries::{ConnectionQueries, ConnectionResult, Moment};
     use crate::pull_request_list::statuses::RowStatuses;
 
+    mod anchor_scenes;
     mod sources;
     mod truth;
     mod waits;
@@ -736,6 +739,8 @@ pub(super) mod tests {
         moment: Moment,
         /// What the cards' chips asked for: "refresh {card}", "resume {origin}".
         chip_asks: Vec<String>,
+        /// The list's scroll offset after the last frame.
+        offset: f32,
     }
 
     fn scene(has_token: bool) -> Scene {
@@ -761,6 +766,7 @@ pub(super) mod tests {
             pauses: Pauses::default(),
             moment: Moment::at(review_core::WallTime::from_unix_millis(1_700_000_000_000)),
             chip_asks: Vec::new(),
+            offset: 0.0,
         }
     }
 
@@ -792,6 +798,7 @@ pub(super) mod tests {
                         offer: EmptyOffer::Nothing,
                     };
                     let action = show(ui, &input, &mut scene.navigator, &mut scene.painted);
+                    scene.offset = Anchor::offset_for_test(ui.ctx(), anchor::id(ui));
                     scene.asked_to_count |= matches!(action, Some(ListAction::CountLines(_)));
                     scene.retries += usize::from(matches!(action, Some(ListAction::Retry)));
                     match action {
