@@ -30,7 +30,7 @@ pub(crate) struct StatusRow {
     /// Whether a live listing that reports every vote took the row over after its status was
     /// asked.
     pub votes: Votes,
-    /// What the listing tells about the pull request: head, update time, state, votes, rollup.
+    /// What the listing tells about the pull request ([`fingerprint`]).
     pub fingerprint: u64,
     /// The status the lists hold for the row, as its card last read it.
     pub held: Option<Arc<StatusPart>>,
@@ -100,10 +100,15 @@ impl Votes {
 }
 
 /// What the listing tells about a pull request, as one number: two rows with the same one show
-/// the same head, update time, state, draft flag, votes and combined checks.
+/// the same update time, state, draft flag, votes and combined checks, and, where the row carries
+/// no update time (Azure DevOps), the same head. Where it carries one, a push moves it, and a head
+/// a detail planted on a row that named none (a GitHub search row) proves no change: the same
+/// split as the changed marks' (`changes.rs`, `host_state`).
 pub(super) fn fingerprint(summary: &PullRequestSummary) -> u64 {
     let mut hasher = DefaultHasher::new();
-    summary.head_sha.hash(&mut hasher);
+    if summary.updated_at.is_none() {
+        summary.head_sha.hash(&mut hasher);
+    }
     summary.updated_at.hash(&mut hasher);
     summary.state.hash(&mut hasher);
     summary.is_draft.hash(&mut hasher);

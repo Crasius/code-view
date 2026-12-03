@@ -3,11 +3,12 @@
 //! (tested there), the user's writes on a status's reviewers the lists service's.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use cv_runtime::background::Task;
 use cv_runtime::lists::{HeldStatus, Under, Via};
 use review_core::http::Api;
-use review_core::{Check, ProviderError, ProviderKind, RunStatus};
+use review_core::{Check, ProviderError, ProviderKind, PullRequestSummary, RunStatus};
 
 use super::super::queries::ConnectionResult;
 use super::*;
@@ -565,4 +566,61 @@ fn a_status_asked_under_a_listing_stamped_later_is_not_asked_again() {
     assert!(!due(&statuses, &held), "the answer landed under the same listing");
     let relisted = StatusRow { listed_at: Some(at(110)), ..held };
     assert!(due(&statuses, &relisted), "a later listing still renews it");
+}
+
+/// Pull request 7 as listed `seconds` after its creation where `updated` (else without an update
+/// time, as Azure DevOps lists it) with the head `head`, and the row of it whose status failed or
+/// is held under that listing.
+fn listed_with(kind: ProviderKind, updated: Option<u64>, head: Option<&str>) -> StatusRow {
+    let summary = cv_testkit::samples::summary("group/app", 7);
+    let updated_at = updated.map(|seconds| summary.created_at + Duration::from_secs(seconds));
+    let summary = PullRequestSummary { updated_at, head_sha: head.map(str::to_owned), ..summary };
+    StatusRow { fingerprint: fingerprint(&summary), ..row(kind, true) }
+}
+
+/// Regression (review of prl-row-status round b, entry 4): a head the read-ahead's detail planted
+/// on a GitHub search row (an update time, no head) moved the row's mark, so a failed status
+/// request asked again at once and its failure went, without any relist.
+#[test]
+fn a_head_a_detail_plants_on_a_failed_row_asks_nothing() {
+    let mut statuses = RowStatuses::default();
+    let listed = listed_with(ProviderKind::GitHub, Some(60), None);
+    statuses.failed_for_test(&listed, "502");
+    let planted = listed_with(ProviderKind::GitHub, Some(60), Some("abc"));
+    assert_eq!(statuses.failure(&planted), Some("502"), "the failure stays current");
+    assert!(!due(&statuses, &planted), "no request for a head nobody pushed");
+}
+
+/// Regression (review of prl-row-status round b, entry 4): a requested status asked under the
+/// listing that overrules it asks nothing; a head a detail planted on the row moved its mark, so
+/// it asked a second time.
+#[test]
+fn a_head_a_detail_plants_under_an_overrule_asks_nothing() {
+    let statuses = RowStatuses::default();
+    let listed = listed_with(ProviderKind::GitHub, Some(60), None);
+    let overruled = StatusRow { is_overruled: true, ..listed };
+    let held = answered(overruled, Some(status(CheckState::Failed)));
+    assert!(!due(&statuses, &held), "asked under the overruling listing");
+    let mark = listed_with(ProviderKind::GitHub, Some(60), Some("abc")).fingerprint;
+    let planted = StatusRow { fingerprint: mark, ..held };
+    assert!(!due(&statuses, &planted), "no second request for a head nobody pushed");
+}
+
+/// A push still asks at once, on a row with an update time (the push moves it) and on one without
+/// (Azure DevOps: the head moves): the failure under the old listing leaves and the row asks.
+#[test]
+fn a_push_asks_at_once_with_and_without_an_update_time() {
+    for (kind, before, after) in [
+        (ProviderKind::GitHub, Some(60), Some(120)),
+        (ProviderKind::GitLab, Some(60), Some(120)),
+        (ProviderKind::AzureDevOps, None, None),
+    ] {
+        let mut statuses = RowStatuses::default();
+        let listed = listed_with(kind, before, Some("old"));
+        statuses.failed_for_test(&listed, "502");
+        assert!(!due(&statuses, &listed), "{kind:?}: waits for the next listing");
+        let pushed = listed_with(kind, after, Some("new"));
+        assert_eq!(statuses.failure(&pushed), None, "{kind:?}: left under the old listing");
+        assert!(due(&statuses, &pushed), "{kind:?}: the push asks at once");
+    }
 }

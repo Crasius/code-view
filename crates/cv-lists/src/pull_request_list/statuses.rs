@@ -49,12 +49,12 @@
 //! one per unsettled row, at most n.
 //!
 //! A failure is the page's own and belongs to the row as it was listed: it shows, and asks again
-//! with the next listing, until the row's listing changes (head, update time, state, votes, rollup;
-//! the row then asks once under its new state) or a status asked after it is in the store (a status
-//! asked later than the clock reads now, before it was set back, does not outdate it). A request
-//! the host's rate-limit pause holds back ([`RowStatuses::is_held`]) waits at the budget until the
-//! pause ends and stays running meanwhile; the row shows it as waiting, also on a page that waits
-//! for it.
+//! with the next listing, until the row's listing changes (update time, or head where the row has
+//! none, state, votes, rollup; the row then asks once under its new state) or a status asked after
+//! it is in the store (a status asked later than the clock reads now, before it was set back, does
+//! not outdate it). A request the host's rate-limit pause holds back ([`RowStatuses::is_held`])
+//! waits at the budget until the pause ends and stays running meanwhile; the row shows it as
+//! waiting, also on a page that waits for it.
 
 mod ask;
 mod plan;

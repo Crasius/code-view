@@ -39,7 +39,8 @@
 //! unchanged rows marks nothing, and first rows are the baseline. A page syncs its cards every
 //! frame, also while it is hidden (`PullRequestListPage::catch_up`, a read that does not count as
 //! showing the lists: [`Reader::Kept`]), so a write is followed in its own frame; a card not synced
-//! for longer than a row takes to leave lets no row leave.
+//! in the frame before (egui's pass number, not a time: an idle window draws no frames until a
+//! detail lands) lets no row leave.
 //!
 //! Row statuses ([`HeldStatuses`]): the card keeps the statuses the lists hold for its rows and its
 //! leaving rows, read in one call when the lists' marks moved (`Lists::marks`: the change count or
@@ -112,8 +113,8 @@ pub(crate) struct Shown {
     evicted: HashSet<UnitId>,
     /// The view version this copy was taken at.
     version: u64,
-    /// When the card was synced last ([`Services::now`]).
-    synced_at: Option<f64>,
+    /// The egui pass the card was synced in last.
+    synced_pass: Option<u64>,
     /// The statuses the lists hold for the card's rows (module doc).
     pub(super) statuses: HeldStatuses,
 }
@@ -199,8 +200,9 @@ pub(in crate::pull_request_list) fn sync(
     if activity.slowed.is_some() {
         card.shown.slowed = activity.slowed;
     }
-    let was_shown = card.shown.synced_at.is_some_and(|at| now - at < f64::from(LEAVE_SECONDS));
-    card.shown.synced_at = Some(now);
+    let pass = services.background.ctx().cumulative_pass_nr();
+    let was_shown = card.shown.synced_pass.is_some_and(|synced| synced + 1 >= pass);
+    card.shown.synced_pass = Some(pass);
     // Every sync, also one whose view did not move: a write elsewhere must not make this card's
     // next host answer look like its own write.
     let last_write = services.writes.last();
@@ -237,7 +239,7 @@ pub(in crate::pull_request_list) fn sync(
 struct Before {
     /// [`Services::now`].
     now: f64,
-    /// The card was synced within the time a row takes to leave.
+    /// The card was synced in the frame before this one (or earlier in this one).
     was_shown: bool,
     /// A write of the user's was logged since the card last looked.
     is_own_write: bool,
@@ -278,7 +280,8 @@ fn take_view(
             seen_on_page(card, services, changes);
         }
         if was_shown {
-            leave(card, services, rows, now, is_own_write);
+            let mover = if is_own_write { Mover::OwnWrite } else { Mover::Detail };
+            leave(card, services, rows, now, mover);
         }
     }
     if is_answered {
@@ -315,15 +318,24 @@ fn answers(view: &ListView) -> Vec<(UnitId, Option<WallTime>)> {
     view.units.iter().map(|note| (note.id.clone(), note.answered_at)).collect()
 }
 
+/// What may have moved rows out of a card's filter since it last looked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mover {
+    /// A write of the user's was logged: every row it moved out leaves.
+    OwnWrite,
+    /// No write: only a row whose last copy a detail brought leaves.
+    Detail,
+}
+
 /// The rows of the old copy that `rows` no longer lists and that the lists now show in a state the
-/// card's filter leaves out start to leave, at their old place: an own write (`is_own_write`: one
-/// was logged since the card last looked) or a detail moved them out (module doc).
+/// card's filter leaves out start to leave, at their old place, as far as `mover` explains them
+/// (module doc).
 fn leave(
     card: &mut ConnectionResult,
     services: &Services,
     rows: &[PullRequestSummary],
     now: f64,
-    is_own_write: bool,
+    mover: Mover,
 ) {
     let Some(old) = &card.shown.rows else {
         return;
@@ -336,7 +348,7 @@ fn leave(
             continue;
         }
         let key = key_of(&card.connection_id, row);
-        if !is_own_write && services.lists.detail_reader(&key).is_none() {
+        if mover == Mover::Detail && services.lists.detail_reader(&key).is_none() {
             continue;
         }
         let Some(now_shown) = services.lists.row(&key) else {

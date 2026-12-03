@@ -3518,18 +3518,50 @@ fn a_row_read_ahead_is_read_again_once_its_update_time_moved() {
     let (mut harness, host) = ahead_page("lists-read-ahead-again", vec![listed], details);
     rest_on(&mut harness, 1);
     until_read_ahead(&mut harness, 1);
-    harness.run_steps(5);
+    // A second read the rest started is in flight until the host counted it.
+    wait_for_background(&mut harness);
     assert_eq!(host.detail_requests_of(1), 1, "read once for its update time");
 
+    // Regression (review of prl-row-status round b, entry 1): the listing lands while the first
+    // detail is still fresh in the page cache, which counted as a read of the new update time.
     let commented = searched_at(ahead_row(1, true), 60);
     let open = overview_unit(StateFilter::Open);
     host.answer(UnitAnswers::default().rows(&open, vec![commented.clone()]));
     host.answer_details(vec![detail_of(commented)]);
-    // The page cache keeps a detail fresh for seconds of frames; the listing comes minutes later.
-    harness.state_mut().services().cache.mark_outdated("pr|gl|acme/app|1|");
     next_listing(&mut harness, &host, 2);
     step_until(&mut harness, "the read of the new update time", |_| {
         host.detail_requests_of(1) == 2
+    });
+}
+
+/// Regression (review of prl-row-status round b, entry 1): the rested row is read to its git
+/// part. A push the listing brings while the first detail is fresh in the page cache is read
+/// again, so the page and the git part get the new head's detail, not the old one.
+#[test]
+fn a_rested_row_pushed_while_its_detail_is_fresh_is_read_again_to_its_git_part() {
+    let listed = searched_at(ahead_row(1, false), 0);
+    let details = vec![detail_of(listed.clone())];
+    let (mut harness, host) = ahead_page("lists-read-ahead-pushed", vec![listed], details);
+    rest_on(&mut harness, 1);
+    until_read_ahead(&mut harness, 1);
+    wait_for_background(&mut harness);
+    assert_eq!(host.detail_requests_of(1), 1, "read once for its update time");
+
+    let new_head = "c".repeat(40);
+    let pushed = PullRequestSummary {
+        head_sha: Some(new_head.clone()),
+        ..searched_at(ahead_row(1, false), 60)
+    };
+    let open = overview_unit(StateFilter::Open);
+    host.answer(UnitAnswers::default().rows(&open, vec![pushed.clone()]));
+    host.answer_details(vec![detail_of(pushed)]);
+    next_listing(&mut harness, &host, 2);
+    step_until(&mut harness, "the read of the pushed head", |_| host.detail_requests_of(1) == 2);
+    cv_testkit::poll_until("the pushed head's detail in the page cache", || {
+        harness.step();
+        let cache = &mut harness.state_mut().services().cache;
+        let detail = cache.get::<PullRequestDetail>("pr|gl|acme/app|1|detail");
+        detail.is_some_and(|detail| detail.head_sha == new_head)
     });
 }
 
@@ -3577,6 +3609,32 @@ fn a_row_a_detail_moved_out_of_the_filter_leaves_eased() {
         harness.state().page.leaving_for_test() > 0
     });
     assert_eq!(numbers(&harness), Some(vec![1]));
+}
+
+/// Regression (review of prl-row-status round b, entry 3): an idle window draws no frame until
+/// the read-ahead's answer wakes it, so the card's last sync lay longer before the landing than a
+/// row takes to leave, and the merged row vanished at once. A card synced in the frame before
+/// lets it leave eased, however long ago that frame was.
+#[test]
+fn a_row_a_detail_moved_out_leaves_eased_after_an_idle_gap() {
+    let merged = PullRequestSummary { state: PullRequestState::Merged, ..ahead_row(2, false) };
+    let rows = vec![ahead_row(1, true), ahead_row(2, false)];
+    let (mut harness, host) =
+        ahead_page("lists-read-ahead-leaves-idle", rows, vec![detail_of(merged)]);
+    let hold = Hold::default();
+    host.hold_details(&hold);
+    rest_on(&mut harness, 1);
+    step_until(&mut harness, "the neighbour's read", |_| host.detail_requests_of(2) == 1);
+    hold.release();
+    cv_testkit::poll_until("the reads' answers, without a frame", || {
+        harness.state().services.as_ref().is_some_and(|it| it.background.running() == 0)
+    });
+    // The frame the answers wake comes longer after the last one than a row takes to leave.
+    let time = harness.ctx.input(|input| input.time);
+    let gap = 2.0 * f64::from(super::queries::LEAVE_SECONDS);
+    harness.input_mut().time = Some(time + gap);
+    harness.step();
+    assert!(harness.state().page.leaving_for_test() > 0, "the merged row leaves eased");
 }
 
 /// A card of two units that both list row 1. A vote moved its update time; the first unit answers

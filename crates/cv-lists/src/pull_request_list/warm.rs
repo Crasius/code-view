@@ -29,8 +29,9 @@
 //! show. Nobody saw it, so a row it changed is marked like a listing's change, unless the pointer
 //! rests on it (the card follows the rested row, `queries/view.rs`). The page polls the reads
 //! before its cards sync, so a landed detail shows in the same frame. A detail read from the page
-//! cache feeds nothing: it was fed when it landed. A page that opens over a fresh read-ahead
-//! detail asks none, and tells the lists the page showed its row (`Lists::seen_on_page`).
+//! cache feeds nothing: it was fed when it landed, here or by the line count that prepared it
+//! (`diff_stats::poll`). A page that opens over a fresh read-ahead detail asks none, and tells the
+//! lists the page showed its row (`Lists::seen_on_page`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -82,6 +83,15 @@ impl ReadAt {
     fn of_detail(detail: &PullRequestDetail) -> Self {
         let updated_at = detail.summary.updated_at;
         updated_at.map_or_else(|| Self::Head(Some(detail.head_sha.clone())), Self::Updated)
+    }
+
+    /// Whether `detail` holds for a row listed at this state: it names this update time or a
+    /// later one, or this head. A row without a head takes any detail.
+    fn is_named_by(&self, detail: &PullRequestDetail) -> bool {
+        match self {
+            Self::Updated(at) => detail.summary.updated_at.is_some_and(|named| named >= *at),
+            Self::Head(head) => head.as_ref().is_none_or(|head| *head == detail.head_sha),
+        }
     }
 }
 
@@ -251,20 +261,22 @@ impl Warming {
     }
 }
 
-/// Starts reading `row`, listed `at`, to `depth`: its detail, or, while the page cache has it
-/// fresh, its images and the git part straight away. `None` when nothing is left to wait for.
+/// Starts reading `row`, listed `at`, to `depth`: its detail, or, while the page cache has one
+/// fresh that holds for `at` ([`ReadAt::is_named_by`]), its images and the git part straight away.
+/// A fresh detail of an older state is a miss: the row is read again. `None` when nothing is left
+/// to wait for.
 fn start(services: &mut Services, row: StatRow, at: ReadAt, depth: Depth) -> Option<Reading> {
     let now = services.now();
     let asked = services.wall_now();
     let part = pull_request_part(&row.storage_key, "detail");
     let cached: Option<PullRequestDetail> =
         if services.cache.is_stale(&part, now) { None } else { services.cache.get(&part) };
-    if let Some(detail) = cached {
+    if let Some(detail) = cached.filter(|detail| at.is_named_by(detail)) {
         read_images(services, &row, &detail);
         if depth != Depth::Full || detail.summary.state != PullRequestState::Open {
             return None;
         }
-        // Counted as listed: the row carries the head this detail planted if the lists took it.
+        let row = counted_as(services, &key_of(&row), row, &detail);
         let ask = Ask { row, at, landed: None, depth, asked_at: now, asked };
         return start_git(services, ask, detail);
     }
@@ -284,7 +296,7 @@ fn start(services: &mut Services, row: StatRow, at: ReadAt, depth: Depth) -> Opt
 /// The row a landed `detail` of `key` is counted for: with the commits the detail names once the
 /// lists took them, so the count is the row's; else the row as listed (the lists refused the
 /// detail, or no longer hold the row).
-fn counted_as(
+pub(super) fn counted_as(
     services: &Services,
     key: &PullRequestKey,
     row: StatRow,
