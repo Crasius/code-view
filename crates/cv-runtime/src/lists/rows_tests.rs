@@ -1087,6 +1087,15 @@ fn a_listing_newer_than_a_row_status_wins() {
     store.learn_status(vec![(pr(1), part(answered.clone(), 10, None, failed_rollup))]);
     assert_eq!(shown_columns(&store, 1).0, "known Some(Failed)");
 
+    // Later, and other reviewers than the status's, but none with a vote: the same rollup leaves
+    // the checks to the status, and a listing without votes leaves the reviewers to it.
+    let unvoted = vec![ann(ReviewVote::None), reviewer("bo", ReviewVote::None)];
+    let requested = PullRequestSummary { reviewers: unvoted, ..listed.clone() };
+    list(&store, "search", 15, vec![rolled(requested, RunStatus::Failed)]);
+    let shown = shown_columns(&store, 1);
+    let kept = ("known Some(Failed)".to_owned(), vec!["ann:None".to_owned()], false);
+    assert_eq!(shown, kept, "a listing without votes keeps the status's reviewers");
+
     let approved = PullRequestSummary { reviewers: vec![ann(ReviewVote::Approved)], ..listed };
     list(&store, "search", 20, vec![rolled(approved.clone(), RunStatus::Succeeded)]);
     let (checks, votes, is_overruled) = shown_columns(&store, 1);
@@ -1191,10 +1200,13 @@ fn a_status_with_an_empty_reviewer_list_shows_no_reviewers() {
 #[test]
 fn a_status_the_host_left_out_says_unreported() {
     let store = status_store();
-    list(&store, "search", 0, vec![rolled(row(1), RunStatus::Failed)]);
+    let listed = PullRequestSummary { reviewers: vec![ann(ReviewVote::Approved)], ..row(1) };
+    list(&store, "search", 0, vec![rolled(listed, RunStatus::Failed)]);
     let under = Under { head: None, rollup: None, listed_at: None, mark: 0 };
     store.learn_status(vec![(pr(1), StatusPart { status: None, asked: at(10), under })]);
-    assert_eq!(shown_columns(&store, 1).0, "unreported");
+    let (checks, votes, _) = shown_columns(&store, 1);
+    assert_eq!(checks, "unreported");
+    assert_eq!(votes, ["ann:Approved"], "the listing's reviewers");
 }
 
 /// An answer asked earlier never replaces one asked later; with the clock set back before the

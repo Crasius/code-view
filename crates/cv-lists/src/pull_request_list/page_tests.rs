@@ -57,6 +57,8 @@ struct Host {
     status_asks: Arc<Mutex<Vec<Vec<u64>>>>,
     /// Holds every row status answer until released.
     status_hold: Arc<Mutex<Option<Hold>>>,
+    /// The repositories whose row status requests the host refuses.
+    refused_statuses: Arc<Mutex<Vec<String>>>,
 }
 
 /// The unit a [`Host`] that `replans` gives the ask that planned `unit` before.
@@ -96,9 +98,23 @@ impl Host {
         *self.status_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold.clone());
     }
 
+    /// From now on the host refuses the row status requests of `repository`.
+    fn refuse_statuses(&self, repository: &str) {
+        self.refused_statuses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(repository.into());
+    }
+
     /// How many row status requests the host was sent.
     fn status_requests(&self) -> usize {
         self.status_asks.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    /// How many row status requests the host was sent that named pull request `number`.
+    fn status_requests_of(&self, number: u64) -> usize {
+        let asks = self.status_asks.lock().unwrap_or_else(PoisonError::into_inner);
+        asks.iter().filter(|numbers| numbers.contains(&number)).count()
     }
 }
 
@@ -140,7 +156,7 @@ impl Script for Host {
 
     fn row_statuses<'host, 'repository, 'numbers, 'async_trait>(
         &'host self,
-        _repository: &'repository str,
+        repository: &'repository str,
         numbers: &'numbers [u64],
     ) -> Pin<
         Box<dyn Future<Output = review_core::Result<Vec<(u64, RowStatus)>>> + Send + 'async_trait>,
@@ -156,9 +172,15 @@ impl Script for Host {
         let answers: Vec<(u64, RowStatus)> =
             statuses.iter().filter(|(number, _)| numbers.contains(number)).cloned().collect();
         let hold = self.status_hold.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let refused = self.refused_statuses.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_refused = refused.iter().any(|known| known == repository);
         Box::pin(async move {
             if let Some(hold) = hold {
                 hold.wait().await;
+            }
+            if is_refused {
+                let path = "/graphql".to_owned();
+                return Err(ProviderError::Status { status: 403, path, body: String::new() });
             }
             Ok(answers)
         })
@@ -351,6 +373,14 @@ fn settle(harness: &mut Harness<'_, Scene>) {
 
 fn has(harness: &Harness<'_, Scene>, label: &str) -> bool {
     harness.query_by_label_contains(label).is_some()
+}
+
+/// How many row status requests the lists granted: counted on the UI thread in the frame that
+/// grants one, so a count after a number of frames is exact. The host's count
+/// ([`Host::status_requests`]) moves only once a background worker ran the request.
+fn granted(harness: &Harness<'_, Scene>) -> u64 {
+    let services = harness.state().services.as_ref().expect("made in the first frame");
+    services.lists.status_feed().requests()
 }
 
 fn freshness(card: &ConnectionResult) -> Option<card_freshness::CardFreshness> {
@@ -2964,6 +2994,7 @@ fn two_lists_show_the_same_checks_for_one_pull_request() {
     show_repository_page(&mut harness);
     assert!(has(&harness, PASSED), "its first frame shows the overview's answer");
     harness.run_steps(5);
+    assert_eq!(granted(&harness), 1, "no request of its own");
     assert_eq!(host.status_requests(), 1, "no request of its own");
     harness.state().clock.advance(Duration::from_secs(5));
     hold.release();
@@ -2973,7 +3004,9 @@ fn two_lists_show_the_same_checks_for_one_pull_request() {
     step_until(&mut harness, "the renewal", |_| host.status_requests() == 2);
     harness.run_steps(5);
     assert!(has(&harness, PASSED));
-    assert_eq!(host.status_requests(), 2, "the page's own later listing renews the status once");
+    let once = "the page's own later listing renews the status once";
+    assert_eq!(granted(&harness), 2, "{once}");
+    assert_eq!(host.status_requests(), 2, "{once}");
 }
 
 /// The user's write shows on the reviewers a status brought, on every list that shows the row: the
@@ -3028,11 +3061,13 @@ fn back_from_a_pull_request_asks_the_rows_status_once() {
     assert_eq!(host.status_requests(), 1, "a hidden list asks nothing");
     step_until(&mut harness, "the renewal on return", |_| host.status_requests() == 2);
     harness.run_steps(5);
+    assert_eq!(granted(&harness), 2, "once");
     assert_eq!(host.status_requests(), 2, "once");
 
     show_repository_page(&mut harness);
     harness.run_steps(5);
     assert!(has(&harness, PASSED));
+    assert_eq!(granted(&harness), 2, "the second list asks nothing");
     assert_eq!(host.status_requests(), 2, "the second list asks nothing");
 }
 
@@ -3053,12 +3088,20 @@ fn a_new_head_read_on_the_page_asks_the_rows_status_at_once() {
     {
         let services = harness.state_mut().services();
         let asked = services.wall_now();
-        services.lists.learn_detail(&pr("gl", 1), pushed(headed), asked);
+        services.lists.learn_detail(&pr("gl", 1), pushed(headed.clone()), asked);
     }
     step_until(&mut harness, "the new head's status", |_| host.status_requests() == 2);
     harness.run_steps(5);
+    assert_eq!(granted(&harness), 2, "one request, before the next listing");
     assert_eq!(host.status_requests(), 2, "one request, before the next listing");
     assert_eq!(asked(&host, &open), 1);
+
+    // The host lists the push too; its next listing renews the status once, as every listing does.
+    host.answer(UnitAnswers::default().rows(&open, vec![pushed(headed)]));
+    next_listing(&mut harness, &host, 2);
+    harness.run_steps(5);
+    assert_eq!(granted(&harness), 3, "one request at the next listing");
+    step_until(&mut harness, "the listing's renewal", |_| host.status_requests() == 3);
 }
 
 /// The page that asked is gone before the answer lands: the request's own task writes it, and the
@@ -3075,20 +3118,56 @@ fn an_answer_after_its_page_left_reaches_the_lists() {
     step_until(&mut harness, "the status request", |_| host.status_requests() == 1);
 
     harness.state_mut().page = PullRequestListPage::new(ListSource::Overview);
-    let granted = |harness: &Harness<'_, Scene>| {
-        harness.state().services.as_ref().map(|services| services.lists.status_feed().requests())
-    };
     let waiting = "Updating the checks and approvals of";
     step_until(&mut harness, "the row waits for the request", |harness| has(harness, waiting));
     harness.run_steps(5);
     assert!(has(&harness, waiting), "the new page shows the request under way");
     assert!(!has(&harness, PASSED));
-    assert_eq!(granted(&harness), Some(1), "no request granted while it waits");
+    assert_eq!(granted(&harness), 1, "no request granted while it waits");
     assert_eq!(host.status_requests(), 1, "the new page waits for the request under way");
     hold.release();
     step_until(&mut harness, "the answer", |harness| has(harness, PASSED));
     harness.run_steps(5);
+    assert_eq!(granted(&harness), 1);
     assert_eq!(host.status_requests(), 1);
+}
+
+/// Regression (review of prl-row-status, entry 1): while a repository filter was set, the page's
+/// listed check left out the connection's own card it set aside, so an own request that ended
+/// dropped the failures of that card's other rows, and clearing the filter asked for them again
+/// at once. The failure stays with the set-aside card's row and waits for its next listing.
+#[test]
+fn a_failure_of_the_filtered_connections_own_card_survives_the_filter() {
+    let open = overview_unit(StateFilter::Open);
+    let answers = UnitAnswers::default()
+        .rows(&open, vec![row("acme/app", 1), row("acme/web", 2)])
+        .rows(&favorite_unit("acme/app"), vec![row("acme/app", 1)]);
+    let host = Host::new(answers);
+    host.answer_statuses(vec![(1, passed(None))]);
+    host.refuse_statuses("acme/web");
+    let mut harness = page("lists-status-filtered-failure", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    let failed = "Checks of !2: unknown";
+    step_until(&mut harness, "the checks and the failure", |harness| {
+        has(harness, PASSED) && has(harness, failed)
+    });
+    assert_eq!(host.status_requests_of(2), 1);
+
+    // The filter's own listing answers after the status of pull request 1, which asks again: an
+    // own request ends while the connection's card is set aside.
+    harness.state().clock.advance(Duration::from_secs(5));
+    filter(&mut harness, Some("acme/app"));
+    step_until(&mut harness, "the filter's renewal", |_| host.status_requests_of(1) == 2);
+    settle(&mut harness);
+    harness.run_steps(5);
+    let asked_before = granted(&harness);
+
+    filter(&mut harness, None);
+    step_until(&mut harness, "the connection's rows", |harness| has(harness, "Change 2"));
+    harness.run_steps(5);
+    assert!(has(&harness, failed), "the failure still shows");
+    assert_eq!(granted(&harness), asked_before, "no request before the next listing");
+    assert_eq!(host.status_requests_of(2), 1);
 }
 
 /// The cards read their rows' statuses when the lists' marks moved, never each frame, and a status

@@ -26,7 +26,7 @@ pub(crate) fn want(statuses: &mut RowStatuses, services: &mut Services, visible:
     statuses.forget_stale(visible);
     let now = services.wall_now();
     for row in visible {
-        if statuses.running.len() >= MAX_RUNNING || !statuses.is_due(row, now) {
+        if statuses.running.len() >= MAX_RUNNING || !statuses.is_due(row) {
             continue;
         }
         let rows: Vec<&StatusRow> = match plan(row) {
@@ -37,7 +37,7 @@ pub(crate) fn want(statuses: &mut RowStatuses, services: &mut Services, visible:
                 .filter(|other| {
                     other.connection_id == row.connection_id
                         && other.repository_key == row.repository_key
-                        && (other.storage_key == row.storage_key || statuses.is_due(other, now))
+                        && (other.storage_key == row.storage_key || statuses.is_due(other))
                 })
                 .fold(Vec::new(), |mut rows, other| {
                     if rows.iter().all(|known: &&StatusRow| known.number != other.number) {

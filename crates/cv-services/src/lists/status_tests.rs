@@ -137,10 +137,12 @@ fn a_request_does_not_leave_over_a_status_the_page_has_not_read() {
     assert_eq!(feed.requests(), 1);
 }
 
-/// The request's task writes its answer and frees its rows itself: a page that dropped the task's
-/// handle still finds the answer in the store.
+/// A dropped task handle neither cancels the request's task nor keeps its rows: the task still
+/// writes what it learned, and its hold on the rows ends with it. That the page's request writes
+/// its own answer from its task is the page's test (`an_answer_after_its_page_left_reaches_the_lists`
+/// in `cv-lists`), which runs the real request.
 #[test]
-fn an_answer_after_its_task_handle_was_dropped_reaches_the_store() {
+fn a_dropped_task_handle_neither_cancels_the_request_nor_keeps_its_rows() {
     let dir = ScratchDir::new("lists-status-dropped-handle");
     let (rig, _units) = listed(&dir);
     let feed: StatusFeed = rig.services.lists.status_feed().clone();

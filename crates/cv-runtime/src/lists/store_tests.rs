@@ -1397,13 +1397,14 @@ fn a_status_leaves_the_observation_untouched() {
         store.statuses(&[pr(1)]).1[0].as_ref().map(|held| (held.checks_listed, held.votes_listed))
     };
     store.learn_status(vec![(pr(1), status_of(5))]);
-    let listed = times(&store);
+    // The unit reports neither checks nor votes, so its listing moved neither time.
+    assert_eq!(times(&store), Some((None, None)), "the listing times, after one status");
     store.learn_status(vec![(pr(1), status_of(10))]);
     let (after_observed, after_shown, after_named_for, after_observation) = before(&store);
     assert!(Arc::ptr_eq(&observed, &after_observed), "the observed copy");
     assert!(Arc::ptr_eq(&shown, &after_shown), "the shown copy");
     assert_eq!((after_named_for, after_observation), (named_for, observation));
-    assert_eq!(times(&store), listed, "the listing times");
+    assert_eq!(times(&store), Some((None, None)), "the listing times, after two");
 }
 
 #[test]

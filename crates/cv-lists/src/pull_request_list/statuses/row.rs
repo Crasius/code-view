@@ -4,7 +4,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use cv_runtime::lists::{HeldStatus, StatusPart};
+use cv_runtime::lists::{Columns, HeldStatus, StatusPart};
 use review_core::{CheckState, ProviderKind, PullRequestSummary, WallTime};
 
 use super::super::queries::ConnectionResult;
@@ -33,17 +33,21 @@ pub(crate) struct StatusRow {
     pub held: Option<Arc<StatusPart>>,
     /// A listing sent after the held status overrules it (`cv_runtime::lists::columns`).
     pub is_overruled: bool,
+    /// The wall clock of the frame that reads the row: its renewal and its failure are decided
+    /// against it (the parent module's doc).
+    pub now: WallTime,
 }
 
 impl StatusRow {
-    /// `summary`, stored under `storage_key`, as `card` shows it with the status `held`, which its
-    /// listing overrules where `is_overruled`.
+    /// `summary`, stored under `storage_key`, as `card` shows it at `now` with the status `held`,
+    /// whose `columns` say whether its listing overrules it.
     pub(crate) fn new(
         card: &ConnectionResult,
         storage_key: String,
         summary: &PullRequestSummary,
         held: Option<&HeldStatus>,
-        is_overruled: bool,
+        columns: &Columns<'_>,
+        now: WallTime,
     ) -> Self {
         Self {
             connection_id: card.connection_id.clone(),
@@ -57,7 +61,8 @@ impl StatusRow {
             waits_for_listing: card.is_saved() && card.refresh_error().is_none(),
             fingerprint: fingerprint(summary),
             held: held.map(|held| Arc::clone(&held.part)),
-            is_overruled,
+            is_overruled: columns.is_overruled,
+            now,
         }
     }
 }

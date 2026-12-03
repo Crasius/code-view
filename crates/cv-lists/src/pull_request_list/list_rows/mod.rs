@@ -550,7 +550,8 @@ fn paint_pull_request(
     let held = result.status(&stat_row.storage_key);
     let columns = cv_runtime::lists::columns(pull_request, held);
     let storage_key = stat_row.storage_key.clone();
-    let status_row = StatusRow::new(result, storage_key, pull_request, held, columns.is_overruled);
+    let now = hosts.moment.now();
+    let status_row = StatusRow::new(result, storage_key, pull_request, held, &columns, now);
     let checks = hosts.statuses.checks(&status_row, columns.checks);
     let (reviewers, required_approvals) = (columns.reviewers, columns.required_approvals);
     let me = me.as_ref().filter(|_| has_token);

@@ -323,7 +323,7 @@ impl PullRequestListPage {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, services: &mut Services, navigator: &mut Navigator) {
-        let cards = || self.queries.cards().iter().chain(self.favorites.cards());
+        let cards = || self.queries.cards_and_own().chain(self.favorites.cards());
         self.statuses.poll(|key| cards().any(|card| card.lists(key)));
         let mut scope = self.follow(services);
         diff_stats::poll(services);

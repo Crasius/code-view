@@ -26,17 +26,20 @@ fn row(kind: ProviderKind, has_token: bool) -> StatusRow {
         fingerprint: 1,
         held: None,
         is_overruled: false,
+        now: NOW,
     }
 }
+
+/// The wall clock of the rows the tests build: past every time they list or ask at.
+const NOW: WallTime = WallTime::from_unix_millis(50_000);
 
 /// `seconds` after the epoch.
 fn at(seconds: i64) -> WallTime {
     WallTime::from_unix_millis(seconds * 1000)
 }
 
-/// [`RowStatuses::is_due`] with the wall clock past every time the tests list or ask at.
 fn due(statuses: &RowStatuses, row: &StatusRow) -> bool {
-    statuses.is_due(row, at(50))
+    statuses.is_due(row)
 }
 
 fn status(state: CheckState) -> RowStatus {
@@ -68,7 +71,8 @@ fn card(kind: ProviderKind, seconds: i64, is_saved: bool) -> ConnectionResult {
 /// The row of pull request 7 as `card` shows it, without a status.
 fn row_of(card: &ConnectionResult) -> StatusRow {
     let summary = cv_testkit::samples::summary("group/app", 7);
-    StatusRow::new(card, "c|group/app|7".into(), &summary, None, false)
+    let columns = cv_runtime::lists::columns(&summary, None);
+    StatusRow::new(card, "c|group/app|7".into(), &summary, None, &columns, NOW)
 }
 
 #[test]
@@ -147,10 +151,31 @@ fn rows_of_a_saved_card_wait_for_its_listing() {
 fn a_relist_after_the_clock_was_set_back_renews_the_row() {
     let statuses = RowStatuses::default();
     let listed = StatusRow { listed_at: Some(at(100)), ..row(ProviderKind::GitLab, true) };
-    let listed = answered(listed, Some(status(CheckState::Passed)));
-    assert!(!statuses.is_due(&listed, at(20)), "no listing since the request");
+    let listed = StatusRow { now: at(20), ..answered(listed, Some(status(CheckState::Passed))) };
+    assert!(!due(&statuses, &listed), "no listing since the request");
     let relisted = StatusRow { listed_at: Some(at(15)), ..listed };
-    assert!(statuses.is_due(&relisted, at(20)), "listed since, stamped before the request");
+    assert!(due(&statuses, &relisted), "listed since, stamped before the request");
+}
+
+/// Regression (review of prl-row-status, entry 4): a failure after the clock was set back below a
+/// held status's ask time counted as outdated by that status, so it never showed and the row asked
+/// again at every frame after each failure. A held status asked later than now does not outdate it:
+/// the failure shows and the row waits for the next listing.
+#[test]
+fn a_failure_after_the_clock_was_set_back_waits_for_the_next_listing() {
+    let mut statuses = RowStatuses::default();
+    let held = StatusRow { listed_at: Some(at(99)), ..row(ProviderKind::GitLab, true) };
+    let held = asked_at(held, Some(status(CheckState::Passed)), at(100));
+    // Set back: relisted at 20, asked at 20, failed.
+    let relisted = StatusRow { listed_at: Some(at(20)), now: at(20), ..held };
+    assert!(due(&statuses, &relisted), "renewed by the set-back relist");
+    statuses.failed_for_test(&relisted, "403");
+    let later = StatusRow { now: at(21), ..relisted };
+    statuses.forget_stale(std::slice::from_ref(&later));
+    assert_eq!(statuses.failure(&later), Some("403"), "the failure shows");
+    assert!(!due(&statuses, &later), "not asked again before the next listing");
+    let next = StatusRow { listed_at: Some(at(25)), now: at(26), ..later };
+    assert!(due(&statuses, &next), "the next listing asks again");
 }
 
 #[test]
@@ -281,6 +306,24 @@ fn a_failure_older_than_the_held_status_is_forgotten() {
     assert_eq!(statuses.failure(&dropped), None, "the failure left with the newer status");
 }
 
+/// Regression (review of prl-row-status, entry 2): a failure counted as current by ask times alone,
+/// so once the status that outdated it was dropped (a new head, read while the page was not shown)
+/// it showed again and kept the row from asking until the next listing. A failure belongs to the
+/// row as it was listed: under another listed state it neither shows nor blocks the ask.
+#[test]
+fn a_failure_under_another_head_neither_shows_nor_blocks_the_ask() {
+    let mut statuses = RowStatuses::default();
+    let listed = row(ProviderKind::GitLab, true);
+    statuses.failed_for_test(&listed, "boom");
+    assert_eq!(statuses.failure(&listed), Some("boom"), "current under its own listing");
+    assert!(!due(&statuses, &listed), "it waits for the next listing");
+
+    let moved = StatusRow { fingerprint: 2, ..listed };
+    assert_eq!(statuses.failure(&moved), None, "left under another listed state");
+    assert_eq!(statuses.checks(&moved, Checks::Listed(None)), ChecksShown::Loading);
+    assert!(due(&statuses, &moved), "the row asks once under its new state");
+}
+
 /// Rows another page's request holds wait for it: they run, ask nothing, and are free once its
 /// flight ended.
 #[test]
@@ -315,15 +358,17 @@ fn failures_of_rows_no_card_lists_leave() {
 #[test]
 fn running_checks_and_failures_ask_again_with_the_next_listing() {
     let mut statuses = RowStatuses::default();
-    let listed = answered(row(ProviderKind::GitLab, true), Some(status(CheckState::Pending)));
+    let pending = status(CheckState::Pending);
+    let listed = answered(row(ProviderKind::GitLab, true), Some(pending.clone()));
     assert!(!due(&statuses, &listed));
     let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
     assert!(due(&statuses, &relisted), "a running check shows its outcome after a refresh");
-    statuses.failed_for_test(&StatusRow { listed_at: Some(at(20)), ..listed.clone() }, "403");
-    let shown = statuses.checks(&listed, Checks::Listed(None));
-    assert_eq!(shown, ChecksShown::Unknown("403"), "the failure is newer than the status");
+    // The failure at the listing's time, when the held status was asked too: not later than it.
+    statuses.failed_for_test(&listed, "403");
+    let shown = statuses.checks(&listed, Checks::Known(&pending));
+    assert_eq!(shown, ChecksShown::Known(&pending), "a status asked at the failure's time");
     assert!(due(&statuses, &relisted), "a failure is tried again with the next listing");
-    assert!(!due(&statuses, &StatusRow { listed_at: Some(at(20)), ..listed }), "not before");
+    assert!(!due(&statuses, &listed), "not before");
 }
 
 /// A pause holds a row's request back only where it pauses the kind the request goes out with:

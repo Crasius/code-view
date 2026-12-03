@@ -39,7 +39,8 @@
 //! leaving rows, read in one call when the lists' marks moved (`Lists::marks`: the change count or
 //! the statuses' own), so a frame in which nothing changed reads none and a row's paint looks its
 //! status up without a lock. The keys are rebuilt only when the view's version moved. A page kept
-//! while another one shows ([`Reader::Kept`]) neither reads nor drops them.
+//! while another one shows ([`Reader::Kept`]) reads none. When its view moved, it drops them with
+//! the keys, since they are placed by key, and reads them again at its next shown sync.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

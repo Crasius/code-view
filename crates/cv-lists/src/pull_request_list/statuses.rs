@@ -41,7 +41,10 @@
 //! `pr_list_status_walkthrough`): GitHub none for search rows, GitLab one per project, Azure DevOps
 //! one per unsettled row, at most n.
 //!
-//! A failure is the page's own and shows until a status asked after it is in the store. A request
+//! A failure is the page's own and belongs to the row as it was listed: it shows, and asks again
+//! with the next listing, until the row's listing changes (head, update time, state, votes, rollup;
+//! the row then asks once under its new state) or a status asked after it is in the store (a status
+//! asked later than the clock reads now, before it was set back, does not outdate it). A request
 //! the host's rate-limit pause holds back ([`RowStatuses::is_held`]) waits at the budget until the
 //! pause ends and stays running meanwhile; the row shows it as waiting, also on a page that waits
 //! for it.
@@ -86,10 +89,12 @@ pub(crate) struct RowStatuses {
     joined: Vec<Joined>,
 }
 
-/// The page's last ask of a row: when, under which listing, and how it stands.
+/// The page's last ask of a row: when, under which listing and which listed state of the row (its
+/// fingerprint), and how it stands.
 struct Asked {
     at: WallTime,
     listed_at: Option<WallTime>,
+    mark: u64,
     phase: Phase,
 }
 
@@ -120,10 +125,10 @@ enum Asker {
 }
 
 /// `row`'s listing answered after an ask at `at` under the listing of `listed_at`. With the wall
-/// clock set back since (`now` before the ask), any other listing than the ask's counts: it
-/// answered since, but the clock stamped it earlier.
-fn is_relisted(row: &StatusRow, at: WallTime, listed_at: Option<WallTime>, now: WallTime) -> bool {
-    row.listed_at > Some(at) || (now < at && row.listed_at != listed_at)
+/// clock set back since (the row's `now` before the ask), any other listing than the ask's counts:
+/// it answered since, but the clock stamped it earlier.
+fn is_relisted(row: &StatusRow, at: WallTime, listed_at: Option<WallTime>) -> bool {
+    row.listed_at > Some(at) || (row.now < at && row.listed_at != listed_at)
 }
 
 impl RowStatuses {
@@ -157,8 +162,8 @@ impl RowStatuses {
             && plan(row).api().is_some_and(|api| pauses.holds(&row.connection_id, api))
     }
 
-    /// Why this page's last request for `row`'s checks and votes failed, while no status asked
-    /// after the failure is in the lists.
+    /// Why this page's last request for `row`'s checks and votes failed, while the failure is
+    /// current ([`is_current`]).
     pub(crate) fn failure(&self, row: &StatusRow) -> Option<&str> {
         let asked = self.asked.get(&row.storage_key)?;
         match &asked.phase {
@@ -169,9 +174,8 @@ impl RowStatuses {
 
     /// No status held, or the listing answered since the held status's request or overrules it,
     /// and the row is not settled (module doc); a current failure asks again with the next listing.
-    /// Never while a request for it runs or while it waits for its card's listing. `now` is the
-    /// wall clock.
-    fn is_due(&self, row: &StatusRow, now: WallTime) -> bool {
+    /// Never while a request for it runs or while it waits for its card's listing.
+    fn is_due(&self, row: &StatusRow) -> bool {
         if row.waits_for_listing {
             return false;
         }
@@ -179,7 +183,7 @@ impl RowStatuses {
             match asked.phase {
                 Phase::Running => return false,
                 Phase::Failed(_) if is_current(asked, row) => {
-                    return is_relisted(row, asked.at, asked.listed_at, now);
+                    return is_relisted(row, asked.at, asked.listed_at);
                 }
                 Phase::Failed(_) => {}
             }
@@ -189,12 +193,13 @@ impl RowStatuses {
         };
         // An overrule asks once: the request leaves under the overruling listing's mark.
         let is_overruled = row.is_overruled && held.under.mark != row.fingerprint;
-        let is_renewed = is_relisted(row, held.asked, held.under.listed_at, now) || is_overruled;
+        let is_renewed = is_relisted(row, held.asked, held.under.listed_at) || is_overruled;
         is_renewed && !is_settled(row, held)
     }
 
-    /// Forgets the failures of `rows` that a status asked after them in the lists outdated: a
-    /// status dropped later (another head) does not bring them back.
+    /// Forgets the failures of `rows` that are no longer current ([`is_current`]): one a status
+    /// asked after it in the lists outdated, so a status dropped later (another head) does not
+    /// bring it back, and one left under another listed state of the row.
     fn forget_stale(&mut self, rows: &[StatusRow]) {
         if self.asked.is_empty() {
             return;
@@ -212,7 +217,8 @@ impl RowStatuses {
     /// Notes `rows` as asked at `now` by `asker`.
     fn start(&mut self, rows: &[&StatusRow], now: WallTime, asker: Asker) {
         for row in rows {
-            let asked = Asked { at: now, listed_at: row.listed_at, phase: Phase::Running };
+            let (listed_at, mark) = (row.listed_at, row.fingerprint);
+            let asked = Asked { at: now, listed_at, mark, phase: Phase::Running };
             self.asked.insert(row.storage_key.clone(), asked);
         }
         let rows = rows.iter().map(|row| row.storage_key.clone()).collect();
@@ -264,23 +270,32 @@ impl RowStatuses {
     /// `row`'s request as if it had just left.
     #[cfg(test)]
     pub(super) fn running_for_test(&mut self, row: &StatusRow) {
-        let at = row.listed_at.unwrap_or(WallTime::from_unix_millis(0));
-        let asked = Asked { at, listed_at: row.listed_at, phase: Phase::Running };
-        self.asked.insert(row.storage_key.clone(), asked);
+        self.asked.insert(row.storage_key.clone(), Asked::for_test(row, Phase::Running));
     }
 
     /// `row`'s request, asked when its listing answered, as if it had failed with `message`.
     #[cfg(test)]
     pub(super) fn failed_for_test(&mut self, row: &StatusRow, message: &str) {
-        let at = row.listed_at.unwrap_or(WallTime::from_unix_millis(0));
         let phase = Phase::Failed(message.to_owned());
-        self.asked.insert(row.storage_key.clone(), Asked { at, listed_at: row.listed_at, phase });
+        self.asked.insert(row.storage_key.clone(), Asked::for_test(row, phase));
     }
 }
 
-/// A failure is current while the lists hold no status asked at or after it.
+#[cfg(test)]
+impl Asked {
+    /// `row`'s ask at the time its listing answered, under that listing and its mark.
+    fn for_test(row: &StatusRow, phase: Phase) -> Self {
+        let at = row.listed_at.unwrap_or(WallTime::from_unix_millis(0));
+        Self { at, listed_at: row.listed_at, mark: row.fingerprint, phase }
+    }
+}
+
+/// A failure is current while the row shows the listed state it was asked under (its mark) and the
+/// lists hold no status asked at or after it, by the wall-clock rule of stored statuses: a held
+/// status asked later than the row's `now` (before the clock was set back) does not outdate it.
 fn is_current(asked: &Asked, row: &StatusRow) -> bool {
-    row.held.as_ref().is_none_or(|held| held.asked < asked.at)
+    asked.mark == row.fingerprint
+        && row.held.as_ref().is_none_or(|held| held.asked < asked.at || held.asked > row.now)
 }
 
 /// An Azure DevOps row whose listing did not change since the status's request and whose verdict
