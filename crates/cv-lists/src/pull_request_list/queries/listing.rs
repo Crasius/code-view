@@ -128,13 +128,14 @@ pub(super) struct Filtered {
 /// The overview's role and state filters the cards were built for.
 pub(super) type Filters = (PullRequestScope, StateFilter);
 
-/// How the filter's list is asked when the filter is followed.
+/// Who the cards follow: the shown page the owner's hand, or the app (a read-ahead, a test's poll).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Asked {
-    /// The owner changed the filter after the cards were built: its list is asked by the owner
-    /// (`Leasing::refresh`: at once once leased).
+pub(crate) enum Asked {
+    /// The shown page: a filter the owner changed after the cards were built is asked by the owner
+    /// (`Leasing::refresh`: at once once leased), and a repository page the owner opened or
+    /// switched asks its lists by the owner (`Leasing::rebuilt`).
     ByOwner,
-    /// The cards were built with it: its list loads as any card that appears.
+    /// The app, or cards built with the filter: their lists load as any card that appears.
     AsItAppears,
 }
 

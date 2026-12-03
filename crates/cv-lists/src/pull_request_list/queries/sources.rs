@@ -97,7 +97,8 @@ pub(crate) enum WayOut {
     /// The page that authorizes the token for an organisation's single sign-on.
     Authorize(String),
     RemoveStar(Star),
-    OpenRepositories,
+    /// The repositories of this connection, or all of them for a way out of no connection's.
+    OpenRepositories(Option<String>),
     /// The owner's load of these units alone.
     Retry(Vec<UnitKey>),
 }
@@ -198,6 +199,7 @@ fn state(alike: &[Failure<'_>], named: bool, moment: &Moment) -> CardFreshness {
             repository: card.repositories_label().unwrap_or_else(|| source.label.clone()),
             host,
             star: card.star(),
+            connection_id: card.connection_id.clone(),
         },
         Trouble::Failed => CardFreshness::Failed {
             has_rows: alike.iter().any(|failure| failure.card.rows().is_some()),
@@ -214,7 +216,7 @@ fn state(alike: &[Failure<'_>], named: bool, moment: &Moment) -> CardFreshness {
 }
 
 /// The line of `failure` in the list behind "Show". A line with nothing to act on (a source of a
-/// card without a list, a gone repository without a star) shows no button: `SourceAction::None`.
+/// card without a list) shows no button: `SourceAction::None`.
 fn line(failure: &Failure<'_>, moment: &Moment) -> Line {
     let Failure { card, source, trouble } = *failure;
     let retry = || {
@@ -230,11 +232,14 @@ fn line(failure: &Failure<'_>, moment: &Moment) -> Line {
             let url = action.map(|action| WayOut::Authorize(action.url.clone()));
             (SourceAction::Authorize, url)
         }
-        // A retry cannot bring a gone repository back; the repositories can. `SourceAction` has no
-        // "Open repositories": the line shows no button, and "Retry all" leaves it out.
+        // A retry cannot bring a gone repository back; the repositories can, and "Retry all" leaves
+        // it out.
         Trouble::NotFound => match card.star() {
             Some(star) => (SourceAction::RemoveStar, Some(WayOut::RemoveStar(star))),
-            None => (SourceAction::None, Some(WayOut::OpenRepositories)),
+            None => (
+                SourceAction::OpenRepositories,
+                Some(WayOut::OpenRepositories(Some(card.connection_id.clone()))),
+            ),
         },
         // `SourceAction` has no "Fix": the owner's retry overrides the refusal.
         Trouble::SignIn | Trouble::Failed => retry(),
@@ -281,12 +286,17 @@ pub(super) fn way_out(state: &CardFreshness, action: ChipAction) -> Option<WayOu
         (CardFreshness::NotFound { star: Some(star), .. }, ChipAction::RemoveStar) => {
             Some(WayOut::RemoveStar(star.clone()))
         }
-        (_, ChipAction::OpenRepositories) => Some(WayOut::OpenRepositories),
+        (CardFreshness::NotFound { connection_id, .. }, ChipAction::OpenRepositories) => {
+            Some(WayOut::OpenRepositories(Some(connection_id.clone())))
+        }
+        (_, ChipAction::OpenRepositories) => Some(WayOut::OpenRepositories(None)),
+        // Each line's button names its line, so a gone repository opens its own connection's page.
         (
             CardFreshness::PartlyFailed { lines, .. },
             ChipAction::RetrySource(index)
             | ChipAction::AuthorizeSource(index)
-            | ChipAction::RemoveStarOf(index),
+            | ChipAction::RemoveStarOf(index)
+            | ChipAction::OpenRepositoriesOf(index),
         ) => lines.get(index)?.way.clone(),
         (CardFreshness::PartlyFailed { lines, .. }, ChipAction::RetryAll) => {
             let units = lines.iter().filter(|line| line.action == SourceAction::Retry);

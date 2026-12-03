@@ -17,6 +17,7 @@ use super::listing::Listing;
 use super::sources::{Source, Star};
 use super::view::Shown;
 use super::{ConnectionResult, Leaving};
+use crate::repositories;
 
 /// The keys of the cards among `results` whose last load failed: what the page's Retry speaks of.
 pub(in crate::pull_request_list) fn failed_keys(results: &[ConnectionResult]) -> Vec<ListKey> {
@@ -25,8 +26,8 @@ pub(in crate::pull_request_list) fn failed_keys(results: &[ConnectionResult]) ->
     failed.filter_map(|card| card.key().cloned()).collect()
 }
 
-/// A card shows no answer, a saved copy, or one older than a lease that appears loads: the owner
-/// expanding it asks for a load.
+/// A card shows a saved copy, an answer older than a lease that appears loads, or no answer of its
+/// own: a preview of rows other lists brought has no age. The owner expanding it asks for a load.
 pub(in crate::pull_request_list) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
     let on_lease = Schedule::unseen().on_lease;
     card.is_saved()
@@ -75,7 +76,12 @@ impl ConnectionResult {
 
     /// A card for `connection` showing `listing`, whose key and recipe come from one place
     /// (`listing.rs`); a connection the lists hold no stamp of gives no key. The recipe is set
-    /// here, once: setting it moves the store.
+    /// here, only for a list that has none or one whose units the store does not hold (a list
+    /// restored without them, `ListStore::has_recipe`), as `listing::set_recipes` does: another
+    /// holder of the key (the Favorites lane under the overview's repository filter) planned it
+    /// already, and a provider whose plan for one ask changed since (GitHub learns the login) would
+    /// rewrite the shared entry and drop its units with their rows. A changed connection is a new
+    /// key.
     pub(in crate::pull_request_list) fn new(
         services: &mut Services,
         connection: &Connection,
@@ -85,10 +91,15 @@ impl ConnectionResult {
         let listed = services.provider(&connection.id).map(|provider| provider.list_units(ask));
         let apis = listed.iter().flat_map(|listed| &listed.units).map(|unit| unit.api).collect();
         let key = services.lists.stamp(&connection.id).map(|stamp| listing.key(stamp));
-        if let (Some(key), Some(listed)) = (&key, listed) {
+        if let (Some(key), Some(listed)) = (&key, listed)
+            && !services.lists.has_recipe(key)
+        {
             services.lists.set_recipe(key, listed, None);
         }
-        let shown = Shown::of_list(services, key.as_ref());
+        let mut shown = Shown::of_list(services, key.as_ref());
+        let repository = key.as_ref().and_then(|key| key.repository.as_deref());
+        shown.web_url =
+            repository.and_then(|key| repositories::web_url(&mut services.cache, connection, key));
         Self {
             connection_id: connection.id.clone(),
             connection_name: connection.name.clone(),
@@ -118,6 +129,18 @@ impl ConnectionResult {
             .repository
             .clone()
             .or_else(|| (!repositories.is_empty()).then(|| repositories.join(", ")))
+    }
+
+    /// The repository the card lists: the repository page's, a Favorites card's or the overview
+    /// filter's own list's; `None` for a connection's card of the overview.
+    pub(crate) fn repository(&self) -> Option<&str> {
+        self.key.as_ref()?.repository.as_deref()
+    }
+
+    /// The web address of [`Self::repository`], where the page cache held it when the card was
+    /// built (`repositories::web_url`).
+    pub(crate) fn web_url(&self) -> Option<&str> {
+        self.shown.web_url.as_deref()
     }
 
     /// The card is the Favorites lane's card of a starred repository ([`Self::star`]).
@@ -155,6 +178,38 @@ impl ConnectionResult {
         self.shown.rows.as_deref()
     }
 
+    /// A unit of the card's own list answered in this run or came from disk: a header counts the
+    /// card's own rows. Until then its rows (those other lists brought) are a preview without a
+    /// count.
+    pub(crate) fn has_own_answer(&self) -> bool {
+        self.shown.has_own_answer
+    }
+
+    /// `row` is one other lists brought (`cv_runtime::lists::ListView::known`): a header never
+    /// counts it.
+    pub(crate) fn is_known_row(&self, row: &PullRequestSummary) -> bool {
+        let known = self.shown.known_rows.get(row.repository_key.as_str());
+        known.is_some_and(|numbers| numbers.contains(&row.number))
+    }
+
+    /// A header counts `row`: one of the card's own answer, not a known one.
+    pub(crate) fn counts(&self, row: &PullRequestSummary) -> bool {
+        self.has_own_answer() && !self.is_known_row(row)
+    }
+
+    /// The card shows rows other lists brought while its own list has neither answered nor
+    /// failed: it says no empty result yet, it waits for its own.
+    pub(crate) fn is_previewing(&self) -> bool {
+        self.rows().is_some() && !self.has_own_answer() && self.shown.notes.failure.is_none()
+    }
+
+    /// Why the row `number` of `repository` was not updated: every unit that names or brings it
+    /// failed (`cv_runtime::lists::ListView::failure`); for a known row the source is a unit of
+    /// another list; "{source}: {failure}".
+    pub(crate) fn row_failure(&self, repository: &str, number: u64) -> Option<&str> {
+        self.shown.row_failures.get(repository)?.get(&number).map(String::as_str)
+    }
+
     /// Why the card has no rows: a unit failed and none answered.
     pub(crate) fn error(&self) -> Option<&str> {
         self.shown.notes.failure.as_deref().filter(|_| self.shown.rows.is_none())
@@ -171,8 +226,8 @@ impl ConnectionResult {
         &self.shown.notes.sources
     }
 
-    /// Set when a unit stopped at its row limit: the rows the view shows, and the host's total
-    /// only when exactly one unit is cut.
+    /// Set when a unit stopped at its row limit: the list's own rows, known ones aside, and the
+    /// host's total only when exactly one unit is cut.
     pub(crate) fn truncated(&self) -> Option<Truncated> {
         self.shown.truncated
     }
@@ -287,6 +342,17 @@ impl ConnectionResult {
     #[cfg(test)]
     pub(crate) fn leased_for_test(mut self) -> Self {
         self.shown.is_leased = true;
+        self
+    }
+
+    /// The card's rows are rows other lists brought: no unit of its own has an origin.
+    #[cfg(test)]
+    pub(crate) fn known_for_test(mut self) -> Self {
+        self.shown.has_own_answer = false;
+        for row in self.shown.rows.iter().flatten() {
+            let numbers = self.shown.known_rows.entry(row.repository_key.clone()).or_default();
+            numbers.insert(row.number);
+        }
         self
     }
 

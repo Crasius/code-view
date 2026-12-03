@@ -18,7 +18,8 @@ use crate::lists::fixture::{
     unit_key, updated,
 };
 use crate::lists::{
-    ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Overlay, UnitKey, Want, restore,
+    ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Origin, Overlay, UnitKey, Want,
+    restore,
 };
 
 fn repository(name: &str) -> ListKey {
@@ -1186,4 +1187,143 @@ fn a_lease_that_names_a_repository_ranks_its_unit_named() {
 
     store.set_leases("overview", Vec::new());
     assert_eq!(rank_of("repo:acme/web"), Some(Rank::Favorite), "the lease went");
+}
+
+/// The rows `key`'s view shows, by number, in ascending order.
+fn sorted(store: &ListStore, key: &ListKey) -> Vec<u64> {
+    let mut numbers = shown(store, key);
+    numbers.sort_unstable();
+    numbers
+}
+
+/// Regression (review of round b's last round, entry 7): a list shown in the last run whose unit
+/// never answered came back from disk without its unit (only an answered unit is saved), and
+/// `has_recipe` said it was planned, so no card planned it again: no request ever left and an ask
+/// by hand did nothing. A list is planned only while the store holds every unit its recipe names.
+#[test]
+fn a_restored_entry_without_its_unit_is_planned_again() {
+    let dir = cv_testkit::ScratchDir::new("lists-restored-without-unit");
+    let cold = ColdTier::new(&dir.app_paths());
+    let (store, clock) = store();
+    let site = repository("acme/app");
+    planned(&store, &site, &["repo:acme/app"]);
+    assert!(store.has_recipe(&site));
+    store.fail_unit(&unit_key("repo:acme/app"), at(0), ProviderError::Network("offline".into()));
+    assert_eq!(shown(&store, &site), Vec::<u64>::new(), "shown, so its entry is saved");
+    store.save(&cold);
+    cold.flush();
+
+    let restarted = ListStore::new(Arc::new(clock.clone()));
+    restarted.adopt(restore(&cold, clock.wall()));
+    assert!(!restarted.has_recipe(&site), "its unit did not come back");
+    // What a card does: it plans a list without a recipe.
+    planned(&restarted, &site, &["repo:acme/app"]);
+    assert!(restarted.has_recipe(&site));
+    let facts = |store: &ListStore| {
+        store.facts().into_iter().find(|facts| facts.key == unit_key("repo:acme/app"))
+    };
+    assert!(facts(&restarted).is_some(), "the engine sees the unit");
+    restarted.want(std::slice::from_ref(&site), Want { by_user: true, class: 0 }, at(1));
+    let pending = facts(&restarted).and_then(|facts| facts.pending);
+    assert!(pending.is_some_and(|pending| pending.want.by_user), "an ask by hand reaches it");
+}
+
+/// A repository's list whose own unit has not answered in this run shows the rows the store
+/// already holds for that repository, with the origin of the units that brought them and no age. A
+/// role list takes only rows that prove the role: those a list of the same role kept, never rows
+/// only the overview brought.
+#[test]
+fn a_repositorys_list_without_an_answer_shows_the_rows_already_known() {
+    let (store, _clock) = store();
+    let (overview, site) = (key(StateFilter::Open), repository("acme/app"));
+    planned(&store, &overview, &["search"]);
+    planned(&store, &site, &["repo:acme/app"]);
+    let elsewhere = cv_testkit::samples::summary("acme/lib", 3);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1), row(2), elsewhere]));
+
+    assert_eq!(sorted(&store, &site), [1, 2], "the rows of its repository, none of acme/lib");
+    let view = store.view(&site).expect("planned");
+    assert_eq!((view.known, view.age), (Some(Origin::Answered), None), "a preview has no age");
+    assert_eq!(view.state, ListState::Loading { answered: 0, of: 1 }, "its own unit still loads");
+
+    let role = |scope| ListKey { scope, ..site.clone() };
+    let mine = role(PullRequestScope::CreatedByMe);
+    planned(&store, &mine, &["mine:acme/app"]);
+    assert_eq!(shown(&store, &mine), Vec::<u64>::new(), "the overview's rows prove no role");
+    let me = UserIdentity { login: Some("Me".into()), ..UserIdentity::default() };
+    let written = PullRequestSummary { author: me, ..row(4) };
+    let mine_everywhere = ListKey { scope: PullRequestScope::CreatedByMe, ..overview };
+    let authored = Keep::AuthoredBy("me".into());
+    planned_keeping(&store, &mine_everywhere, &["mine:involved"], authored);
+    store.merge_answer(&unit_key("mine:involved"), at(5), full(vec![written, row(5)]));
+    assert_eq!(shown(&store, &mine), [4], "a list of the same role kept it");
+    let review = role(PullRequestScope::ReviewRequested);
+    planned(&store, &review, &["review:acme/app"]);
+    assert_eq!(shown(&store, &review), Vec::<u64>::new(), "another role's rows prove nothing");
+    let asks_me = Reviewer {
+        identity: UserIdentity { login: Some("Me".into()), ..UserIdentity::default() },
+        vote: ReviewVote::None,
+        is_required: false,
+        is_group: false,
+    };
+    let asked = PullRequestSummary { reviewers: vec![asks_me], ..row(6) };
+    store.merge_answer(&unit_key("search"), at(6), full(vec![row(1), row(2), asked]));
+    assert_eq!(shown(&store, &review), Vec::<u64>::new(), "still only the overview brought it");
+    let kept = ListKey { state: StateFilter::All, ..review.clone() };
+    planned_keeping(&store, &kept, &["review:acme/app"], Keep::ReviewRequestedOf("me".into()));
+    assert_eq!(shown(&store, &kept), [6], "its own keep rule proves the role");
+    let vouched = "only a unit of a list of its role vouches, not another list's keep rule";
+    assert_eq!(shown(&store, &review), Vec::<u64>::new(), "{vouched}");
+}
+
+/// Once the list's own unit answers, its answer is the list: a known row it does not bring leaves,
+/// and the age is the answer's.
+#[test]
+fn an_answer_replaces_the_known_rows() {
+    let (store, clock) = store();
+    let (overview, site) = (key(StateFilter::Open), repository("acme/app"));
+    planned(&store, &overview, &["search"]);
+    planned(&store, &site, &["repo:acme/app"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1), row(2)]));
+    assert_eq!(sorted(&store, &site), [1, 2]);
+
+    clock.advance(Duration::from_secs(5));
+    store.merge_answer(&unit_key("repo:acme/app"), at(5), full(vec![row(2)]));
+    let view = store.view(&site).expect("planned");
+    assert_eq!(shown(&store, &site), [2]);
+    assert_eq!((view.known, view.age, view.state), (None, Some(at(5)), ListState::Checked));
+    assert_eq!(shown(&store, &overview), [1, 2], "the overview keeps its rows");
+}
+
+/// A row says it was not updated only when every unit of the list that names it failed, and it
+/// names the first of them; a host's rate limit fails no row. A known row fails when every unit that
+/// brings it failed, and names the first of those by id.
+#[test]
+fn a_row_fails_only_when_every_unit_that_names_it_failed() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["a", "b"]);
+    store.merge_answer(&unit_key("a"), at(0), full(vec![row(1), row(2)]));
+    store.merge_answer(&unit_key("b"), at(0), full(vec![row(2)]));
+    let failed = |store: &ListStore, key: &ListKey, number| {
+        let view = store.view(key).expect("planned");
+        view.failure(&pr(number)).map(|note| note.id.to_string())
+    };
+
+    store.fail_unit(&unit_key("b"), at(1), ProviderError::Network("reset".into()));
+    assert_eq!((failed(&store, &open, 1), failed(&store, &open, 2)), (None, None), "a stands");
+    let limited = ProviderError::RateLimited { host: "github.com".into(), retry_after_secs: 30 };
+    store.fail_unit(&unit_key("a"), at(1), limited);
+    assert_eq!(failed(&store, &open, 2), None, "a rate limit fails nothing");
+    store.fail_unit(&unit_key("a"), at(2), ProviderError::Network("reset".into()));
+    assert_eq!(failed(&store, &open, 1).as_deref(), Some("a"));
+    assert_eq!(failed(&store, &open, 2).as_deref(), Some("a"), "both failed: the first names it");
+
+    let site = repository("acme/app");
+    planned(&store, &site, &["repo:acme/app"]);
+    let bringer = "every unit that brings the known row failed, whatever its own unit does";
+    assert_eq!(failed(&store, &site, 1).as_deref(), Some("a"), "{bringer}");
+    assert_eq!(failed(&store, &site, 2).as_deref(), Some("a"), "the first of them by id");
+    store.fail_unit(&unit_key("repo:acme/app"), at(3), ProviderError::Network("reset".into()));
+    assert_eq!(failed(&store, &site, 1).as_deref(), Some("a"), "the same mark as the overview's");
 }

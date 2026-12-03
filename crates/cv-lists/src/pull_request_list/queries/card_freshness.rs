@@ -111,6 +111,8 @@ pub(crate) enum CardFreshness {
         repository: String,
         host: &'static str,
         star: Option<Star>,
+        /// The connection whose repositories "Open repositories" shows.
+        connection_id: String,
     },
     Failed {
         has_rows: bool,
@@ -179,7 +181,7 @@ impl CardFreshness {
                 Freshness::SignInNeeded { host, message, age: *age }
             }
             Self::NeedsSso { host, org, age, .. } => Freshness::NeedsSso { host, org, age: *age },
-            Self::NotFound { repository, host, star } => {
+            Self::NotFound { repository, host, star, .. } => {
                 Freshness::NotFound { repository, host, on_repository_page: star.is_none() }
             }
             Self::Failed { has_rows, message, age, next_try } => {
@@ -274,6 +276,27 @@ pub(crate) fn page_slot<'a>(
     rolled(cards, moment, Ages::OfLeasedOnly)
 }
 
+/// The cards the page's slot reads, `cards` (the connections') beside `lane` (the Favorites
+/// lane's), each list once: the overview's repository filter on a starred repository shows the
+/// lane's list on its connection's card, one list and one unit that the slot counts and names
+/// once. The lane's card speaks for it, so a gone repository's line keeps "Remove star", unless
+/// only the filter's card is leased: an age comes from a leased card alone.
+pub(crate) fn one_per_list<'a>(
+    cards: &'a [ConnectionResult],
+    lane: &'a [ConnectionResult],
+) -> Vec<&'a ConnectionResult> {
+    let twin = |card: &ConnectionResult, others: &'a [ConnectionResult]| {
+        card.key().and_then(|key| others.iter().find(|other| other.key() == Some(key)))
+    };
+    // The filter's card gives way unless it is leased and the lane's is not.
+    let gives_way = |card: &ConnectionResult, starred: &ConnectionResult| {
+        starred.is_leased() || !card.is_leased()
+    };
+    let own = cards.iter().filter(|card| twin(card, lane).is_none_or(|it| !gives_way(card, it)));
+    let lane = lane.iter().filter(|it| twin(it, cards).is_none_or(|card| gives_way(card, it)));
+    own.chain(lane).collect()
+}
+
 /// Whose age a set of cards names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ages {
@@ -322,8 +345,13 @@ fn rolled<'a>(
 }
 
 /// `card`'s state while none of its sources failed: the host's pause, its first load (a card of
-/// several units also while the others' rows show), the owner's refresh, a saved copy, its age.
+/// several units also while the others' rows show, a repository's list also while rows other
+/// lists brought show), the owner's refresh, a saved copy, its age. Rows other lists brought, in
+/// this run or from disk, name no age and no saved copy of the list's: until a unit of its own
+/// has an origin (`ConnectionResult::has_own_answer`) the card says only its own load, the owner's
+/// refresh or the host's pause, and nothing while none runs, also while our quota guard holds it.
 fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
+    // Only the list's own answers name its age (`ListView::age`): a preview has none.
     let age = card.answered_wall().map(|at| moment.now.since(at));
     let host = card.kind.label();
     if let Some(hold) = card.apis().find_map(|api| moment.hold(&card.connection_id, api)) {
@@ -342,7 +370,12 @@ fn quiet(card: &ConnectionResult, moment: &Moment) -> Option<CardFreshness> {
         // provider has no rows and asks for none, and has nothing to say yet.
         return card.is_loading().then_some(loading);
     }
-    if card.is_loading() && card.is_unanswered() {
+    // Rows other lists brought, in this run or from disk, are a preview while no unit of the
+    // card's own has an origin: their age and their saved copy are not the list's. The card
+    // says its own first load or the owner's refresh, and nothing else, as one without rows:
+    // a preview has no age of its own, so it ends at the answer time below.
+    let is_preview = !card.has_own_answer();
+    if card.is_loading() && (card.is_unanswered() || is_preview) {
         return Some(loading);
     }
     if card.is_checking() {

@@ -7,7 +7,7 @@ use cv_testkit::{ScratchDir, samples};
 use review_core::http::Api;
 use review_core::{Connection, ProviderKind, PullRequestScope, StateFilter};
 
-use super::{ConnectionQueries, ConnectionResult, Moment, cache_stamp, card_freshness};
+use super::{Asked, ConnectionQueries, ConnectionResult, Moment, cache_stamp, card_freshness};
 use crate::pull_request_list::ListSource;
 use crate::pull_request_list::pauses::Pauses;
 
@@ -36,7 +36,8 @@ fn github(token: Option<&str>) -> Connection {
 /// The overview's one card of `services`' connection.
 fn overview_card(services: &mut Services) -> ConnectionResult {
     let mut queries = ConnectionQueries::default();
-    queries.ensure(services, &ListSource::Overview, PullRequestScope::Visible, StateFilter::Open);
+    let (scope, state) = (PullRequestScope::Visible, StateFilter::Open);
+    queries.ensure(services, &ListSource::Overview, scope, state, Asked::ByOwner);
     let mut cards = std::mem::take(&mut queries.results);
     assert_eq!(cards.len(), 1);
     cards.remove(0)
@@ -164,4 +165,28 @@ fn cards_on_their_first_load_count_none_done() {
         _ => None,
     });
     assert_eq!(counts, Some((0, 2)), "{state:?}");
+}
+
+/// Regression (review of prl-interest-b-fix2): with gone repositories of two connections behind
+/// "Partly failed", a line's "Open repositories" named no line and opened no connection's page.
+/// Each line's button opens its own line's connection.
+#[test]
+fn a_gone_repository_line_opens_its_own_connection() {
+    use cv_widgets::freshness::{ChipAction, SourceAction};
+
+    use super::sources::{Line, WayOut};
+
+    let gone = |name: &str, connection_id: &str| Line {
+        name: name.into(),
+        message: "not found".into(),
+        age: None,
+        action: SourceAction::OpenRepositories,
+        way: Some(WayOut::OpenRepositories(Some(connection_id.into()))),
+    };
+    let lines = vec![gone("acme/gone", "gl"), gone("octo/gone", "gh")];
+    let state = card_freshness::CardFreshness::PartlyFailed { of: 2, lines };
+    for (index, connection_id) in [(0, "gl"), (1, "gh")] {
+        let way = state.way_out(ChipAction::OpenRepositoriesOf(index));
+        assert_eq!(way, Some(WayOut::OpenRepositories(Some(connection_id.into()))), "line {index}");
+    }
 }

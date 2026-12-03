@@ -19,6 +19,15 @@ pub const GROUP_BY_REPOSITORY: &str = "Group by repository";
 /// The overview's own tools beside refresh and search.
 const OVERVIEW_TOOLS: f32 = 2.0;
 
+/// Where a [`picker`] to open on the next frame waits ([`open_picker`]).
+const OPEN_PICKER: &str = "pull_request_open_picker";
+
+/// Opens the [`picker`] `id` on its next frame, as a click on it would: a cut card's footer offers
+/// the overview's repository picker ("Choose repository").
+pub(crate) fn open_picker(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(OPEN_PICKER), id.to_owned()));
+}
+
 /// A drop-down exactly `width` wide whose choice is cut with an ellipsis; `name` is its
 /// accessible name. Its list is as wide as its longest choice, at least `width` and at most
 /// [`MENU_MAX_WIDTH`] (and never wider than the window): longer choices are cut, see [`choice`].
@@ -55,6 +64,13 @@ pub(crate) fn picker(
                 }
             });
         combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
+        let asked = egui::Id::unique(OPEN_PICKER);
+        let ctx = ui.ctx();
+        if ctx.data(|data| data.get_temp::<String>(asked)).is_some_and(|wanted| wanted == id) {
+            ctx.data_mut(|data| data.remove::<String>(asked));
+            // The combo box keeps its popup's state under this id (`ComboBox::is_open`).
+            egui::Popup::open_id(ctx, combo.response.id.with("popup"));
+        }
         if combo.response.hovered() && combo.inner.is_none() {
             combo.response.on_hover_text(selected);
         }
