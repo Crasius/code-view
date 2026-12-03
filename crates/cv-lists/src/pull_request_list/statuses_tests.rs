@@ -601,6 +601,49 @@ fn rows_of_a_card_previewing_known_rows_do_not_wait_for_a_unit_its_paused_api_ho
     assert!(other_connection.waits_for_listing, "another connection's pause");
 }
 
+/// Review of prl-row-status round b, fix 4: where the pause that holds the unit holds the status's
+/// API too, a status request would only wait at the gate and go out just before the unit lands,
+/// so the rows keep waiting: a GitHub search unit (GraphQL, as the statuses) and any Azure DevOps
+/// unit (REST, as the policies).
+#[test]
+fn rows_wait_for_a_paused_unit_when_the_pause_holds_their_status_too() {
+    let statuses = RowStatuses::default();
+    for (kind, api) in
+        [(ProviderKind::GitHub, Api::GraphQl), (ProviderKind::AzureDevOps, Api::Rest)]
+    {
+        let note = own_note(api, None);
+        let preview = card(kind, 10, false).known_for_test().own_unit_for_test(&note);
+        let paused = row_under(&preview, &Pauses::of_test("c", api));
+        assert!(paused.waits_for_listing, "{kind:?}: the status's API is paused as well");
+        assert!(!due(&statuses, &paused), "{kind:?}");
+    }
+}
+
+/// Review of prl-row-status round b, fix 4: a card showing a saved copy of an earlier run waited
+/// for its refresh for the whole of a pause that kept the refresh from going out, with no error
+/// recorded to end the wait. It waits only while a refresh can go out or the pause holds the
+/// status's own API.
+#[test]
+fn rows_of_a_saved_copy_do_not_wait_for_a_refresh_a_pause_holds() {
+    let statuses = RowStatuses::default();
+    let saved = card(ProviderKind::GitHub, 10, true).with_apis_for_test(vec![Api::Rest]);
+
+    let paused = row_under(&saved, &Pauses::of_test("c", Api::Rest));
+    assert!(!paused.waits_for_listing, "no refresh can go out");
+    assert!(due(&statuses, &paused), "its status goes out over GraphQL");
+
+    let free = row_under(&saved, &Pauses::default());
+    assert!(free.waits_for_listing, "no pause: the refresh follows");
+    assert!(!due(&statuses, &free));
+    let status_api = row_under(&saved, &Pauses::of_test("c", Api::GraphQl));
+    assert!(status_api.waits_for_listing, "only the status's API is paused");
+
+    let mixed =
+        card(ProviderKind::GitHub, 10, true).with_apis_for_test(vec![Api::Rest, Api::GraphQl]);
+    let partly = row_under(&mixed, &Pauses::of_test("c", Api::Rest));
+    assert!(partly.waits_for_listing, "the GraphQL unit's refresh still goes out");
+}
+
 /// The note of the one unit, loading through `api`, of a list the store planned for connection
 /// `c`, after its load failed with `failure` (`None`: never sent). Read from the store, so the
 /// rule that makes a unit answered is the one the page runs.

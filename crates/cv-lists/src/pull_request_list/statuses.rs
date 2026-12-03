@@ -42,11 +42,11 @@
 //! the clock stamped it earlier (`is_relisted`).
 //!
 //! Rows wait for their card's own listing while a unit of it has neither answered nor failed in
-//! this run and no host's pause holds its API, and while the card shows a saved copy of an earlier
-//! run until its refresh fails
-//! ([`StatusRow::waits_for_listing`], one rule in `row.rs`): asked before it lands, GitHub and
-//! GitLab rows would ask again right after, and a GitHub search row would ask for the status its
-//! full unit brings.
+//! this run, and while the card shows a saved copy of an earlier run until its refresh fails; a
+//! host's pause that keeps the unit or the refresh from going out but leaves the status's API free
+//! lifts the wait ([`StatusRow::waits_for_listing`], one rule in `row.rs`): asked before it lands,
+//! GitHub and GitLab rows would ask again right after, and a GitHub search row would ask for the
+//! status its full unit brings.
 //!
 //! Status requests per relist of a card with n rows on screen (`[observed]` in `request_budget`,
 //! `pr_list_status_walkthrough`): GitHub none for search rows, GitLab one per project, Azure DevOps

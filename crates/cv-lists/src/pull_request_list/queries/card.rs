@@ -327,6 +327,13 @@ impl ConnectionResult {
         self.apis().any(|api| pauses.holds(&self.connection_id, api))
     }
 
+    /// Pauses hold back every API the card's units go through, so none of its loads goes out
+    /// until one of them ends; `false` for a card that names no API.
+    pub(crate) fn is_wholly_held(&self, pauses: &Pauses) -> bool {
+        let mut apis = self.apis().peekable();
+        apis.peek().is_some() && apis.all(|api| pauses.holds(&self.connection_id, api))
+    }
+
     /// The APIs the card's units go through: those of its view's units, found ones included, or
     /// before its first view those the provider planned.
     pub(super) fn apis(&self) -> impl Iterator<Item = Api> + '_ {
@@ -374,6 +381,16 @@ impl ConnectionResult {
         };
         self.shown.notes.sources.push(source);
         self
+    }
+
+    /// [`Self::own_unit_on_first_load_for_test`], its unit loading through `api`.
+    #[cfg(test)]
+    pub(crate) fn own_unit_on_first_load_through_for_test(self, api: Api) -> Self {
+        let mut card = self.own_unit_on_first_load_for_test();
+        if let Some(source) = card.shown.notes.sources.last_mut() {
+            source.api = Some(api);
+        }
+        card
     }
 
     /// A unit of the card's own list as the store's `note` says it ([`Source::of`]).

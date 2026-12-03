@@ -676,6 +676,7 @@ pub(super) mod tests {
 
     mod sources;
     mod truth;
+    mod waits;
 
     /// Row `number` of `group/app`, by "Ada" from `feature`: the meta line and branch tests read
     /// both.
