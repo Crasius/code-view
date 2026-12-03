@@ -711,3 +711,14 @@ impl Gate {
         state.waiting -= 1;
     }
 }
+
+/// A release past the held answers is refused: with one answer held, a second `release_one` would
+/// leave a permit that lets the next request through unheld (`Held::release_one`).
+#[test]
+#[should_panic(expected = "no held answer to release")]
+fn a_release_past_the_held_answers_is_refused() {
+    let gate = Gate::default();
+    gate.state().waiting = 1;
+    gate.release_one();
+    gate.release_one();
+}

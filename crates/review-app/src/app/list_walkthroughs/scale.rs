@@ -3,12 +3,13 @@
 //! three requests at a time and in the policy's order, and eighty starred repositories land inside
 //! a frame budget of our own (a bench run by hand).
 //!
-//! "One round trip" is asserted on the host's ordered log and on what the screen shows while a
-//! later request is still held, never on a wall-clock duration. The answer order is proven by
-//! holds: a held path keeps its answers until the test lets them go, one at a time
-//! (`Held::release_one`) or all at once. Under a hold a load is in flight, so the waits here step
-//! frames and wait for a signal (the journal's `bound-reached` line, the hold's count, rows on
-//! screen), never for the lists to be quiet.
+//! "One round trip" is asserted on what the host answered before the own rows showed (the role
+//! searches only, while the reach's first request is held) and on what the screen shows then,
+//! never on a wall-clock duration. The answer order is proven by holds: a held path keeps its
+//! answers until the test lets them go, one at a time (`Held::release_one`) or all at once. Under a
+//! hold a load is in flight, so the waits here step frames and wait for a signal (the journal's
+//! `bound-reached` line, the hold's count, rows on screen), never for the lists to be quiet; once
+//! every hold is released, a count of requests is read after the background work ended.
 //!
 //! The policy's order (`cv_runtime::lists::policy`, `Candidate::order`): class, then rank (the
 //! owner's own units first), then the oldest answer, the time the unit became due, the unit id.
@@ -21,11 +22,13 @@ use std::time::Instant;
 
 use cv_base::frame::{BUDGET_165_HZ_MS, Percentiles};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
 use review_store::AppSettings;
 
 use super::super::ReviewApp;
-use super::super::walkthrough::{app_with, has, pump, saved_paths, step, wait_until_unsettled};
+use super::super::walkthrough::{
+    app_with, has, pump, saved_paths, settle_background, step, wait_until_unsettled,
+};
+use super::frames::{journal, label, rows, slot};
 use super::hosts::{GitHubListHost, GitLabListHost, World};
 use cv_testkit::ScratchDir;
 
@@ -43,30 +46,6 @@ const IN_FLIGHT: usize = 3;
 /// The request gate's slots per host and API (ours, `review_core::http`): what a hold of one path
 /// can hold at most at once.
 const GATE_SLOTS: usize = 6;
-
-/// The label of row `number` of `repository` as a list draws it.
-pub(super) fn label(repository: &str, number: u64) -> String {
-    format!("{number} Change {number} of {repository}")
-}
-
-/// The lists' journal in memory, one line each, for a wait's signal and a failure's message.
-pub(super) fn journal(harness: &Harness<'_, ReviewApp>) -> String {
-    let lines: Vec<&str> = harness.state().services.lists.journal().collect();
-    lines.join("\n")
-}
-
-/// The page slot's text ("Pull requests: Loading 2 of 3"), empty when none shows.
-pub(super) fn slot(harness: &Harness<'_, ReviewApp>) -> String {
-    let node = harness.query_all_by_label_contains("Pull requests: ").next();
-    let node = node.map(|node| node.accesskit_node());
-    node.and_then(|node| node.label().or_else(|| node.value())).unwrap_or_default()
-}
-
-/// The overview's rows as `(repository, number)`, whatever is on screen.
-pub(super) fn rows(harness: &Harness<'_, ReviewApp>) -> BTreeSet<(String, u64)> {
-    let rows = harness.state().my_pull_requests.rows_for_test().into_iter();
-    rows.map(|row| (row.repository_key, row.number)).collect()
-}
 
 /// The owners an owner search names, in its order.
 fn owners_of(query: &str) -> Vec<String> {
@@ -92,30 +71,34 @@ fn shows_owners(rows: &BTreeSet<(String, u64)>, owners: &[String]) -> bool {
 
 /// 80 repositories under 40 owners on GitHub, four pull requests each: Ada wrote number 1 and is
 /// asked to review number 4. "All" is the two role searches, the reach (`GET /user`, then
-/// `GET /user/orgs`) and the owner units the reach finds. With the reach's second request held,
+/// `GET /user/orgs`) and the owner units the reach finds. With the reach's first request held,
 /// the owner's own rows and review requests show and the page says how many of its three sources
-/// answered, and no owner search went out. Then, with the owner searches held, three searches of
-/// ten owners each fly (in the order of their unit ids) and the other two batches are held back at
-/// the bound; released, the other two follow in that order and every owner's rows show.
+/// answered, while the host answered nothing but the role searches: the own rows need no other
+/// round trip first. Then, with the owner searches held, three searches of ten owners each fly (in
+/// the order of their unit ids) and the other two batches are held back at the bound; released,
+/// the other two follow in that order and every owner's rows show.
 #[test]
 fn first_rows_show_after_one_round_trip_with_80_repositories() {
     let host = GitHubListHost::start(World::generated(OWNERS, 2, 4));
-    let reach = host.script().hold("/api/v3/user/orgs");
+    // `GET /user` alone: a hold pattern matches the whole path.
+    let reach = host.script().hold("/api/v3/user");
     let scratch = ScratchDir::new("scale-first-rows");
     let mut harness = host.harness(&scratch);
     let log = host.script().log();
     let last = "org-40/repo-02";
     // `involves:@me` lists both rows alone, and the review requests are a load of their own: the
-    // chip is part of the signal, so the wait ends only once both role units answered.
+    // chip is part of the signal, so the wait ends only once both role units answered. The hold's
+    // count rises only once the host's answer reached the relay, so it is part of the signal too.
     wait_until_unsettled(&mut harness, "the own rows while the reach is held", |harness| {
         let rows = rows(harness);
         rows.contains(&(last.to_owned(), 1))
             && rows.contains(&(last.to_owned(), 4))
             && slot(harness).contains("Loading 2 of 3")
+            && reach.waiting() == 1
     });
     assert!(has(&harness, &label("org-01/repo-01", 1)), "an own row on screen");
     assert!(has(&harness, &label("org-01/repo-01", 4)), "a review request on screen");
-    assert_eq!(reach.waiting(), 1, "the reach's organizations are held: {log}");
+    assert_eq!(reach.waiting(), 1, "the reach's first request is held: {log}");
     assert!(slot(&harness).contains("Loading 2 of 3"), "the page's chip: {}", slot(&harness));
     assert!(log.with_query(SEARCH, "org:").is_empty(), "no owner search yet: {log}");
     // The two role searches; `involves:@me` lists 160 rows, so it walks two pages and reads the
@@ -123,6 +106,11 @@ fn first_rows_show_after_one_round_trip_with_80_repositories() {
     let own: BTreeSet<String> =
         log.with_query(SEARCH, "@me").into_iter().map(|entry| entry.query).collect();
     assert_eq!(own.len(), 2, "the two role searches: {log}");
+    // What the host saw before the rows showed: the role searches and the held `GET /user`, which
+    // has no answer yet. A unit that asked anything first would show here, or wait behind the hold.
+    let answered =
+        log.entries().into_iter().all(|entry| entry.is(SEARCH) || entry.is("/api/v3/user"));
+    assert!(answered, "only the role searches and the held reach: {log}");
 
     log.enter("owners");
     reach.release();
@@ -165,6 +153,8 @@ fn first_rows_show_after_one_round_trip_with_80_repositories() {
     wait_until_unsettled(&mut harness, "every batch's rows", |harness| {
         shown(harness) == batches.len()
     });
+    // The gate is open: a batch searched twice would be in the log once the work ended.
+    settle_background(&mut harness);
     let mut sent: Vec<Vec<String>> =
         owner_searches().iter().map(|entry| owners_of(&entry.query)).collect();
     assert_eq!(sent.len(), batches.len(), "one search a batch: {log}");
@@ -196,6 +186,13 @@ fn gitlab_groups_load_at_the_same_time_and_by_last_update() {
     };
     let held = listed();
     assert_eq!(held.len(), IN_FLIGHT, "three group listings at the same time: {log}");
+    // Every group unit is unanswered and of one rank and lease: the policy's order is their unit
+    // ids (`group:org-01` first).
+    let first: BTreeSet<String> = held.iter().map(|entry| entry.path.clone()).collect();
+    let by_id: BTreeSet<String> = (1..=IN_FLIGHT)
+        .map(|group| format!("/api/v4/groups/org-{group:02}/merge_requests"))
+        .collect();
+    assert_eq!(first, by_id, "the first three groups by unit id: {log}");
     for entry in &held {
         let by_update =
             entry.query.contains("order_by=updated_at") && entry.query.contains("sort=desc");
@@ -216,24 +213,35 @@ fn gitlab_groups_load_at_the_same_time_and_by_last_update() {
         let rows = rows(harness);
         (1..=6).all(|group| rows.contains(&(format!("org-{group:02}/repo-01"), 2)))
     });
+    // The gate is open: a listing asked twice would be in the log once the work ended.
+    settle_background(&mut harness);
     let listings = listed();
     let paths: BTreeSet<&str> = listings.iter().map(|entry| entry.path.as_str()).collect();
     assert_eq!((listings.len(), paths.len()), (6, 6), "each group listed once: {log}");
     assert_eq!(groups.most_waiting(), IN_FLIGHT, "never more than three at the host: {log}");
 }
 
-/// Frames timed in each window of the bench: enough that its percentiles are not one sample.
+/// Frames timed in the held and the rest window of the bench: enough that their percentiles are
+/// not one sample.
 const BENCH_FRAMES: usize = 60;
 
-/// `frames` whole-app frames (`Harness::step`), each timed in milliseconds.
+/// One whole-app frame (`Harness::step`), timed in milliseconds.
+fn timed_frame(harness: &mut Harness<'_, ReviewApp>) -> f32 {
+    let frame = Instant::now();
+    step(harness);
+    frame.elapsed().as_secs_f32() * 1000.0
+}
+
+/// `frames` whole-app frames, each timed in milliseconds.
 fn timed_frames(harness: &mut Harness<'_, ReviewApp>, frames: usize) -> Vec<f32> {
-    (0..frames)
-        .map(|_| {
-            let frame = Instant::now();
-            step(harness);
-            frame.elapsed().as_secs_f32() * 1000.0
-        })
-        .collect()
+    (0..frames).map(|_| timed_frame(harness)).collect()
+}
+
+/// Where the lists' journal ends: its line count and last line. A load that ends writes one line
+/// (the journal keeps its last lines only, so the count alone may stand still).
+fn journal_end(harness: &Harness<'_, ReviewApp>) -> (usize, Option<String>) {
+    let journal = harness.state().services.lists.journal();
+    journal.fold((0, None), |(count, _), line| (count + 1, Some(line.to_owned())))
 }
 
 /// One window's percentiles and maximum, as the bench prints them.
@@ -251,12 +259,15 @@ fn describe(window: &str, frames: &[f32]) -> String {
 }
 
 /// The frame cost of 80 starred repositories landing at once. A whole-app frame
-/// (`Harness::step`: UI and the lists' tick, no rendering) is timed in three windows of at least
-/// [`BENCH_FRAMES`] each: while the listings are held (the empty cards), from the release until
-/// the rows landed, and after (the 80 rows at rest). The window is tall enough to lay every card
-/// out each frame, so a frame's own cost is mostly that layout; what the landing adds is the
-/// landing window's p95 over the rest window's. Our bound, asserted only in a build without debug
-/// assertions: that difference stays within `BUDGET_165_HZ_MS`. A debug build prints the numbers.
+/// (`Harness::step`: UI and the lists' tick, no rendering) is timed in three windows: while the
+/// listings are held (the empty cards, [`BENCH_FRAMES`]), from the release until the rows landed
+/// (each frame in which the lists' journal grew merged rows: a load that ends writes one line), and
+/// at rest ([`BENCH_FRAMES`] once the background work ended untimed; a load that lands in it fails
+/// the bench). The window is tall enough to lay every card out each frame, so a frame's own cost
+/// is mostly that layout. Besides each window's percentiles it prints three numbers: how many
+/// frames merged rows, the worst of them, and what that worst frame adds to the median frame at
+/// rest. Without a frame that merged rows it fails. Our bound, asserted only in a build without
+/// debug assertions: the worst adds at most `BUDGET_165_HZ_MS`. A debug build prints the numbers.
 #[test]
 #[ignore = "bench: run by hand"]
 fn frame_budget_eighty_favorites_land() {
@@ -284,19 +295,33 @@ fn frame_budget_eighty_favorites_land() {
     listings.release();
     let landed = "Favorites (80 repositories), 80 pull requests";
     let started = Instant::now();
-    let mut landing = Vec::new();
-    while landing.len() < BENCH_FRAMES || !has(&harness, landed) {
+    let (mut landing, mut merging) = (Vec::new(), Vec::new());
+    while !has(&harness, landed) {
         assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "the 80 rows never landed");
-        landing.extend(timed_frames(&mut harness, 1));
+        let before = journal_end(&harness);
+        let frame = timed_frame(&mut harness);
+        landing.push(frame);
+        if journal_end(&harness) != before {
+            merging.push(frame);
+        }
     }
+    // The rows' checks and the overview's own loads still land after the header counts 80.
+    settle_background(&mut harness);
+    let at_rest = journal_end(&harness);
     let rest = timed_frames(&mut harness, BENCH_FRAMES);
+    assert!(journal_end(&harness) == at_rest, "a load landed in the rest window");
     let build = if cfg!(debug_assertions) { "debug" } else { "release" };
     println!("80 favorites land ({build} build)");
     for (window, frames) in [("held", &held), ("landing", &landing), ("rest", &rest)] {
         println!("{}", describe(window, frames));
     }
-    let added = Percentiles::of(landing.iter().copied()).p95 - Percentiles::of(rest).p95;
-    println!("the landing adds {added:.2} ms to the p95 at rest");
+    let worst = merging.iter().copied().fold(0.0, f32::max);
+    let added = worst - Percentiles::of(rest).p50;
+    println!(
+        "{} frames merged rows, the worst {worst:.2} ms, {added:.2} ms over the median at rest",
+        merging.len()
+    );
+    assert!(!merging.is_empty(), "no frame merged rows");
     if !cfg!(debug_assertions) {
         assert!(added <= BUDGET_165_HZ_MS, "the landing adds {added:.2} ms, over our budget");
     }

@@ -30,13 +30,12 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::Connection;
 use review_store::AppSettings;
 
 use super::super::walkthrough::{frame_and_land, saved_paths};
 use super::super::{ReviewApp, startup};
-use super::frames::time;
+use super::frames::{journal, slot, time};
 use super::hosts::{GitLabListHost, World};
 use cv_testkit::ScratchDir;
 
@@ -79,19 +78,6 @@ fn listings(host: &GitLabListHost, phase: &str) -> BTreeMap<String, usize> {
 /// Whether each of `units` units was listed exactly once.
 fn each_once(listed: &BTreeMap<String, usize>, units: usize) -> bool {
     listed.len() == units && listed.values().all(|count| *count == 1)
-}
-
-/// The page slot's text ("Pull requests: Checked just now"), empty when none shows.
-fn slot(harness: &Harness<'_, ReviewApp>) -> String {
-    let node = harness.query_all_by_label_contains("Pull requests: ").next();
-    let node = node.map(|node| node.accesskit_node());
-    node.and_then(|node| node.label().or_else(|| node.value())).unwrap_or_default()
-}
-
-/// The lists' journal in memory, one line each, for a failing assertion's message.
-fn journal(harness: &Harness<'_, ReviewApp>) -> String {
-    let lines: Vec<&str> = harness.state().services.lists.journal().collect();
-    lines.join("\n")
 }
 
 /// Each request of a host's log dated at the frame that sent it (egui's time): a load a frame

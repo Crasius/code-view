@@ -1101,10 +1101,15 @@ fn the_overview_asks_only_for_cards_on_screen() {
     let (lane, scrolled) = hits("scrolled");
     assert_eq!(lane, 0, "the Favorites card is off screen now: {report}");
     let journal = fixture.journal();
-    assert!((1..=3).contains(&scrolled), "the cards that scrolled in load: {report}{journal}");
+    let log = fixture.phase_log("scrolled");
+    assert!((1..=3).contains(&scrolled), "the cards that scrolled in load: {report}{log}{journal}");
     let (lane, below) = hits("refresh below");
     assert_eq!(lane, 0, "Refresh skips the Favorites card off screen: {report}");
-    assert!((1..3).contains(&below), "Refresh asks the cards on screen, not all three: {report}");
+    let log = fixture.phase_log("refresh below");
+    assert!(
+        (1..3).contains(&below),
+        "Refresh asks the cards on screen, not all three: {report}{log}{journal}"
+    );
 }
 
 /// How far a load may go out after its due time, on the frames' clock: the frame after the due
@@ -1656,8 +1661,9 @@ fn assert_list_phases(fixture: &Fixture) {
     // relisted behind the page since their last request.
     let revisit = fixture.recorder.endpoints("Back to list + idle (5 min)");
     let hits = |endpoint: &str| revisit.get(endpoint).copied().unwrap_or(0);
-    assert_eq!(hits(GROUP_LISTING), 2, "two beats: {revisit:?}{journal}");
-    assert_eq!(hits(MINE_LISTING), 4, "two beats: {revisit:?}{journal}");
+    let log = fixture.phase_log("Back to list + idle (5 min)");
+    assert_eq!(hits(GROUP_LISTING), 2, "two beats: {revisit:?}{log}{journal}");
+    assert_eq!(hits(MINE_LISTING), 4, "two beats: {revisit:?}{log}{journal}");
     assert_eq!(hits(STATUSES), 3, "the revisit and each beat: {revisit:?}{journal}");
     let listed = hits(GROUP_LISTING) + hits(MINE_LISTING) + hits(STATUSES);
     assert_eq!(count("Back to list + idle (5 min)"), listed, "nothing else: {revisit:?}");
@@ -2054,6 +2060,13 @@ impl Fixture {
     fn journal(&self) -> String {
         let text = std::fs::read_to_string(self.paths.list_journal_file()).unwrap_or_default();
         format!("\n=== The lists' journal ===\n{text}")
+    }
+
+    /// The host's requests of `phase` in the order it got them (their paths), for a failure's
+    /// message beside [`Self::journal`].
+    fn phase_log(&self, phase: &str) -> String {
+        let paths = self.recorder.details(|hit, _| hit == phase);
+        format!("\n=== The host's requests in \"{phase}\" ===\n{}\n", paths.join("\n"))
     }
 
     fn report(&self, phases: &[(&str, f64)]) -> String {

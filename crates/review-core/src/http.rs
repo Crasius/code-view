@@ -35,9 +35,9 @@ pub use budget::{
     Api, Class, Pause, ProbeState, QuotaReading, RateLimitNotice, in_class, pause_of, probe, quota,
     rate_limits, report_limit, resume, without_waiting,
 };
-/// The gate's slots, for tests that wait on it.
+/// The gate's slots, for tests that wait on it, and its aging, for tests that switch it off.
 #[cfg(any(test, feature = "test-support"))]
-pub use budget::{Slots, slots};
+pub use budget::{Slots, set_aging, slots};
 pub use cache::{cached_bytes, write_epoch};
 pub use traffic::{ConnectionTraffic, for_connection};
 

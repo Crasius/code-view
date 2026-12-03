@@ -6,7 +6,7 @@
 use super::super::super::walkthrough::{has, set_focus, step, wait_until};
 use super::super::frames::{STEP, app_on, frames_to, frames_until, time};
 use super::super::hosts::{GitLabListHost, START, World};
-use super::{GITLAB_LISTINGS, each_once, gitlab_units, label, listings, slot, started};
+use super::{GITLAB_LISTINGS, each_once, gitlab_units, journal, label, listings, slot, started};
 use cv_runtime::lists::policy::{LIST_INTERVAL, Schedule};
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::{ScratchDir, samples};
@@ -141,15 +141,22 @@ fn one_held_connection_leaves_the_other_refreshing() {
     let shown = frames_until(&mut harness, "the other's first listings", |_| {
         listings(&other, START).len() >= units
     });
-    assert!(each_once(&listings(&other, START), units), "{}", other.script().log());
+    // A failure names the lists' journal beside the host's log: a listing asked twice shows there
+    // with the class and the time of each load.
+    let (held_log, other_log) = (held.script().log(), other.script().log());
+    let first = listings(&other, START);
+    assert!(each_once(&first, units), "{first:?}\n{other_log}\n{}", journal(&harness));
 
     let (_, longest) = interval();
     frames_until(&mut harness, "the other's refresh", |_| {
         listings(&other, START).values().all(|count| *count >= 2)
     });
     let refreshed = time(&harness);
-    assert!(refreshed < shown + longest + STEP, "refreshed by {refreshed}");
-    let (held_log, other_log) = (held.script().log(), other.script().log());
+    assert!(
+        refreshed < shown + longest + STEP,
+        "refreshed by {refreshed}: {other_log}\n{}",
+        journal(&harness)
+    );
     assert!(held_log.entries().is_empty(), "the held connection asks nothing: {held_log}");
     assert!(!has(&harness, &held_row), "nor shows rows");
     assert!(has(&harness, &other_row), "{other_log}");
@@ -161,5 +168,7 @@ fn one_held_connection_leaves_the_other_refreshing() {
         listings(&held, "released").len() >= gitlab_units(1, 0)
     });
     frames_to(&mut harness, released, 10.0);
-    assert!(each_once(&listings(&held, "released"), gitlab_units(1, 0)), "{held_log}");
+    let released = listings(&held, "released");
+    let journal = journal(&harness);
+    assert!(each_once(&released, gitlab_units(1, 0)), "{released:?}\n{held_log}\n{journal}");
 }

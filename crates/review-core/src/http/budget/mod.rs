@@ -221,12 +221,31 @@ pub struct Slots {
     pub held: [usize; 4],
     /// Requests waiting for a slot.
     pub queued: usize,
+    /// Requests waiting for a slot, by [`Class`] from `Background` up ([`Self::queued_in`]).
+    pub queued_by_class: [usize; 4],
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Slots {
+    /// The requests of `class` waiting for a slot.
+    pub fn queued_in(&self, class: Class) -> usize {
+        self.queued_by_class.get(class.rank()).copied().unwrap_or_default()
+    }
 }
 
 /// The slots of `origin`'s `api`; none held before its first request.
 #[cfg(any(test, feature = "test-support"))]
 pub fn slots(origin: &str, api: Api) -> Slots {
     gate::existing(origin, api).map(|gate| gate.slots()).unwrap_or_default()
+}
+
+/// Sets how long a request at `origin`'s `api` waits before it goes first inside its own room
+/// (`gate.rs`, the aging; 10 s by default), also before the first request; `Duration::MAX`
+/// switches the aging off. A test seam: a test whose order of classes must hold whatever real time
+/// passes takes it out. No shipped code calls it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_aging(origin: &str, api: Api, aging: Duration) {
+    gate::of(origin, api).set_aging(aging);
 }
 
 /// "Retry now": arms one probe through each paused [`Api`] of `origin`. The next request there

@@ -3,7 +3,9 @@
 //! the units "All" already holds, the footer of a cut card and the repository page that opens with
 //! the rows other lists brought. Each test asserts what the screen shows and the host's ordered
 //! log; an answer the test keeps back is held at the host (`Script::hold`), and the waits step
-//! frames for a signal while it is held, never for the lists to be quiet.
+//! frames for a signal while it is held, never for the lists to be quiet. A count that says a
+//! request came once or not at all is read where no hold is open, once the background work ended
+//! (`settle_background`); a journal line the test reads is part of its wait's signal.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{AccessKitNode, NodeT, Queryable};
@@ -14,11 +16,12 @@ use super::super::walkthrough::{
     app_with, has, press, press_role, pump, saved_paths, settle_background, step, wait_until,
     wait_until_unsettled,
 };
+use super::frames::{journal, label, rows, slot};
 use super::hosts::{GitHubListHost, GitLabListHost, World};
-use super::scale::{journal, label, rows, slot};
 use cv_runtime::route::Route;
 use cv_testkit::{Clicks, ScratchDir};
 use egui::accesskit::Role;
+use review_core::http::{Api, Class};
 
 /// Every list request of the GitHub host: the searches, the repositories' pull requests, the user,
 /// the organizations and the owners' kinds.
@@ -78,10 +81,16 @@ fn says_loading(harness: &Harness<'_, ReviewApp>, name: &str) -> bool {
 /// the request gate's six slots are full and three more wait in the gate. The owner picks the
 /// tenth repository in the repository filter: its listing is the first list request after the
 /// pick, ahead of the starred listings queued before it, as soon as one slot frees, and its rows
-/// show while the rest is held.
+/// show while the rest is held. The gate's aging is switched off for the host
+/// (`review_core::http::set_aging`): the order of classes is asserted, and a run suspended past the
+/// aging (10 s of real time) would let the oldest starred listing take the slot.
 #[test]
 fn a_repository_filter_loads_that_repository_first() {
     let host = GitHubListHost::start(World::generated(10, 1, 2));
+    let origin = host.uri();
+    review_core::http::set_aging(&origin, Api::Rest, std::time::Duration::MAX);
+    // The rows' line counts queue there too, in the background class.
+    let queued = |class| review_core::http::slots(&origin, Api::Rest).queued_in(class);
     let starred: Vec<String> = (1..=9).map(|owner| format!("org-0{owner}/repo-01")).collect();
     let listings = host.script().hold("/api/v3/repos/org-0*");
     let scratch = ScratchDir::new("named-filter");
@@ -89,15 +98,25 @@ fn a_repository_filter_loads_that_repository_first() {
     let mut harness = app(&scratch, &connection, &starred, false, [1440.0, 6_000.0]);
     let log = host.script().log();
     let filtered = "org-10/repo-01";
+    // The three other starred listings wait in the gate (beside them a request of the overview's
+    // own chain that came after the slots filled).
     wait_until_unsettled(&mut harness, "the starred listings held, the own rows in", |harness| {
-        listings.waiting() == 6 && rows(harness).contains(&(filtered.to_owned(), 1))
+        listings.waiting() == 6
+            && rows(harness).contains(&(filtered.to_owned(), 1))
+            && queued(Class::Visible) >= 3
     });
+    assert_eq!(queued(Class::User), 0, "nothing the owner asked waits yet");
 
     press(&mut harness, "Repository: All repositories");
     log.enter("filter");
     press(&mut harness, &format!("{filtered}  ·  Scripted GitHub"));
     wait_until_unsettled(&mut harness, "the filter's card loading", |harness| {
         says_loading(harness, "Scripted GitHub, ")
+    });
+    // The card says it loads once its load started; the gate is the signal that the filter's
+    // listing waits there beside the three starred ones, so a freed slot can go to it.
+    wait_until_unsettled(&mut harness, "the filter's listing queued in the gate", |_| {
+        queued(Class::User) == 1
     });
     // The own rows' checks may still reach the host: only list requests count.
     let held = log.of_kinds("filter", &GITHUB_LISTS);
@@ -139,13 +158,21 @@ fn an_expanded_card_loads_at_once() {
     wait_until_unsettled(&mut harness, "the card's four listings", |_| {
         log.count("expand", GITLAB_LISTS) == 4
     });
-    wait_until_unsettled(&mut harness, "the rows of both groups", |harness| {
-        has(harness, &label("org-01/repo-01", 2)) && has(harness, &label("org-02/repo-01", 2))
+    // Only the group listings bring row 2; the own listings are loads of their own, so their
+    // journal lines are part of the signal.
+    let loads = |journal: &str| journal.lines().filter(|line| line.contains(" loaded ")).count();
+    wait_until_unsettled(&mut harness, "the rows of both groups and four loads", |harness| {
+        has(harness, &label("org-01/repo-01", 2))
+            && has(harness, &label("org-02/repo-01", 2))
+            && loads(&journal(harness)) == 4
     });
+    // No hold is open: once the work ended, a listing asked twice is in the log and the journal.
+    settle_background(&mut harness);
+    assert_eq!(log.count("expand", GITLAB_LISTS), 4, "each listing once: {log}");
     let journal = journal(&harness);
-    let loads: Vec<&str> = journal.lines().filter(|line| line.contains(" loaded ")).collect();
-    assert_eq!(loads.len(), 4, "four loads: {journal}");
-    assert!(loads.iter().all(|line| line.contains(" user loaded ")), "by the owner: {journal}");
+    assert_eq!(loads(&journal), 4, "four loads: {journal}");
+    let mut lines = journal.lines().filter(|line| line.contains(" loaded "));
+    assert!(lines.all(|line| line.contains(" user loaded ")), "by the owner: {journal}");
 }
 
 /// GitHub's "All" names the role units, so after it answered a switch to "Created by me" and to
@@ -175,6 +202,8 @@ fn switching_role_shows_current_rows_without_a_load() {
         has(harness, &asked) && !has(harness, &mine) && !has(harness, &other)
     });
     assert!(slot(&harness).contains("Checked"), "still checked: {}", slot(&harness));
+    // No hold is open: once the work ended, a load either switch started is in the log.
+    settle_background(&mut harness);
     assert!(log.of_kinds("switch", &GITHUB_LISTS).is_empty(), "no list request: {log}");
 }
 
@@ -217,6 +246,8 @@ fn a_cut_card_says_so_and_the_repository_filter_lists_the_rest() {
         rows(harness).contains(&(chosen.to_owned(), 2))
     });
     assert!(has(&harness, "Repository: org-01/repo-02"), "the filter is set");
+    // No hold is open: once the work ended, a second listing is in the log.
+    settle_background(&mut harness);
     let lists: Vec<_> =
         log.in_phase("pick").into_iter().filter(|entry| entry.is(GITLAB_LISTS)).collect();
     assert_eq!(lists.len(), 1, "one request: {log}");
@@ -261,10 +292,18 @@ fn a_repository_page_opens_with_known_rows_and_checks_its_own_unit() {
     );
     page.release();
     let checked = format!("{repository}: Checked");
+    // A landing writes the store before its journal line: the line is part of the signal.
+    let own_loads = |journal: &str| {
+        let lines = journal.lines();
+        lines.filter(|line| line.contains(repository) && line.contains(" loaded ")).count()
+    };
     wait_until_unsettled(&mut harness, "its own unit checked", |harness| {
         harness.query_all_by_label_contains(&checked).next().is_some()
+            && own_loads(&journal(harness)) >= 1
     });
     assert!((1..=4).all(|number| has(&harness, &label(repository, number))), "the rows stay");
+    // The hold is released: once the work ended, a second ask is in the log and the journal.
+    settle_background(&mut harness);
     // The page's person filter offers "Me" and asks the signed-in user for it (`PullRequestListPage::
     // me`, `Identities`), once a run: the provider learned the login from the reach, but
     // `current_user` reads `GET /user` again. At most that one; not a list request.
@@ -274,9 +313,8 @@ fn a_repository_page_opens_with_known_rows_and_checks_its_own_unit() {
     let paths: Vec<&str> = lists.map(|entry| entry.path.as_str()).collect();
     assert_eq!(paths, [format!("/api/v3/repos/{repository}/pulls")], "its own unit once: {log}");
     let journal = journal(&harness);
-    let own = journal.lines().filter(|line| line.contains(repository) && line.contains(" loaded "));
-    assert!(
-        own.clone().count() == 1 && own.clone().all(|line| line.contains(" user loaded ")),
-        "{journal}"
-    );
+    let mut own =
+        journal.lines().filter(|line| line.contains(repository) && line.contains(" loaded "));
+    assert_eq!(own_loads(&journal), 1, "its own unit once: {journal}");
+    assert!(own.all(|line| line.contains(" user loaded ")), "by the owner: {journal}");
 }

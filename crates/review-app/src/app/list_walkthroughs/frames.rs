@@ -4,10 +4,15 @@
 //! real time: a failure is dated at the frame that sent its request, and a retry step or an
 //! interval counts from there (`walkthrough::frame_and_land`). A minimized window's frames run
 //! `App::logic` alone (`walkthrough::step`).
+//!
+//! Beside them, what every list walkthrough reads off a frame: the page slot ([`slot`]), the
+//! overview's rows ([`rows`], [`label`]) and the lists' journal ([`journal`]).
 
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use review_store::AppSettings;
 
 use super::super::ReviewApp;
@@ -36,6 +41,31 @@ pub(super) fn app_on(
     settings.save(&paths.settings_file()).expect("save the stars");
     let builder = Harness::builder().with_size([1440.0, 900.0]).with_step_dt(STEP as f32);
     app_with(builder, paths, cv_providers::create_provider)
+}
+
+/// The label of row `number` of `repository` as a list draws it, for a world of
+/// `World::generated` ("Change {number} of {repository}").
+pub(super) fn label(repository: &str, number: u64) -> String {
+    format!("{number} Change {number} of {repository}")
+}
+
+/// The lists' journal in memory, one line each, for a wait's signal and a failure's message.
+pub(super) fn journal(harness: &Harness<'_, ReviewApp>) -> String {
+    let lines: Vec<&str> = harness.state().services.lists.journal().collect();
+    lines.join("\n")
+}
+
+/// The page slot's text ("Pull requests: Loading 2 of 3"), empty when none shows.
+pub(super) fn slot(harness: &Harness<'_, ReviewApp>) -> String {
+    let node = harness.query_all_by_label_contains("Pull requests: ").next();
+    let node = node.map(|node| node.accesskit_node());
+    node.and_then(|node| node.label().or_else(|| node.value())).unwrap_or_default()
+}
+
+/// The overview's rows as `(repository, number)`, whatever is on screen.
+pub(super) fn rows(harness: &Harness<'_, ReviewApp>) -> BTreeSet<(String, u64)> {
+    let rows = harness.state().my_pull_requests.rows_for_test().into_iter();
+    rows.map(|row| (row.repository_key, row.number)).collect()
 }
 
 /// egui's clock, which list code runs on (`FrameClock`).
