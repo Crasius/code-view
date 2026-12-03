@@ -252,7 +252,7 @@ fn apply(services: &mut Services, connection_id: &str, result: Result<String, St
         Ok(token) => {
             connection.token = Some(token);
             match services.connections.upsert(connection) {
-                Ok(()) => services.connection_saved(connection_id),
+                Ok(()) => services.connection_saved(connection_id, cv_services::SavedBy::Renewal),
                 // The wizard saves the token again: "Use my Azure CLI sign-in" at its token step.
                 Err(error) => services.toasts.error(
                     format!("Could not save the renewed Azure CLI sign-in: {error}"),

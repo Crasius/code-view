@@ -38,7 +38,8 @@ pub(super) fn offer(
     actions: &ActionRunner,
 ) -> Option<AddMe> {
     let connection_id = &session.key.connection_id;
-    if session.has_token && services.identities.state(connection_id).is_none() {
+    // Asked every frame: a read that failed without a denial is read again after its wait.
+    if session.has_token {
         services.identities.ask(connection_id);
         Identities::start_asked(services);
     }

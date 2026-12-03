@@ -80,7 +80,7 @@ fn private_image_loads_on_the_open_page_once_the_token_is_fixed() {
         .connections
         .upsert(Connection { token: Some(FIXED_TOKEN.to_owned()), ..connection.clone() })
         .expect("save the fixed connection");
-    services.connection_saved(CONNECTION_ID);
+    services.connection_saved(CONNECTION_ID, cv_services::SavedBy::Owner);
 
     let key = PullRequestKey {
         connection_id: CONNECTION_ID.to_owned(),

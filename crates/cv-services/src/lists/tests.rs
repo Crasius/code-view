@@ -21,6 +21,7 @@ use review_core::{
     PullRequestSummary, StateFilter, WallTime,
 };
 
+use super::SavedBy;
 use super::fetch::{Host, Hosts};
 use super::journal::JournalFile;
 use crate::Services;
@@ -626,7 +627,7 @@ fn a_fixed_token_reloads_a_refused_list() {
     units.answer_with(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     let fixed = Connection { token: Some("tok-fixed-456".to_owned()), ..connection("gh") };
     rig.services.connections.upsert(fixed).expect("the test profile keeps tokens");
-    rig.services.connection_saved("gh");
+    rig.services.connection_saved("gh", SavedBy::Owner);
     let saved = rig.services.lists.view(&key).expect("planned").state;
     assert_ne!(saved, ListState::SignIn, "the refusal is gone");
     let pending = rig.services.lists.store.facts().into_iter().find_map(|facts| facts.pending);
@@ -702,7 +703,7 @@ fn a_refusal_that_lands_after_the_save_is_asked_again() {
 
     units.answer_with(UnitAnswers::default().rows("mine:open", vec![row(1)]));
     rig.clock.advance(Duration::from_secs(1));
-    rig.services.connection_saved("gh");
+    rig.services.connection_saved("gh", SavedBy::Renewal);
     hold.release();
     rig.settle();
     rig.frame();
@@ -711,6 +712,50 @@ fn a_refusal_that_lands_after_the_save_is_asked_again() {
     assert_eq!(units.asked(), ["mine:open", "mine:open"], "asked once more after the late 401");
     let view = rig.services.lists.view(&key).expect("planned");
     assert_eq!((view.rows.len(), view.state), (1, ListState::Checked));
+}
+
+/// Regression (closing review of prl-units-tidy, entry 1): after the owner saved a token of
+/// another account, a list whose units held a fresh answer of the old account kept it until the
+/// unit's interval. A renewal asks no unit but the one a waiting plan awaits (the login); the
+/// owner's save asks every unit of the connection once.
+#[test]
+fn a_renewal_asks_only_the_awaited_unit_and_the_owners_save_every_unit() {
+    let dir = ScratchDir::new("lists-saved-by");
+    let answers = UnitAnswers::default()
+        .rows("mine:open", vec![row(1)])
+        .rows("early", vec![row(2)])
+        .rows("login", Vec::new());
+    let units = Units::new(answers);
+    let mut rig = Rig::new(&dir, &[("gh", &units)]);
+    let shown = rig.key("gh");
+    let waiting = ListKey { scope: PullRequestScope::CreatedByMe, ..shown.clone() };
+    let lists = &mut rig.services.lists;
+    let final_plan = Listed { units: vec![unit("mine:open")], keep: Keep::All, awaits: Vec::new() };
+    lists.set_recipe(&shown, final_plan);
+    let units_of_wait = vec![unit("early"), unit("login")];
+    let wait = Listed { units: units_of_wait, keep: Keep::All, awaits: vec![unit("login").id] };
+    lists.set_recipe(&waiting, wait);
+    let lease = |key: &ListKey| Lease { key: key.clone(), class: SHOWN, repositories: Vec::new() };
+    rig.leases.insert("page".to_owned(), vec![lease(&shown), lease(&waiting)]);
+    rig.frame();
+    rig.settle();
+    let mut first = units.asked();
+    first.sort();
+    assert_eq!(first, ["early", "login", "mine:open"], "the first load");
+
+    rig.clock.advance(Duration::from_secs(1));
+    rig.services.connection_saved("gh", SavedBy::Renewal);
+    rig.frame();
+    rig.settle();
+    assert_eq!(units.asked()[3..], ["login"], "a renewal asks the awaited login alone");
+
+    rig.clock.advance(Duration::from_secs(1));
+    rig.services.connection_saved("gh", SavedBy::Owner);
+    rig.frame();
+    rig.settle();
+    let mut after = units.asked()[4..].to_vec();
+    after.sort();
+    assert_eq!(after, ["early", "login", "mine:open"], "the owner's save asks every unit once");
 }
 
 /// The request gate keeps a host's pause and quota under the origin its API answers from; the

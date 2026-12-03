@@ -123,14 +123,8 @@ impl LifecycleAction {
             }
             LifecycleAction::AddReviewer(NewReviewer::Me) => {
                 let ctx = services.background.ctx();
-                let connection_id = session.key.connection_id.clone();
-                let future = self_review::add_me(
-                    provider,
-                    services.identities.clone(),
-                    connection_id,
-                    repository,
-                    number,
-                );
+                let reading = services.identities.reading(&session.key.connection_id);
+                let future = self_review::add_me(provider, reading, repository, number);
                 let effect = (key, Effect::ReviewerAdded(Added::Me));
                 let ticket = actions.run(services, self_review::DONE, refresh, effect, async {
                     future.await.map(|_| ())

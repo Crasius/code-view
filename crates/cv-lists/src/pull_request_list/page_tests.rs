@@ -24,7 +24,7 @@ use review_core::{
     PullRequestScope, PullRequestState, PullRequestSummary, RepositoryInfo, Reviewer, RowStatus,
     StateFilter, UserIdentity, WallTime,
 };
-use review_store::ListFilters;
+use review_store::{ListFilters, ListPerson};
 
 use super::favorites::FavoriteQueries;
 use super::list_rows::ListAction;
@@ -85,6 +85,10 @@ struct Host {
     /// The statuses a unit's answer brings with its rows, per unit id, as GitHub's full search
     /// node does.
     brings: Arc<Mutex<Vec<(String, Brought)>>>,
+    /// How many times the host was asked who the signed-in user is.
+    user_reads: Arc<Mutex<usize>>,
+    /// Holds every answer of who the user is until released.
+    user_hold: Arc<Mutex<Option<Hold>>>,
 }
 
 /// The unit a [`Host`] that `replans` gives the ask that planned `unit` before.
@@ -245,6 +249,23 @@ impl Script for Host {
             _ => vec![ask_unit(ask)],
         };
         Listed { units, keep: Keep::All, awaits: Vec::new() }
+    }
+
+    fn current_user<'host, 'async_trait>(
+        &'host self,
+    ) -> Pin<Box<dyn Future<Output = review_core::Result<UserIdentity>> + Send + 'async_trait>>
+    where
+        'host: 'async_trait,
+        Self: 'async_trait,
+    {
+        *self.user_reads.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        let hold = self.user_hold.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.wait().await;
+            }
+            Ok(samples::author())
+        })
     }
 
     fn list_repositories<'host, 'search, 'async_trait>(
@@ -3060,18 +3081,18 @@ fn two_cards_on_one_list_take_its_final_plan_once() {
     settle(&mut harness);
     let moved = |harness: &Harness<'_, Scene>| {
         let services = harness.state().services.as_ref().expect("made in the first frame");
-        (host.login_plans(), host.plans(), services.lists.unwritten())
+        (host.login_plans(), host.plans(), services.lists.entry_content(&key))
     };
     let before = moved(&harness);
     filter(&mut harness, Some("acme/app"));
     settle(&mut harness);
     assert_eq!(harness.state().card("gl").key(), Some(&key), "the second card");
-    let (login_plans, plans, unwritten) = before;
+    let (login_plans, plans, content) = before;
     assert_eq!(
         moved(&harness),
-        (login_plans, plans + 1, unwritten),
+        (login_plans, plans + 1, content),
         "the second card plans nothing: the provider is asked once, for its units' APIs, and the \
-         save queue does not move"
+         entry's saved form does not move"
     );
     assert_eq!(recipe(&harness, &key), [shared], "planned once");
 }
@@ -3142,42 +3163,98 @@ fn a_hidden_page_plans_no_list_of_a_replaced_stamp() {
     assert_eq!(host.plans(), plans, "no list of the old stamp is planned");
 }
 
-/// Regression (review of prl-units-tidy, entry 1): a token of another account saved on the same
-/// connection keeps its stamp, and a list planned finally was never planned again, so "Created by
-/// me" kept the old account's rows until the next start. A saved connection plans its lists once
-/// more: the rows follow the new login without a restart, at the cost of one more read of the
-/// user.
+/// Regression (review of prl-units-tidy, entry 1, and its closing review, entry 1): a token of
+/// another account saved on the same connection keeps its stamp, and a list planned finally was
+/// never planned again, so "Created by me" kept the old account's rows until the next start; once
+/// it was planned again, its shared unit kept the old account's answer (here a search of the
+/// account's own pull requests) until the unit's interval. The owner's save plans the lists once
+/// more and loads every unit of the connection once: the rows are the new account's without a
+/// restart, at the cost of one more read of the user and of each unit.
 #[test]
 fn a_token_of_another_account_replans_created_by_me() {
     let host = Host::default();
     host.knows_login(false);
     let setup = created_by_me(&host);
-    let bobs = PullRequestSummary {
-        author: UserIdentity { login: Some("bob".into()), ..UserIdentity::default() },
-        ..row("acme/app", 2)
+    let by = |login: &str, number| PullRequestSummary {
+        author: UserIdentity { login: Some(login.into()), ..UserIdentity::default() },
+        ..row("acme/app", number)
     };
     let mine =
         ask_unit(&super::queries::ask(PullRequestScope::CreatedByMe, StateFilter::Open, None));
-    host.answer(
+    let all = overview_unit(StateFilter::Open);
+    // The shared unit answers what the signed-in account takes part in.
+    let answers = |rows| {
         UnitAnswers::default()
             .rows(mine.id.as_str(), Vec::new())
-            .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1), bobs])
+            .rows(&all, rows)
             .rows(&shared_recipe_unit("acme/app"), vec![row("acme/app", 1)])
-            .rows(LOGIN_UNIT, Vec::new()),
-    );
+            .rows(LOGIN_UNIT, Vec::new())
+    };
+    host.answer(answers(vec![row("acme/app", 1), by("bob", 2)]));
     let mut harness = page("lists-another-account", setup);
     step_until(&mut harness, "the first account's rows", |harness| {
         harness.state().services.is_some() && numbers(harness) == Some(vec![1])
     });
     settle(&mut harness);
     assert_eq!(asked(&host, LOGIN_UNIT), 1);
+    let shared = asked(&host, &all);
 
     host.signs_in_as("bob");
-    harness.state_mut().services().connection_saved("gl");
-    step_until(&mut harness, "the new account's rows", |harness| numbers(harness) == Some(vec![2]));
+    host.answer(answers(vec![by("bob", 3)]));
+    let saved = cv_services::SavedBy::Owner;
+    harness.state_mut().services().connection_saved("gl", saved);
+    step_until(&mut harness, "the new account's rows", |harness| numbers(harness) == Some(vec![3]));
     settle(&mut harness);
-    assert_eq!(numbers(&harness), Some(vec![2]), "the rows follow the new login");
+    assert_eq!(numbers(&harness), Some(vec![3]), "the rows follow the new account");
+    assert_eq!(asked(&host, &all), shared + 1, "the shared unit once more: {:?}", host.asked());
     assert_eq!(asked(&host, LOGIN_UNIT), 2, "one more read of the user: {:?}", host.asked());
+}
+
+/// Regression (closing review of prl-units-tidy, entry 3): a saved connection forgot its user
+/// before the new client's read answered, so at every renewal of an Azure CLI sign-in a repository
+/// page filtered by "Me" went empty with "Not known yet who you are on this connection." until the
+/// read landed. The user known before answers meanwhile: across a save of the same account the
+/// page shows the same rows in every frame.
+#[test]
+fn a_renewal_keeps_the_rows_of_me_in_every_frame() {
+    let theirs = PullRequestSummary {
+        author: UserIdentity { login: Some("bob".into()), ..UserIdentity::default() },
+        ..row("acme/app", 2)
+    };
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&repository_unit_in("acme/app", StateFilter::Open), vec![row("acme/app", 1), theirs]);
+    let host = Host::new(answers);
+    let filters = ListFilters { repository_person: Some(ListPerson::Me), ..ListFilters::default() };
+    let setup = Setup { filters, ..Setup::new(&[("gl", &host)]) };
+    let mut harness = page("lists-me-across-a-renewal", setup);
+    harness.state_mut().page = PullRequestListPage::after(repository_source("acme/app"), None);
+    step_until(&mut harness, "my row", |harness| {
+        harness.state().services.is_some() && has(harness, "Change 1")
+    });
+    settle(&mut harness);
+    let shown = |harness: &Harness<'_, Scene>| {
+        let note = has(harness, "Not known yet");
+        (has(harness, "Change 1"), has(harness, "Change 2"), note)
+    };
+    assert_eq!(shown(&harness), (true, false, false), "my row alone");
+    let reads = *host.user_reads.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let hold = Hold::default();
+    *host.user_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold.clone());
+    harness.state_mut().services().connection_saved("gl", cv_services::SavedBy::Renewal);
+    step_until(&mut harness, "the new client's read", |harness| {
+        assert_eq!(shown(harness), (true, false, false), "a frame while the read runs");
+        *host.user_reads.lock().unwrap_or_else(PoisonError::into_inner) == reads + 1
+    });
+    hold.release();
+    step_until(&mut harness, "the new client's answer", |harness| {
+        assert_eq!(shown(harness), (true, false, false), "a frame while the answer lands");
+        let services = harness.state().services.as_ref().expect("made in the first frame");
+        matches!(services.identities.state("gl"), Some(cv_services::self_review::Me::Known(_)))
+    });
+    harness.step();
+    assert_eq!(shown(&harness), (true, false, false), "the same rows after it");
 }
 
 /// The overview in "Created by me" planned before the login, as GitHub plans it (review of
@@ -3189,6 +3266,12 @@ fn a_role_switch_after_the_login_keeps_the_overviews_final_plan() {
     let host = Host::default();
     host.knows_login(false);
     let mut harness = page("lists-role-switch-final-plan", created_by_me(&host));
+    // Waits for the final plan first: a login that lands after the last settled check would
+    // leave the final plan's first load to the frame after the settle.
+    step_until(&mut harness, "the final plan", |harness| {
+        harness.state().services.is_some()
+            && harness.state().card("gl").key().is_some_and(|key| is_final(harness, key))
+    });
     settle(&mut harness);
     let all = overview_unit(StateFilter::Open);
     let mine = harness.state().card("gl").key().cloned().expect("the card's list");

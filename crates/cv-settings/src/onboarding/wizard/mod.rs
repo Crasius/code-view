@@ -593,7 +593,7 @@ impl Wizard {
         self.save_error = None;
         match services.connections.upsert(connection) {
             Ok(()) => {
-                services.connection_saved(&connection_id);
+                services.connection_saved(&connection_id, cv_services::SavedBy::Owner);
                 Some(name)
             }
             Err(error) => {

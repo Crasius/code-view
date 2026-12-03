@@ -289,7 +289,7 @@ fn facts(ui: &mut Ui, connection: &Connection, problem: Option<&AccessProblem>, 
 fn remove(services: &mut Services, connection_id: &str) -> bool {
     match services.connections.remove(connection_id) {
         Ok(()) => {
-            services.providers.remove(connection_id);
+            services.connection_removed(connection_id);
             // Its favorites, collapsed card and saved filters go with it.
             let connections = &services.connections;
             services.settings.retain_connections(|id| connections.find(id).is_some());

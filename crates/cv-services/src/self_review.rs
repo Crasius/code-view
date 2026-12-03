@@ -14,8 +14,10 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use egui::{Id, Key, KeyboardShortcut, Modifiers};
+use review_core::listing::ErrorKind;
 use review_core::{Provider, ProviderError, PullRequestSummary, ReviewVote, UserIdentity};
 
 use cv_base::platform::shortcut;
@@ -65,7 +67,9 @@ pub fn menu_entry(ui: &mut egui::Ui, summary: &PullRequestSummary, row: &RowAsk<
     if row.has_token {
         row.identities.ask(row.connection_id);
     }
+    // A user known before a save answers while the new read runs: nothing is checked then.
     let is_checking = row.has_token
+        && row.me.is_none()
         && matches!(row.identities.state(row.connection_id), Some(Me::Asked | Me::Loading));
     match standing(summary, row.me) {
         Standing::Reviewer(ReviewVote::None) => {
@@ -149,17 +153,16 @@ fn handle(me: &UserIdentity) -> &str {
 }
 
 /// Adds the signed-in user of `connection_id` to the reviewers of `number` in `repository`, unless
-/// they are one already or its author, and returns who they are. Remembers the user in
-/// `identities`.
+/// they are one already or its author, and returns who they are. Remembers the user through
+/// `reading`, taken with `provider`: a request of the client before a save writes nothing.
 pub async fn add_me(
     provider: Arc<dyn Provider>,
-    identities: Identities,
-    connection_id: String,
+    reading: Reading,
     repository: String,
     number: u64,
 ) -> Result<UserIdentity, ProviderError> {
     let me = provider.current_user().await?;
-    identities.learned(&connection_id, me.clone());
+    reading.learned(me.clone());
     let detail = provider.pull_request(&repository, number).await?;
     match standing(&detail.summary, Some(&me)) {
         Standing::Reviewer(_) => Ok(me),
@@ -173,6 +176,11 @@ pub async fn add_me(
     }
 }
 
+/// How long a read of the user that failed without a denial waits before a view's ask reads it
+/// again: our own number. A host that stays out of reach costs one read per wait and connection,
+/// never one per frame.
+pub const READ_AGAIN_AFTER: Duration = Duration::from_secs(60);
+
 /// What is known about the signed-in user of one connection.
 #[derive(Clone)]
 pub enum Me {
@@ -180,8 +188,10 @@ pub enum Me {
     Asked,
     Loading,
     Known(UserIdentity),
-    /// The platform did not say (no token, a denial, the host out of reach): asked again once the
-    /// connection is saved ([`Identities::forget`]); "Add me as reviewer" asks on its own.
+    /// The platform did not say. After a denial (401 or 403: no token, a refused one) it is asked
+    /// again once the connection is saved ([`Identities::forget`]); after any other failure (a
+    /// timeout, a 5xx, no network after a wake) once a view asks after [`READ_AGAIN_AFTER`], the
+    /// first read of a run too. "Add me as reviewer" asks on its own.
     Failed,
 }
 
@@ -189,90 +199,200 @@ pub enum Me {
 /// and filled by background tasks. The provider client reads the user once and keeps it as long
 /// as the client lives, with its token: "Add me as reviewer" answers from that copy. A saved
 /// connection (a fixed token, a token of another account, a renewal) builds a new client, which
-/// reads the user again, and forgets the user known here ([`Identities::forget`]), failed or
-/// known, so the next view that asks reads it from the new client. A read started before the save
-/// (by the old client) writes nothing when it lands: each forget moves the connection's
-/// generation, and a read writes only under the generation it started in.
+/// reads the user again ([`Identities::forget`]): the next view that asks reads it from the new
+/// client. Until that read lands, [`Identities::known`] answers the user known before the save, so
+/// a renewal of the same account changes nothing a view shows, in no frame, and another account
+/// swaps once; a read that fails without a denial keeps it too, a denial drops it. A read started
+/// before the save (by the old client) writes nothing when it lands: each save and each removal
+/// moves the connection's generation, and a read, "Add me as reviewer"'s included, writes only
+/// under the generation it started in ([`Reading`]).
 #[derive(Clone, Default)]
 pub struct Identities {
     known: Arc<Mutex<Known>>,
 }
 
-/// What [`Identities`] guards: the users, and per connection how often it was forgotten.
+/// What [`Identities`] guards: per connection what is known of its user, and how often it was
+/// saved or removed.
 #[derive(Default)]
 struct Known {
-    by_connection: HashMap<String, Me>,
+    by_connection: HashMap<String, Held>,
     generations: HashMap<String, u64>,
+}
+
+/// What [`Known`] holds of one connection's user.
+#[derive(Default)]
+struct Held {
+    /// `None` until a view asks after the start or the last save.
+    me: Option<Me>,
+    /// The user known before the connection was saved: it answers until the new read lands.
+    before: Option<UserIdentity>,
+    /// After a failure without a denial: from when (the services' monotonic clock) a view's ask
+    /// reads again.
+    again_at: Option<Duration>,
+    /// A view asked since the last [`Identities::start_asked`].
+    is_asked: bool,
 }
 
 impl Known {
     fn generation(&self, connection_id: &str) -> u64 {
         self.generations.get(connection_id).copied().unwrap_or(0)
     }
+
+    fn next_generation(&mut self, connection_id: &str) {
+        *self.generations.entry(connection_id.to_owned()).or_default() += 1;
+    }
+}
+
+/// A read of one connection's user, taken where its provider is taken: what it learns is written
+/// only while the connection's generation is the one it started in (type doc of [`Identities`]).
+#[derive(Clone)]
+pub struct Reading {
+    identities: Identities,
+    connection_id: String,
+    generation: u64,
+}
+
+impl Reading {
+    /// The user the read named: known from now on, unless the connection was saved or removed
+    /// since the read started.
+    pub fn learned(&self, me: UserIdentity) {
+        self.write(|held| {
+            *held = Held { me: Some(Me::Known(me)), ..Held::default() };
+        });
+    }
+
+    /// What a read [`Identities::start_asked`] started brought, landed at `now` on the services'
+    /// monotonic clock; written only while that read is still the one loading.
+    fn landed(&self, answer: review_core::Result<UserIdentity>, now: Duration) {
+        self.write(|held| {
+            if !matches!(held.me, Some(Me::Loading)) {
+                return;
+            }
+            *held = match answer {
+                Ok(me) => Held { me: Some(Me::Known(me)), ..Held::default() },
+                Err(error) if ErrorKind::of(&error) == ErrorKind::Access => {
+                    Held { me: Some(Me::Failed), ..Held::default() }
+                }
+                Err(_) => Held {
+                    me: Some(Me::Failed),
+                    before: held.before.take(),
+                    again_at: Some(now + READ_AGAIN_AFTER),
+                    is_asked: false,
+                },
+            };
+        });
+    }
+
+    fn write(&self, change: impl FnOnce(&mut Held)) {
+        let mut known = self.identities.lock();
+        if known.generation(&self.connection_id) != self.generation {
+            return;
+        }
+        change(known.by_connection.entry(self.connection_id.clone()).or_default());
+    }
 }
 
 impl Identities {
-    /// The user of `connection_id` once known.
+    /// The user of `connection_id` once known; until a read after a save landed (or while that
+    /// read failed without a denial), the user known before the save.
     pub fn known(&self, connection_id: &str) -> Option<UserIdentity> {
-        match self.lock().by_connection.get(connection_id) {
+        let known = self.lock();
+        let held = known.by_connection.get(connection_id)?;
+        match &held.me {
             Some(Me::Known(me)) => Some(me.clone()),
-            _ => None,
+            _ => held.before.clone(),
         }
     }
 
     pub fn state(&self, connection_id: &str) -> Option<Me> {
-        self.lock().by_connection.get(connection_id).cloned()
+        self.lock().by_connection.get(connection_id).and_then(|held| held.me.clone())
     }
 
-    /// Marks the user of `connection_id` as wanted; widgets without the services call this.
+    /// Marks the user of `connection_id` as wanted; widgets without the services call this. A
+    /// failure without a denial is read again by the next [`Self::start_asked`] once its wait
+    /// passed ([`READ_AGAIN_AFTER`]).
     pub fn ask(&self, connection_id: &str) {
-        self.lock().by_connection.entry(connection_id.to_owned()).or_insert(Me::Asked);
+        let mut known = self.lock();
+        let held = known.by_connection.entry(connection_id.to_owned()).or_default();
+        match held.me {
+            None => held.me = Some(Me::Asked),
+            Some(Me::Failed) => held.is_asked = true,
+            Some(Me::Asked | Me::Loading | Me::Known(_)) => {}
+        }
     }
 
-    /// Loads every asked user of [`Services::identities`] in the background; each wakes the UI
-    /// once when it arrives. A read whose connection was saved since it started writes nothing
-    /// (type doc).
+    /// A read of the user of `connection_id` starting now ([`Reading`]).
+    pub fn reading(&self, connection_id: &str) -> Reading {
+        let generation = self.lock().generation(connection_id);
+        Reading { identities: self.clone(), connection_id: connection_id.to_owned(), generation }
+    }
+
+    /// Loads every asked user of [`Services::identities`] in the background, and each failed one
+    /// a view asked for since the last call once its wait passed; each wakes the UI once when it
+    /// arrives. A read whose connection was saved since it started writes nothing (type doc).
     pub fn start_asked(services: &mut Services) {
         let identities = services.identities.clone();
-        let asked: Vec<String> = identities
+        let now = services.clock.mono();
+        let due: Vec<String> = identities
             .lock()
             .by_connection
-            .iter()
-            .filter(|(_, me)| matches!(me, Me::Asked))
-            .map(|(id, _)| id.clone())
+            .iter_mut()
+            .filter_map(|(id, held)| {
+                let is_due = match held.me {
+                    Some(Me::Asked) => true,
+                    Some(Me::Failed) => {
+                        held.is_asked && held.again_at.is_some_and(|again_at| again_at <= now)
+                    }
+                    _ => false,
+                };
+                held.is_asked = false;
+                is_due.then(|| id.clone())
+            })
             .collect();
-        for connection_id in asked {
+        for connection_id in due {
             let Some(provider) = services.provider(&connection_id) else {
                 continue;
             };
-            let generation = {
-                let mut known = identities.lock();
-                known.by_connection.insert(connection_id.clone(), Me::Loading);
-                known.generation(&connection_id)
-            };
-            let identities = identities.clone();
+            let reading = identities.reading(&connection_id);
+            reading.write(|held| {
+                held.me = Some(Me::Loading);
+                held.again_at = None;
+            });
+            let clock = services.clock.clone();
             services.background.spawner().spawn(async move {
-                let me = provider.current_user().await.map_or(Me::Failed, Me::Known);
-                let mut known = identities.lock();
-                let is_current = known.generation(&connection_id) == generation
-                    && matches!(known.by_connection.get(&connection_id), Some(Me::Loading));
-                if is_current {
-                    known.by_connection.insert(connection_id, me);
-                }
+                let answer = provider.current_user().await;
+                reading.landed(answer, clock.mono());
             });
         }
     }
 
+    /// The user `me` of `connection_id`, as a test sets it: a [`Reading`] that starts and lands
+    /// now.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn learned(&self, connection_id: &str, me: UserIdentity) {
-        self.lock().by_connection.insert(connection_id.to_owned(), Me::Known(me));
+        self.reading(connection_id).learned(me);
     }
 
-    /// The connection `connection_id` was saved: what is known of its user goes, so the next view
-    /// that asks reads it again, and a read started before writes nothing (type doc).
+    /// The connection `connection_id` was saved: its user is read again when a view next asks,
+    /// a read started before writes nothing, and the user known so far answers until the new read
+    /// lands (type doc).
     pub fn forget(&self, connection_id: &str) {
         let mut known = self.lock();
+        let held = known.by_connection.entry(connection_id.to_owned()).or_default();
+        let before = match held.me.take() {
+            Some(Me::Known(me)) => Some(me),
+            _ => held.before.take(),
+        };
+        *held = Held { before, ..Held::default() };
+        known.next_generation(connection_id);
+    }
+
+    /// The connection `connection_id` was removed: everything known of its user goes, and a read
+    /// started before writes nothing.
+    pub fn remove(&self, connection_id: &str) {
+        let mut known = self.lock();
         known.by_connection.remove(connection_id);
-        *known.generations.entry(connection_id.to_owned()).or_default() += 1;
+        known.next_generation(connection_id);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Known> {
@@ -296,14 +416,9 @@ impl RowRequests {
         let Some(provider) = services.provider(&key.connection_id) else {
             return;
         };
+        let reading = services.identities.reading(&key.connection_id);
         self.failed.remove(&key);
-        let future = add_me(
-            provider,
-            services.identities.clone(),
-            key.connection_id.clone(),
-            key.repository_key.clone(),
-            key.number,
-        );
+        let future = add_me(provider, reading, key.repository_key.clone(), key.number);
         let mut load = Load::Idle;
         load.start(
             &services.background,
@@ -397,20 +512,24 @@ fn retry_id(key: &PullRequestKey) -> Id {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
 
     use cv_runtime::route::PullRequestKey;
+    use cv_testkit::clock::ManualClock;
     use cv_testkit::provider::{Script, Scripted};
     use cv_testkit::{ScratchDir, samples};
     use review_core::{
         Connection, Provider, ProviderError, ProviderKind, PullRequestSummary, ReviewVote,
-        Reviewer, UserIdentity,
+        Reviewer, UserIdentity, WallTime,
     };
+    use tokio::sync::Notify;
 
-    use super::{Identities, Me, Standing, standing};
+    use super::{Identities, Me, READ_AGAIN_AFTER, Standing, add_me, standing};
     use crate::writes::{self, Answer, Effect};
-    use crate::{Services, person};
+    use crate::{SavedBy, Services, person};
 
     fn summary(author: UserIdentity, reviewers: Vec<Reviewer>) -> PullRequestSummary {
         PullRequestSummary { author, reviewers, ..samples::summary("cli/cli", 7) }
@@ -463,112 +582,254 @@ mod tests {
         assert!(approval_is_logged(&mut services, &key), "logged with the learned user");
     }
 
-    /// A host whose user read fails until its token is fixed.
+    /// A host whose user reads answer `answers` in turn, the last one again once they ran out (an
+    /// `Err` is that status); a read [`Reads::hold`] names waits for its gate.
     #[derive(Clone, Default)]
-    struct Account {
-        is_fixed: Arc<AtomicBool>,
-        reads: Arc<AtomicUsize>,
+    struct Reads {
+        started: Arc<AtomicUsize>,
+        answers: Arc<Mutex<Vec<Result<UserIdentity, u16>>>>,
+        gates: Arc<Mutex<HashMap<usize, Arc<Notify>>>>,
     }
 
-    #[async_trait::async_trait]
-    impl Script for Account {
-        async fn current_user(&self) -> review_core::Result<UserIdentity> {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            if !self.is_fixed.load(Ordering::SeqCst) {
-                let path = "/user".to_owned();
-                return Err(ProviderError::Status { status: 401, path, body: String::new() });
-            }
-            Ok(person("1", "ada"))
+    impl Reads {
+        fn new(answers: Vec<Result<UserIdentity, u16>>) -> Self {
+            Self { answers: Arc::new(Mutex::new(answers)), ..Self::default() }
+        }
+
+        /// The gate read number `read` (from 1) waits for.
+        fn hold(&self, read: usize) -> Arc<Notify> {
+            let gate = Arc::new(Notify::new());
+            self.gates.lock().unwrap_or_else(PoisonError::into_inner).insert(read, gate.clone());
+            gate
+        }
+
+        fn count(&self) -> usize {
+            self.started.load(Ordering::SeqCst)
         }
     }
 
-    /// Asks for the user of "gh" and waits for the read to land.
+    #[async_trait::async_trait]
+    impl Script for Reads {
+        async fn current_user(&self) -> review_core::Result<UserIdentity> {
+            let read = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+            let gate =
+                self.gates.lock().unwrap_or_else(PoisonError::into_inner).get(&read).cloned();
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+            let answer =
+                answers.get(read - 1).or_else(|| answers.last()).cloned().expect("an answer");
+            answer.map_err(|status| ProviderError::Status {
+                status,
+                path: "/user".to_owned(),
+                body: String::new(),
+            })
+        }
+    }
+
+    /// `Services` whose connection "gh" is answered by `host`, on a manual clock.
+    fn services_on(dir: &ScratchDir, host: &Reads) -> (Services, ManualClock) {
+        let host = host.clone();
+        let factory = move |_: Connection, _| {
+            let provider: Arc<dyn Provider> = Arc::new(Scripted(host.clone()));
+            provider
+        };
+        let mut services = Services::new(egui::Context::default(), dir.app_paths(), factory);
+        let connection = samples::connection("gh", ProviderKind::GitHub, "https://api.github.com");
+        let connection = Connection { token: Some("token".into()), ..connection };
+        services.connections.upsert(connection).expect("the test profile keeps tokens");
+        let clock = ManualClock::new(WallTime::from_unix_millis(1_700_000_000_000));
+        services.set_clock(Arc::new(clock.clone()));
+        (services, clock)
+    }
+
+    /// Asks for the user of "gh" as a view does and waits for a read it started to land.
     fn read_user(services: &mut Services) {
         services.identities.ask("gh");
         Identities::start_asked(services);
+        idle(services);
+    }
+
+    fn idle(services: &Services) {
         cv_testkit::poll_until("the user read", || services.background.running() == 0);
+    }
+
+    fn is_known(services: &Services) -> bool {
+        matches!(services.identities.state("gh"), Some(Me::Known(_)))
     }
 
     /// Regression (review of prl-units-tidy, entry 5): a failed read of the signed-in user stayed
     /// failed for the run, also after the token was fixed, so a repository page filtered by "Me"
-    /// stayed empty. A saved connection forgets its user, and the next ask reads it again.
+    /// stayed empty. A denial is read again once the connection is saved, not after a wait, and
+    /// drops the user known before.
     #[test]
-    fn a_failed_user_is_read_again_once_the_connection_is_saved() {
-        let dir = ScratchDir::new("self-review-forget");
-        let account = Account::default();
-        let host = account.clone();
-        let factory = move |_: Connection, _| {
-            let provider: Arc<dyn Provider> = Arc::new(Scripted(host.clone()));
-            provider
-        };
-        let mut services = Services::new(egui::Context::default(), dir.app_paths(), factory);
-        let connection = samples::connection("gh", ProviderKind::GitHub, "https://api.github.com");
-        let connection = Connection { token: Some("expired".into()), ..connection };
-        services.connections.upsert(connection).expect("the test profile keeps tokens");
+    fn a_denial_waits_for_the_save_and_drops_the_user_known_before() {
+        let dir = ScratchDir::new("self-review-denial");
+        let host = Reads::new(vec![Err(401), Ok(person("1", "ada")), Err(401)]);
+        let (mut services, clock) = services_on(&dir, &host);
         read_user(&mut services);
         assert!(matches!(services.identities.state("gh"), Some(Me::Failed)), "the read failed");
+        clock.advance(READ_AGAIN_AFTER * 2);
         read_user(&mut services);
-        assert_eq!(account.reads.load(Ordering::SeqCst), 1, "a failed user is not asked again");
+        assert_eq!(host.count(), 1, "a denial is not read again before the save");
 
-        account.is_fixed.store(true, Ordering::SeqCst);
-        services.connection_saved("gh");
+        services.connection_saved("gh", SavedBy::Owner);
         read_user(&mut services);
-        assert_eq!(account.reads.load(Ordering::SeqCst), 2, "read again after the save");
+        assert_eq!(host.count(), 2, "read again after the save");
         assert_eq!(services.identities.known("gh"), Some(person("1", "ada")), "and known");
+
+        services.connection_saved("gh", SavedBy::Renewal);
+        read_user(&mut services);
+        assert_eq!(host.count(), 3);
+        assert_eq!(services.identities.known("gh"), None, "a denial drops the user known before");
     }
 
-    /// A host whose first user read, of the old account, waits for `release`; every later read
-    /// answers the new account.
-    #[derive(Clone, Default)]
-    struct Switched {
-        reads: Arc<AtomicUsize>,
-        release: Arc<tokio::sync::Notify>,
+    /// Regression (closing review of prl-units-tidy, entry 3): a saved connection forgot its user
+    /// before the new client's read answered, so every Azure CLI renewal emptied a repository page
+    /// filtered by "Me" and took the own vote from the header for a moment. The user known before
+    /// answers while the new read is asked and loads; the new account replaces it when it lands.
+    #[test]
+    fn a_saved_connection_keeps_its_known_user_until_the_new_read_answers() {
+        let dir = ScratchDir::new("self-review-keeps-user");
+        let host = Reads::new(vec![Ok(person("1", "ann")), Ok(person("2", "bob"))]);
+        let gate = host.hold(2);
+        let (mut services, _clock) = services_on(&dir, &host);
+        read_user(&mut services);
+        let ann = Some(person("1", "ann"));
+        assert_eq!(services.identities.known("gh"), ann);
+
+        services.connection_saved("gh", SavedBy::Renewal);
+        assert_eq!(services.identities.known("gh"), ann, "kept after the save");
+        services.identities.ask("gh");
+        assert!(matches!(services.identities.state("gh"), Some(Me::Asked)));
+        assert_eq!(services.identities.known("gh"), ann, "kept while asked");
+        Identities::start_asked(&mut services);
+        cv_testkit::poll_until("the new read started", || host.count() == 2);
+        assert!(matches!(services.identities.state("gh"), Some(Me::Loading)));
+        assert_eq!(services.identities.known("gh"), ann, "kept while the new read loads");
+
+        gate.notify_one();
+        idle(&services);
+        assert_eq!(services.identities.known("gh"), Some(person("2", "bob")), "replaced");
     }
 
-    #[async_trait::async_trait]
-    impl Script for Switched {
-        async fn current_user(&self) -> review_core::Result<UserIdentity> {
-            if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
-                self.release.notified().await;
-                return Ok(person("1", "ann"));
-            }
-            Ok(person("2", "bob"))
-        }
+    /// Regression (closing review of prl-units-tidy, entry 4): a read after a save that failed
+    /// without a denial (a timeout, a 5xx) stayed failed until the next save, and nothing read it
+    /// again. The user known before keeps answering, and a view's ask reads it again once our wait
+    /// passed, not before: one read per wait.
+    #[test]
+    fn a_transient_failure_after_a_save_is_read_again_after_the_wait() {
+        let dir = ScratchDir::new("self-review-transient");
+        let ada = person("1", "ada");
+        let host = Reads::new(vec![Ok(ada.clone()), Err(503), Ok(ada.clone())]);
+        let (mut services, clock) = services_on(&dir, &host);
+        read_user(&mut services);
+        services.connection_saved("gh", SavedBy::Renewal);
+        read_user(&mut services);
+        assert_eq!(host.count(), 2, "the read after the save");
+        assert!(matches!(services.identities.state("gh"), Some(Me::Failed)), "failed");
+        assert_eq!(services.identities.known("gh"), Some(ada), "the user known before");
+
+        read_user(&mut services);
+        clock.advance(READ_AGAIN_AFTER.saturating_sub(Duration::from_secs(1)));
+        read_user(&mut services);
+        assert_eq!(host.count(), 2, "not read again before the wait");
+        clock.advance(Duration::from_secs(1));
+        read_user(&mut services);
+        assert_eq!(host.count(), 3, "read again once the wait passed");
+        assert!(is_known(&services), "and known");
+        read_user(&mut services);
+        assert_eq!(host.count(), 3, "once");
     }
 
-    /// Regression (review of prl-units-tidy-fix3): a read the old client still ran when the
-    /// connection was saved wrote its user when it landed, so after a token of another account the
-    /// old account stayed known for the run ("Me" filters, self review). A read started before the
-    /// save writes nothing, and the next ask reads the new account.
+    /// Regression (closing review of prl-units-tidy, entry 4): a first read of a run that failed
+    /// without a denial (a start without network) left "Me" unknown for the whole run. It is read
+    /// again once a view asks after the wait; a view that does not ask reads nothing.
+    #[test]
+    fn a_failed_first_read_of_a_run_is_read_again_after_the_wait() {
+        let dir = ScratchDir::new("self-review-first-read");
+        let host = Reads::new(vec![Err(503), Ok(person("1", "ada"))]);
+        let (mut services, clock) = services_on(&dir, &host);
+        read_user(&mut services);
+        assert_eq!(services.identities.known("gh"), None);
+        clock.advance(READ_AGAIN_AFTER);
+        Identities::start_asked(&mut services);
+        idle(&services);
+        assert_eq!(host.count(), 1, "nobody asked");
+        read_user(&mut services);
+        assert_eq!(host.count(), 2, "a view asked after the wait");
+        assert_eq!(services.identities.known("gh"), Some(person("1", "ada")));
+    }
+
+    /// Regression (review of prl-units-tidy-fix3, and entry 5 of its closing review): a read the
+    /// old client still ran when the connection was saved wrote its user when it landed, also
+    /// while the new client's read, which a view asked in the next frame, was loading; that one
+    /// then wrote nothing, so the old account stayed known for the run. A read started before the
+    /// save writes nothing.
     #[test]
     fn a_read_started_before_the_save_does_not_write_the_old_user() {
         let dir = ScratchDir::new("self-review-late-read");
-        let account = Switched::default();
-        let host = account.clone();
-        let factory = move |_: Connection, _| {
-            let provider: Arc<dyn Provider> = Arc::new(Scripted(host.clone()));
-            provider
-        };
-        let mut services = Services::new(egui::Context::default(), dir.app_paths(), factory);
-        let connection = samples::connection("gh", ProviderKind::GitHub, "https://api.github.com");
-        let connection = Connection { token: Some("old account".into()), ..connection };
-        services.connections.upsert(connection).expect("the test profile keeps tokens");
+        let host = Reads::new(vec![Ok(person("1", "ann")), Ok(person("2", "bob"))]);
+        let (old, new) = (host.hold(1), host.hold(2));
+        let (mut services, _clock) = services_on(&dir, &host);
         services.identities.ask("gh");
         Identities::start_asked(&mut services);
-        cv_testkit::poll_until("the old read started", || {
-            account.reads.load(Ordering::SeqCst) == 1
-        });
+        cv_testkit::poll_until("the old read started", || host.count() == 1);
 
-        services.connection_saved("gh");
-        account.release.notify_one();
-        cv_testkit::poll_until("the old read landed", || services.background.running() == 0);
+        services.connection_saved("gh", SavedBy::Owner);
+        // The page's next frame asks again: the new client's read loads.
+        services.identities.ask("gh");
+        Identities::start_asked(&mut services);
+        cv_testkit::poll_until("the new read started", || host.count() == 2);
+        old.notify_one();
+        cv_testkit::poll_until("the old read landed", || services.background.running() == 1);
         assert!(
-            !matches!(services.identities.state("gh"), Some(Me::Known(_))),
+            matches!(services.identities.state("gh"), Some(Me::Loading)),
             "the old account's read wrote nothing"
         );
 
-        read_user(&mut services);
-        assert_eq!(account.reads.load(Ordering::SeqCst), 2, "read again with the new client");
+        new.notify_one();
+        idle(&services);
         assert_eq!(services.identities.known("gh"), Some(person("2", "bob")));
+    }
+
+    /// Regression (handed on by prl-units-tidy-fix3): "Add me as reviewer" wrote the user it read
+    /// whenever it landed, so a request of the old client that landed after a save made the old
+    /// account known again. It writes only under the generation it started in.
+    #[test]
+    fn a_late_add_me_of_the_old_client_writes_nothing() {
+        let dir = ScratchDir::new("self-review-late-add-me");
+        let host = Reads::new(vec![Ok(person("1", "ann")), Ok(person("2", "bob"))]);
+        let old = host.hold(1);
+        let (mut services, _clock) = services_on(&dir, &host);
+        let provider = services.provider("gh").expect("a stored connection");
+        let reading = services.identities.reading("gh");
+        let request = add_me(provider, reading, "cli/cli".into(), 7);
+        services.background.spawner().spawn(async move {
+            drop(request.await);
+        });
+        cv_testkit::poll_until("the old request read the user", || host.count() == 1);
+
+        services.connection_saved("gh", SavedBy::Owner);
+        old.notify_one();
+        idle(&services);
+        assert_eq!(services.identities.known("gh"), None, "the old request wrote nothing");
+        read_user(&mut services);
+        assert_eq!(services.identities.known("gh"), Some(person("2", "bob")));
+    }
+
+    /// Regression (handed on by prl-units-tidy-fix3): removing a connection in Settings kept what
+    /// was known of its user. The removal forgets it.
+    #[test]
+    fn a_removed_connection_forgets_its_user() {
+        let dir = ScratchDir::new("self-review-removed");
+        let host = Reads::new(vec![Ok(person("1", "ada"))]);
+        let (mut services, _clock) = services_on(&dir, &host);
+        read_user(&mut services);
+        assert!(is_known(&services));
+        services.connection_removed("gh");
+        assert_eq!(services.identities.known("gh"), None);
+        assert!(services.identities.state("gh").is_none(), "nothing kept");
     }
 }
