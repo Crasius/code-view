@@ -621,6 +621,10 @@ fn graphql_limit_does_not_hold_back_the_pipelines() {
         "row statuses, line counts and pipeline job dependencies read through GraphQL wait"
     ));
     assert!(has(&harness, "Add a token"), "an anonymous connection is offered a token");
+    // The banner shows from the frame the gate paused: a GraphQL read sent before the pause may
+    // still be on its way and would count in the phase below.
+    let origin = fixture.host.uri().trim_end_matches('/').to_owned();
+    wait_for_the_paused_gate_to_drain(&origin, review_core::http::Api::GraphQl);
     fixture.recorder.enter("probe armed");
     harness.click_at(harness.get_by_label("Retry now").rect());
     // "Retry now" arms one probe: only a GraphQL request that the host answers ends the pause.
@@ -631,7 +635,6 @@ fn graphql_limit_does_not_hold_back_the_pipelines() {
         has(h, "the next request to GitLab goes out as a test")
     });
     pump(&mut harness, 1.0);
-    let origin = fixture.host.uri().trim_end_matches('/').to_owned();
     let pause = review_core::http::pause_of(&origin, review_core::http::Api::GraphQl);
     assert!(pause.is_some_and(|pause| pause.probe == ProbeState::Armed), "armed: {pause:?}");
     let sent = fixture.recorder.endpoints("probe armed");
@@ -663,6 +666,11 @@ fn the_list_chips_retry_now_sends_the_probe() {
     wait_until_unsettled(&mut harness, "the chip waiting for GitLab", |harness| {
         has(harness, "Waiting for GitLab")
     });
+    // The chip waits from the frame the gate paused, while the first load's own listings may still
+    // be on their way: one that reached the host after the hold was armed took it, and the probe
+    // went out unheld (the one failure seen, a run of 180 s).
+    let origin = fixture.host.uri().trim_end_matches('/').to_owned();
+    wait_for_the_paused_gate_to_drain(&origin, review_core::http::Api::Rest);
     fixture.opening.hold_next(&[listing, mine]);
     fixture.recorder.enter("probe");
     let chip = harness
@@ -674,7 +682,6 @@ fn the_list_chips_retry_now_sends_the_probe() {
     wait_until_unsettled(&mut harness, "the probe out at the host", |harness| {
         fixture.opening.is_holding() && has(harness, "trying one request now")
     });
-    let origin = fixture.host.uri().trim_end_matches('/').to_owned();
     let pause = review_core::http::pause_of(&origin, review_core::http::Api::Rest);
     assert!(pause.is_some_and(|pause| pause.probe == ProbeState::Out), "out: {pause:?}");
     assert!(has(&harness, "GitLab is rate-limiting this connection — trying one request now"));
@@ -810,6 +817,8 @@ fn rate_limited_jobs_show_a_waiting_state_with_ways_out() {
     // The banner above offers Retry now as well; either sends the waiting jobs read as the probe,
     // and the tab says it checks while that one is out.
     let jobs = format!("/api/v4/projects/{PROJECT_ID}/pipelines/{PIPELINE_ID}/jobs");
+    let origin = fixture.host.uri().trim_end_matches('/').to_owned();
+    wait_for_the_paused_gate_to_drain(&origin, review_core::http::Api::Rest);
     fixture.opening.hold_next(&[&jobs]);
     harness.click_at(harness.query_all_by_label("Retry now").next().expect("Retry now").rect());
     // The probe is taken on a background thread, maybe between the banner's and the tab's drawing
@@ -1790,6 +1799,31 @@ fn wait_background_idle_without_frames(harness: &Harness<'_, ReviewApp>) {
     let started = Instant::now();
     while harness.state().services.background.running() > 0 {
         assert!(started.elapsed() < LIMIT, "background work did not finish");
+        cv_testkit::let_threads_run(Duration::from_millis(2));
+    }
+}
+
+/// Waits in real time, without a frame, until no request to `origin`'s `api` holds a slot of its
+/// paused gate or waits for one. A request let through before the pause holds its slot until the
+/// head of its answer is back, so it has reached the host by then; every later one waits out the
+/// pause or fails at the gate. So the next request of this `api` that the host sees is "Retry
+/// now"'s probe, for as long as the pause lasts; requests of the host's other API are not covered.
+/// A hold or a phase of this `api` armed after this one meets no request of an earlier phase still
+/// on its way. Not [`wait_background_idle_without_frames`]: a request that waits out the pause
+/// keeps its work running until the pause ends.
+fn wait_for_the_paused_gate_to_drain(origin: &str, api: review_core::http::Api) {
+    let _step = cv_testkit::step(format!("waiting without a frame for {origin}'s {api:?} gate"));
+    assert!(
+        review_core::http::pause_of(origin, api).is_some(),
+        "{origin}'s {api:?} gate is paused"
+    );
+    let started = Instant::now();
+    loop {
+        let slots = review_core::http::slots(origin, api);
+        if slots.held.iter().all(|held| *held == 0) && slots.queued == 0 {
+            return;
+        }
+        assert!(started.elapsed() < LIMIT, "requests stayed at the paused gate: {slots:?}");
         cv_testkit::let_threads_run(Duration::from_millis(2));
     }
 }
