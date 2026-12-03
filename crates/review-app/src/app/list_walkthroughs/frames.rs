@@ -89,6 +89,32 @@ pub(super) fn frames_until(
     time(harness)
 }
 
+/// Frames (`walkthrough::frame_and_land`) until one that began with nothing in flight (the lists
+/// quiet, no background task running) sent no request (`requests`: the host's log length) and left
+/// nothing running: every limit on work in flight was free in that frame, so what fell due by its
+/// time went out in it, and what the app owed by then is on the host's record. A load the lists
+/// wait to send (a retry step, a stagger, a host's pause) does not count. The time of that frame.
+pub(super) fn frames_until_at_rest(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
+    requests: impl Fn() -> usize,
+) -> f64 {
+    let _step = cv_testkit::step(format!("framing until {what}"));
+    let is_idle = |harness: &Harness<'_, ReviewApp>| {
+        let services = &harness.state().services;
+        services.lists.quiet() && services.background.running() == 0
+    };
+    let started = Instant::now();
+    loop {
+        let (was_idle, sent) = (is_idle(harness), requests());
+        frame(harness);
+        if was_idle && requests() == sent && is_idle(harness) {
+            return time(harness);
+        }
+        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "timed out waiting for {what}");
+    }
+}
+
 /// Frames (`walkthrough::frame_and_land`) until `seconds` after `since` on egui's clock.
 pub(super) fn frames_to(harness: &mut Harness<'_, ReviewApp>, since: f64, seconds: f64) {
     let end = since + seconds;
