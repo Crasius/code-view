@@ -205,15 +205,22 @@ fn a_plan_that_is_not_final_gives_way_to_the_saved_recipe() {
     assert_eq!(shown(&store, &open), [4], "shown, so its entry is saved");
     store.save(&cold);
     cold.flush();
+    // GitHub's shape: the early search, and the login it awaits.
     let waiting = || {
-        let awaits = vec![unit("search").id];
-        Listed { units: vec![unit("search")], keep: Keep::All, awaits }
+        let units = vec![unit("search"), unit("login")];
+        Listed { units, keep: Keep::All, awaits: vec![unit("login").id] }
     };
 
     let second = ListStore::new(std::sync::Arc::new(clock.clone()));
     second.set_recipe(&open, waiting());
     second.adopt(restore(&cold, clock.wall()));
-    assert_eq!(units_of(&second, &open), ["shared", "search"], "the awaited unit stays beside it");
+    assert_eq!(
+        units_of(&second, &open),
+        ["shared", "login"],
+        "the awaited unit stays beside it, the early search leaves"
+    );
+    let held: Vec<String> = second.facts().iter().map(|facts| facts.key.unit.to_string()).collect();
+    assert!(!held.iter().any(|id| id == "search"), "the early search is not due: {held:?}");
     assert_eq!(shown(&second, &open), [4], "the saved rows");
     assert!(!second.has_final_recipe(&open), "the final plan replaces it once it comes");
 
@@ -223,8 +230,12 @@ fn a_plan_that_is_not_final_gives_way_to_the_saved_recipe() {
     let third = ListStore::new(std::sync::Arc::new(clock.clone()));
     third.set_recipe(&open, waiting());
     third.adopt(restore(&cold, clock.wall()));
-    assert_eq!(units_of(&third, &open), ["search"], "the saved recipe came without its unit");
-    assert!(third.has_recipe(&open), "the waiting plan's unit is there to load");
+    assert_eq!(
+        units_of(&third, &open),
+        ["search", "login"],
+        "the saved recipe came without its unit"
+    );
+    assert!(third.has_recipe(&open), "the waiting plan's units are there to load");
 }
 
 /// Regression (review of prl-units-tidy, entry 4): the `login` unit a waiting plan awaits was

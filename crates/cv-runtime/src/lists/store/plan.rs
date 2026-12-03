@@ -53,7 +53,9 @@ pub(super) fn needs_plan(state: &State, key: &ListKey) -> bool {
 
 /// Stores `plans`, asked of the provider at the change count `asked`
 /// ([`ListStore::set_recipes`](super::ListStore::set_recipes)), with one prune at the end when a
-/// recipe was set.
+/// plan replaced a held entry's recipe. A plan that creates a list's entry prunes nothing: the
+/// new entry names every unit it added, and no other entry changed, so nothing can have become
+/// unnamed (the cards of a role or state shown first plan their new keys without a prune).
 pub(super) fn set_all(state: &mut State, plans: Vec<(ListKey, Listed)>, asked: u64) {
     let mut is_replaced = false;
     for (key, listed) in plans {
@@ -64,8 +66,9 @@ pub(super) fn set_all(state: &mut State, plans: Vec<(ListKey, Listed)>, asked: u
     }
 }
 
-/// Plans `listed`, asked at the change count `asked`, for `key`; true when it set the recipe, so
-/// the caller prunes once its plans are in.
+/// Plans `listed`, asked at the change count `asked`, for `key`; true when it replaced the recipe
+/// (or the awaited units) of an entry the store held, so a unit may have left and the caller
+/// prunes once its plans are in.
 fn plan(state: &mut State, key: &ListKey, listed: Listed, asked: u64) -> bool {
     if !state.is_current(&key.connection) {
         return false;
@@ -80,12 +83,13 @@ fn plan(state: &mut State, key: &ListKey, listed: Listed, asked: u64) -> bool {
     let (awaited, recipe): (Vec<UnitId>, Vec<UnitId>) =
         units.iter().map(|unit| unit.id.clone()).partition(|id| awaits.contains(id));
     state.add_units(&key.connection, units, tick);
+    let existed = state.entries.contains_key(key);
     let entry =
         state.entries.entry(key.clone()).or_insert_with(|| Entry::new(Vec::new(), keep.clone()));
     entry.plan(recipe, keep);
     entry.await_units(awaited);
     entry.planned = if is_final { Planned::Final } else { Planned::Waiting { awaits, at: asked } };
-    true
+    existed
 }
 
 /// A plan that is not final over the held recipe of `key`: the units it awaits that the list lacks

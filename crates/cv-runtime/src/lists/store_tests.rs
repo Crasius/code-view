@@ -855,6 +855,25 @@ fn a_batch_of_final_plans_prunes_once() {
     assert!(!records(&batched).iter().any(|facts| facts.contains("login")), "the login left");
 }
 
+/// Regression (closing review of prl-units-tidy, entry 2): every plan pruned the whole store, also
+/// one that created its list's entry, so the 80 new keys of a role or state picked first ran 80
+/// prunes in one frame. A plan for a key without an entry prunes nothing; a plan that replaces a
+/// held recipe still prunes once and drops the unit no list names any more.
+#[test]
+fn a_plan_that_creates_its_entry_prunes_nothing() {
+    let (store, _clock) = store();
+    let open = key(StateFilter::Open);
+    let before = store.prunes();
+    store.set_recipe(&open, final_plan(&["first"], Keep::All));
+    assert_eq!(store.prunes(), before, "a new entry: no prune");
+    assert!(store.has_final_recipe(&open), "planned");
+
+    store.set_recipe(&open, final_plan(&["second"], Keep::All));
+    assert_eq!(store.prunes(), before + 1, "a replaced recipe prunes once");
+    let held: Vec<UnitKey> = store.facts().into_iter().map(|facts| facts.key).collect();
+    assert_eq!(held, [unit_key("second")], "the unit no list names left");
+}
+
 /// A write asks every unit that lists its row for a load sent after it, so an answer that shows
 /// the write lands before the overlay expires; a fetch sent before the write does not serve it.
 #[test]

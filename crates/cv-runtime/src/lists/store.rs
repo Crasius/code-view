@@ -157,8 +157,9 @@ impl ListStore {
         needs_plan(&state, key).then_some(state.tick)
     }
 
-    /// The list of `key` is planned now (`needs_plan`).
-    pub fn needs_plan(&self, key: &ListKey) -> bool {
+    /// The list of `key` is planned now (`needs_plan`); the cv-runtime tests' view of the rule.
+    #[cfg(test)]
+    pub(crate) fn needs_plan(&self, key: &ListKey) -> bool {
         needs_plan(&self.lock(), key)
     }
 
@@ -588,6 +589,13 @@ impl ListStore {
         let now = self.clock.wall();
         let snapshot = persist::snapshot(&mut self.lock(), now);
         snapshot.write(cold, &self.unwritten);
+    }
+
+    /// The content mark of the entry of `key`: it moves when the entry's saved form (recipe, found
+    /// units, keep) changes, and with nothing else; `None` without an entry.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entry_content(&self, key: &ListKey) -> Option<u64> {
+        self.lock().entries.get(key).map(|entry| entry.content)
     }
 
     /// The units queued by [`Self::save`] that the disk tier's writer has not written yet.
