@@ -104,3 +104,29 @@ fn a_page_opened_again_while_its_first_load_flies_asks_once() {
     assert!(has(&harness, "Change 1"));
     assert!(!has(&harness, "acme/app: Checking"), "no request of the owner's waits");
 }
+
+/// Review of round b's last round, entry 17 (part 6): a repository page whose first build found no
+/// list (its connection had no stamp yet) opens on the first build that has one: its list is asked
+/// by the owner (class `User`).
+#[test]
+fn a_repository_page_without_a_list_at_first_asks_by_the_owner_once_it_has_one() {
+    let site = repository_unit("acme/app");
+    let host = Host::new(UnitAnswers::default().rows(&site, vec![samples::summary("acme/app", 1)]));
+    let source =
+        ListSource::Repository { connection_id: "gl2".into(), repository_key: "acme/app".into() };
+    let mut harness = page("sources-late-stamp", source, &host, &[]);
+    harness.run_steps(3);
+    assert_eq!(host.asked(&site), 0, "no connection, no list");
+
+    let connection = Connection {
+        token: Some("scripted".into()),
+        ..samples::connection("gl2", ProviderKind::GitLab, "https://gitlab2.example.com")
+    };
+    harness.state_mut().services().connections.upsert(connection).expect("saved");
+    cv_testkit::poll_until("the list asked once it has a stamp", || {
+        harness.step();
+        host.asked(&site) == 1
+    });
+    settle(&mut harness);
+    assert_eq!(known::load_classes(&mut harness, "acme/app"), ["user"]);
+}

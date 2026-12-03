@@ -8,7 +8,7 @@ use super::*;
 
 /// The classes the loads (answered or failed) of the units labelled `label` ran in, as the lists'
 /// journal logged them.
-fn load_classes(harness: &mut Harness<'_, Scene>, label: &str) -> Vec<String> {
+pub(super) fn load_classes(harness: &mut Harness<'_, Scene>, label: &str) -> Vec<String> {
     let lines: Vec<String> =
         harness.state_mut().services().lists.journal().map(str::to_owned).collect();
     let classes = lines.iter().filter_map(|line| {
