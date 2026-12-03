@@ -275,6 +275,11 @@ impl Warming {
         })
     }
 
+    /// The row stored under `storage_key` waits for a free place.
+    pub(super) fn is_waiting_for_test(&self, storage_key: &str) -> bool {
+        self.waiting.iter().any(|(row, _, _)| row.storage_key == storage_key)
+    }
+
     /// How deep the row stored under `storage_key` was read.
     pub(super) fn read_depth_for_test(&self, storage_key: &str) -> Option<Depth> {
         self.read.get(storage_key).map(|read| read.depth)
@@ -296,9 +301,10 @@ fn start(services: &mut Services, row: StatRow, at: ReadAt, depth: Depth) -> Opt
         if depth != Depth::Full || detail.summary.state != PullRequestState::Open {
             return None;
         }
-        // The card's row is the lists' copy as of this frame's sync, every feeder polled before
-        // it, so the head agrees; a listing that names the head but not the target still takes
-        // the detail's target here.
+        // A row started from `poll` waited since an earlier rest: a feeder (a link check, the pull
+        // request page, a line count) may have planted this detail's head in the lists since, and
+        // the count must go under the revision the card's row carries now; for a row of this
+        // frame's rest it changes nothing.
         let row = counted_as(services, &key_of(&row), row, &detail);
         let ask = Ask { row, at, landed: None, depth, asked_at: now, asked };
         return start_git(services, ask, detail);

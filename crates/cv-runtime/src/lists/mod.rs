@@ -18,7 +18,8 @@
 //! - **The user's writes** (`rows/overlays.rs`): they lie on top as overlays; no answer inside a
 //!   write's window retires it, and past its expiry it ends only by an answer that can show what
 //!   was written, when no unit lists its row any more, or by a reload by hand.
-//! - **Row statuses** (`rows/status.rs`): a row's checks and votes as the app last read them are
+//! - **Row statuses** (`rows/status.rs`, shown by `rows/columns.rs`): a row's checks and votes as
+//!   the app last read them are
 //!   one state for every list, beside the row's copy and in memory only; an older ask never
 //!   replaces a newer one, and one function decides what a list shows of the status and the
 //!   listing (`columns`).

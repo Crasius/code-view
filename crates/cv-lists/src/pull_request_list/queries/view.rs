@@ -25,15 +25,16 @@
 //! changed, whichever list's answer brought it (a push another list's unit answered first is a
 //! change of the host's here too). The rows written since the card last looked
 //! ([`cv_services::writes::Writes::keys_since`]) are followed, not marked, also when a write and a
-//! host answer meet in one sync, and a row a write or a detail (the page's, or the list's
-//! read-ahead: `Lists::detail_reader`) moved out of the card's filter leaves eased
+//! host answer meet in one sync, and a row a write or a detail (the page's, or one nobody saw:
+//! `Lists::detail_reader`) moved out of the card's filter leaves eased
 //! ([`Leaving`](super::Leaving), `leave.rs`): a merge read ahead fades out without a list
 //! request. The row the pointer rested on in the last
 //! frame (`RowChanges::take_rest`) is followed like a written row, so a change that lands under the
 //! resting pointer is never painted as a mark. A row whose last copy the pull request page read
 //! (`Lists::is_from_page`) was seen there: a head, update or state the page read marks nothing,
-//! and a mark it carried goes in the next sync, whether or not the read moved the view. A
-//! read-ahead's detail was seen by nobody: a row it changed is marked like a listing's change,
+//! and a mark it carried goes in the next sync, whether or not the read moved the view. A detail
+//! nobody saw (read ahead, counted, a link's check): a row it changed is marked like a listing's
+//! change,
 //! until rested on or opened; a page opened over it counts it as the page's
 //! (`Lists::seen_on_page`). A unit whose rows the store evicted, one that comes back after that
 //! and a unit's first rows (another unit of the list answered before it) are followed: a reload of

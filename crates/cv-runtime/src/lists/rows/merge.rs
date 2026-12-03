@@ -38,7 +38,7 @@
 //!       maps otherwise), so the two sources cannot change the row back and forth. Otherwise the
 //!       requests stand with no time: votes a full source named for another state go, because no
 //!       source at hand can say what they are now, and a kept vote the host withdrew would
-//!       overrule the row status at every relist (`has_other_votes` in `rows/status.rs`). The
+//!       overrule the row status at every relist (`has_other_votes` in `rows/columns.rs`). The
 //!       held row's update time is not read: a detail and a slim answer move
 //!       it and keep the reviewers, and a slim answer can bring a row first, with none.
 //!     - No reviewer report: when the row names none, the held reviewers and their time stay;
@@ -89,8 +89,8 @@
 //!   answer, so the copy the guard prefers is the table's later word; merging it once more by its
 //!   unit's report would bring back what the live table had dropped (a withdrawn request under a
 //!   slim unit's empty saved list, checks a commit proof had cleared).
-//! - **A detail** (a read of the pull request's page: the page the user has open, or the list's
-//!   read-ahead around a resting pointer, [`DetailBy`]) changes only what a detail owns
+//! - **A detail** (a read of the pull request's detail: the page the user has open, or one nobody
+//!   saw: the read-ahead, a line count, a link's check; [`DetailBy`]) changes only what it owns
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
 //!   a host's detail reads some of them otherwise than its listing, so a detail would swap them
@@ -139,7 +139,8 @@ pub enum Source {
 pub enum DetailBy {
     /// The pull request page the user has open.
     Page,
-    /// The list's read-ahead around a resting pointer: nobody saw it.
+    /// A read nobody saw: the list's read-ahead around a resting pointer, a line count's prepared
+    /// detail, a copied link's access check.
     ReadAhead,
 }
 

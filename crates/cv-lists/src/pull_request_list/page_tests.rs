@@ -3612,6 +3612,57 @@ fn a_neighbour_rested_on_while_its_detail_is_fresh_is_read_to_its_git_part_from_
     assert_eq!(host.detail_requests_of(2), 1, "no second detail request");
 }
 
+/// Regression (closing review of prl-row-status round b, entry 5): a row that waited for a free
+/// place since an earlier rest keeps the copy that rest captured. A detail fed meanwhile planted
+/// its head in the lists and put it fresh into the page cache; the read then starts the git part
+/// from the cache, under the head the card's row carries now, not under the captured revision.
+#[test]
+fn a_row_that_waited_while_a_feeder_planted_its_head_is_counted_under_that_head() {
+    use cv_runtime::lists::{DetailBy, detail_row};
+
+    let rows: Vec<_> = (1..=5).map(|number| searched_at(ahead_row(number, false), 0)).collect();
+    let details = rows.iter().cloned().map(detail_of).collect();
+    let (mut harness, host) = ahead_page("lists-read-ahead-waited", rows, details);
+    let hold = Hold::default();
+    host.hold_details(&hold);
+    rest_on(&mut harness, 2);
+    step_until(&mut harness, "three reads in flight", |_| {
+        (1..=3).all(|number| host.detail_requests_of(number) == 1)
+    });
+    let key = pr("gl", 4).storage_key();
+    rest_on(&mut harness, 4);
+    step_until(&mut harness, "the fourth row waiting", |harness| {
+        harness.state().page.warming.is_waiting_for_test(&key)
+    });
+    let away = row_rect(&harness, 5).center() + egui::vec2(0.0, 400.0);
+    harness.hover_at(away);
+    harness.step();
+    assert!(harness.state().page.warming.is_waiting_for_test(&key), "still waiting");
+
+    // A feeder (a copied link's check, the pull request page) reads the detail at a new head.
+    let new_head = "c".repeat(40);
+    let fed = PullRequestSummary {
+        head_sha: Some(new_head.clone()),
+        ..searched_at(ahead_row(4, false), 0)
+    };
+    harness.state().clock.advance(Duration::from_secs(5));
+    let services = harness.state_mut().services();
+    let asked = services.wall_now();
+    let detail = detail_of(fed);
+    services.lists.learn_detail(&pr("gl", 4), detail_row(&detail), DetailBy::ReadAhead, asked);
+    let now = services.now();
+    services.cache.put("pr|gl|acme/app|4|detail", detail, now);
+    hold.release();
+    step_until(&mut harness, "the git part from the cached detail", |harness| {
+        harness.state().page.warming.git_row_for_test(&key).is_some()
+    });
+    let row = harness.state().page.warming.git_row_for_test(&key);
+    let revision = row.and_then(|row| row.revision.clone());
+    assert_eq!(revision, Some(new_head), "under the head the lists took");
+    wait_for_background(&mut harness);
+    assert_eq!(host.detail_requests_of(4), 0, "read from the page cache");
+}
+
 /// The detail read ahead names a later update time than the listing did; the lists take it, and
 /// the row, now listed at the detail's time, is not read again, also once the page cache let the
 /// detail go stale.

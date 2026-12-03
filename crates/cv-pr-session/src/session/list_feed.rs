@@ -14,7 +14,8 @@
 //!   pull request open again. The detail goes as the host answered it, stripped by the one
 //!   function the list's read-ahead uses too (`cv_runtime::lists::detail_row`): the table lays the
 //!   user's own writes over every row itself. The page's reads count as seen by the user
-//!   (`DetailBy::Page`); those of the read-ahead and of a line count do not. A page that opens
+//!   (`DetailBy::Page`); those of the read-ahead, of a line count and of a link's access check do
+//!   not. A page that opens
 //!   over a fresh detail of theirs asks none, and tells the lists the page showed its row
 //!   (`Lists::seen_on_page`), so a mark on it goes on Back as after a read of the page's own.
 //!   Every detail that lands is fed: the page's (here), the read-ahead's, a line count's and a

@@ -2,8 +2,9 @@
 //! ([`review_core::Provider::row_statuses`]) and what their checks indicator shows.
 //!
 //! The answers are one state for every list: the lists' store holds each row's status beside the
-//! row (`cv_runtime::lists`, `rows/status.rs`, where one function decides what a row shows of the
-//! status and the listing), a card reads its rows' statuses when the store's marks moved
+//! row (`cv_runtime::lists`, `rows/status.rs`; one function, `columns` in `rows/columns.rs`,
+//! decides what a row shows of the status and the listing), a card reads its rows' statuses when
+//! the store's marks moved
 //! (`queries/view.rs`), and a request's own task writes its answer there (`cv_services::lists`,
 //! `status.rs`), whatever became of the page that asked. A page keeps only what to ask and what
 //! failed ([`RowStatuses`]): its requests in flight, the requests of another page it waits for, and
