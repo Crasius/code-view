@@ -185,8 +185,9 @@ pub enum Me {
 }
 
 /// The signed-in user per connection id, shared by every view through [`Services::identities`]
-/// and filled by background tasks. Kept for the run: a token saved for another account shows
-/// after a restart or after the next "Add me as reviewer", which reads the user again.
+/// and filled by background tasks. The provider client reads the user once and keeps it as long
+/// as the client lives, with its token: "Add me as reviewer" answers from that copy. A token saved
+/// for another account builds a new client, which reads the user again.
 #[derive(Clone, Default)]
 pub struct Identities {
     by_connection: Arc<Mutex<HashMap<String, Me>>>,
