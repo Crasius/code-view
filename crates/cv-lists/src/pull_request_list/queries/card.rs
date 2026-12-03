@@ -26,12 +26,22 @@ pub(in crate::pull_request_list) fn failed_keys(results: &[ConnectionResult]) ->
     failed.filter_map(|card| card.key().cloned()).collect()
 }
 
-/// A card shows a saved copy, an answer older than a lease that appears loads, or no answer of its
-/// own: a preview of rows other lists brought has no age. The owner expanding it asks for a load.
+/// The card as synced is stale ([`is_stale`]); a preview of rows other lists brought has no age.
+/// The owner expanding it asks for a load.
 pub(in crate::pull_request_list) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
-    let on_lease = Schedule::unseen().on_lease;
-    card.is_saved()
-        || card.answered_wall().is_none_or(|at| services.wall_now().since(at) > on_lease)
+    is_stale(card.is_saved(), card.answered_wall(), services.wall_now())
+}
+
+/// The one home of the rule [`is_due`] reads on a card as synced and `leases::is_fresh` on the
+/// live view: a list's answer is stale at `now` when it is a saved copy of an earlier run
+/// (`is_saved`), when there is none (`age`, its oldest answer), or when it is older than a lease
+/// that appears loads (`on_lease`).
+pub(in crate::pull_request_list) fn is_stale(
+    is_saved: bool,
+    age: Option<WallTime>,
+    now: WallTime,
+) -> bool {
+    is_saved || age.is_none_or(|at| now.since(at) > Schedule::unseen().on_lease)
 }
 
 /// The user saw the row of `pull_request` (the pointer rested on it, or it was opened): wherever

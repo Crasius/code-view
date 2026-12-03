@@ -81,9 +81,11 @@
 //! - Owners. Thirteen owners (twelve organizations and the own account) are two owner searches per
 //!   load of the overview (ten and three), each one to three pages and, after more than one, its
 //!   first page once more, beside two role searches and the reach's two REST requests: a count per
-//!   load that needs no spacing between searches. That takes a load the engine fills with ten owner
-//!   units; while its in-flight bound for owner units (three, `cv-runtime`) also caps a load, the
-//!   thirteen are five searches of at most three owners. An organization blocked by
+//!   load that needs no spacing between searches. A search carries the owner units of one batch,
+//!   ten owners (`SEARCH_BATCH`); the engine's in-flight bound for owner units (three, `cv-runtime`)
+//!   bounds the searches, not their owners: at most three owner searches fly at a time and the next
+//!   goes out when one landed. The walkthrough `list_walkthroughs::scale` of `review-app` observes
+//!   this with 41 owners: searches of ten owners, at most three in flight. An organization blocked by
 //!   single sign-on says so on its own unit (`access`); an organization the search could not name
 //!   says so on every unit of its batch. A token that cannot list its organizations (`GET
 //!   /user/orgs` answers 403, or an empty list to a fine-grained token, \[docs\] "List organizations

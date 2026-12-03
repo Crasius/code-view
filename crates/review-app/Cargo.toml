@@ -72,6 +72,8 @@ egui_kittest = { workspace = true, features = ["eframe"] }
 review-agent = { workspace = true, features = ["test-support"] }
 # The request budget counts the mirror's fetches against the chunk plan.
 review-git = { workspace = true, features = ["test-support"] }
+# The list walkthroughs wait on the request gate's slots and switch its aging off.
+review-core = { workspace = true, features = ["test-support"] }
 provider-gitlab.workspace = true
 async-trait.workspace = true
 # Also the icon renderer (examples/render_icon.rs).

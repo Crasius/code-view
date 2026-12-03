@@ -19,7 +19,8 @@ pub(super) const MAX_IN_FLIGHT: usize = 6;
 pub(super) const BACKGROUND_ROOM: usize = 2;
 /// Slots `Soon` and `Background` may hold together at most (ours).
 pub(super) const SOON_ROOM: usize = 4;
-/// A request that waited this long goes first inside its own room (ours).
+/// A request that waited this long goes first inside its own room (ours; a gate's default,
+/// [`Aging`]).
 pub(super) const AGING: Duration = Duration::from_secs(10);
 
 /// The most slots the classes up to and including `class` may hold together.
@@ -48,6 +49,18 @@ pub(super) struct State {
     /// The last quota reading per connection (`None`: requests outside any connection). A host
     /// meters each token apart, so one connection's reading says nothing of another's.
     pub(super) quota: HashMap<Option<String>, Kept>,
+    pub(super) aging: Aging,
+}
+
+/// How long a request waits before it goes first inside its own room: [`AGING`], unless a test
+/// set another (`Gate::set_aging`).
+#[derive(Clone, Copy)]
+pub(super) struct Aging(pub(super) Duration);
+
+impl Default for Aging {
+    fn default() -> Self {
+        Self(AGING)
+    }
 }
 
 pub(super) struct Waiter {
@@ -127,6 +140,7 @@ impl State {
     /// Gives free slots to the queue: aged requests first (oldest first), then by class, then by
     /// arrival; each only where it fits its room.
     pub(super) fn dispatch(&mut self, now: Instant) {
+        let Aging(aging) = self.aging;
         loop {
             let next = self
                 .queue
@@ -135,7 +149,7 @@ impl State {
                 .map(|(index, waiter)| (index, waiter.priority.class(), waiter))
                 .filter(|(_, class, _)| self.fits(*class))
                 .min_by_key(|(_, class, waiter)| {
-                    let is_aged = now.saturating_duration_since(waiter.since) >= AGING;
+                    let is_aged = now.saturating_duration_since(waiter.since) >= aging;
                     let class_order = if is_aged { 0 } else { Class::COUNT - class.rank() };
                     (!is_aged, class_order, waiter.id)
                 })

@@ -10,7 +10,9 @@
 //! the higher class first, the older among equals. A request that waited [`AGING`](state::AGING)
 //! goes before younger requests of higher classes, but still only into a slot of its own room, so
 //! an aged read-ahead never takes a slot kept for the classes above it. What the gate keeps behind
-//! its lock, and the order itself, live in the child `state`.
+//! its lock, and the order itself, live in the child `state`. The aging is a field of each gate;
+//! `budget::set_aging` is a test seam that changes it for one host and API (a test whose order
+//! must hold whatever real time passes switches it off), and no shipped code calls it.
 //!
 //! Pause and probe: a limited answer pauses the gate until the host's time. "Retry now" does not
 //! end it; it arms one probe: the next request through the gate passes although it is paused (one
@@ -332,7 +334,20 @@ impl Gate {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn slots(&self) -> super::Slots {
         let state = self.lock();
-        super::Slots { held: state.held, queued: state.queue.len() }
+        let mut queued_by_class = [0; Class::COUNT];
+        for waiter in &state.queue {
+            if let Some(queued) = queued_by_class.get_mut(waiter.priority.class().rank()) {
+                *queued += 1;
+            }
+        }
+        super::Slots { held: state.held, queued: state.queue.len(), queued_by_class }
+    }
+
+    /// Sets how long a request waits before it goes first inside its own room (the module doc's
+    /// aging); `Duration::MAX` switches the aging off.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_aging(&self, aging: Duration) {
+        self.lock().aging = state::Aging(aging);
     }
 }
 

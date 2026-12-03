@@ -1,14 +1,24 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use cv_runtime::lists::policy::{BACKGROUND, KEPT};
+use cv_runtime::lists::policy::{BACKGROUND, KEPT, Schedule};
+use cv_runtime::lists::{ListKey, Origin, UnitNote};
 use cv_services::Services;
+use cv_testkit::clock::ManualClock;
+use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, ask_unit, unit};
 use cv_testkit::{ScratchDir, samples};
 use review_core::http::Api;
-use review_core::{Connection, ProviderKind, PullRequestScope, StateFilter};
+use review_core::listing::{Keep, ListAsk, Listed, UnitRequest, UnitRows};
+use review_core::{
+    Connection, ProviderError, ProviderKind, PullRequestScope, StateFilter, WallTime,
+};
 
 use super::{Asked, ConnectionQueries, ConnectionResult, Moment, cache_stamp, card_freshness};
 use crate::pull_request_list::ListSource;
+use crate::pull_request_list::favorites::FavoriteQueries;
 use crate::pull_request_list::pauses::Pauses;
 
 struct NoScript;
@@ -165,6 +175,397 @@ fn cards_on_their_first_load_count_none_done() {
         _ => None,
     });
     assert_eq!(counts, Some((0, 2)), "{state:?}");
+}
+
+/// A scripted unit's answer, as `async_trait` shapes `Script::load_unit` (this crate does not
+/// depend on the macro).
+type Answer<'a> = Pin<Box<dyn Future<Output = review_core::Result<UnitRows>> + Send + 'a>>;
+
+/// A scripted host: answers per unit that a test may swap (a request takes the answers of the
+/// moment it is asked), every unit it was asked noted.
+#[derive(Clone, Default)]
+struct Host {
+    answers: Arc<Mutex<UnitAnswers>>,
+    asked: Arc<Mutex<Vec<String>>>,
+    /// The units every ask lists; none: one unit per ask ([`ask_unit`]).
+    units: Vec<String>,
+}
+
+impl Host {
+    fn new(answers: UnitAnswers) -> Self {
+        Self { answers: Arc::new(Mutex::new(answers)), ..Self::default() }
+    }
+
+    /// A host that lists `units` for every ask.
+    fn with_units(answers: UnitAnswers, units: &[&str]) -> Self {
+        Self { units: units.iter().map(|&id| id.to_owned()).collect(), ..Self::new(answers) }
+    }
+
+    fn answer(&self, answers: UnitAnswers) {
+        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = answers;
+    }
+
+    /// How often the host was asked for `unit`.
+    fn asked(&self, unit: &str) -> usize {
+        let asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.iter().filter(|id| *id == unit).count()
+    }
+}
+
+impl Script for Host {
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        let units = match self.units.as_slice() {
+            [] => vec![ask_unit(ask)],
+            ids => ids.iter().map(|id| unit(id)).collect(),
+        };
+        Listed { units, keep: Keep::All }
+    }
+
+    fn load_unit<'host, 'request, 'async_trait>(
+        &'host self,
+        request: &'request UnitRequest,
+    ) -> Answer<'async_trait>
+    where
+        'host: 'async_trait,
+        'request: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.unit.id.to_string());
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Box::pin(async move { answers.answer(request).await })
+    }
+}
+
+/// The unit of the overview's card in the default filters.
+fn overview_unit() -> String {
+    let ask = super::ask(PullRequestScope::Visible, StateFilter::Open, None);
+    ask_unit(&ask).id.to_string()
+}
+
+/// The unit of the Favorites card of the starred `repository` in the default filters.
+fn favorite_unit(repository: &str) -> String {
+    let ask = ListAsk {
+        repositories: vec![repository.to_owned()],
+        ..super::ask(PullRequestScope::Visible, StateFilter::Open, None)
+    };
+    ask_unit(&ask).id.to_string()
+}
+
+/// The overview's cards and the Favorites lane of one GitLab connection "gl" on `host`, each frame
+/// as the page runs it: build, sync, lease the open cards (every card is on screen), tick.
+struct Rig {
+    services: Services,
+    queries: ConnectionQueries,
+    favorites: FavoriteQueries,
+    clock: ManualClock,
+    scratch: ScratchDir,
+}
+
+impl Rig {
+    fn new(name: &str, host: &Host, stars: &[&str]) -> Self {
+        Self::in_dir(ScratchDir::new(name), host, stars)
+    }
+
+    /// The app started again on the same data folder: the lists come back as saved copies.
+    fn restart(self, host: &Host) -> Self {
+        let Self { services, scratch, .. } = self;
+        drop(services);
+        Self::in_dir(scratch, host, &[])
+    }
+
+    fn in_dir(scratch: ScratchDir, host: &Host, stars: &[&str]) -> Self {
+        let provider = host.clone();
+        let mut services =
+            Services::new(egui::Context::default(), scratch.app_paths(), move |_, _| {
+                Arc::new(Scripted(provider.clone()))
+            });
+        let connection = Connection {
+            token: Some("scripted".into()),
+            ..samples::connection("gl", ProviderKind::GitLab, "https://gitlab.example.com")
+        };
+        services.connections.upsert(connection).expect("the test profile keeps tokens");
+        for repository in stars {
+            services.settings.favorites.toggle("gl", repository);
+        }
+        let clock = ManualClock::new(WallTime::from_unix_millis(1_700_000_000_000));
+        services.set_clock(Arc::new(clock.clone()));
+        let queries = ConnectionQueries::default();
+        let favorites = FavoriteQueries::default();
+        Self { services, queries, favorites, clock, scratch }
+    }
+
+    /// The start of a frame: the cards built and synced with the lists' views.
+    fn sync(&mut self) {
+        let Self { services, queries, favorites, .. } = self;
+        let (scope, state) = (PullRequestScope::Visible, StateFilter::Open);
+        queries.ensure(services, &ListSource::Overview, scope, state, Asked::ByOwner);
+        favorites.ensure(services, scope, state);
+        queries.sync(services, super::view::Reader::Shown);
+        favorites.sync(services, super::view::Reader::Shown);
+    }
+
+    fn frame(&mut self) {
+        self.sync();
+        let Self { services, queries, favorites, .. } = self;
+        queries.lease(services, &BTreeSet::from(["gl".to_owned()]));
+        favorites.lease(services, true);
+        let ctx = services.background.ctx();
+        services.end_frame(&ctx);
+    }
+
+    /// Frames until `is_done` holds.
+    fn frames_until(&mut self, what: &str, mut is_done: impl FnMut(&Self) -> bool) {
+        cv_testkit::poll_until(what, || {
+            self.frame();
+            is_done(self)
+        });
+    }
+
+    /// Frames until `key` has nothing left to do at the end of two frames in a row, then one more,
+    /// whose tick writes the last landing's journal line. A landing that falls after a frame's
+    /// lease set read its flight leaves the list settled at that frame's end; the ask it owes goes
+    /// out in the next frame's lease set, which the second check sees as the owner's pending want.
+    fn settle(&mut self, key: &ListKey) {
+        let mut was_settled = false;
+        self.frames_until("the list to settle", |rig| {
+            let is_settled = rig.services.lists.is_settled(std::slice::from_ref(key))
+                && rig.services.background.running() == 0;
+            let is_done = was_settled && is_settled;
+            was_settled = is_settled;
+            is_done
+        });
+        self.frame();
+    }
+
+    fn loads_of(&self, unit: &str) -> Vec<&str> {
+        let journal = self.services.lists.journal();
+        journal.filter(|line| line.contains(unit) && line.contains(" loaded")).collect()
+    }
+}
+
+/// The key of the overview's card.
+fn card_key(rig: &Rig) -> ListKey {
+    rig.queries.cards()[0].key().cloned().expect("a stamp")
+}
+
+/// The key of the Favorites lane's one card.
+fn lane_key(rig: &Rig) -> ListKey {
+    rig.favorites.cards()[0].key().cloned().expect("a stamp")
+}
+
+/// The overview's card is collapsed and expanded again a second after its load went out.
+fn collapse_and_expand_the_card(rig: &mut Rig) {
+    rig.clock.advance(Duration::from_secs(1));
+    rig.services.settings.collapsed_connections.insert("gl".to_owned());
+    rig.frame();
+    rig.frame();
+    rig.services.settings.collapsed_connections.remove("gl");
+    rig.queries.expand(&rig.services, "gl");
+    rig.frame();
+    rig.frame();
+}
+
+/// The Favorites lane is collapsed and expanded again a second after its card's load went out.
+fn collapse_and_expand_the_lane(rig: &mut Rig) {
+    rig.clock.advance(Duration::from_secs(1));
+    rig.services.settings.favorites.is_collapsed = true;
+    rig.frame();
+    rig.frame();
+    rig.services.settings.favorites.is_collapsed = false;
+    rig.favorites.expand(&rig.services);
+    rig.frame();
+    rig.frame();
+}
+
+/// Regression (review of prl-fast-proof, entry 12): the owner collapsed a card while its load flew
+/// and expanded it again; the expand owed the card the owner's ask, dated after the flying load's,
+/// so that load could not serve it and a second request followed its landing. The flying load
+/// answers the owner (`Leasing::ask_unless_flying`).
+#[test]
+fn expanding_a_card_whose_load_flies_asks_nothing_more() {
+    let open = overview_unit();
+    let hold = Hold::default();
+    let answers = UnitAnswers::default().rows(&open, vec![samples::summary("acme/app", 1)]);
+    let host = Host::new(answers.held(&open, &hold));
+    let mut rig = Rig::new("lists-expand-while-flying", &host, &[]);
+    rig.frames_until("the card's first load", |_| host.asked(&open) == 1);
+    let key = card_key(&rig);
+    assert!(rig.services.lists.is_loading(&key), "held at the host");
+
+    collapse_and_expand_the_card(&mut rig);
+    hold.release();
+    rig.settle(&key);
+    assert_eq!(
+        host.asked(&open),
+        1,
+        "the flying load answers the owner: {:?}",
+        rig.loads_of(&open)
+    );
+}
+
+/// The Favorites lane's twin of [`expanding_a_card_whose_load_flies_asks_nothing_more`].
+#[test]
+fn expanding_the_lane_whose_load_flies_asks_nothing_more() {
+    let starred = favorite_unit("acme/app");
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(), Vec::new())
+        .rows(&starred, vec![samples::summary("acme/app", 1)]);
+    let host = Host::new(answers.held(&starred, &hold));
+    let mut rig = Rig::new("lists-expand-lane-while-flying", &host, &["acme/app"]);
+    rig.frames_until("the starred card's first load", |_| host.asked(&starred) == 1);
+    let key = lane_key(&rig);
+    assert!(rig.services.lists.is_loading(&key), "held at the host");
+
+    collapse_and_expand_the_lane(&mut rig);
+    hold.release();
+    rig.settle(&key);
+    let loads = rig.loads_of(&starred);
+    assert_eq!(host.asked(&starred), 1, "the flying load answers the owner: {loads:?}");
+}
+
+/// The flying load the expand waited for fails, and the list has no answer of this run: the
+/// owner's ask goes out at once, without a click and before the retry step (the clock stands).
+#[test]
+fn an_expanded_card_whose_flying_load_fails_is_asked_by_the_owner() {
+    let open = overview_unit();
+    let hold = Hold::default();
+    let offline = ProviderError::Network("offline".into());
+    let host = Host::new(UnitAnswers::default().failing(&open, offline).held(&open, &hold));
+    let mut rig = Rig::new("lists-expand-flying-fails", &host, &[]);
+    rig.frames_until("the card's first load", |_| host.asked(&open) == 1);
+    let key = card_key(&rig);
+    // The owner's ask is answered; the held load keeps its failure.
+    host.answer(UnitAnswers::default().rows(&open, vec![samples::summary("acme/app", 1)]));
+
+    collapse_and_expand_the_card(&mut rig);
+    hold.release();
+    rig.frames_until("the owner's ask to land", |rig| {
+        let by_owner = rig.loads_of(&open).iter().any(|line| line.contains(" user loaded"));
+        host.asked(&open) == 2 && by_owner
+    });
+    rig.settle(&key);
+    let loads = rig.loads_of(&open);
+    assert_eq!(host.asked(&open), 2, "the failed load and the owner's ask: {loads:?}");
+}
+
+/// Regression (review of prl-fast-proof-fix2): the card's load landed after the frame's sync, so
+/// the card as synced was due and its load no longer flew when the owner expanded it; the expand
+/// asked the host a second time. The store, read after the flight, shows the fresh answer
+/// (`leases::is_fresh`).
+#[test]
+fn expanding_a_card_whose_load_landed_since_the_sync_asks_nothing_more() {
+    let open = overview_unit();
+    let hold = Hold::default();
+    let answers = UnitAnswers::default().rows(&open, vec![samples::summary("acme/app", 1)]);
+    let host = Host::new(answers.held(&open, &hold));
+    let mut rig = Rig::new("lists-expand-landed-since-sync", &host, &[]);
+    rig.frames_until("the card's first load", |_| host.asked(&open) == 1);
+    let key = card_key(&rig);
+
+    // The frame's sync copies the card while the load is held; the load lands before the click.
+    rig.sync();
+    hold.release();
+    cv_testkit::poll_until("the load to land", || !rig.services.lists.is_loading(&key));
+    let card = &rig.queries.cards()[0];
+    assert!(super::is_due(card, &rig.services), "the card as synced shows no answer yet");
+    rig.queries.expand(&rig.services, "gl");
+    rig.settle(&key);
+    let loads = rig.loads_of(&open);
+    assert_eq!(host.asked(&open), 1, "the landed load answers the owner: {loads:?}");
+}
+
+/// A card of two units, one of whose loads flies, is expanded once its answer is older than a
+/// lease's `on_lease`: the flight is the list's (`leases`, module doc), so the owner asks neither
+/// unit. The flying unit's load answers the card; the other unit loads in its lease's class, not
+/// by the owner.
+#[test]
+fn expanding_a_card_of_two_units_one_flying_asks_neither_by_the_owner() {
+    let (flying, idle) = ("group:a", "group:b");
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows(flying, vec![samples::summary("acme/app", 1)])
+        .rows(idle, vec![samples::summary("acme/lib", 2)]);
+    let host = Host::with_units(answers.held(flying, &hold), &[flying, idle]);
+    let mut rig = Rig::new("lists-expand-two-units", &host, &[]);
+    rig.frames_until("the idle unit's answer", |rig| {
+        host.asked(flying) == 1 && !rig.loads_of(idle).is_empty()
+    });
+    let key = card_key(&rig);
+    // The idle unit's answer ages past `on_lease` while the other unit's load flies (the
+    // expand below moves the clock one second more): the card is due.
+    rig.clock.advance(Schedule::unseen().on_lease);
+    assert!(rig.services.lists.is_loading(&key), "held at the host");
+
+    collapse_and_expand_the_card(&mut rig);
+    hold.release();
+    rig.settle(&key);
+    let loads = rig.loads_of(idle);
+    assert_eq!(host.asked(flying), 1, "the flying load answers the card: {loads:?}");
+    let by_owner = loads.iter().filter(|line| line.contains(" user loaded")).count();
+    assert_eq!(by_owner, 0, "the owner asked neither unit: {loads:?}");
+}
+
+/// The card was collapsed until its answer was older than a lease's `on_lease`, with no load in
+/// flight: expanding it asks by the owner (`queries::card::is_stale`, the age leg).
+#[test]
+fn expanding_a_card_whose_answer_aged_past_on_lease_asks_by_the_owner() {
+    let open = overview_unit();
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![samples::summary("acme/app", 1)]));
+    let mut rig = Rig::new("lists-expand-aged", &host, &[]);
+    rig.frames_until("the card's first answer", |rig| !rig.loads_of(&open).is_empty());
+    let key = card_key(&rig);
+    rig.settle(&key);
+
+    rig.services.settings.collapsed_connections.insert("gl".to_owned());
+    rig.frame();
+    rig.clock.advance(Schedule::unseen().on_lease + Duration::from_secs(1));
+    rig.frame();
+    rig.services.settings.collapsed_connections.remove("gl");
+    rig.queries.expand(&rig.services, "gl");
+    rig.settle(&key);
+    let loads = rig.loads_of(&open);
+    assert_eq!(host.asked(&open), 2, "the first load and the owner's: {loads:?}");
+    assert!(loads.iter().any(|line| line.contains(" user loaded")), "by the owner: {loads:?}");
+}
+
+/// After a restart the collapsed card shows the saved copy of the earlier run, dated now: expanding
+/// it asks by the owner (`queries::card::is_stale`, the saved leg).
+#[test]
+fn expanding_a_restored_card_asks_by_the_owner() {
+    let open = overview_unit();
+    let host = Host::new(UnitAnswers::default().rows(&open, vec![samples::summary("acme/app", 1)]));
+    let rig = {
+        let mut rig = Rig::new("lists-expand-restored", &host, &[]);
+        rig.frames_until("the card's first answer", |rig| !rig.loads_of(&open).is_empty());
+        let key = card_key(&rig);
+        rig.settle(&key);
+        let cold = rig.scratch.app_paths().cold_cache_dir();
+        let files = |kind: &str| std::fs::read_dir(cold.join(kind)).map_or(0, Iterator::count);
+        cv_testkit::poll_until("the list on the disk", || {
+            files("list-unit") >= 1 && files("list-entry") >= 1
+        });
+        rig
+    };
+
+    let mut rig = rig.restart(&host);
+    rig.services.settings.collapsed_connections.insert("gl".to_owned());
+    rig.frames_until("the saved copy", |rig| {
+        let restored = |note: &UnitNote| note.origin == Some(Origin::Restored);
+        let view =
+            rig.queries.cards().first().and_then(|card| rig.services.lists.view(card.key()?));
+        view.is_some_and(|view| {
+            view.known == Some(Origin::Restored) || view.units.iter().any(restored)
+        })
+    });
+    assert_eq!(host.asked(&open), 1, "a collapsed card loads nothing");
+    let key = card_key(&rig);
+    rig.services.settings.collapsed_connections.remove("gl");
+    rig.queries.expand(&rig.services, "gl");
+    rig.settle(&key);
+    let loads = rig.loads_of(&open);
+    assert_eq!(host.asked(&open), 2, "the earlier run's load and the owner's: {loads:?}");
+    assert!(loads.iter().any(|line| line.contains(" user loaded")), "by the owner: {loads:?}");
 }
 
 /// Regression (review of prl-interest-b-fix2): with gone repositories of two connections behind

@@ -113,6 +113,21 @@ impl RequestLog {
         self.in_phase(phase).iter().filter(|entry| entry.is(pattern)).count()
     }
 
+    /// The requests of `phase` that one of `patterns` names, in order: a kind of request that
+    /// spans several targets (every list request of a host), without the others of the phase.
+    pub(crate) fn of_kinds(&self, phase: &str, patterns: &[&str]) -> Vec<Entry> {
+        let entries = self.in_phase(phase).into_iter();
+        entries.filter(|entry| patterns.iter().any(|pattern| entry.is(pattern))).collect()
+    }
+
+    /// The requests `pattern` names whose query holds `text`, in order: requests to one target
+    /// that differ only by their query (GitHub's owner, role and repository searches, a GitLab
+    /// listing's scope).
+    pub(crate) fn with_query(&self, pattern: &str, text: &str) -> Vec<Entry> {
+        let entries = self.entries().into_iter();
+        entries.filter(|entry| entry.is(pattern) && entry.query.contains(text)).collect()
+    }
+
     /// The first request `later` names that came after the first one `earlier` names; `None`
     /// when `earlier` never came or nothing `later` names followed it.
     pub(crate) fn first_after(&self, earlier: &str, later: &str) -> Option<Entry> {

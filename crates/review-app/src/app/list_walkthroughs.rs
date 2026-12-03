@@ -12,5 +12,7 @@ mod frames;
 mod hosts;
 mod hosts_check;
 mod leaving;
+mod named_interest;
 mod one_truth;
+mod scale;
 mod unseen_refresh;

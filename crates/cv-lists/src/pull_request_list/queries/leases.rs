@@ -35,6 +35,17 @@
 //!   class its lease gives: a connection or token change, the lists' epoch, a read-ahead (`warm`,
 //!   also of a state switched elsewhere), a page kept or caught up while another shows. A page is
 //!   shown before a read-ahead builds it: a read-ahead warms the pages the owner left.
+//! - **A card or the Favorites lane the owner expanded**: its cards without a fresh answer are
+//!   owed the owner's ask as by the refresh, by the same rule for a load that flies: such a card is
+//!   not asked again, its load answers it, and when that load ends without an answer of this run
+//!   the owner's ask goes out at once ([`Leasing::ask_unless_flying`], the one place of the rule).
+//!   A card with an earlier answer of this run whose flying load fails keeps that answer and is
+//!   not asked; the retry step asks it. The flight and the answer are the list's, not a unit's: a
+//!   load of any of its units flying keeps the owner's ask from all of them, and an answer of any
+//!   of its units in this run ends the wait. A card of several units (GitHub's "All", a GitLab
+//!   card of several listings) whose other units are due loads them in its lease's class meanwhile,
+//!   not the owner's: asking those units alone would need each unit's flight, which `Lists` does
+//!   not read out.
 //! - **The page's Retry of failed cards**: a failed card collapsed or below the fold is what the
 //!   header's "Not updated" speaks of. The page's Retry leases it with the shown ones until its
 //!   load landed, answered or failed, and asks it by the owner; a healthy card off screen is still
@@ -48,6 +59,7 @@ use cv_services::Services;
 use cv_services::lists::Lists;
 use review_core::WallTime;
 
+use super::card::is_stale;
 use super::listing::Asked;
 
 /// The owner's refresh and retry.
@@ -72,8 +84,9 @@ pub(crate) struct Leasing {
     owed: HashSet<ListKey>,
     /// The keys the owner asked and not seen served yet, with when they were asked.
     asked: HashMap<ListKey, WallTime>,
-    /// The lists a page the owner opened did not ask because their load flew: once it ended
-    /// without an answer, the owner's ask is owed (module doc).
+    /// The lists the owner asked for (a page opened, a card expanded) and that were not asked
+    /// because their load flew: once it ended without an answer, the owner's ask is owed (module
+    /// doc, [`Self::ask_unless_flying`]).
     waiting: HashSet<ListKey>,
     /// Failed cards the page's Retry leases until their load landed.
     retrying: HashSet<ListKey>,
@@ -235,13 +248,10 @@ impl Leasing {
     /// The cards were rebuilt for `keys`: only the debts to cards that are still there stay. A
     /// repository page the owner opened (`Asked::ByOwner`: the shown page, on its first build with
     /// a list or the owner's state switch) owes its lists without an answer of their own in this
-    /// run the owner's refresh, unless a load of theirs flies: that load answers them, and a second
-    /// request would ask the host the same again. Such a list waits for its load; when the load
-    /// ends without an answer, the owner's ask is owed then ([`Self::follow_asks`]). The flight is
-    /// read before the view, as `Engine::decide` reads them: a landing writes the store before it
-    /// leaves the flight, so a load that lands between the two reads shows as answered. A rebuild
-    /// the app makes (a connection changed, a read-ahead, the overview's, whose groups ask when
-    /// expanded) asks nothing (module doc).
+    /// run the owner's ask, by the rule for a load that flies ([`Self::ask_unless_flying`], which
+    /// reads the flight before the view, as `Engine::decide` reads them). A rebuild the app makes
+    /// (a connection changed, a read-ahead, the overview's, whose groups ask when expanded) asks
+    /// nothing (module doc).
     pub(super) fn rebuilt(&mut self, services: &Services, keys: &HashSet<&ListKey>, asked: Asked) {
         let is_switch = std::mem::take(&mut self.is_switched);
         let by_hand = asked == Asked::ByOwner && !keys.is_empty();
@@ -249,20 +259,40 @@ impl Leasing {
         self.is_built |= by_hand;
         self.keep_owed(keys);
         if by_hand && (is_first || is_switch) {
-            let mut unanswered = Vec::new();
-            for &key in keys {
-                let is_flying = services.lists.is_loading(key);
-                if is_answered(&services.lists, key) {
-                    continue;
-                }
-                if is_flying {
-                    self.waiting.insert(key.clone());
-                } else {
-                    unanswered.push(key.clone());
-                }
-            }
-            self.refresh(services, unanswered);
+            let keys = keys.iter().map(|&key| key.clone());
+            self.ask_unless_flying(services, keys, is_answered);
         }
+    }
+
+    /// The owner asks for `keys` (a repository page opened, a card or the Favorites lane
+    /// expanded), each unless `is_done` says it needs nothing. A key whose load flies is not asked
+    /// again: a second request would ask the host the same, and an ask dated after the flying one
+    /// would not be served by its answer. It waits for that load; when the load ends without an
+    /// answer of this run, the owner's ask is owed then and goes out at once ([`Self::follow_asks`]).
+    /// The others are refreshed ([`Self::refresh`]). The flight is read before `is_done`: a landing
+    /// writes the store before it leaves the flight, so a load that lands between the two reads
+    /// shows as done. That holds only for what `is_done` reads from the store it is handed: a
+    /// caller that chose `keys` from an older copy (an expand, from the frame's sync) passes a
+    /// live read ([`is_fresh`]).
+    pub(crate) fn ask_unless_flying(
+        &mut self,
+        services: &Services,
+        keys: impl IntoIterator<Item = ListKey>,
+        is_done: impl Fn(&Lists, &ListKey) -> bool,
+    ) {
+        let mut asked = Vec::new();
+        for key in keys {
+            let is_flying = services.lists.is_loading(&key);
+            if is_done(&services.lists, &key) {
+                continue;
+            }
+            if is_flying {
+                self.waiting.insert(key);
+            } else {
+                asked.push(key);
+            }
+        }
+        self.refresh(services, asked);
     }
 
     /// The cards were rebuilt: only the debts to cards that are still there stay.
@@ -285,7 +315,7 @@ impl Leasing {
     /// load in flight is owed again. A card off the set keeps its ask, and so does one whose load
     /// flies: that load may still serve it (module doc). A card that left the set while its load
     /// flew lost the owner's want there, and came back before the load landed: it waits for it.
-    /// A list an opened page left to its flying load ([`Self::rebuilt`]) is done once that load
+    /// A list the owner's ask left to its flying load ([`Self::ask_unless_flying`]) is done once that load
     /// ended with an answer of this run, whether its card is in the set or not: nothing is asked.
     /// Ended without one, it is done when its card is in the set: without the owner's want on it,
     /// the owner's ask is owed. A card off the set keeps waiting; one whose answer this holder did
@@ -296,9 +326,15 @@ impl Leasing {
         let mut served = Vec::new();
         let mut owed = Vec::new();
         for (key, at) in &self.asked {
+            // A landing writes the store before it leaves the flight: read in the other order, a
+            // load that lands between the reads shows as neither served nor flying and the card's
+            // ask is owed a second time. Only a key in the set reads the flight (no lock for one
+            // off it, which is never owed here).
+            let is_leased = keys.contains(key);
+            let is_flying = is_leased && lists.is_loading(key);
             if lists.is_served(key, *at) {
                 served.push(key.clone());
-            } else if keys.contains(key) && !lists.is_checking(key) && !lists.is_loading(key) {
+            } else if is_leased && !is_flying && !lists.is_checking(key) {
                 owed.push(key.clone());
             }
         }
@@ -331,6 +367,18 @@ impl Leasing {
 fn is_answered(lists: &Lists, key: &ListKey) -> bool {
     let answered = |note: &UnitNote| note.origin == Some(Origin::Answered);
     lists.view(key).is_some_and(|view| view.units.iter().any(answered))
+}
+
+/// The list of `key` shows a fresh answer now: not stale by the rule a card's `is_due` reads
+/// ([`is_stale`]), here on the live view rather than the card as the frame's sync copied it. An
+/// expand passes this as its `is_done` ([`Leasing::ask_unless_flying`]), so a load that landed
+/// after that sync, or lands between the flight's read and this one, is not asked again.
+pub(crate) fn is_fresh(lists: &Lists, key: &ListKey, now: WallTime) -> bool {
+    lists.view(key).is_some_and(|view| {
+        let is_saved = view.known == Some(Origin::Restored)
+            || view.units.iter().any(|note| note.origin == Some(Origin::Restored));
+        !is_stale(is_saved, view.age, now)
+    })
 }
 
 /// `key` names its connection as it is configured now.
