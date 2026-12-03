@@ -25,11 +25,11 @@
 //!
 //! A detail a count prepared reaches the lists where it lands ([`poll`]), as the read-ahead's does
 //! (`Lists::learn_detail`, `DetailBy::ReadAhead`: nobody saw it, so a row it changed is marked),
-//! with the wall time its request left and before the user's writes settle on it. It is fed in
-//! `poll`, which the list page runs after its cards synced, so a row it changed shows one frame
-//! later than a read-ahead's would, and not while the list page is hidden. A browser link's
-//! access check (`links::link_access` in `cv-shell`) puts a detail in the page cache that the
-//! lists never learn.
+//! with the wall time its request left and before the user's writes settle on it. The list page
+//! runs `poll` beside the read-ahead's, before its cards sync, so a row it changed shows in the same
+//! frame; not while the list page is hidden. Every detail that lands is fed so: the pull request
+//! page's (`list_feed.rs` in `cv-pr-session`), the read-ahead's (`warm.rs` in `cv-lists`), a line
+//! count's (here) and a browser link's access check (`links::link_access` in `cv-shell`).
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -3,6 +3,8 @@
 //! in pull request text points at live in `cv_runtime::links`.
 
 #[cfg(test)]
+mod access_lists_check;
+#[cfg(test)]
 mod access_writes_check;
 pub mod clipboard_links;
 pub mod link_access;

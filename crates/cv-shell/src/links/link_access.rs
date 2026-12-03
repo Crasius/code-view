@@ -7,8 +7,10 @@
 //! host gave no clear answer (`Verdict::Unknown`).
 //!
 //! The check is one read, the pull request's detail through the provider, on the background
-//! runtime. A detail it read goes to the page cache, where the page that opens next finds it
-//! fresh and does not read it again (`PullRequestSession::open`). The read does not go through the
+//! runtime. A detail it read goes to the lists, as the host answered it under the wall time it was
+//! asked at (`Lists::learn_detail`, as a read-ahead: nobody saw it yet), and then to the page
+//! cache, where the page that opens next finds it fresh and does not read it again
+//! (`PullRequestSession::open`). The read does not go through the
 //! connection's watched provider: a refusal here concerns one pull request and is told in the
 //! caller's answer, so it must not raise the connection-wide access banner.
 //!
@@ -21,12 +23,13 @@
 
 use std::time::Duration;
 
-use review_core::{Connection, ProviderError, PullRequestDetail};
+use review_core::{Connection, ProviderError, PullRequestDetail, WallTime};
 
 use cv_runtime::background::{Task, TaskPoll};
 use cv_runtime::cache::page_cache::pull_request_part;
 use cv_runtime::intents::AddRequest;
 use cv_runtime::links::pull_request_link;
+use cv_runtime::lists::{DetailBy, detail_row};
 use cv_runtime::route::PullRequestKey;
 use cv_runtime::toasts::{ToastAction, WaysOut};
 use cv_services::Services;
@@ -92,6 +95,8 @@ pub(crate) struct AccessCheck {
     read: Option<Task<Option<review_core::Result<PullRequestDetail>>>>,
     /// When the read started ([`Services::now`]).
     asked_at: f64,
+    /// The wall time the read started at, which the lists order it by ([`Services::wall_now`]).
+    asked: WallTime,
 }
 
 impl AccessCheck {
@@ -105,23 +110,25 @@ impl AccessCheck {
                 tokio::time::timeout(BUDGET, provider.pull_request(&repository, number)).await.ok()
             })
         });
-        Self { key, read, asked_at: services.now() }
+        Self { key, read, asked_at: services.now(), asked: services.wall_now() }
     }
 
-    /// A read of `key` asked for at input time `asked_at` that answers `detail`.
+    /// A read of `key` asked for at input time `asked_at` and wall time `asked` that answers
+    /// `detail`.
     #[cfg(test)]
     pub(crate) fn answering_for_test(
         services: &Services,
         key: PullRequestKey,
-        asked_at: f64,
+        (asked_at, asked): (f64, WallTime),
         detail: PullRequestDetail,
     ) -> Self {
         let read = services.background.spawn(async move { Some(Ok(detail)) });
-        Self { key, read: Some(read), asked_at }
+        Self { key, read: Some(read), asked_at, asked }
     }
 
-    /// The answer once it is in. A detail that was read goes to the page cache first, stamped with
-    /// when it was asked for and with the user's writes the host may not show yet applied.
+    /// The answer once it is in. A detail that was read goes to the lists as the host answered it,
+    /// then to the page cache, stamped with when it was asked for and with the user's writes the
+    /// host may not show yet applied (module doc).
     pub(crate) fn poll(&mut self, services: &mut Services) -> Option<Verdict> {
         let answer = match self.read.as_mut().map(Task::poll) {
             Some(TaskPoll::Pending) => return None,
@@ -131,7 +138,8 @@ impl AccessCheck {
         let key = self.key.clone();
         match answer {
             Some(Ok(mut detail)) => {
-                let (now, asked_at) = (services.now(), self.asked_at);
+                let (now, asked_at, asked) = (services.now(), self.asked_at, self.asked);
+                services.lists.learn_detail(&key, detail_row(&detail), DetailBy::ReadAhead, asked);
                 services.writes.settle_detail(&key, &mut detail, Answer::Host { asked_at }, now);
                 let part = pull_request_part(&key.storage_key(), "detail");
                 services.cache.put_answer(&part, detail, asked_at, now);

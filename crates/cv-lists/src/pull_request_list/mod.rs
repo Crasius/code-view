@@ -310,9 +310,11 @@ impl PullRequestListPage {
     fn follow(&mut self, services: &mut Services) -> PullRequestScope {
         let (scope, state) = self.query(&services.settings.list_filters);
         self.queries.ensure(services, &self.source, scope, state, Asked::ByOwner);
-        // What landed meanwhile (a write, also a left page's; a read-ahead): before the cards sync.
+        // What landed meanwhile (a write, also a left page's; a read-ahead; a line count's
+        // detail): before the cards sync, so the rows show it in this frame.
         writes::land(services);
         self.warming.poll(services);
+        diff_stats::poll(services);
         self.queries.sync(services, Reader::Shown);
         if self.has_lane(services) {
             self.favorites.ensure(services, scope, state);
@@ -327,7 +329,6 @@ impl PullRequestListPage {
         let cards = || self.queries.cards_and_own().chain(self.favorites.cards());
         self.statuses.poll(|key| cards().any(|card| card.lists(key)));
         let mut scope = self.follow(services);
-        diff_stats::poll(services);
         self.poll_requests(services);
         // One read of the pauses for the bar and the chips alike.
         let moment = Moment::of(services);

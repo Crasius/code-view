@@ -30,11 +30,11 @@
 //! show. Nobody saw it, so a row it changed is marked like a listing's change, unless the pointer
 //! rests on it (the card follows the rested row, `queries/view.rs`). The page polls the reads
 //! before its cards sync, so a landed detail shows in the same frame. A detail read from the page
-//! cache feeds nothing: a read-ahead's or a line count's was fed when it landed (here, or in
-//! `diff_stats::poll`). The one detail in the page cache the lists never learn is a browser link's
-//! access check (`links::link_access` in `cv-shell`): a row read here over it keeps its listed
-//! state until the next listing. A page that opens over a fresh read-ahead detail asks none, and
-//! tells the lists the page showed its row (`Lists::seen_on_page`).
+//! cache feeds nothing: every detail in it was fed when it landed, by its reader: the pull request
+//! page (`list_feed.rs` in `cv-pr-session`), this read-ahead, a line count (`diff_stats::poll`,
+//! polled beside it) or a browser link's access check (`links::link_access` in `cv-shell`). A page
+//! that opens over a fresh read-ahead detail asks none, and tells the lists the page showed its row
+//! (`Lists::seen_on_page`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -296,6 +296,9 @@ fn start(services: &mut Services, row: StatRow, at: ReadAt, depth: Depth) -> Opt
         if depth != Depth::Full || detail.summary.state != PullRequestState::Open {
             return None;
         }
+        // The card's row is the lists' copy as of this frame's sync, every feeder polled before
+        // it, so the head agrees; a listing that names the head but not the target still takes
+        // the detail's target here.
         let row = counted_as(services, &key_of(&row), row, &detail);
         let ask = Ask { row, at, landed: None, depth, asked_at: now, asked };
         return start_git(services, ask, detail);

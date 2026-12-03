@@ -1385,6 +1385,7 @@ name = "cv-shell"
 version = "0.1.11"
 dependencies = [
  "arboard",
+ "async-trait",
  "cv-base",
  "cv-providers",
  "cv-runtime",

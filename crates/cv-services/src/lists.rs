@@ -17,8 +17,9 @@
 //! - **Connections** (`fetch.rs`): units load through `Provider::load_units` of their connection,
 //!   inside the provider's request accounting. A connection that is gone fails its units.
 //! - **Writes** (`overlay.rs`): an own write shows on its row at once and asks the units that list
-//!   it for a later answer; after the writes' settle window they are asked once more, and the write
-//!   shows until one of them takes that answer.
+//!   it for a later answer; at the end of the writes' settle window they are asked once more, and
+//!   the write shows until an answer that can show what it wrote ends it, no unit lists the row any
+//!   more, or its bound passed (`cv_runtime::lists`, `rows/overlays.rs`).
 //! - **Holds**: [`Lists::hold`] stops the loads of one connection (a token renewal runs) until
 //!   [`Lists::release`]: the policy reads the hold (`ConnectionFacts::is_held`) and journals each
 //!   held unit once. The leases stay, so its lists still show and keep what they hold, and the
@@ -403,10 +404,12 @@ impl Lists {
 
     /// The row of a detail `by` read (`cv_runtime::lists::detail_row`), asked for at `asked`: over
     /// a held row it changes only what a detail owns (`ListStore::learn_row`, which also says when
-    /// the units that list the row are saved again and when the change count moves). The open
-    /// pull request page feeds every detail it reads as [`DetailBy::Page`], the list's read-ahead
-    /// as [`DetailBy::ReadAhead`]: only the page's counts as seen ([`Self::is_from_page`]). A page
-    /// that opens over a fresh read-ahead detail asks none and calls [`Self::seen_on_page`].
+    /// the units that list the row are saved again and when the change count moves). Every
+    /// detail that lands is fed, by its four readers: the open pull request page as
+    /// [`DetailBy::Page`], and as [`DetailBy::ReadAhead`] the list's read-ahead, a line count
+    /// (`diff_stats::poll`) and a browser link's access check (`links::link_access` in `cv-shell`):
+    /// only the page's counts as seen ([`Self::is_from_page`]). A page that opens over a fresh
+    /// detail of the others asks none and calls [`Self::seen_on_page`].
     pub fn learn_detail(
         &self,
         key: &PullRequestKey,
