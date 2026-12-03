@@ -1408,7 +1408,8 @@ fn a_refused_copy_ends_no_overlay() {
     // Taken over by a listing that cannot show a vote, after the expiry.
     list(&store, "rest", 150, vec![row(1), updated(row(2), 8)]);
 
-    search_bringing(&store, 145, vec![row(1), updated(row(2), 7)]);
+    // Without statuses: one the refused copy brought would end the vote by rule 2.
+    list(&store, "search", 145, vec![row(1), updated(row(2), 7)]);
     assert_eq!(votes(&store, 1), ["ann:Approved"], "asked before the held copy");
     assert_eq!(votes(&store, 2), ["ann:Approved"], "behind the held copy's update time");
 
@@ -1463,6 +1464,171 @@ fn a_status_that_names_the_reviewers_ends_a_votes_overlay() {
     assert_eq!(votes(&store, 1), Vec::<String>::new(), "the status's word on the votes");
     assert_eq!(state(&store, 1), PullRequestState::Merged, "a status shows no state");
     assert_ne!(store.changes(), before, "the row lists show changed");
+}
+
+/// Regression (review of prl-row-status round b2, entry 1): a full copy asked after the expiry,
+/// refused by its ask order because a slim copy asked later landed first, stored the status it
+/// brought, which names the votes, and returned before any end path: the vote stayed on the row and
+/// on that status, and no status request followed, since the held status was asked after the
+/// expiry.
+#[test]
+fn a_full_copy_refused_by_ask_order_ends_the_vote_its_status_shows() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    list(&store, "rest", 150, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "a listing without reviewers cannot show it");
+
+    search_bringing(&store, 145, vec![row(1)]);
+    let observed = store.observation(&pr(1)).map(|seen| seen.asked);
+    assert_eq!(observed, Some(at(150)), "the slim copy stays: the full one was asked earlier");
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "its status shows the host's votes");
+    let held = held(&store, 1).expect("the brought status");
+    assert_eq!(held.part.asked, at(145));
+    assert_eq!(held.awaits, None, "no write waits for a status any more");
+}
+
+/// Regression (review of prl-row-status round b2, entry 1): a requested status asked after the
+/// expiry was refused by its ask order alone, because the status held was asked later still, and
+/// returned before it ended the vote: rule 2 asks only that it names reviewers and was asked at or
+/// after the expiry. The held status here was brought by a copy at the update time the vote was
+/// laid over, which ends nothing by rule 1.
+#[test]
+fn a_requested_status_asked_after_the_expiry_ends_the_vote_under_a_later_listed_one() {
+    let store = overlay_store();
+    search_bringing(&store, 0, vec![updated(row(1), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    search_bringing(&store, 145, vec![updated(row(1), 5)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the copy is no later than the write's");
+
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 140, None, None))]);
+    assert_eq!(held(&store, 1).map(|held| held.part.asked), Some(at(145)), "the later ask stays");
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "asked after the expiry: the host's word");
+}
+
+/// Regression (review of prl-row-status round b2, entry 3): rule 1 compares a taking copy's update
+/// time with the held copy's only where the held copy was asked before the write; nothing pinned
+/// that clause. A copy asked after the write may show it already, so its time proves nothing: a
+/// later copy at the same update time still ends the write.
+#[test]
+fn a_copy_asked_after_the_write_is_no_state_before_it() {
+    let store = overlay_store();
+    list(&store, "search", 20, vec![merged(updated(row(1), 6))]);
+    store.overlay(merge_written(1, 10), AFTER_WRITE);
+
+    list(&store, "search", 140, vec![updated(row(1), 6)]);
+    assert_eq!(state(&store, 1), PullRequestState::Open, "the host's word after the expiry");
+}
+
+/// Regression (review of prl-row-status round b2, entry 11): a listing that cannot show a vote
+/// ended it on a row without a status that names reviewers; the test of rule 1 had one, whose ask
+/// before the expiry kept the vote by another clause.
+#[test]
+fn a_vote_outlasts_a_listing_without_votes_on_a_row_without_a_reviewers_status() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+
+    list(&store, "rest", 140, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "a listing without reviewers cannot show it");
+    list(&store, "requests", 150, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the pending requests name no vote");
+}
+
+/// Regression (review of prl-row-status round b2, entry 12): which listing ends which written part
+/// (`rows/overlays.rs`, the table) had no test of its own: every row of the table, each in a store
+/// of its own, by a copy asked after the expiry at a later update time.
+#[test]
+fn each_written_part_ends_by_the_answers_that_carry_it() {
+    type Written = fn(u64, u64) -> Overlay;
+    let ended = |part: WrittenPart, store: &ListStore| match part {
+        WrittenPart::Row => state(store, 1) == PullRequestState::Open,
+        WrittenPart::Vote | WrittenPart::Reviewers => votes(store, 1).is_empty(),
+    };
+    let add_ann_to = |_: u64, written: u64| add_ann(written);
+    let writes: [(WrittenPart, Written); 3] = [
+        (WrittenPart::Row, merge_written),
+        (WrittenPart::Vote, vote_on),
+        (WrittenPart::Reviewers, add_ann_to),
+    ];
+    let units = [
+        ("full", FULL),
+        ("votes", VOTES),
+        ("requests", REST),
+        ("asked", ASKED),
+        ("slim", SLIM),
+        ("nothing", Reports::NOTHING),
+    ];
+    // part, then per unit as above: whether its copy ends the write.
+    let table = [
+        (WrittenPart::Row, [true, true, true, true, true, true]),
+        (WrittenPart::Vote, [true, true, false, false, false, false]),
+        (WrittenPart::Reviewers, [true, true, true, true, false, false]),
+    ];
+    for ((part, write), (_, ends)) in writes.into_iter().zip(table) {
+        for ((unit, _), is_ended) in units.iter().zip(ends) {
+            let (store, clock) = store();
+            clock.advance(Duration::from_secs(300));
+            planned_reporting(&store, &key(StateFilter::Open), &units);
+            list(&store, unit, 0, vec![updated(row(1), 5)]);
+            store.overlay(write(1, 10), AFTER_WRITE);
+            assert!(!ended(part, &store), "{part:?} by {unit}: laid");
+
+            list(&store, unit, 140, vec![updated(row(1), 6)]);
+            assert_eq!(ended(part, &store), is_ended, "{part:?} by {unit}");
+        }
+    }
+}
+
+/// Regression (review of prl-row-status round b2, entries 2 and 13): the time a row's status is
+/// asked again for a write (`HeldStatus::awaits`) had no test that pins it: the earliest expiry of
+/// the row's vote and reviewer writes; a state write waits for a listing, not for a status.
+#[test]
+fn a_reviewer_write_awaits_its_earliest_expiry_and_a_state_write_none() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 5, None, None))]);
+    store.overlay(merge_written(1, 8), AFTER_WRITE);
+    assert_eq!(held(&store, 1).and_then(|held| held.awaits), None, "a state write");
+
+    store.overlay(vote_on(1, 20), AFTER_WRITE);
+    store.overlay(add_ann(15), AFTER_WRITE);
+    assert_eq!(held(&store, 1).and_then(|held| held.awaits), Some(at(135)), "the earliest");
+
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 170, None, None))]);
+    assert_eq!(held(&store, 1).and_then(|held| held.awaits), None, "the status ended both");
+}
+
+/// Regression (review of prl-row-status round b2, entry 7): a full answer asked before a status
+/// request of another card landed after the requested status, which it confirms: without `landed`
+/// the next frame's listing time made the request's card ask once more.
+#[test]
+fn a_listed_status_asked_before_a_requested_one_confirms_it() {
+    let (store, clock) = bringing_store();
+    list(&store, "rest", 0, vec![row(1)]);
+    store.learn_status(vec![(pr(1), part(passed(None), 20, None, None))]);
+    assert_eq!(held(&store, 1).and_then(|held| held.landed), None, "requested");
+
+    clock.advance(Duration::from_secs(50));
+    list_bringing(&store, "involved", 10, vec![row(1)], vec![(1, failed())]);
+    let held = held(&store, 1).expect("the requested status");
+    assert_eq!(held.part.asked, at(20), "the later ask stays");
+    assert_eq!(held.landed, Some(at(150)), "the earlier listing confirms it");
+}
+
+/// Regression (review of prl-row-status round b2, entry 15): a full answer that no longer lists a
+/// row confirms nothing of the status it brought before: the row's card asks for it once its
+/// listing answered after that.
+#[test]
+fn a_full_answer_without_a_row_leaves_its_listed_status_landed() {
+    let (store, clock) = bringing_store();
+    list(&store, "rest", 0, vec![row(1)]);
+    list_bringing(&store, "involved", 10, vec![row(1)], vec![(1, passed(None))]);
+    assert_eq!(held(&store, 1).and_then(|held| held.landed), Some(at(100)));
+
+    clock.advance(Duration::from_secs(50));
+    list_bringing(&store, "involved", 20, Vec::new(), Vec::new());
+    assert_eq!(held(&store, 1).and_then(|held| held.landed), Some(at(100)), "nothing confirmed");
 }
 
 // A status a listing brought with its row (`rows/status.rs`, `Rows::learn_listed`).
@@ -1540,6 +1706,33 @@ fn a_listed_status_keeps_the_required_flags_a_request_named() {
         status.checks.iter().map(|check| (check.name.as_str(), check.is_required)).collect();
     assert_eq!(flags, [("test", Some(true)), ("lint", Some(false))], "required checks first");
     assert_eq!(status.verdict(), Some(CheckState::Passed), "the optional failure does not count");
+}
+
+/// Regression (review of prl-row-status round b, entry 9, blocking): a request named `lint`
+/// optional, and the next full search listed it beside `build`, a name the request had not seen.
+/// The carried flags left `build` unknown beside an optional `lint`, and the verdict counted only
+/// `build`: passed, while `lint` failed and the rollup said failed.
+#[test]
+fn a_listed_check_the_request_did_not_name_does_not_hide_a_known_optional_failure() {
+    let (store, _clock) = bringing_store();
+    list_bringing(&store, "involved", 0, vec![row(1)], Vec::new());
+    let fetched = RowStatus {
+        checks: vec![Check { is_required: Some(false), ..Check::new("lint", CheckState::Failed) }],
+        ..RowStatus::default()
+    };
+    store.learn_status(vec![(pr(1), part(fetched, 10, None, None))]);
+    let listed = RowStatus {
+        checks: vec![
+            Check::new("lint", CheckState::Failed),
+            Check::new("build", CheckState::Passed),
+        ],
+        ..RowStatus::default()
+    };
+    list_bringing(&store, "involved", 20, vec![row(1)], vec![(1, listed)]);
+
+    let held = held(&store, 1).expect("the listed status");
+    let status = held.part.status.as_ref().expect("an answer");
+    assert_eq!(status.verdict(), Some(CheckState::Failed), "no check is known to be required");
 }
 
 /// Regression (prl-row-status round b, correction a): a listed status was asked under no head (a

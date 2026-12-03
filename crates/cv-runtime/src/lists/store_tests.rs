@@ -620,8 +620,9 @@ fn rows_created_at_once_keep_the_hosts_order() {
 
 /// Regression (switch plan S11): an answer that showed a write retired its overlay, so a later
 /// answer of another unit that still lagged (rows without an update time follow the later ask)
-/// put a merged row back into the open list inside the settle window. No answer retires an
-/// overlay: it lasts until it expires.
+/// put a merged row back into the open list inside the settle window. No answer inside the window
+/// retires an overlay: past its expiry only an answer that can show what it wrote ends it
+/// (`rows/overlays.rs`).
 #[test]
 fn a_confirmed_write_outlasts_a_lagging_answer() {
     let (store, clock) = store();
@@ -721,7 +722,9 @@ fn an_overlay_ends_at_its_bound_without_an_answer() {
 
 /// Regression (prl-feeds fix round 3 review, finding 1): a detail was refused for a row no unit
 /// listed any more but a write's overlay still kept, so the open copy came back in the search once
-/// the overlay ended. The row table holds that row, and a detail changes every row it holds.
+/// the overlay ended. The row table holds that row, and a detail changes every row it holds; the
+/// row leaves with the overlay (review of prl-row-status round b2, entry 4), so the open copy
+/// does not come back either.
 #[test]
 fn a_detail_reaches_a_row_only_an_overlay_keeps() {
     let (store, clock) = store();
@@ -735,11 +738,13 @@ fn a_detail_reaches_a_row_only_an_overlay_keeps() {
     let merged = PullRequestSummary { state: PullRequestState::Merged, ..row(1) };
     clock.advance(Duration::from_secs(1));
     store.learn_row(&pr(1), merged, DetailBy::Page, at(17));
+    let observed = store.observation(&pr(1)).map(|seen| seen.asked);
+    assert_eq!(observed, Some(at(17)), "the detail took the row over");
 
     clock.advance(Duration::from_secs(120) + crate::lists::rows::OVERLAY_BOUND);
     let found: Vec<(u64, PullRequestState)> =
         store.search("#1", 10).iter().map(|(key, row)| (key.number, row.state)).collect();
-    assert_eq!(found, [(1, PullRequestState::Merged)], "the detail's state, not the open copy");
+    assert!(found.is_empty(), "the row left with its overlay, the open copy did not come back");
 }
 
 /// Regression (switch plan S12): a unit note did not name its unit's API, so a card could not tell
@@ -1556,9 +1561,11 @@ fn an_overlay_ends_when_no_unit_lists_its_row_any_more() {
     assert_eq!(store.row(&pr(1)), None, "no unit lists it: the write ended and the row left");
 }
 
-/// Regression (review of prl-row-status round b, rule 3 at the expiry): a row that left its only
-/// unit inside the write's window is listed by no unit when the expiry passes. The expiry ends the
-/// write without a further answer; only the write had kept the row in the table.
+/// Regression (review of prl-row-status round b, rule 3 at the expiry, and of round b2, entry 4): a
+/// row that left its only unit inside the write's window is listed by no unit when the expiry
+/// passes. The expiry ends the write without a further answer, and the row, which only the write
+/// had kept in the table, leaves with it under the same lock: it read open through `row()` and the
+/// title bar's search until the next answer of any unit.
 #[test]
 fn an_overlay_on_a_row_no_unit_lists_ends_at_its_expiry() {
     let (store, clock) = store();
@@ -1573,8 +1580,32 @@ fn an_overlay_on_a_row_no_unit_lists_ends_at_its_expiry() {
     assert_eq!(state, Some(PullRequestState::Merged), "inside the window");
 
     clock.advance(Duration::from_secs(40));
+    assert_eq!(store.row(&pr(1)), None, "no unit lists it: the write ended and the row left");
+    let found = store.search("#1", 10);
+    assert!(found.iter().all(|(key, _)| *key != pr(1)), "nor does the title bar find it");
+}
+
+/// Regression (review of prl-row-status round b2, entry 4): the twin at the bound. The row was
+/// listed at the expiry, so its unit was asked again and the write stayed; then its list was
+/// planned without that unit. The bound drops the write, and the row, which no unit names any
+/// more, leaves with it.
+#[test]
+fn an_overlay_on_a_row_no_unit_lists_ends_at_its_bound_with_the_row() {
+    let (store, clock) = store();
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["open"]);
+    store.merge_answer(&unit_key("open"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(15));
+    store.overlay(merge_of_row_1(), Want { by_user: false, class: 1 });
+    clock.advance(Duration::from_secs(125));
     let state = store.row(&pr(1)).map(|row| row.state);
-    assert_eq!(state, Some(PullRequestState::Open), "the write ended at the expiry");
+    assert_eq!(state, Some(PullRequestState::Merged), "past the expiry, still listed");
+
+    planned(&store, &open, &["other"]);
+    let state = store.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Merged), "the write keeps the row");
+    clock.advance(Duration::from_secs(600));
+    assert_eq!(store.row(&pr(1)), None, "the bound ended the write and the row left");
 }
 
 // A status a listing brought with its row (`rows/status.rs`, `ListStore::merge_answer`).

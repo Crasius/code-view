@@ -129,6 +129,8 @@ pub(crate) struct Notes {
     pub(super) failure: Option<String>,
     /// The oldest answer among the list's own units that answered; none for a preview.
     pub(super) age: Option<WallTime>,
+    /// When the list's rows count as listed, for their statuses (`ListView::listed_at`).
+    pub(super) listed_at: Option<WallTime>,
     /// A unit's rows are this computer's copy of an earlier run.
     pub(super) is_saved: bool,
     /// The owner asked for a load that has not landed yet.
@@ -347,6 +349,7 @@ fn take_notes(card: &mut ConnectionResult, view: &ListView, has_rows: bool) {
         if has_rows && notes.len() > 1 { format!("{}: {text}", note.label) } else { text }
     });
     card.shown.notes.age = view.age;
+    card.shown.notes.listed_at = view.listed_at;
     let known = view.rows.iter().filter(|row| view.is_known(&key_of(&card.connection_id, row)));
     card.shown.known_rows.clear();
     for row in known {

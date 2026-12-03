@@ -534,8 +534,9 @@ impl ListStore {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The state with the overlays that expired by now dropped; the clock is read before the
-    /// lock is taken.
+    /// The state with the overlays brought to now (`State::expire`): those that reached their
+    /// expiry asked their units once more, and those that ended gone with the rows only they kept;
+    /// the clock is read before the lock is taken.
     fn expired(&self) -> MutexGuard<'_, State> {
         let now = self.clock.wall();
         let mut state = self.lock();

@@ -21,13 +21,20 @@
 //!    that status (`rows/status.rs`, rule 4), so the write would vanish from it until a new status
 //!    came. That status is the one the answer brought where it names reviewers (GitHub's full
 //!    search node), asked with the copy, otherwise the one the row holds.
-//! 2. A requested status that names reviewers and was asked at or after the expiry ends the vote
-//!    and reviewer writes of its row (`Rows::learn_status`). A status a listing brought ends
-//!    nothing by itself: its listing's copy does, by rule 1.
+//! 2. A status that names reviewers, asked at or after the expiry, ends the vote and reviewer
+//!    writes of its row when the approvals column reads it after the answer: a requested one
+//!    stored (`Rows::learn_status`), and a listed one stored although the guard refused its copy
+//!    by its ask order alone (`Rows::observe`). A requested one refused only because the held
+//!    status was asked later still ends them too when the held one names reviewers: the column
+//!    reads that one, asked later still. A listed status whose copy took over ends nothing by
+//!    itself: the copy does, by rule 1.
 //! 3. No unit lists the row any more: checked at the expiry and after each unit answer while an
 //!    overlay past its expiry exists. A row that left one unit does not end it: a merge stays merged
 //!    on the list whose unit has not answered.
 //! 4. A reload by hand, and [`OVERLAY_BOUND`] past the expiry.
+//!
+//! An overlay that ends by rule 3 or by the bound takes its row with it when no unit lists the row
+//! (`State::expire`, under the same lock): the record was kept only for the overlay.
 //!
 //! | Part | full search, Azure DevOps (`WithVotes`) | REST (`Requested`) | GitLab (`Asked`) | slim, nothing (`Unreported`) | detail |
 //! |---|---|---|---|---|---|

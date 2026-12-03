@@ -107,10 +107,10 @@ impl State {
 
     /// The overlays at `now` (`rows/overlays.rs`): the units that list the row of one that reached
     /// its expiry are asked once more, and where no unit lists it the overlay ends (rule 3); one
-    /// past its bound leaves.
+    /// past its bound leaves. A row no unit lists leaves with its last overlay, under this lock.
     pub(crate) fn expire(&mut self, now: WallTime) {
-        let (is_changed, asks) = self.rows.expire(now);
-        if !is_changed && asks.is_empty() {
+        let (is_bound, asks) = self.rows.expire(now);
+        if !is_bound && asks.is_empty() {
             return;
         }
         let tick = self.touch();
@@ -124,24 +124,28 @@ impl State {
             }
             is_unlisted |= !is_listed;
         }
-        if is_unlisted {
-            self.end_unlisted(now);
+        let is_ended = is_unlisted && self.end_unlisted(now);
+        if is_bound || is_ended {
+            self.prune();
         }
     }
 
     /// The overlays past their expiry at `now` whose row no unit lists any more end
-    /// (`rows/overlays.rs`, rule 3); the change count moves when a shown copy changed.
-    pub(crate) fn end_unlisted(&mut self, now: WallTime) {
+    /// (`rows/overlays.rs`, rule 3), and the change count moves; true when one did. The caller
+    /// prunes: the row stayed only for its overlay.
+    pub(crate) fn end_unlisted(&mut self, now: WallTime) -> bool {
         if !self.rows.has_expired(now) {
-            return;
+            return false;
         }
         let State { rows, units, .. } = self;
         let is_listed = |key: &PullRequestKey| {
             units.values().flat_map(HashMap::values).any(|record| record.ids.contains(key))
         };
-        if rows.end_unlisted(now, is_listed) {
+        let is_ended = rows.end_unlisted(now, is_listed);
+        if is_ended {
             self.touch();
         }
+        is_ended
     }
 
     /// The units `ended` reached and no lease reaches now keep their pending want, but no longer

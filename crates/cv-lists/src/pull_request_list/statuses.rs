@@ -20,7 +20,8 @@
 //!
 //! One rule renews the answers, whatever relisted the row (Refresh, a revisit, the beat, a warm, a
 //! catch-up with another page's answer): a row whose card's listing answered after the held
-//! status's request ([`StatusRow::listed_at`]) asks again ([`RowStatuses::is_due`]), and so does a
+//! status's request ([`StatusRow::listed_at`], a unit that keeps failing aside) and after a
+//! listing last confirmed it asks again ([`RowStatuses::is_due`]), and so does a
 //! row whose listing overrules its status (a unit that is not the card's oldest brought a new
 //! rollup or votes) and changed since the status's request; never while a request for it runs. A
 //! list that opens over rows with a status asked after its listing asks nothing for them. A status
@@ -39,10 +40,11 @@
 //! (it was set back), any listing other than the one the request saw counts as a relist, though
 //! the clock stamped it earlier (`is_relisted`).
 //!
-//! Rows of a card that shows a saved copy of an earlier run, or one a unit of which is on its first
-//! load, wait for the card's own listing ([`StatusRow::waits_for_listing`]), unless it failed:
-//! asked before it lands, GitHub and GitLab rows would ask again right after, and a GitHub search
-//! row would ask for the status its full unit brings.
+//! Rows wait for their card's own listing while a unit of it has neither answered nor failed in
+//! this run, and while the card shows a saved copy of an earlier run until its refresh fails
+//! ([`StatusRow::waits_for_listing`], one rule in `row.rs`): asked before it lands, GitHub and
+//! GitLab rows would ask again right after, and a GitHub search row would ask for the status its
+//! full unit brings.
 //!
 //! Status requests per relist of a card with n rows on screen (`[observed]` in `request_budget`,
 //! `pr_list_status_walkthrough`): GitHub none for search rows, GitLab one per project, Azure DevOps
@@ -207,9 +209,12 @@ impl RowStatuses {
             return true;
         }
         let is_renewed = match held.under.via {
-            // An overrule asks once: the request leaves under the overruling listing's mark.
+            // An overrule asks once: the request leaves under the overruling listing's mark. A full
+            // answer asked before it, which landed while it flew, confirmed it (`landed`): that
+            // listing renews nothing.
             Via::Request { mark, listed_at } => {
-                is_relisted(row, held.asked, listed_at)
+                let is_confirmed = row.landed.is_some_and(|landed| row.listed_at <= Some(landed));
+                (is_relisted(row, held.asked, listed_at) && !is_confirmed)
                     || (row.is_overruled && mark != row.fingerprint)
             }
             // A listing renews it; a card's listing answered since it last brought or confirmed

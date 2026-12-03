@@ -20,12 +20,12 @@ pub(crate) struct StatusRow {
     /// The pull request's storage key: the page's requests and failures are kept by it.
     pub storage_key: String,
     /// When the listing that shows the row last answered, its own answer or another page's it
-    /// caught up with; `None` before any.
+    /// caught up with, a unit whose last load failed aside (`ConnectionResult::listed_wall`);
+    /// `None` before any.
     pub listed_at: Option<WallTime>,
     /// The listing's combined checks state, where it carries one.
     pub rollup: Option<CheckState>,
-    /// The row's card shows a saved copy of an earlier run, or a unit of it is on its first load,
-    /// and its listing has not failed: the row waits for that listing (the parent module's doc).
+    /// The row waits for its card's own listing ([`waits_for_listing`]).
     pub waits_for_listing: bool,
     /// Whether a live listing that reports every vote took the row over after its status was
     /// asked.
@@ -39,7 +39,8 @@ pub(crate) struct StatusRow {
     /// The earliest expiry of a vote or reviewer write of the user's still laid on the row
     /// (`HeldStatus::awaits`): past it the row asks once for a status asked after it.
     pub awaits: Option<WallTime>,
-    /// When a listing last brought or confirmed the held status; `None` for a requested one.
+    /// When a listing last brought or confirmed the held status; `None` for a requested one no
+    /// listing asked before it confirmed.
     pub landed: Option<WallTime>,
     /// The wall clock of the frame that reads the row: its renewal and its failure are decided
     /// against it (the parent module's doc).
@@ -64,10 +65,9 @@ impl StatusRow {
             repository_key: summary.repository_key.clone(),
             number: summary.number,
             storage_key,
-            listed_at: card.answered_wall(),
+            listed_at: card.listed_wall(),
             rollup: summary.checks.map(CheckState::from),
-            waits_for_listing: (card.is_saved() || card.is_unanswered())
-                && card.refresh_error().is_none(),
+            waits_for_listing: waits_for_listing(card),
             votes: Votes::of(held),
             fingerprint: fingerprint(summary),
             held: held.map(|held| Arc::clone(&held.part)),
@@ -77,6 +77,24 @@ impl StatusRow {
             now,
         }
     }
+}
+
+/// Whether the rows of `card` wait for its own listing (the parent module's doc), the one home of
+/// the rule:
+/// - while a unit of the card's own list has neither answered nor failed in this run, whatever
+///   another unit did and whether or not the card previews rows other lists brought: asked before
+///   that unit lands, a row would ask again right after, and a GitHub search row would ask for the
+///   status the full unit brings;
+/// - while the card shows a saved copy of an earlier run, until the refresh fails.
+///
+/// A unit stops being unanswered when it answers, when its load fails with any error (a rate
+/// limit's included), and when its saved copy of an earlier run is restored (then the second
+/// clause holds the rows); it is unanswered again when its rows are evicted or a failure of a unit
+/// that never answered is forgotten. A unit the store holds no record of counts as unanswered: the
+/// card plans every unit of its recipe, so its load follows.
+fn waits_for_listing(card: &ConnectionResult) -> bool {
+    let is_first_load = card.sources().iter().any(|source| source.is_unanswered);
+    is_first_load || (card.is_saved() && card.refresh_error().is_none())
 }
 
 /// Whether the row's votes were listed since its status was asked.

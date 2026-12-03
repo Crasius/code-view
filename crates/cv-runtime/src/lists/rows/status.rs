@@ -7,27 +7,32 @@
 //!
 //! - No status held, or the held one was asked earlier: the listed one is stored, and `landed`
 //!   (when a listing last brought or confirmed it) is now.
-//! - The held one is a listed status asked later (another full unit asked later answered first):
-//!   it stays, and its `landed` moves to now: the listing confirms it.
-//! - The held one is a requested status asked later: nothing.
+//! - The held one was asked later, listed (another full unit asked later answered first) or
+//!   requested (a card asked while this listing's request was on its way): it stays, and its
+//!   `landed` moves to now: the listing confirms it, so the card of the unit that brings the
+//!   row's status asks nothing for it (`statuses.rs` of the list pages).
 //! - A listing's copy the merge guard finds behind the held one (rule 2 of `rows.rs`) brings no
 //!   status: its status is older than the row lists show. One refused by its ask order alone
 //!   still brings it.
 //! - A stored listed status takes the required flags of the held status by check name, and sorts
-//!   required checks first: the search cannot ask whether a check is required, and the verdict
-//!   counts required checks only, so the verdict would flip between a listed and a fetched status.
-//!   The flags go stale when a branch protection changes, until the next requested status.
+//!   required checks first: the search cannot ask whether a check is required, so the verdict
+//!   would flip between a listed and a fetched status where some check is required. A check the
+//!   held status does not name keeps no flag, and decides beside known optional ones
+//!   (`RowStatus::verdict`). The flags go stale when a branch protection changes, until the next
+//!   requested status.
 //!
 //! A requested status leaves when a takeover names another head than the one it was asked under;
 //! a listed one when the taking copy proves another commit than the held copy (both name a head,
 //! they differ, and the held copy is older: `merge.rs`, `is_other_commit`), so a detail that names
 //! a head at the update time the search listed keeps it.
 //!
-//! The status is not part of the row's copy: a status answer never moves the observed or shown
-//! copy, so it never marks a row as changed and never makes a row due by itself. It lives in memory
-//! only (`persist.rs` saves no status), and it moves the table's own count (`Marks::statuses`),
-//! not the store's change count: no view holds a status, so no view rebuilds, the engine does not
-//! decide and nothing is saved for it.
+//! The status is not part of the row's copy: a status answer never moves the observed copy, so it
+//! never marks a row as changed and never makes a row due by itself. It lives in memory only
+//! (`persist.rs` saves no status), and it moves the table's own count (`Marks::statuses`), not the
+//! store's change count: no view holds a status, so no view rebuilds, the engine does not decide
+//! and nothing is saved for it. The exception: a status that names reviewers, asked at or after
+//! the expiry of a vote or reviewer write of the user's on its row, ends that write
+//! (`overlays.rs`, rule 2); then the shown copy is rebuilt and the store's change count moves.
 //!
 //! What a list shows, row by row ([`columns`]):
 //!
@@ -106,7 +111,8 @@ pub struct HeldStatus {
     /// The earliest expiry of a vote or reviewer write of the user's still laid on the row: once
     /// it passed, the row asks for a status asked after it (`rows/overlays.rs`).
     pub awaits: Option<WallTime>,
-    /// When a listing last brought or confirmed the status; `None` for a requested one.
+    /// When a listing last brought or confirmed the status (module doc); `None` for a requested one
+    /// no listing asked before it confirmed.
     pub landed: Option<WallTime>,
 }
 
@@ -144,10 +150,20 @@ pub(super) enum ListedOver {
     /// None held, or the held one was asked earlier: the listed one, with the held one's required
     /// flags, is stored.
     Replaces(StatusPart),
-    /// The held one is a listed status asked later: its `landed` moved to now.
+    /// The held one, listed or requested, was asked later: it stays, and its `landed` moved to
+    /// now.
     Confirmed,
-    /// The held one is a requested status asked later.
-    Kept,
+}
+
+/// What a requested status does over the held one (`Rows::learn_status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestedOver {
+    /// None held, or the held one was asked earlier: the requested one is stored.
+    Replaces,
+    /// The held one was asked later (rule 3's ask rule of `rows.rs`): it stays.
+    AskedEarlier,
+    /// It was asked under another head than the row's: it is not kept.
+    OtherHead,
 }
 
 /// A record's status, with the ask times of the row's last takeovers that reported the checks and
@@ -167,7 +183,8 @@ struct Status {
     shown: Arc<StatusPart>,
     /// The bytes of the answer, weighed by the caller before the lock.
     weight: usize,
-    /// When a listing last brought or confirmed it; `None` for a requested one.
+    /// When a listing last brought or confirmed it; `None` for a requested one no listing asked
+    /// before it confirmed.
     landed: Option<WallTime>,
 }
 
@@ -221,29 +238,31 @@ impl StatusRecord {
         self.status.as_ref().map(|status| &status.answered)
     }
 
-    /// A requested `part` replaces the held status at `now`: it was not asked under another head
-    /// than the row's `head`, nor before the held one (rule 3's ask rule of `rows.rs`).
-    pub(super) fn takes_requested(
+    /// What a requested `part` does over the held status at `now`, the row naming `head`: it is
+    /// not kept when asked under another head than the row's, and does not replace a held status
+    /// asked later (rule 3's ask rule of `rows.rs`).
+    pub(super) fn requested_over(
         &self,
         part: &StatusPart,
         head: Option<&str>,
         now: WallTime,
-    ) -> bool {
-        !is_other_head(part.under.head.as_deref(), head)
-            && self
-                .status
-                .as_ref()
-                .is_none_or(|held| is_newer_ask(part.asked, held.answered.asked, now))
+    ) -> RequestedOver {
+        if is_other_head(part.under.head.as_deref(), head) {
+            return RequestedOver::OtherHead;
+        }
+        let is_newer = |held: &Status| is_newer_ask(part.asked, held.answered.asked, now);
+        if self.status.as_ref().is_none_or(is_newer) {
+            RequestedOver::Replaces
+        } else {
+            RequestedOver::AskedEarlier
+        }
     }
 
-    /// The listed `part` over the held status at `now` (module doc, the first three cases).
+    /// The listed `part` over the held status at `now` (module doc, the first two cases).
     pub(super) fn listed_over(&mut self, part: StatusPart, now: WallTime) -> ListedOver {
         if let Some(held) = &mut self.status
             && !is_newer_ask(part.asked, held.answered.asked, now)
         {
-            if held.answered.under.via != Via::Listing {
-                return ListedOver::Kept;
-            }
             held.landed = Some(now);
             return ListedOver::Confirmed;
         }

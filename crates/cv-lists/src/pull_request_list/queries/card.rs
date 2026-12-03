@@ -311,6 +311,12 @@ impl ConnectionResult {
         self.shown.notes.age
     }
 
+    /// When the card's rows count as listed, which their statuses renew against: the oldest
+    /// answer among its units whose last load did not fail (`ListView::listed_at`).
+    pub(crate) fn listed_wall(&self) -> Option<WallTime> {
+        self.shown.notes.listed_at
+    }
+
     /// Rows of the card are a saved copy of an earlier run that nothing answered in this one.
     pub(crate) fn is_saved(&self) -> bool {
         self.shown.notes.is_saved
@@ -348,6 +354,24 @@ impl ConnectionResult {
     #[cfg(test)]
     pub(crate) fn unanswered_for_test(mut self) -> Self {
         self.shown.notes.is_unanswered = true;
+        self.own_unit_on_first_load_for_test()
+    }
+
+    /// A unit of the card's own list has neither answered nor failed: one source on its first
+    /// load. A card that previews rows other lists brought ([`Self::known_for_test`]) is not on its
+    /// first load by the card's notes, though its own unit is.
+    #[cfg(test)]
+    pub(crate) fn own_unit_on_first_load_for_test(mut self) -> Self {
+        let source = Source {
+            unit: review_core::listing::UnitId::new("loading"),
+            label: self.connection_id.clone(),
+            error: None,
+            access: None,
+            answered_at: None,
+            is_unanswered: true,
+            truncated: None,
+        };
+        self.shown.notes.sources.push(source);
         self
     }
 
@@ -355,6 +379,7 @@ impl ConnectionResult {
     #[cfg(test)]
     pub(crate) fn answered_at_for_test(mut self, at: WallTime, is_saved: bool) -> Self {
         self.shown.notes.age = Some(at);
+        self.shown.notes.listed_at = Some(at);
         self.shown.notes.is_saved = is_saved;
         self
     }
@@ -394,7 +419,8 @@ impl ConnectionResult {
         }
     }
 
-    /// The card's last load failed with `message`, from the host's side (a 5xx).
+    /// The card's last load failed with `message`, from the host's side (a 5xx): one more source,
+    /// beside those the card has.
     #[cfg(test)]
     pub(crate) fn failed_for_test(&mut self, message: &str) {
         self.shown.notes.failure = Some(message.to_owned());
@@ -408,7 +434,7 @@ impl ConnectionResult {
             is_unanswered: false,
             truncated: None,
         };
-        self.shown.notes.sources = vec![source];
+        self.shown.notes.sources.push(source);
     }
 
     /// The card's units go through `apis`.

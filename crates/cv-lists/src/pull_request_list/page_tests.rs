@@ -3809,13 +3809,13 @@ fn a_slim_answer_before_the_full_ones_asks_no_status() {
     let mut harness = page("lists-status-slim-first", Setup::new(&[("gl", &host)]));
     step_until(&mut harness, "the slim answer's row", |harness| has(harness, "Change 1"));
     harness.run_steps(5);
-    assert_eq!(host.status_requests(), 0, "a unit of the card is on its first load");
+    assert_eq!(granted(&harness), 0, "a unit of the card is on its first load");
 
     hold.release();
     step_until(&mut harness, "the brought status", |harness| has(harness, PASSED));
     settle(&mut harness);
     harness.run_steps(5);
-    assert_eq!(host.status_requests(), 0, "the full answer brought it");
+    assert_eq!(granted(&harness), 0, "the full answer brought it");
 }
 
 /// Regression (prl-row-status round b, correction a): a full search answer's rows show their checks
@@ -3831,7 +3831,7 @@ fn rows_that_bring_their_status_show_it_in_their_first_frame_and_ask_nothing() {
     assert!(has(&harness, PASSED), "the row's first frame shows its checks");
     settle(&mut harness);
     harness.run_steps(5);
-    assert_eq!(host.status_requests(), 0, "the listing brought the status");
+    assert_eq!(granted(&harness), 0, "the listing brought the status");
 }
 
 /// Regression (prl-row-status round b, correction a): the provider's cache served a search's
@@ -3864,18 +3864,225 @@ fn a_search_that_lags_a_detail_costs_one_status_request_per_relist_and_none_afte
         services.lists.learn_detail(&pr("gl", 1), detail, cv_runtime::lists::DetailBy::Page, asked);
     }
     harness.run_steps(5);
-    assert_eq!(host.status_requests(), 0, "the detail names no other commit");
+    assert_eq!(granted(&harness), 0, "the detail names no other commit");
 
-    next_listing(&mut harness, &host, 2);
-    harness.run_steps(5);
-    assert_eq!(host.status_requests(), 1, "the lagging search brought an older status");
-    next_listing(&mut harness, &host, 3);
-    harness.run_steps(5);
-    assert_eq!(host.status_requests(), 2, "one per relist while it lags");
+    for (round, requests) in [(2, 1), (3, 2)] {
+        next_listing(&mut harness, &host, round);
+        step_until(&mut harness, "the request", |_| host.status_requests() == requests);
+        harness.run_steps(5);
+        let lags = "one per relist while the search lags: it brought an older status";
+        assert_eq!(granted(&harness), requests as u64, "{lags}");
+        assert_eq!(host.status_requests(), requests, "{lags}");
+    }
 
     host.answer(UnitAnswers::default().rows(&open, vec![commented]));
     next_listing(&mut harness, &host, 4);
     harness.run_steps(5);
-    assert_eq!(host.status_requests(), 2, "the search lists the detail's update time");
+    assert_eq!(granted(&harness), 2, "the search lists the detail's update time");
     assert!(has(&harness, PASSED));
+}
+
+/// The split host's units in turn: `mine:a` listing `a`, `mine:b` listing `b`.
+fn split_answers(a: Vec<PullRequestSummary>, b: Vec<PullRequestSummary>) -> UnitAnswers {
+    UnitAnswers::default().rows("mine:a", a).rows("mine:b", b)
+}
+
+/// Frames until the split host's units were asked `(a, b)` times in all and the lists settled. The
+/// clock moves on by the list's longest interval first, so the next scheduled loads are due, and
+/// after `mine:a`'s load by a second: the schedule paces `mine:b`'s 200 ms behind it.
+fn next_split_listing(harness: &mut Harness<'_, Scene>, host: &Host, (a, b): (usize, usize)) {
+    harness.state().clock.advance(longest_interval());
+    step_until(harness, "the next listing of mine:a", |_| asked(host, "mine:a") >= a);
+    harness.state().clock.advance(Duration::from_secs(1));
+    step_until(harness, "the next listing of mine:b", |_| asked(host, "mine:b") >= b);
+    settle(harness);
+}
+
+/// Regression (review of prl-row-status round b2, entry 5): a card's rows took the oldest answer
+/// of its units as their listing time, also that of a unit that keeps failing, so once a unit of
+/// the card failed for good (a group removed or out of the token's reach), no relist of the units
+/// that answer renewed a status. A card's rows renew with the units that answer.
+#[test]
+fn a_unit_that_keeps_failing_holds_no_status_renewal_back() {
+    let host = Host {
+        is_split: true,
+        ..Host::new(split_answers(vec![row("acme/app", 1)], vec![row("acme/app", 2)]))
+    };
+    host.answer_statuses(vec![(1, passed(None)), (2, passed(None))]);
+    let mut harness = page("lists-status-failing-unit", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    step_until(&mut harness, "the first request", |_| host.status_requests() == 1);
+
+    let gone = UnitAnswers::default().rows("mine:a", vec![row("acme/app", 1)]);
+    host.answer(gone.failing("mine:b", not_found()));
+    // The unit that is not found is asked once more, then not retried.
+    for (round, requests) in [((2, 2), 2), ((3, 2), 3)] {
+        next_split_listing(&mut harness, &host, round);
+        step_until(&mut harness, "the renewal", |_| host.status_requests() == requests);
+        harness.run_steps(5);
+        let renews = "each relist of the unit that answers renews its row once";
+        assert_eq!(granted(&harness), requests as u64, "{renews}");
+        assert_eq!(host.status_requests_of(1), requests, "{renews}");
+    }
+    assert_eq!(asked(&host, "mine:b"), 2, "a unit that is not found is not retried");
+}
+
+/// Regression (review of prl-row-status round b2, entry 8): a repository page that previews rows
+/// the overview brought asked their statuses at once, its own unit still on its first load, and
+/// again when its own listing landed. Its rows wait for that listing.
+#[test]
+fn a_repository_page_over_known_rows_asks_their_status_once_its_own_listing_landed() {
+    let hold = Hold::default();
+    let repository = repository_unit("acme/app");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
+        .rows(&repository, vec![row("acme/app", 1)])
+        .held(&repository, &hold);
+    let host = Host::new(answers);
+    host.answer_statuses(vec![(1, passed(None))]);
+    host.refuse_statuses("acme/app");
+    let mut harness = page("lists-status-preview-waits", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    step_until(&mut harness, "the overview's request", |_| host.status_requests() == 1);
+    wait_for_background(&mut harness);
+    host.refused_statuses.lock().unwrap_or_else(PoisonError::into_inner).clear();
+
+    // The row holds no status: the overview's request failed, and that failure was its page's.
+    show_repository_page(&mut harness);
+    step_until(&mut harness, "the preview of the row the overview brought", |harness| {
+        has(harness, "Change 1")
+    });
+    harness.run_steps(5);
+    assert_eq!(granted(&harness), 1, "the page's own unit is on its first load");
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    hold.release();
+    step_until(&mut harness, "the page's own listing", |_| asked(&host, &repository) == 1);
+    settle(&mut harness);
+    step_until(&mut harness, "the request", |_| host.status_requests() == 2);
+    harness.run_steps(5);
+    assert!(has(&harness, PASSED));
+    assert_eq!(granted(&harness), 2, "one request, after the page's own listing");
+    assert_eq!(host.status_requests(), 2, "one request, after the page's own listing");
+}
+
+/// Regression (review of prl-row-status round b2, entry 7): the Favorites lane asked a row's status
+/// while the overview's full unit, asked before it, was still on its way. That answer's status was
+/// kept out, as asked earlier, and the overview's card then asked again for the row its own unit
+/// brings. The full answer confirms the requested status: no card that holds it asks.
+#[test]
+fn a_full_answer_after_another_cards_status_request_asks_nothing_more() {
+    let (full, lane) = (Hold::default(), Hold::default());
+    let open = overview_unit(StateFilter::Open);
+    let starred = favorite_unit("acme/app");
+    let answers = UnitAnswers::default()
+        .rows(&open, vec![row("acme/app", 1)])
+        .rows(&starred, vec![row("acme/app", 1)])
+        .held(&open, &full)
+        .held(&starred, &lane);
+    let host = Host::new(answers);
+    host.bring(&open, vec![(1, passed(None))]);
+    host.answer_statuses(vec![(1, passed(None))]);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/app"]);
+    let mut harness = page("lists-status-confirmed", setup);
+    step_until(&mut harness, "both loads", |_| asked(&host, &open) + asked(&host, &starred) == 2);
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    lane.release();
+    step_until(&mut harness, "the lane's request", |_| host.status_requests() == 1);
+    step_until(&mut harness, "its answer", |harness| has(harness, PASSED));
+    harness.step();
+    assert_eq!(granted(&harness), 1);
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    full.release();
+    step_until(&mut harness, "the overview's rows", |harness| {
+        harness.state().card("gl").rows().is_some_and(|rows| !rows.is_empty())
+    });
+    settle(&mut harness);
+    wait_for_background(&mut harness);
+    harness.run_steps(5);
+    assert_eq!(granted(&harness), 1, "the full answer confirmed the lane's status");
+    assert_eq!(host.status_requests(), 1, "the full answer confirmed the lane's status");
+}
+
+/// Regression (review of prl-row-status round b2, entries 2 and 13): only a hand-built row held a
+/// vote's expiry, so nothing proved that a laid vote makes its row ask. A vote on a row of a card
+/// of two units, of which only one lists the row, asks the row's status once at its expiry: that
+/// unit's answer at the expiry does not move the card's listing time. The answer names the
+/// reviewers and ends the vote.
+#[test]
+fn a_vote_past_its_expiry_asks_the_status_of_its_row_once() {
+    let host = Host {
+        is_split: true,
+        ..Host::new(split_answers(vec![row("acme/app", 1)], vec![row("acme/app", 2)]))
+    };
+    host.answer_statuses(vec![(1, passed(Some(Vec::new()))), (2, passed(Some(Vec::new())))]);
+    let mut harness = page("lists-status-vote-expiry", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    step_until(&mut harness, "the first request", |_| host.status_requests() == 1);
+    wait_for_background(&mut harness);
+    // The other unit's next load stays on its way: the card's listing time stands still.
+    let other = Hold::default();
+    let rows = split_answers(vec![row("acme/app", 1)], vec![row("acme/app", 2)]);
+    host.answer(rows.held("mine:b", &other));
+
+    harness.state().clock.advance(Duration::from_secs(5));
+    let zoe = UserIdentity {
+        id: "77".into(),
+        display_name: "Zoe Reviewer".into(),
+        login: Some("zoe".into()),
+        avatar_url: None,
+    };
+    {
+        let services = harness.state_mut().services();
+        let vote = Effect::Vote(review_core::ReviewVote::Approved);
+        assert!(writes::record(services, &pr("gl", 1), vote, Some(zoe)));
+    }
+    settle(&mut harness);
+    harness.run_steps(5);
+    let reviewers = |harness: &Harness<'_, Scene>| {
+        let services = harness.state().services.as_ref().expect("made in the first frame");
+        services.lists.row(&pr("gl", 1)).map(|row| row.reviewers.len())
+    };
+    assert_eq!(reviewers(&harness), Some(1), "the vote shows");
+    assert_eq!(granted(&harness), 1, "inside the window nothing asks");
+
+    // The other unit's interval passes too; its load stays on its way.
+    harness.state().clock.advance(Duration::from_secs(125));
+    step_until(&mut harness, "the status at the expiry", |_| host.status_requests() == 2);
+    step_until(&mut harness, "the status's word on the votes", |harness| {
+        reviewers(harness) == Some(0)
+    });
+    harness.run_steps(5);
+    assert_eq!(granted(&harness), 2, "one request at the expiry, none after");
+    assert_eq!(host.status_requests_of(1), 2, "for the voted row");
+    other.release();
+}
+
+/// Regression (review of prl-row-status round b2, entry 15): no test above the due rule drove a
+/// row that leaves the full search while a slim unit keeps listing it. The status the full search
+/// brought last must not answer for it for good: once the card relisted without it, the row asks.
+#[test]
+fn a_row_the_full_search_stops_listing_asks_its_status_once() {
+    let host = Host {
+        is_split: true,
+        ..Host::new(split_answers(vec![row("acme/app", 1)], vec![row("acme/app", 1)]))
+    };
+    host.bring("mine:b", vec![(1, passed(None))]);
+    let failed =
+        RowStatus { checks: vec![Check::new("build", CheckState::Failed)], ..RowStatus::default() };
+    host.answer_statuses(vec![(1, failed)]);
+    let mut harness = page("lists-status-left-the-search", Setup::new(&[("gl", &host)]));
+    settle(&mut harness);
+    harness.run_steps(5);
+    assert_eq!(granted(&harness), 0, "the full unit brought the status");
+    assert!(has(&harness, PASSED));
+
+    host.answer(split_answers(vec![row("acme/app", 1)], Vec::new()));
+    next_split_listing(&mut harness, &host, (2, 2));
+    step_until(&mut harness, "the request", |_| host.status_requests() == 1);
+    wait_for_background(&mut harness);
+    step_until(&mut harness, "the requested status", |harness| !has(harness, PASSED));
+    assert_eq!(granted(&harness), 1);
 }

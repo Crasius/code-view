@@ -149,7 +149,7 @@ pub(crate) use self::overlays::{AskAgain, OVERLAY_BOUND};
 use self::overlays::{Laid, Overlays, Takeover};
 pub(crate) use self::status::Brought;
 pub use self::status::{AskUnder, Checks, Columns, HeldStatus, StatusPart, Under, Via, columns};
-use self::status::{ListedOver, StatusRecord, with_reviewers};
+use self::status::{ListedOver, RequestedOver, StatusRecord, with_reviewers};
 use super::units::Want;
 use crate::route::PullRequestKey;
 
@@ -292,7 +292,7 @@ struct RowRecord {
 pub(crate) struct Rows {
     records: HashMap<PullRequestKey, RowRecord>,
     overlays: Overlays,
-    /// Moves with every status stored ([`Self::learn_status`]).
+    /// Moves with every status stored or confirmed ([`Self::learn_status`], `learn_listed`).
     status_rev: u64,
 }
 
@@ -332,8 +332,12 @@ impl Rows {
         };
         let verdict = guard(&row, asked, &held.observed, held_asked, now);
         if verdict != Guard::Took {
-            if verdict == Guard::AskedEarlier {
-                self.learn_listed(key, brought, now);
+            // A copy refused by its ask order alone still brings its status; one that names the
+            // reviewers is what the approvals column reads from now on, asked with the copy, so it
+            // ends the vote and reviewer writes that expired by then (`overlays.rs`, rule 2).
+            if verdict == Guard::AskedEarlier && self.learn_listed(key, brought, now) {
+                let is_shown = self.overlays.end_by_status(key, asked) && self.reshow(key);
+                return Taken { guard: verdict, is_shown, is_saved: false };
             }
             return Taken::refused(verdict);
         }
@@ -395,7 +399,9 @@ impl Rows {
     /// (module doc): nothing for a row the table does not hold, for a status asked under another
     /// head than the row's, or over a held status asked later. Touches neither copy nor the
     /// observation. One that names reviewers ends the vote and reviewer writes on the row that
-    /// expired by its ask (`overlays.rs`, rule 2). True when the copy lists show changed by that.
+    /// expired by its ask (`overlays.rs`, rule 2), also when it is refused by its ask order alone
+    /// and the held status, asked later still, names reviewers too: that one is what the approvals
+    /// column reads. True when the copy lists show changed by that.
     pub(crate) fn learn_status(
         &mut self,
         key: &PullRequestKey,
@@ -406,10 +412,18 @@ impl Rows {
         let Some(record) = self.records.get(key) else {
             return false;
         };
-        if !record.status.takes_requested(&part, record.observed.head_sha.as_deref(), now) {
-            return false;
-        }
         let names_reviewers = part.status.as_ref().is_some_and(|status| status.reviewers.is_some());
+        match record.status.requested_over(&part, record.observed.head_sha.as_deref(), now) {
+            RequestedOver::Replaces => {}
+            RequestedOver::OtherHead => return false,
+            RequestedOver::AskedEarlier => {
+                let is_held_shown = record.status.reviewers_asked().is_some();
+                let is_ended = names_reviewers
+                    && is_held_shown
+                    && self.overlays.end_by_status(key, part.asked);
+                return is_ended && self.reshow(key);
+            }
+        }
         let is_ended = names_reviewers && self.overlays.end_by_status(key, part.asked);
         let Some(record) = self.records.get(key) else {
             return false;
@@ -425,29 +439,35 @@ impl Rows {
 
     /// Takes in the status a listing `brought` for the row of `key` at `now` (`rows/status.rs`,
     /// the module doc's four cases): stored over none or one asked earlier, with the held one's
-    /// required flags; a held listed status asked later is confirmed; a held requested status
-    /// asked later stays as it is. Called by [`Self::observe`] after the row's own copy was taken
-    /// in, unless the guard found that copy behind the held one.
-    fn learn_listed(&mut self, key: &PullRequestKey, brought: Option<Brought>, now: WallTime) {
+    /// required flags; a held status asked later is confirmed. Called by [`Self::observe`] after
+    /// the row's own copy was taken in, unless the guard found that copy behind the held one. True
+    /// when it stored a status that names the row's reviewers.
+    fn learn_listed(
+        &mut self,
+        key: &PullRequestKey,
+        brought: Option<Brought>,
+        now: WallTime,
+    ) -> bool {
         let (Some(Brought { part, weight }), Some(record)) = (brought, self.records.get_mut(key))
         else {
-            return;
+            return false;
         };
         let part = match record.status.listed_over(part, now) {
             ListedOver::Replaces(part) => Arc::new(part),
             ListedOver::Confirmed => {
                 self.status_rev += 1;
-                return;
+                return false;
             }
-            ListedOver::Kept => return,
         };
+        let names_reviewers = part.status.as_ref().is_some_and(|status| status.reviewers.is_some());
         let observed = Arc::clone(&record.observed);
         let shown = self.status_shown(key, &observed, &part);
         let Some(record) = self.records.get_mut(key) else {
-            return;
+            return false;
         };
         record.status.store(part, shown, weight, Some(now));
         self.status_rev += 1;
+        names_reviewers
     }
 
     /// The status of `key` as lists show it, with the ask times of the takeovers that reported the
@@ -462,7 +482,7 @@ impl Rows {
         Some(AskUnder { held_asked: record.status.asked(), head: record.observed.head_sha.clone() })
     }
 
-    /// A count that moves with every status stored.
+    /// A count that moves with every status stored or confirmed.
     pub(crate) fn status_rev(&self) -> u64 {
         self.status_rev
     }
@@ -489,7 +509,7 @@ impl Rows {
     }
 
     /// At `now`: the overlays that reached their expiry ask their units once more (returned), and
-    /// those past [`OVERLAY_BOUND`] after it are dropped; true when a shown copy changed.
+    /// those past [`OVERLAY_BOUND`] after it are dropped; true when one was.
     pub(crate) fn expire(&mut self, now: WallTime) -> (bool, Vec<AskAgain>) {
         let asks = self.overlays.asks_at(now);
         let is_over = |laid: &Laid| laid.overlay.expires.plus(OVERLAY_BOUND) <= now;
@@ -502,7 +522,7 @@ impl Rows {
     }
 
     /// The overlays past their expiry at `now` whose row no unit lists any more (`is_listed`) end
-    /// (`overlays.rs`, rule 3). True when a shown copy changed.
+    /// (`overlays.rs`, rule 3). True when one did.
     pub(crate) fn end_unlisted(
         &mut self,
         now: WallTime,
@@ -511,10 +531,13 @@ impl Rows {
         self.drop_overlays(|laid| laid.overlay.expires <= now && !is_listed(&laid.overlay.row))
     }
 
-    /// Drops the overlays `ends` picks; true when a shown copy changed.
+    /// Drops the overlays `ends` picks and reshows their rows; true when one was dropped.
     fn drop_overlays(&mut self, ends: impl Fn(&Laid) -> bool) -> bool {
         let ended = self.overlays.take(ends);
-        ended.iter().fold(false, |is_changed, key| self.reshow(key) | is_changed)
+        for key in &ended {
+            self.reshow(key);
+        }
+        !ended.is_empty()
     }
 
     /// The copy lists show.

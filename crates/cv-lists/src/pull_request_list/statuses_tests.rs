@@ -518,6 +518,58 @@ fn rows_wait_while_a_unit_of_their_card_is_on_its_first_load() {
     assert!(due(&statuses, &row_of(&card(ProviderKind::GitHub, 10, false))), "all answered");
 }
 
+/// Regression (review of prl-row-status round b2, entry 6): a unit that failed lifted the wait of
+/// every row of its card, also while another unit was still on its first load, so the slim rows
+/// asked for the statuses the full unit was about to bring. A failure lifts only the wait for a
+/// saved copy's refresh.
+#[test]
+fn rows_wait_for_a_unit_on_its_first_load_beside_a_failed_one() {
+    let statuses = RowStatuses::default();
+    let mut first_load = card(ProviderKind::GitHub, 10, false).unanswered_for_test();
+    first_load.failed_for_test("502 Bad Gateway");
+    let waiting = row_of(&first_load);
+    assert!(waiting.waits_for_listing, "another unit's failure lifts nothing");
+    assert!(!due(&statuses, &waiting));
+
+    let mut saved = card(ProviderKind::GitHub, 10, true);
+    assert!(row_of(&saved).waits_for_listing, "a saved copy waits for its refresh");
+    saved.failed_for_test("502 Bad Gateway");
+    assert!(!row_of(&saved).waits_for_listing, "the refresh failed");
+}
+
+/// Regression (review of prl-row-status round b2, entry 8): a repository page that previews rows
+/// other lists brought is not on its first load by the card's notes, so its rows asked at once and
+/// again when its own listing landed. They wait while a unit of the card's own list has neither
+/// answered nor failed.
+#[test]
+fn rows_of_a_card_previewing_known_rows_wait_for_its_own_listing() {
+    let statuses = RowStatuses::default();
+    let preview = card(ProviderKind::GitHub, 10, false).known_for_test();
+    assert!(!row_of(&preview).waits_for_listing, "no source of its own is on its way");
+    let previewing = preview.own_unit_on_first_load_for_test();
+    assert!(!previewing.is_unanswered(), "the card's notes see no first load");
+    let waiting = row_of(&previewing);
+    assert!(waiting.waits_for_listing, "its own unit is on its first load");
+    assert!(!due(&statuses, &waiting));
+}
+
+/// Regression (review of prl-row-status round b2, entry 7): a full answer asked before another
+/// card's status request landed after it: its status was kept out, and the card of the full unit
+/// asked again for the rows it brings. Such an answer confirms the requested status: a card whose
+/// listing answered no later than that asks nothing.
+#[test]
+fn a_requested_status_a_later_full_answer_confirmed_is_not_asked_again_by_its_card() {
+    let statuses = RowStatuses::default();
+    // Asked at 20 by another card, under that card's listing of 15.
+    let other = StatusRow { listed_at: Some(at(15)), ..row(ProviderKind::GitHub, true) };
+    let requested = asked_at(other, Some(status(CheckState::Passed)), at(20));
+    // The full answer, asked before 20, landed at 30 and confirmed it; the card answered then.
+    let confirmed = StatusRow { listed_at: Some(at(30)), landed: Some(at(30)), ..requested };
+    assert!(!due(&statuses, &confirmed), "the card's listing confirmed it");
+    let relisted = StatusRow { listed_at: Some(at(40)), ..confirmed };
+    assert!(due(&statuses, &relisted), "a later listing of the card renews it");
+}
+
 /// Regression (prl-row-status round b, point 8): a row was settled by its host's kind, so a GitHub
 /// or GitLab row never was, and an Azure DevOps row was before any listing of its votes followed
 /// the status. A row is settled only when a live listing of every vote took it over after the
