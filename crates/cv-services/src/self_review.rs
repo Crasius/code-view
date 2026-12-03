@@ -3,8 +3,9 @@
 //! vote is cast: the pull request then shows them as a reviewer whose feedback is pending
 //! ([`ReviewVote::None`]).
 //!
-//! Who "me" is comes from [`Provider::current_user`], once per connection and run, in
-//! [`Identities`], held by [`Services::identities`] for every view. The request itself
+//! Who "me" is comes from [`Provider::current_user`], read once per client, again after a save or
+//! a failed read's wait (type doc of [`Identities`]), held by [`Services::identities`] for every
+//! view. The request itself
 //! is [`add_me`]: it reads the user (the platform answers from its own cache where it has one),
 //! reads the pull request, and asks [`Provider::add_reviewer`] with the user's login only when
 //! they are not a reviewer yet, so a vote already cast is never reset (an Azure DevOps reviewer
@@ -67,10 +68,7 @@ pub fn menu_entry(ui: &mut egui::Ui, summary: &PullRequestSummary, row: &RowAsk<
     if row.has_token {
         row.identities.ask(row.connection_id);
     }
-    // A user known before a save answers while the new read runs: nothing is checked then.
-    let is_checking = row.has_token
-        && row.me.is_none()
-        && matches!(row.identities.state(row.connection_id), Some(Me::Asked | Me::Loading));
+    let is_checking = is_checking(row);
     match standing(summary, row.me) {
         Standing::Reviewer(ReviewVote::None) => {
             let palette = theme::palette(ui.ctx());
@@ -108,6 +106,15 @@ pub fn menu_entry(ui: &mut egui::Ui, summary: &PullRequestSummary, row: &RowAsk<
         ui.close();
     }
     clicked
+}
+
+/// The row menu's entry is off while the first read of the user runs. A user known before a save
+/// answers while the new read runs, and a retry of a failed read keeps [`Me::Failed`]: nothing is
+/// checked then.
+fn is_checking(row: &RowAsk<'_>) -> bool {
+    row.has_token
+        && row.me.is_none()
+        && matches!(row.identities.state(row.connection_id), Some(Me::Asked | Me::Loading))
 }
 
 /// Where the signed-in user stands on one pull request.
@@ -186,12 +193,14 @@ pub const READ_AGAIN_AFTER: Duration = Duration::from_secs(60);
 pub enum Me {
     /// Asked for, not started yet: the next [`Identities::start_asked`] loads it.
     Asked,
+    /// The read after the start or a save runs.
     Loading,
     Known(UserIdentity),
     /// The platform did not say. After a denial (401 or 403: no token, a refused one) it is asked
-    /// again once the connection is saved ([`Identities::forget`]); after any other failure (a
+    /// again once the connection is saved ([`Identities::saved`]); after any other failure (a
     /// timeout, a 5xx, no network after a wake) once a view asks after [`READ_AGAIN_AFTER`], the
-    /// first read of a run too. "Add me as reviewer" asks on its own.
+    /// first read of a run too. That read keeps this state while it runs, so no view shows it as
+    /// a check. "Add me as reviewer" asks on its own.
     Failed,
 }
 
@@ -199,7 +208,7 @@ pub enum Me {
 /// and filled by background tasks. The provider client reads the user once and keeps it as long
 /// as the client lives, with its token: "Add me as reviewer" answers from that copy. A saved
 /// connection (a fixed token, a token of another account, a renewal) builds a new client, which
-/// reads the user again ([`Identities::forget`]): the next view that asks reads it from the new
+/// reads the user again ([`Identities::saved`]): the next view that asks reads it from the new
 /// client. Until that read lands, [`Identities::known`] answers the user known before the save, so
 /// a renewal of the same account changes nothing a view shows, in no frame, and another account
 /// swaps once; a read that fails without a denial keeps it too, a denial drops it. A read started
@@ -231,6 +240,9 @@ struct Held {
     again_at: Option<Duration>,
     /// A view asked since the last [`Identities::start_asked`].
     is_asked: bool,
+    /// A read [`Identities::start_asked`] started has not landed: [`Me::Loading`], or a retry of
+    /// [`Me::Failed`].
+    is_reading: bool,
 }
 
 impl Known {
@@ -262,10 +274,10 @@ impl Reading {
     }
 
     /// What a read [`Identities::start_asked`] started brought, landed at `now` on the services'
-    /// monotonic clock; written only while that read is still the one loading.
+    /// monotonic clock; written only while that read is still the one running.
     fn landed(&self, answer: review_core::Result<UserIdentity>, now: Duration) {
         self.write(|held| {
-            if !matches!(held.me, Some(Me::Loading)) {
+            if !held.is_reading {
                 return;
             }
             *held = match answer {
@@ -277,7 +289,7 @@ impl Reading {
                     me: Some(Me::Failed),
                     before: held.before.take(),
                     again_at: Some(now + READ_AGAIN_AFTER),
-                    is_asked: false,
+                    ..Held::default()
                 },
             };
         });
@@ -329,19 +341,26 @@ impl Identities {
 
     /// Loads every asked user of [`Services::identities`] in the background, and each failed one
     /// a view asked for since the last call once its wait passed; each wakes the UI once when it
-    /// arrives. A read whose connection was saved since it started writes nothing (type doc).
+    /// arrives. A failed one asked before its wait passed wakes the UI when it passes, so an idle
+    /// window reads it then. A read whose connection was saved since it started writes nothing
+    /// (type doc).
     pub fn start_asked(services: &mut Services) {
         let identities = services.identities.clone();
         let now = services.clock.mono();
+        let mut wake: Option<Duration> = None;
         let due: Vec<String> = identities
             .lock()
             .by_connection
             .iter_mut()
             .filter_map(|(id, held)| {
-                let is_due = match held.me {
-                    Some(Me::Asked) => true,
-                    Some(Me::Failed) => {
-                        held.is_asked && held.again_at.is_some_and(|again_at| again_at <= now)
+                let is_due = match (&held.me, held.again_at) {
+                    (Some(Me::Asked), _) => true,
+                    (Some(Me::Failed), Some(again_at)) if held.is_asked => {
+                        let left = again_at.saturating_sub(now);
+                        if !left.is_zero() {
+                            wake = Some(wake.map_or(left, |wake| wake.min(left)));
+                        }
+                        left.is_zero()
                     }
                     _ => false,
                 };
@@ -349,13 +368,20 @@ impl Identities {
                 is_due.then(|| id.clone())
             })
             .collect();
+        if let Some(left) = wake {
+            services.background.ctx().request_repaint_after(left);
+        }
         for connection_id in due {
             let Some(provider) = services.provider(&connection_id) else {
                 continue;
             };
             let reading = identities.reading(&connection_id);
             reading.write(|held| {
-                held.me = Some(Me::Loading);
+                // A retry keeps `Failed`: the views show no check while it runs.
+                if matches!(held.me, Some(Me::Asked)) {
+                    held.me = Some(Me::Loading);
+                }
+                held.is_reading = true;
                 held.again_at = None;
             });
             let clock = services.clock.clone();
@@ -373,10 +399,10 @@ impl Identities {
         self.reading(connection_id).learned(me);
     }
 
-    /// The connection `connection_id` was saved: its user is read again when a view next asks,
-    /// a read started before writes nothing, and the user known so far answers until the new read
-    /// lands (type doc).
-    pub fn forget(&self, connection_id: &str) {
+    /// The connection `connection_id` was saved: the user known so far is kept and answers until
+    /// the new read lands, which runs when a view next asks; a read started before writes nothing
+    /// (type doc).
+    pub fn saved(&self, connection_id: &str) {
         let mut known = self.lock();
         let held = known.by_connection.entry(connection_id.to_owned()).or_default();
         let before = match held.me.take() {
@@ -527,7 +553,9 @@ mod tests {
     };
     use tokio::sync::Notify;
 
-    use super::{Identities, Me, READ_AGAIN_AFTER, Standing, add_me, standing};
+    use super::{
+        Identities, Me, READ_AGAIN_AFTER, RowAsk, Standing, add_me, is_checking, standing,
+    };
     use crate::writes::{self, Answer, Effect};
     use crate::{SavedBy, Services, person};
 
@@ -745,21 +773,98 @@ mod tests {
 
     /// Regression (closing review of prl-units-tidy, entry 4): a first read of a run that failed
     /// without a denial (a start without network) left "Me" unknown for the whole run. It is read
-    /// again once a view asks after the wait; a view that does not ask reads nothing.
+    /// again once a view asks after the wait; a view that does not ask reads nothing. A view that
+    /// asks before the wait passed wakes the window when it passes (review of
+    /// prl-units-tidy-fix4: nothing woke an idle window, so the retry waited for the next input).
     #[test]
     fn a_failed_first_read_of_a_run_is_read_again_after_the_wait() {
         let dir = ScratchDir::new("self-review-first-read");
         let host = Reads::new(vec![Err(503), Ok(person("1", "ada"))]);
         let (mut services, clock) = services_on(&dir, &host);
+        let delays = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&delays);
+        services.background.ctx().set_repaint_observer(move |info| {
+            seen.lock().unwrap_or_else(PoisonError::into_inner).push(info.delay);
+        });
+        let waits = || -> Vec<Duration> {
+            let taken = std::mem::take(&mut *delays.lock().unwrap_or_else(PoisonError::into_inner));
+            taken.into_iter().filter(|delay| !delay.is_zero()).collect()
+        };
         read_user(&mut services);
         assert_eq!(services.identities.known("gh"), None);
-        clock.advance(READ_AGAIN_AFTER);
+        drop(waits());
+        // An idle window paints no frame: the view's ask before the wait passed wakes it then.
+        read_user(&mut services);
+        assert_eq!(waits(), [READ_AGAIN_AFTER], "the window wakes when the wait passes");
+        let rest = READ_AGAIN_AFTER.saturating_sub(READ_AGAIN_AFTER / 3);
+        clock.advance(READ_AGAIN_AFTER / 3);
+        read_user(&mut services);
+        assert_eq!(waits(), [rest], "at the same time");
+        Identities::start_asked(&mut services);
+        assert!(waits().is_empty(), "no view asked: nothing wakes");
+        assert_eq!(host.count(), 1, "not read again before the wait");
+        clock.advance(rest);
         Identities::start_asked(&mut services);
         idle(&services);
         assert_eq!(host.count(), 1, "nobody asked");
         read_user(&mut services);
         assert_eq!(host.count(), 2, "a view asked after the wait");
         assert_eq!(services.identities.known("gh"), Some(person("1", "ada")));
+    }
+
+    /// Regression (review of prl-units-tidy-fix4): a retry of a failed read showed as a check
+    /// ([`Me::Loading`]), so the reviewers card hid "Add me as reviewer" and the row menu disabled
+    /// it once per wait while a host stayed out of reach. The retry keeps [`Me::Failed`].
+    #[test]
+    fn a_retry_keeps_the_failed_state_while_it_reads() {
+        let dir = ScratchDir::new("self-review-retry-state");
+        let host = Reads::new(vec![Err(503), Ok(person("1", "ada"))]);
+        let gate = host.hold(2);
+        let (mut services, clock) = services_on(&dir, &host);
+        read_user(&mut services);
+        clock.advance(READ_AGAIN_AFTER);
+        services.identities.ask("gh");
+        Identities::start_asked(&mut services);
+        cv_testkit::poll_until("the retry started", || host.count() == 2);
+        assert!(
+            matches!(services.identities.state("gh"), Some(Me::Failed)),
+            "the retry is no check"
+        );
+
+        gate.notify_one();
+        idle(&services);
+        assert_eq!(services.identities.known("gh"), Some(person("1", "ada")), "the retry landed");
+    }
+
+    /// The row menu's entry is off as a check only while no user answers: a user known before a
+    /// save keeps it on through the new read, asked or loading (review of prl-units-tidy-fix4).
+    #[test]
+    fn the_row_menu_checks_only_while_no_user_answers() {
+        fn row<'a>(identities: &'a Identities, me: Option<&'a UserIdentity>) -> RowAsk<'a> {
+            RowAsk {
+                connection_id: "gh",
+                has_token: true,
+                is_running: false,
+                failure: None,
+                me,
+                identities,
+            }
+        }
+        let dir = ScratchDir::new("self-review-menu-check");
+        let host = Reads::new(vec![Ok(person("1", "ada"))]);
+        let gate = host.hold(1);
+        let (mut services, _clock) = services_on(&dir, &host);
+        let ada = person("1", "ada");
+        services.identities.ask("gh");
+        assert!(matches!(services.identities.state("gh"), Some(Me::Asked)));
+        assert!(is_checking(&row(&services.identities, None)), "asked, nobody answers");
+        assert!(!is_checking(&row(&services.identities, Some(&ada))), "asked, a user answers");
+        Identities::start_asked(&mut services);
+        assert!(matches!(services.identities.state("gh"), Some(Me::Loading)));
+        assert!(is_checking(&row(&services.identities, None)), "loading, nobody answers");
+        assert!(!is_checking(&row(&services.identities, Some(&ada))), "loading, a user answers");
+        gate.notify_one();
+        idle(&services);
     }
 
     /// Regression (review of prl-units-tidy-fix3, and entry 5 of its closing review): a read the

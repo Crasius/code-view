@@ -214,7 +214,7 @@ impl Services {
             return;
         };
         self.providers.update(&connection);
-        self.identities.forget(connection_id);
+        self.identities.saved(connection_id);
         self.images.retry_private(connection_id);
         self.lists.connection_saved(connection_id, by);
     }
