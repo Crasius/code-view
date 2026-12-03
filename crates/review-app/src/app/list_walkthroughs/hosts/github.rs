@@ -14,8 +14,6 @@ use std::sync::Arc;
 use egui_kittest::Harness;
 use review_core::{Connection, ProviderKind, PullRequestState};
 use serde_json::{Value, json};
-use time::format_description::well_known::Rfc3339;
-use time::{Date, OffsetDateTime, Time};
 use wiremock::{Request, Respond, ResponseTemplate};
 
 use super::super::super::ReviewApp;
@@ -267,7 +265,6 @@ struct Filter {
     reviewer: Option<String>,
     is_open: Option<bool>,
     is_merged: Option<bool>,
-    updated_since: Option<OffsetDateTime>,
     by_update: bool,
 }
 
@@ -292,10 +289,6 @@ impl Filter {
                 ("author", login) => filter.author = Some(person(login)),
                 ("involves", login) => filter.involves = Some(person(login)),
                 ("review-requested", login) => filter.reviewer = Some(person(login)),
-                ("updated", since) => {
-                    let since = since.strip_prefix(">=").ok_or_else(|| term.to_owned())?;
-                    filter.updated_since = Some(parse_since(since).ok_or_else(|| term.to_owned())?);
-                }
                 _ => return Err(term.to_owned()),
             }
         }
@@ -327,19 +320,9 @@ impl Filter {
             self.is_open.is_none_or(|is_open| (summary.state == PullRequestState::Open) == is_open),
             self.is_merged
                 .is_none_or(|is_merged| (summary.state == PullRequestState::Merged) == is_merged),
-            self.updated_since.is_none_or(|since| summary.updated_at.is_some_and(|at| at >= since)),
         ];
         is_within && !is_excluded && roles.iter().chain(&states).all(|holds| *holds)
     }
-}
-
-/// `updated:>=` takes a date (`2026-11-01`) or a date and time in RFC 3339.
-fn parse_since(since: &str) -> Option<OffsetDateTime> {
-    if let Ok(at) = OffsetDateTime::parse(since, &Rfc3339) {
-        return Some(at);
-    }
-    let format = time::macros::format_description!("[year]-[month]-[day]");
-    Some(Date::parse(since, &format).ok()?.with_time(Time::MIDNIGHT).assume_utc())
 }
 
 /// One search node of `row`: [`search_row`] with the row's state, times, author and review

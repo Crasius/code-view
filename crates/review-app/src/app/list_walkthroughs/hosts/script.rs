@@ -70,8 +70,8 @@ pub(crate) struct World {
     /// Repositories that were deleted or that the token lost: their listings answer 404.
     pub gone: BTreeSet<String>,
     /// The update time of the generated world's newest pull request: the wall clock's minute
-    /// when the world was made, so the app (which reads the real wall time) sees fresh rows and
-    /// a search by `updated:>=` some days back finds them whatever the date.
+    /// when the world was made, so the app (which reads the real wall time) sees fresh rows
+    /// whatever the date.
     pub newest: WallTime,
     /// The newest activity so far; each mutation moves it on.
     activity: WallTime,
@@ -190,7 +190,7 @@ impl World {
     }
 
     /// Moves the activity on by [`MUTATION_STEP`], at least to now, and returns it: a mutated row
-    /// is newer than any time the app listed at before, so a delta by `updated:>=` finds it.
+    /// is newer than any time the app listed at before, so a listing by update time names it first.
     fn touch(&mut self) -> OffsetDateTime {
         self.activity = self.activity.plus(MUTATION_STEP).max(now());
         self.activity.to_date_time().expect("a time in range")

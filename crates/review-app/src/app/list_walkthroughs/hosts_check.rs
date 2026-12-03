@@ -8,7 +8,6 @@ use reqwest::RequestBuilder;
 use reqwest::header::HeaderMap;
 use review_core::{PullRequestState, PullRequestSummary, WallTime};
 use serde_json::{Value, json};
-use time::format_description::well_known::Rfc3339;
 use tokio::runtime::Runtime;
 
 use super::super::walkthrough::{has, wait_until};
@@ -85,11 +84,6 @@ async fn answer(request: RequestBuilder) -> Answer {
 fn now() -> WallTime {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970");
     WallTime::from_unix_millis(i64::try_from(since.as_millis()).expect("millis fit"))
-}
-
-/// `at` as RFC 3339, as a search's `updated:>=` takes it.
-fn rfc3339(at: WallTime) -> String {
-    at.to_date_time().and_then(|at| at.format(&Rfc3339).ok()).expect("a time in range")
 }
 
 /// `{repository}#{number}` of a list entry whose key `reference` holds before `separator`, or
@@ -439,18 +433,10 @@ fn the_search_follows_its_qualifiers() {
     let (_, rest) = search(&client, "is:pr org:org-01", 100, info["endCursor"].as_str());
     assert_eq!(rest.len(), 5, "the cursor goes on where the page ended");
 
-    let listed_at = now();
     host.script().change(|world| world.merge("org-01/repo-01", 2));
     assert_eq!(count("is:pr is:merged"), 1);
     assert_eq!(count("is:pr is:closed is:unmerged"), 0);
     assert_eq!(count("is:pr is:open"), 15);
-    let newest = host.script().read(|world| world.newest);
-    let since = |at: WallTime| format!("is:pr org:org-01 updated:>={}", rfc3339(at));
-    assert_eq!(count(&since(newest.plus(Duration::from_hours(24)))), 0, "nothing a day on");
-    let month = WallTime::from_unix_millis(newest.unix_millis() - 30 * 24 * 3_600_000);
-    assert_eq!(count(&since(month)), 8);
-    let delta = format!("{} is:merged", since(listed_at));
-    assert_eq!(count(&delta), 1, "a delta from before the merge finds the merged row");
     let (unknown, _) = search(&client, "is:pr label:bug", 100, None);
     assert!(
         unknown.body["errors"][0]["message"]
