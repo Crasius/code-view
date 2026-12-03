@@ -7,16 +7,14 @@
 //! came from (`merge.rs` states the rules and why).
 //!
 //! Beside its copies a record holds the row's status, its checks and votes as the app last read
-//! them (`status.rs`), with the ask times of the last takeovers that reported the checks and the
-//! votes. A status asked earlier never replaces one asked later (`merge.rs`, rule 3); a requested
-//! status of another head than the row's goes, at its answer or at the takeover that names the new
-//! head, and a listed one with a copy that proves another commit; a status of a row the table does
-//! not hold is not kept, and a row that leaves takes its status with it. A status a listing
-//! brought travels in its row's copy ([`Incoming::Listed`]) and is learned with it under the
-//! unit's ask time (`status.rs`); the record's status and its listing times are a sub-type of
-//! their own there (`StatusRecord`). The overlays lie on the status's reviewers as they lie on the
-//! copy's. A status is held in memory only, and a unit's bytes take it in at the unit's next own
-//! answer, so they can lag the statuses until then.
+//! them, with the ask times of the last takeovers that reported the checks and the votes: a
+//! sub-type of its own (`StatusRecord` in `status.rs`, which says when a status leaves with another
+//! commit). A status asked earlier never replaces one asked later (`merge.rs`, rule 3); a status of
+//! a row the table does not hold is not kept, and a row that leaves takes its status with it. A
+//! status a listing brought travels in its row's copy ([`Incoming::Listed`]) and is learned with it
+//! under the unit's ask time. The overlays lie on the status's reviewers as they lie on the copy's.
+//! A status is held in memory only, and a unit's bytes take it in at the unit's next own answer, so
+//! they can lag the statuses until then.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -168,13 +166,9 @@ impl Rows {
     /// Takes in the requested status `part`, weighing `weight` bytes, for the row of `key` at `now`
     /// (module doc): nothing for a row the table does not hold, for a status asked under another
     /// head than the row's, or over a held status asked later. Touches neither copy nor the
-    /// observation. Stored, it keeps the held status's `landed` where that lies at or after its own
-    /// ask: a listing that landed while the request flew confirms it (`rows/status.rs`). One that
-    /// names reviewers ends the vote and reviewer writes on the row that expired by its ask
-    /// (`overlays.rs`, rule 2), also when refused by its ask order alone while the held status,
-    /// asked later still, names reviewers: the approvals column reads that one. Over a listed one
-    /// it ends them only once the row's copy passed the update time they were laid over. True when
-    /// the copy lists show changed by that.
+    /// observation. Stored, it keeps a held `landed` at or after its ask (`rows/status.rs`). One
+    /// that names reviewers ends the vote and reviewer writes rule 2 of `overlays.rs` names, stored
+    /// or refused by its ask order alone. True when the copy lists show changed by that.
     pub(crate) fn learn_status(
         &mut self,
         key: &PullRequestKey,
@@ -212,11 +206,10 @@ impl Rows {
         is_ended && self.reshow(key)
     }
 
-    /// Takes in the status a listing `brought` for the row of `key` at `now` (`rows/status.rs`,
-    /// the module doc's four cases): stored over none or one asked earlier, with the held one's
-    /// required flags; a held status asked later is confirmed. Called by [`Self::observe`] after
-    /// the row's own copy was taken in, unless the guard found that copy behind the held one. True
-    /// when it stored a status that names the row's reviewers.
+    /// Takes in the status a listing `brought` for the row of `key` at `now` by the cases of the
+    /// module doc of `rows/status.rs`. Called by [`Self::observe`] after the row's own copy was
+    /// taken in, unless the guard found that copy behind the held one. True when it stored a status
+    /// that names the row's reviewers.
     fn learn_listed(
         &mut self,
         key: &PullRequestKey,
