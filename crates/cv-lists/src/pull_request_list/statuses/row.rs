@@ -27,6 +27,9 @@ pub(crate) struct StatusRow {
     /// The row's card shows a saved copy of an earlier run, or a unit of it is on its first load,
     /// and its listing has not failed: the row waits for that listing (the parent module's doc).
     pub waits_for_listing: bool,
+    /// Whether a live listing that reports every vote took the row over after its status was
+    /// asked.
+    pub votes: Votes,
     /// What the listing tells about the pull request: head, update time, state, votes, rollup.
     pub fingerprint: u64,
     /// The status the lists hold for the row, as its card last read it.
@@ -65,12 +68,33 @@ impl StatusRow {
             rollup: summary.checks.map(CheckState::from),
             waits_for_listing: (card.is_saved() || card.is_unanswered())
                 && card.refresh_error().is_none(),
+            votes: Votes::of(held),
             fingerprint: fingerprint(summary),
             held: held.map(|held| Arc::clone(&held.part)),
             is_overruled: columns.is_overruled,
             awaits: held.and_then(|held| held.awaits),
             landed: held.and_then(|held| held.landed),
             now,
+        }
+    }
+}
+
+/// Whether the row's votes were listed since its status was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Votes {
+    /// A live listing that reports every vote took the row over after the status was asked
+    /// (`HeldStatus::has_votes_listed_since`): a vote since then would have changed the row.
+    Relisted,
+    /// No such listing: a vote since the status need not show in the row.
+    NotRelisted,
+}
+
+impl Votes {
+    fn of(held: Option<&HeldStatus>) -> Self {
+        if held.is_some_and(HeldStatus::has_votes_listed_since) {
+            Self::Relisted
+        } else {
+            Self::NotRelisted
         }
     }
 }

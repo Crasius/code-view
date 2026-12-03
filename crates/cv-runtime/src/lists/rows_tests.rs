@@ -1548,3 +1548,22 @@ fn a_requests_listing_does_not_replace_the_reviewers_a_status_names() {
     let (_, reviewers, _) = shown_columns(&store, 1);
     assert_eq!(reviewers, ["ann:Approved"], "the status's reviewers");
 }
+
+/// Regression (prl-row-status round b, point 8): votes count as listed after a status only by a
+/// live takeover that reports every vote and was sent after it; a saved copy adopted with an ask
+/// after the status (a clock set back) is no such word.
+#[test]
+fn votes_count_as_listed_only_by_a_live_takeover_sent_after_the_status() {
+    let mut rows = Rows::default();
+    let now = at(1_000);
+    rows.observe(&pr(1), Incoming::Listed(row(1), VOTES), at(10), 100, now);
+    rows.learn_status(&pr(1), Arc::new(part(passed(None), 20, None, None)), 10, now);
+    let since = |rows: &Rows| rows.status(&pr(1)).expect("held").has_votes_listed_since();
+    assert!(!since(&rows), "the votes were listed before the status");
+
+    let saved = super::Saved::decoded(row(1), None);
+    rows.observe(&pr(1), Incoming::Saved(saved), at(30), 100, now);
+    assert!(!since(&rows), "a saved copy is no live listing of the votes");
+    rows.observe(&pr(1), Incoming::Listed(row(1), VOTES), at(40), 100, now);
+    assert!(since(&rows), "a live listing of every vote sent after the status");
+}

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use cv_runtime::background::Task;
-use cv_runtime::lists::{Under, Via};
+use cv_runtime::lists::{HeldStatus, Under, Via};
 use review_core::http::Api;
 use review_core::{Check, ProviderError, ProviderKind, RunStatus};
 
@@ -23,6 +23,7 @@ fn row(kind: ProviderKind, has_token: bool) -> StatusRow {
         listed_at: Some(at(10)),
         rollup: None,
         waits_for_listing: false,
+        votes: Votes::NotRelisted,
         fingerprint: 1,
         held: None,
         is_overruled: false,
@@ -85,7 +86,8 @@ fn a_settled_row_asks_again_only_when_the_listing_shows_it_changed() {
     assert!(due(&statuses, &listed), "never asked");
     let listed = answered(listed, Some(status(CheckState::Passed)));
     assert!(!due(&statuses, &listed));
-    let relisted = StatusRow { listed_at: Some(at(30)), ..listed.clone() };
+    // The relist reported every vote after the request.
+    let relisted = StatusRow { listed_at: Some(at(30)), votes: Votes::Relisted, ..listed.clone() };
     assert!(!due(&statuses, &relisted), "listed again, unchanged and passed");
     let pushed = StatusRow { fingerprint: 2, ..relisted };
     assert!(due(&statuses, &pushed), "a push, an update, a vote or a new rollup");
@@ -95,7 +97,7 @@ fn a_settled_row_asks_again_only_when_the_listing_shows_it_changed() {
     );
     let other = StatusRow { storage_key: "c|group/app|8".into(), number: 8, held: None, ..listed };
     let no_checks = answered(other, Some(RowStatus::default()));
-    let relisted = StatusRow { listed_at: Some(at(30)), ..no_checks };
+    let relisted = StatusRow { listed_at: Some(at(30)), votes: Votes::Relisted, ..no_checks };
     assert!(!due(&statuses, &relisted), "no checks, no verdict to follow");
 }
 
@@ -111,7 +113,10 @@ fn a_relist_renews_the_votes_the_listing_cannot_show() {
         let statuses = RowStatuses::default();
         let listed = answered(row(kind, true), Some(status(CheckState::Passed)));
         assert!(!due(&statuses, &listed), "{kind:?}: the listing has not answered since");
-        let relisted = StatusRow { listed_at: Some(at(30)), ..listed };
+        // Only Azure DevOps' listing reports every vote.
+        let votes =
+            if kind == ProviderKind::AzureDevOps { Votes::Relisted } else { Votes::NotRelisted };
+        let relisted = StatusRow { listed_at: Some(at(30)), votes, ..listed };
         assert_eq!(due(&statuses, &relisted), asks_again, "{kind:?}");
     }
 }
@@ -510,4 +515,38 @@ fn rows_wait_while_a_unit_of_their_card_is_on_its_first_load() {
     assert!(waiting.waits_for_listing);
     assert!(!due(&statuses, &waiting), "a unit of the card is on its first load");
     assert!(due(&statuses, &row_of(&card(ProviderKind::GitHub, 10, false))), "all answered");
+}
+
+/// Regression (prl-row-status round b, point 8): a row was settled by its host's kind, so a GitHub
+/// or GitLab row never was, and an Azure DevOps row was before any listing of its votes followed
+/// the status. A row is settled only when a live listing of every vote took it over after the
+/// status was asked, whatever its kind.
+#[test]
+fn a_row_whose_listing_reports_no_votes_is_never_settled() {
+    let summary = cv_testkit::samples::summary("group/app", 7);
+    let columns = cv_runtime::lists::columns(&summary, None);
+    for kind in [ProviderKind::GitHub, ProviderKind::GitLab, ProviderKind::AzureDevOps] {
+        let statuses = RowStatuses::default();
+        let asked = answered(row(kind, true), Some(status(CheckState::Passed)));
+        let part = asked.held.clone().expect("a status");
+        let held = |votes_listed| HeldStatus {
+            part: Arc::clone(&part),
+            checks_listed: None,
+            votes_listed,
+            awaits: None,
+            landed: None,
+        };
+        let relisted = |held: &HeldStatus| {
+            let card = card(kind, 30, false);
+            let row =
+                StatusRow::new(&card, "c|group/app|7".into(), &summary, Some(held), &columns, NOW);
+            StatusRow { fingerprint: asked.fingerprint, ..row }
+        };
+        let without_votes = relisted(&held(None));
+        assert_eq!(without_votes.votes, Votes::NotRelisted, "{kind:?}");
+        assert!(due(&statuses, &without_votes), "{kind:?}: no listing of the votes since");
+        let with_votes = relisted(&held(Some(at(30))));
+        assert_eq!(with_votes.votes, Votes::Relisted, "{kind:?}");
+        assert!(!due(&statuses, &with_votes), "{kind:?}: the votes were listed since");
+    }
 }

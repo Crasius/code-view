@@ -109,6 +109,14 @@ pub struct HeldStatus {
     pub landed: Option<WallTime>,
 }
 
+impl HeldStatus {
+    /// A live listing that reports every reviewer's vote took the row over after the status was
+    /// asked: a vote since then would show in the listing.
+    pub fn has_votes_listed_since(&self) -> bool {
+        self.votes_listed.is_some_and(|at| at > self.part.asked)
+    }
+}
+
 /// What a status request for a row would leave under: the ask time of the status held and the
 /// table's head commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,14 +210,16 @@ fn has_other_votes(listed: &[Reviewer], answered: &[Reviewer]) -> bool {
 }
 
 /// Whether a copy from `source` that takes over reports the checks and the votes: it then moves
-/// the record's `checks_listed` and `votes_listed`. A saved copy stands whole, as old as its ask;
-/// a detail keeps the listings' checks and reviewers (module doc of `rows.rs`).
+/// the record's `checks_listed` and `votes_listed`. A saved copy stands whole, as old as its ask,
+/// but is no live word on the votes: a saved ask after a set-back clock would count as a listing
+/// of the votes since every status of the run. A detail keeps the listings' checks and reviewers
+/// (module doc of `rows.rs`).
 pub(super) fn listed_parts(source: Source) -> (bool, bool) {
     match source {
         Source::Listing(reports) => {
             (reports.checks, reports.reviewers == ReviewerReport::WithVotes)
         }
-        Source::Saved => (true, true),
+        Source::Saved => (true, false),
         Source::Detail(_) => (false, false),
     }
 }

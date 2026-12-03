@@ -28,11 +28,12 @@
 //! listing; a row asks for it only once its card's listing answered after the status last landed
 //! (a card without a bringing unit, as a starred repository's), with no overrule and no set-back
 //! clause: a slim answer that overrules it lands just before the full answer that brings the new
-//! one. GitHub and GitLab rows ask on every relist: a
-//! vote need not change their listing. Azure DevOps lists votes but no update time, so its rows ask
-//! while not settled: the last attempt failed, the verdict is not passed (a failed row may have a
-//! check running; no checks counts as settled), or the listing changed (head, state, votes,
-//! rollup) since the status's request.
+//! one. A row whose listing does not report every vote (GitLab, GitHub's REST and slim listings)
+//! asks on every relist: a vote need not change its listing. A row a live listing of every vote
+//! took over after its status was asked ([`StatusRow::votes`], Azure DevOps, which lists
+//! votes but no update time) asks while not settled: the last attempt failed, the verdict is not
+//! passed (a failed row may have a check running; no checks counts as settled), or the listing
+//! changed (head, state, votes, rollup) since the status's request.
 //!
 //! Listing and request times are wall-clock times. While the clock stands before a request's time
 //! (it was set back), any listing other than the one the request saw counts as a relist, though
@@ -68,8 +69,9 @@ use review_core::{CheckState, RowStatus, WallTime};
 
 use super::pauses::Pauses;
 pub(crate) use ask::want;
-use plan::{Plan, lists_votes, plan};
+use plan::{Plan, plan};
 pub(crate) use row::StatusRow;
+use row::Votes;
 #[cfg(test)]
 use row::fingerprint;
 
@@ -316,15 +318,15 @@ fn is_current(asked: &Asked, row: &StatusRow) -> bool {
         && row.held.as_ref().is_none_or(|held| held.asked < asked.at || held.asked > row.now)
 }
 
-/// An Azure DevOps row whose listing did not change since the status's request and whose verdict
-/// is passed or none: a relist asks nothing for it. A status a listing brought is never settled:
-/// listings renew it.
+/// A row whose listing reported every vote after the status's request (Azure DevOps' listings),
+/// did not change since that request, and whose verdict is passed or none: a relist asks nothing
+/// for it. A status a listing brought is never settled: listings renew it.
 fn is_settled(row: &StatusRow, held: &StatusPart) -> bool {
     let Via::Request { mark, .. } = held.under.via else {
         return false;
     };
     let verdict = || held.status.as_ref().and_then(RowStatus::verdict);
-    lists_votes(row.kind)
+    row.votes == Votes::Relisted
         && mark == row.fingerprint
         && verdict().is_none_or(|verdict| verdict == CheckState::Passed)
 }
