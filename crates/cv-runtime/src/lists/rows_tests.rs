@@ -15,7 +15,8 @@ use crate::lists::fixture::{
     at, full, key, planned, planned_reporting, pr, row, shown, store, unit_key, updated,
 };
 use crate::lists::{
-    Checks, HeldStatus, ListStore, Observation, Overlay, Source, StatusPart, Under, Want, columns,
+    Checks, HeldStatus, ListStore, Observation, Overlay, Source, StatusPart, Under, Want,
+    WrittenPart, columns,
 };
 
 /// What a write asks of the units that list its row.
@@ -54,6 +55,7 @@ fn merge_written(number: u64, written: u64) -> Overlay {
             row.state = PullRequestState::Merged;
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(written),
         expires: at(written + 120),
     }
@@ -772,7 +774,8 @@ fn the_rest_listing_keeps_the_searches_author_of_the_same_account() {
     ];
     for (asked, (step, row, reports)) in (30..).step_by(10).zip(turns) {
         let taken = take(&mut rows, row, reports, asked);
-        let unchanged = super::Taken { took: true, ..super::Taken::default() };
+        let unchanged =
+            super::Taken { guard: super::Guard::Took, is_shown: false, is_saved: false };
         assert_eq!(taken, unchanged, "{step}: no change shown or saved");
         let shown = rows.shown(&pr(1)).expect("the row");
         assert!(Arc::ptr_eq(&first, shown), "{step}: the same row: {shown:?}");
@@ -1280,6 +1283,7 @@ fn add_ann(written: u64) -> Overlay {
             }
             is_new
         }),
+        part: WrittenPart::Reviewers,
         written: at(written),
         expires: at(written + 120),
     }
@@ -1303,4 +1307,131 @@ fn a_write_shows_on_a_status_learned_after_it() {
     store.overlay(add_ann(5), AFTER_WRITE);
     store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 10, None, None))]);
     assert_eq!(shown_columns(&store, 1).1, ["ann:None"]);
+}
+
+// What ends a write past its expiry (`rows/overlays.rs`, rules 1 to 3).
+
+/// Ann's vote on pull request `number`, written at `written` seconds, as `writes.rs` lays it.
+fn vote_on(number: u64, written: u64) -> Overlay {
+    Overlay {
+        row: pr(number),
+        apply: Arc::new(|row: &mut PullRequestSummary| {
+            let is_new = row.reviewers.iter().all(|reviewer| reviewer.vote != ReviewVote::Approved);
+            if is_new {
+                row.reviewers.retain(|reviewer| reviewer.identity.id != "ann");
+                row.reviewers.push(ann(ReviewVote::Approved));
+            }
+            is_new
+        }),
+        part: WrittenPart::Vote,
+        written: at(written),
+        expires: at(written + 120),
+    }
+}
+
+/// A store at 300 s, past every ask of the tests below, with a unit `search` that reports
+/// everything, `rest` that reports nothing and `requests` that names the pending requests only.
+fn overlay_store() -> ListStore {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(300));
+    let units = [("search", FULL), ("rest", Reports::NOTHING), ("requests", REST)];
+    planned_reporting(&store, &key(StateFilter::Open), &units);
+    store
+}
+
+/// The reviewers the row of pull request `number` shows, with their votes.
+fn votes(store: &ListStore, number: u64) -> Vec<String> {
+    let row = store.row(&pr(number)).expect("a held row");
+    let vote = |reviewer: &Reviewer| format!("{}:{:?}", reviewer.identity.id, reviewer.vote);
+    row.reviewers.iter().map(vote).collect()
+}
+
+fn state(store: &ListStore, number: u64) -> PullRequestState {
+    store.row(&pr(number)).expect("a held row").state
+}
+
+/// Regression (prl-row-status round b, correction c): a write's overlay ended with any answer asked
+/// after its expiry, also one that cannot show it, so the row fell back to the old vote until a
+/// later answer. A vote ends only by a listing that reports votes.
+#[test]
+fn a_vote_outlasts_a_listing_that_reports_no_votes() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    assert_eq!(votes(&store, 1), ["ann:Approved"]);
+
+    list(&store, "rest", 140, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "a listing without reviewers cannot show it");
+    list(&store, "requests", 150, vec![row(1)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "the pending requests name no vote");
+    list(&store, "search", 160, vec![row(1)]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "a listing with votes: the host's word");
+}
+
+/// A copy the merge guard refuses shows nothing new and ends no write: neither one asked before
+/// the held copy at its update time, nor one behind the held copy's update time.
+#[test]
+fn a_refused_copy_ends_no_overlay() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1), updated(row(2), 5)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    store.overlay(vote_on(2, 10), AFTER_WRITE);
+    // Taken over by a listing that cannot show a vote, after the expiry.
+    list(&store, "rest", 150, vec![row(1), updated(row(2), 8)]);
+
+    list(&store, "search", 145, vec![row(1), updated(row(2), 7)]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "asked before the held copy");
+    assert_eq!(votes(&store, 2), ["ann:Approved"], "behind the held copy's update time");
+
+    list(&store, "search", 160, vec![row(1), updated(row(2), 8)]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new());
+    assert_eq!(votes(&store, 2), Vec::<String>::new());
+}
+
+/// A search index that still answers the state before a merge takes the record over by its ask
+/// order at the same update time: it does not end the merge. A copy with a later update time does.
+#[test]
+fn a_copy_at_the_update_time_before_the_write_ends_no_overlay() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![updated(row(1), 5)]);
+    store.overlay(merge_written(1, 10), AFTER_WRITE);
+
+    list(&store, "search", 140, vec![updated(row(1), 5)]);
+    assert_eq!(state(&store, 1), PullRequestState::Merged, "the index lags at the old time");
+    list(&store, "search", 150, vec![merged(updated(row(1), 6))]);
+    list(&store, "rest", 170, vec![updated(row(1), 6)]);
+    assert_eq!(state(&store, 1), PullRequestState::Open, "ended at 150: the host's word");
+}
+
+/// The approvals column reads a status that names reviewers (`columns`, rule 4): a listing must
+/// not end a reviewer write over a status asked before the expiry, or the write would vanish from
+/// the column until a new status came.
+#[test]
+fn a_listing_ends_no_reviewers_overlay_over_a_status_asked_before_it() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 20, None, None))]);
+    store.overlay(add_ann(30), AFTER_WRITE);
+
+    list(&store, "search", 160, vec![row(1)]);
+    assert_eq!(shown_columns(&store, 1).1, ["ann:None"], "the status's reviewers keep the write");
+}
+
+/// A requested status that names reviewers, asked at or after the expiry, ends the vote and
+/// reviewer writes of its row, and lists see the row change; one asked before does not, and a
+/// state write stays for a listing.
+#[test]
+fn a_status_that_names_the_reviewers_ends_a_votes_overlay() {
+    let store = overlay_store();
+    list(&store, "search", 0, vec![row(1)]);
+    store.overlay(vote_on(1, 10), AFTER_WRITE);
+    store.overlay(merge_written(1, 10), AFTER_WRITE);
+
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 100, None, None))]);
+    assert_eq!(votes(&store, 1), ["ann:Approved"], "asked before the expiry");
+    let before = store.changes();
+    store.learn_status(vec![(pr(1), part(passed(Some(Vec::new())), 140, None, None))]);
+    assert_eq!(votes(&store, 1), Vec::<String>::new(), "the status's word on the votes");
+    assert_eq!(state(&store, 1), PullRequestState::Merged, "a status shows no state");
+    assert_ne!(store.changes(), before, "the row lists show changed");
 }

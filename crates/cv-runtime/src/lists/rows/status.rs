@@ -68,6 +68,9 @@ pub struct HeldStatus {
     pub checks_listed: Option<WallTime>,
     /// The ask time of the row's last takeover that reported votes.
     pub votes_listed: Option<WallTime>,
+    /// The earliest expiry of a vote or reviewer write of the user's still laid on the row: once
+    /// it passed, the row asks for a status asked after it (`rows/overlays.rs`).
+    pub awaits: Option<WallTime>,
 }
 
 /// What a status request for a row would leave under: the ask time of the status held and the
@@ -84,6 +87,13 @@ pub(super) struct Status {
     pub(super) shown: Arc<StatusPart>,
     /// The bytes of the answer, weighed by the caller before the lock.
     pub(super) weight: usize,
+}
+
+impl Status {
+    /// The answer names the row's reviewers (an empty list included).
+    pub(super) fn names_reviewers(&self) -> bool {
+        self.answered.status.as_ref().is_some_and(|status| status.reviewers.is_some())
+    }
 }
 
 /// What a row's checks column shows, before the page's own rules (no token, a failed request).

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use cv_runtime::cache::page_cache::pull_request_part;
 use cv_runtime::lists::policy::SHOWN;
-use cv_runtime::lists::{Apply, Lease, ListKey, Want};
+use cv_runtime::lists::{Apply, Lease, ListKey, Want, WrittenPart};
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use cv_testkit::clock::ManualClock;
@@ -279,7 +279,7 @@ fn a_detail_read_does_not_keep_an_overlay_vote_after_the_overlay_ends() {
         row.reviewers.push(reviewer);
         true
     });
-    rig.services.lists.apply_write(pr(), rig.services.wall_now(), approve);
+    rig.services.lists.apply_write(pr(), rig.services.wall_now(), WrittenPart::Vote, approve);
     rig.frame();
     let voted = rig.services.lists.row(&pr()).expect("the listed row");
     assert_eq!(voted.reviewers.len(), 1, "the overlay shows the vote");

@@ -20,7 +20,7 @@ use crate::lists::fixture::{
 };
 use crate::lists::{
     ConnectionStamp, Lease, ListKey, ListState, ListStore, Merged, Observation, Origin, Overlay,
-    Source, UnitKey, Want, restore,
+    Source, UnitKey, Want, WrittenPart, restore,
 };
 
 fn repository(name: &str) -> ListKey {
@@ -564,6 +564,7 @@ fn a_write_asks_the_units_that_list_its_row_again() {
             row.state = PullRequestState::Merged;
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(15),
         expires: at(135),
     };
@@ -632,6 +633,7 @@ fn a_confirmed_write_outlasts_a_lagging_answer() {
             row.state = PullRequestState::Merged;
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(15),
         expires: at(135),
     };
@@ -661,6 +663,7 @@ fn merge_of_row_1() -> Overlay {
             row.state = PullRequestState::Merged;
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(15),
         expires: at(135),
     }
@@ -1519,4 +1522,28 @@ fn a_read_ahead_detail_that_shows_nothing_new_moves_no_count() {
     assert_eq!(store.changes(), before, "the read-ahead found nothing new");
     store.learn_row(&pr(1), committed(1), DetailBy::Page, at(15));
     assert_ne!(store.changes(), before, "the page's read moves the count");
+}
+
+/// Regression (prl-row-status round b, correction c, rule 3): a unit that stopped listing a row
+/// ended the write on it, so a merge showed open again on the list whose unit had not answered.
+/// The write ends once no unit lists the row any more.
+#[test]
+fn an_overlay_ends_when_no_unit_lists_its_row_any_more() {
+    let (store, clock) = store();
+    let (open, all) = (key(StateFilter::Open), key(StateFilter::All));
+    planned(&store, &open, &["open"]);
+    planned(&store, &all, &["all"]);
+    store.merge_answer(&unit_key("open"), at(0), full(vec![row(1), row(2)]));
+    store.merge_answer(&unit_key("all"), at(0), full(vec![row(1), row(2)]));
+    clock.advance(Duration::from_secs(15));
+    store.overlay(merge_of_row_1(), Want { by_user: false, class: 1 });
+    clock.advance(Duration::from_secs(130));
+
+    store.merge_answer(&unit_key("open"), at(140), full(vec![row(2)]));
+    assert_eq!(shown(&store, &all), [1, 2]);
+    let state = store.row(&pr(1)).map(|row| row.state);
+    assert_eq!(state, Some(PullRequestState::Merged), "the unit of All has not answered");
+
+    store.merge_answer(&unit_key("all"), at(141), full(vec![row(2)]));
+    assert_eq!(store.row(&pr(1)), None, "no unit lists it: the write ended and the row left");
 }

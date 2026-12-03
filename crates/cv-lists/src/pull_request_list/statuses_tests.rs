@@ -26,6 +26,7 @@ fn row(kind: ProviderKind, has_token: bool) -> StatusRow {
         fingerprint: 1,
         held: None,
         is_overruled: false,
+        awaits: None,
         now: NOW,
     }
 }
@@ -425,4 +426,18 @@ fn rows_without_a_token_show_why_and_keep_the_listings_rollup() {
     );
     let shown = statuses.checks(&row(ProviderKind::GitLab, true), Checks::Listed(None));
     assert_eq!(shown, ChecksShown::Loading);
+}
+
+/// Regression (prl-row-status round b, correction c): a vote on a row whose card has several units
+/// waited until every unit answered again. Past the write's expiry the row asks its status once.
+#[test]
+fn a_vote_past_its_window_asks_the_status_once() {
+    let statuses = RowStatuses::default();
+    let listed = answered(row(ProviderKind::GitLab, true), Some(status(CheckState::Passed)));
+    let waiting = StatusRow { awaits: Some(at(40)), now: at(30), ..listed };
+    assert!(!due(&statuses, &waiting), "before the expiry");
+    let expired = StatusRow { now: at(40), ..waiting };
+    assert!(due(&statuses, &expired), "at the expiry");
+    let renewed = asked_at(expired, Some(status(CheckState::Passed)), at(41));
+    assert!(!due(&statuses, &renewed), "not twice");
 }

@@ -192,6 +192,10 @@ impl RowStatuses {
         let Some(held) = &row.held else {
             return true;
         };
+        // A vote or reviewer write past its window waits for a status asked after it.
+        if row.awaits.is_some_and(|at| at <= row.now && held.asked < at) {
+            return true;
+        }
         // An overrule asks once: the request leaves under the overruling listing's mark.
         let is_overruled = row.is_overruled && held.under.mark != row.fingerprint;
         let is_renewed = is_relisted(row, held.asked, held.under.listed_at) || is_overruled;

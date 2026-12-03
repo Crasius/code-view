@@ -139,11 +139,11 @@ use review_core::listing::{Reports, ReviewerReport};
 use review_core::{PullRequestSummary, Timestamp, WallTime};
 
 pub(crate) use self::merge::is_shared_moved;
-use self::merge::{detail_over, is_newer_ask, listing_over, takes_over};
+use self::merge::{detail_over, guard, is_newer_ask, listing_over};
 pub use self::merge::{detail_row, take_shared};
-pub use self::overlays::{Apply, Overlay};
+pub use self::overlays::{Apply, Overlay, WrittenPart};
 pub(crate) use self::overlays::{AskAgain, OVERLAY_BOUND};
-use self::overlays::{Laid, Overlays};
+use self::overlays::{Laid, Overlays, Takeover};
 pub use self::status::{AskUnder, Checks, Columns, HeldStatus, StatusPart, Under, columns};
 use self::status::{Status, is_other_head, listed_parts, with_reviewers};
 use super::units::Want;
@@ -227,17 +227,36 @@ impl Saved {
     }
 }
 
+/// The merge guard's verdict on a copy (module doc, rules 1 to 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Guard {
+    /// The copy took the record over (rules 1, 3 and 4), whether or not it changed it.
+    Took,
+    /// Refused by rule 3: the same update time, or one of the two names none, and the held copy
+    /// was asked later.
+    AskedEarlier,
+    /// Refused by rule 2: the copy's update time is older than the held one's; its source lags.
+    Behind,
+}
+
 /// What taking a copy in changed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Taken {
-    /// The copy took the record over (the merge guard let it in), whether or not it changed it.
-    pub(crate) took: bool,
+    /// The guard's verdict.
+    pub(crate) guard: Guard,
     /// The copy lists show.
     pub(crate) is_shown: bool,
     /// What a unit file saves of the row ([`Rows::saved`]): the observed copy, a change an overlay
     /// masks included, or the time its reviewers were named for alone (a full answer that names
     /// the same reviewers for a moved update time).
     pub(crate) is_saved: bool,
+}
+
+impl Taken {
+    /// A copy the guard refused: it changed nothing.
+    fn refused(guard: Guard) -> Self {
+        Self { guard, is_shown: false, is_saved: false }
+    }
 }
 
 /// What a row record knows about its observation.
@@ -303,7 +322,7 @@ impl Rows {
                 votes_listed: reports_votes.then_some(asked),
             };
             self.records.insert(key.clone(), record);
-            return Taken { took: true, is_shown: true, is_saved: true };
+            return Taken { guard: Guard::Took, is_shown: true, is_saved: true };
         };
         let held_asked = held.observation.asked;
         let (row, named_for) = match source {
@@ -314,12 +333,27 @@ impl Rows {
             // The table's own merged copy of its time stands whole (module doc).
             Source::Saved => (row, named_for),
         };
-        if !takes_over(&row, asked, &held.observed, held_asked, now) {
-            return Taken::default();
+        let verdict = guard(&row, asked, &held.observed, held_asked, now);
+        let mut is_ended = false;
+        // Only a copy that took the record over can show a write (`overlays.rs`, rule 1).
+        if let Source::Listing(reports) = source
+            && verdict == Guard::Took
+        {
+            let reviewers_asked = held
+                .status
+                .as_ref()
+                .filter(|status| status.names_reviewers())
+                .map(|status| status.answered.asked);
+            let updated_at = row.updated_at;
+            let copy = Takeover { asked, reports, updated_at, reviewers_asked };
+            is_ended = self.overlays.end_by_copy(key, &copy);
+        }
+        if verdict != Guard::Took {
+            return Taken { is_shown: is_ended && self.reshow(key), ..Taken::refused(verdict) };
         }
         let shown = self.overlaid(key, &row);
         let Some(held) = self.records.get_mut(key) else {
-            return Taken::default();
+            return Taken::refused(verdict);
         };
         // The file saves the observed copy: a change an overlay masks is still one to save.
         let is_observed_moved = *held.observed != row;
@@ -344,7 +378,10 @@ impl Rows {
             held.status = None;
         }
         let is_shown = replace_if_changed(&mut held.shown, shown);
-        Taken { took: true, is_shown, is_saved: is_observed_moved || is_named_moved }
+        // An ended write leaves the status's reviewers too.
+        let is_shown = (is_ended && self.reshow(key)) | is_shown;
+        let is_saved = is_observed_moved || is_named_moved;
+        Taken { guard: Guard::Took, is_shown, is_saved }
     }
 
     /// The pull request page opened over the detail the read-ahead read last of `key` and asked
@@ -362,10 +399,11 @@ impl Rows {
         true
     }
 
-    /// Takes in the status `part`, weighing `weight` bytes, for the row of `key` at `now` (module
-    /// doc): nothing for a row the table does not hold, for a status asked under another head than
-    /// the row's, or over a held status asked later. Touches neither copy nor the observation. True
-    /// when it was stored.
+    /// Takes in the requested status `part`, weighing `weight` bytes, for the row of `key` at `now`
+    /// (module doc): nothing for a row the table does not hold, for a status asked under another
+    /// head than the row's, or over a held status asked later. Touches neither copy nor the
+    /// observation. One that names reviewers ends the vote and reviewer writes on the row that
+    /// expired by its ask (`overlays.rs`, rule 2). True when the copy lists show changed by that.
     pub(crate) fn learn_status(
         &mut self,
         key: &PullRequestKey,
@@ -384,13 +422,18 @@ impl Rows {
         {
             return false;
         }
+        let names_reviewers = part.status.as_ref().is_some_and(|status| status.reviewers.is_some());
+        let is_ended = names_reviewers && self.overlays.end_by_status(key, part.asked);
+        let Some(record) = self.records.get(key) else {
+            return false;
+        };
         let shown = self.status_shown(key, &record.observed, &part);
         let Some(record) = self.records.get_mut(key) else {
             return false;
         };
         record.status = Some(Status { answered: part, shown, weight });
         self.status_rev += 1;
-        true
+        is_ended && self.reshow(key)
     }
 
     /// The status of `key` as lists show it, with the ask times of the takeovers that reported the
@@ -402,6 +445,7 @@ impl Rows {
             part: Arc::clone(&status.shown),
             checks_listed: record.checks_listed,
             votes_listed: record.votes_listed,
+            awaits: self.overlays.awaits(key),
         })
     }
 
@@ -421,7 +465,13 @@ impl Rows {
     /// the shown copy changed.
     pub(crate) fn add_overlay(&mut self, overlay: Overlay, want: Want) -> bool {
         let key = overlay.row.clone();
-        self.overlays.push(overlay, want);
+        // A copy asked after the write may show it already: its time proves nothing (rule 1).
+        let before = self
+            .records
+            .get(&key)
+            .filter(|record| record.observation.asked < overlay.written)
+            .and_then(|record| record.observed.updated_at);
+        self.overlays.push(overlay, want, before);
         self.reshow(&key)
     }
 
@@ -440,14 +490,19 @@ impl Rows {
         (self.drop_overlays(is_over), asks)
     }
 
-    /// A unit's answer asked at `asked` listed the rows `listed` names, or did before: the overlays
-    /// on them that expired at or before `asked` end. True when a shown copy changed.
-    pub(crate) fn settle(
+    /// An overlay lies on a row past its expiry at `now`.
+    pub(crate) fn has_expired(&self, now: WallTime) -> bool {
+        self.overlays.has_expired(now)
+    }
+
+    /// The overlays past their expiry at `now` whose row no unit lists any more (`is_listed`) end
+    /// (`overlays.rs`, rule 3). True when a shown copy changed.
+    pub(crate) fn end_unlisted(
         &mut self,
-        asked: WallTime,
-        listed: impl Fn(&PullRequestKey) -> bool,
+        now: WallTime,
+        is_listed: impl Fn(&PullRequestKey) -> bool,
     ) -> bool {
-        self.drop_overlays(|laid| laid.overlay.expires <= asked && listed(&laid.overlay.row))
+        self.drop_overlays(|laid| laid.overlay.expires <= now && !is_listed(&laid.overlay.row))
     }
 
     /// Drops the overlays `ends` picks; true when a shown copy changed.

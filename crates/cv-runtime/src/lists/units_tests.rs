@@ -8,7 +8,7 @@ use review_core::{AccessProblem, ProviderError, PullRequestSummary, StateFilter}
 
 use crate::lists::DetailBy;
 use crate::lists::fixture::{at, full, key, planned, pr, row, shown, store, unit_key, updated};
-use crate::lists::{ListState, Merged, Overlay, Want};
+use crate::lists::{ListState, Merged, Overlay, Want, WrittenPart};
 
 fn network() -> ProviderError {
     ProviderError::Network("connection reset".into())
@@ -39,6 +39,7 @@ fn only_a_units_own_answer_clears_its_error_or_moves_its_time() {
             row.title = "Written".into();
             is_changed
         }),
+        part: WrittenPart::Row,
         written: at(90),
         expires: at(210),
     };

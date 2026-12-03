@@ -6,32 +6,94 @@
 //! rule 3 of the merge guard (rows without an update time; the module doc of `rows.rs`) and put the
 //! old state back inside the window. Its expiry (the time the caller gave) does not drop it on the
 //! clock alone, since the answer asked right after the write may still lag and nothing asks again
-//! before the next interval: at the expiry the units that list its row are asked once more, and
-//! the overlay ends when one of them takes an answer asked at or after the expiry, at a reload by
-//! hand, or at [`OVERLAY_BOUND`] past the expiry.
+//! before the next interval: at the expiry the units that list its row are asked once more.
+//!
+//! An overlay names what of the row it wrote ([`WrittenPart`]), and past its expiry it ends only by
+//! an answer that can show that part:
+//!
+//! 1. A listing's copy, when it was asked at or after the expiry, took the record over (the guard's
+//!    [`Guard::Took`]: a copy refused by its ask order or behind the held one shows nothing new), its
+//!    unit's report carries the part ([`WrittenPart::is_carried_by`]), and, where the copy and the
+//!    copy held when the write was laid ([`Laid`]'s `before`) both name an update time, the copy's is
+//!    later: a search index that still answers the state before the write can take the record over
+//!    by its ask order at the same update time. For a vote or a reviewer write the row also holds
+//!    no status that names reviewers and was asked before the expiry: the approvals column reads
+//!    that status (`rows/status.rs`, rule 4), so the write would vanish from it until a new status
+//!    came.
+//! 2. A requested status that names reviewers and was asked at or after the expiry ends the vote
+//!    and reviewer writes of its row (`Rows::learn_status`). A status a listing brought ends
+//!    nothing by itself: its listing's copy does, by rule 1.
+//! 3. No unit lists the row any more: checked at the expiry and after each unit answer while an
+//!    overlay past its expiry exists. A row that left one unit does not end it: a merge stays merged
+//!    on the list whose unit has not answered.
+//! 4. A reload by hand, and [`OVERLAY_BOUND`] past the expiry.
+//!
+//! | Part | full search, Azure DevOps (`WithVotes`) | REST (`Requested`) | GitLab (`Asked`) | slim, nothing (`Unreported`) | detail |
+//! |---|---|---|---|---|---|
+//! | [`WrittenPart::Row`] | ends | ends | ends | ends | no |
+//! | [`WrittenPart::Vote`] | ends | no | no | no | no |
+//! | [`WrittenPart::Reviewers`] | ends | ends | ends | no | no |
+//!
+//! What bounds an overlay's life beyond these: rows off screen, a write whose host does not move
+//! the update time \[untested on the hosts\] and a write the host refused silently end at
+//! [`OVERLAY_BOUND`]. A vote or reviewer write on a row on screen asks the row's status once at its
+//! expiry (`HeldStatus::awaits`), so rule 2 can end it without a second listing.
+//!
+//! [`Guard::Took`]: super::Guard::Took
 
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_core::{PullRequestSummary, WallTime};
+use review_core::listing::{Reports, ReviewerReport};
+use review_core::{PullRequestSummary, Timestamp, WallTime};
 
 use super::super::units::Want;
 use crate::route::PullRequestKey;
 
-/// How long an overlay past its expiry waits at most for an answer asked after it: our number.
+/// How long an overlay past its expiry waits at most for an answer that can carry it: our number.
 /// Ten minutes leave a focused window several retries of a unit that fails, and keep a unit that
-/// keeps failing, or a row no unit lists any more, from holding the write on its row for good.
+/// keeps failing, or a write the host refused silently, from holding the write on its row for good.
 pub(crate) const OVERLAY_BOUND: Duration = Duration::from_secs(600);
 
 /// Applies a write to a row; true when it changed the row, false when the row shows it already.
 pub type Apply = Arc<dyn Fn(&mut PullRequestSummary) -> bool + Send + Sync>;
+
+/// What of a row a write changes, and so which answers can show it (module doc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrittenPart {
+    /// The state, the draft flag or the labels; also a thread's status and the auto-complete,
+    /// which change nothing on a row.
+    Row,
+    /// The signed-in user's vote.
+    Vote,
+    /// A reviewer added or removed.
+    Reviewers,
+}
+
+impl WrittenPart {
+    /// A listing whose unit `reports` this can show the part (module doc, the table).
+    pub(crate) fn is_carried_by(self, reports: Reports) -> bool {
+        match self {
+            WrittenPart::Row => true,
+            WrittenPart::Vote => reports.reviewers == ReviewerReport::WithVotes,
+            WrittenPart::Reviewers => reports.reviewers != ReviewerReport::Unreported,
+        }
+    }
+
+    /// The part lies on the reviewers, which a row's status names too.
+    fn is_on_reviewers(self) -> bool {
+        matches!(self, WrittenPart::Vote | WrittenPart::Reviewers)
+    }
+}
 
 /// A write of the user's on one row, applied on top of every observation of it.
 #[derive(Clone)]
 pub struct Overlay {
     pub row: PullRequestKey,
     pub apply: Apply,
+    /// What of the row it changes.
+    pub part: WrittenPart,
     /// When the write succeeded.
     pub written: WallTime,
     /// When it stops being applied (`cv_services::writes::SETTLE_WINDOW` after `written`).
@@ -42,6 +104,7 @@ impl fmt::Debug for Overlay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Overlay")
             .field("row", &self.row)
+            .field("part", &self.part)
             .field("written", &self.written)
             .field("expires", &self.expires)
             .finish_non_exhaustive()
@@ -55,6 +118,9 @@ pub(super) struct Laid {
     want: Want,
     /// The expiry passed and its units were asked once more.
     is_asked_again: bool,
+    /// The observed copy's update time when the overlay was laid, where that copy was asked before
+    /// the write; `None` otherwise (module doc, rule 1).
+    before: Option<Timestamp>,
 }
 
 /// A row whose overlay reached its expiry: its units are asked once more with `want`, for a load
@@ -65,6 +131,17 @@ pub(crate) struct AskAgain {
     pub(crate) at: WallTime,
 }
 
+/// A listing's copy of a row that took the record over, as rule 1 of the module doc reads it.
+pub(super) struct Takeover {
+    /// When its request left.
+    pub(super) asked: WallTime,
+    /// What its unit's rows report.
+    pub(super) reports: Reports,
+    pub(super) updated_at: Option<Timestamp>,
+    /// When the status the row holds was asked, where that status names reviewers.
+    pub(super) reviewers_asked: Option<WallTime>,
+}
+
 /// The overlays the row table holds (module doc).
 #[derive(Default)]
 pub(super) struct Overlays {
@@ -72,9 +149,10 @@ pub(super) struct Overlays {
 }
 
 impl Overlays {
-    /// Lays `overlay` from now on; `want` asks its units again at its expiry.
-    pub(super) fn push(&mut self, overlay: Overlay, want: Want) {
-        self.laid.push(Laid { overlay, want, is_asked_again: false });
+    /// Lays `overlay` from now on; `want` asks its units again at its expiry; `before` is the held
+    /// copy's update time where it was asked before the write.
+    pub(super) fn push(&mut self, overlay: Overlay, want: Want, before: Option<Timestamp>) {
+        self.laid.push(Laid { overlay, want, is_asked_again: false, before });
     }
 
     /// Drops every overlay; returns their rows.
@@ -94,6 +172,51 @@ impl Overlays {
             }
         }
         asks
+    }
+
+    /// Ends the overlays of `key` that `copy` carries (module doc, rule 1); true when one ended.
+    pub(super) fn end_by_copy(&mut self, key: &PullRequestKey, copy: &Takeover) -> bool {
+        let ends = |laid: &Laid| {
+            let overlay = &laid.overlay;
+            let is_later = match (laid.before, copy.updated_at) {
+                (Some(before), Some(updated)) => updated > before,
+                _ => true,
+            };
+            let is_shown_by_status = overlay.part.is_on_reviewers()
+                && copy.reviewers_asked.is_some_and(|asked| asked < overlay.expires);
+            overlay.row == *key
+                && overlay.expires <= copy.asked
+                && overlay.part.is_carried_by(copy.reports)
+                && is_later
+                && !is_shown_by_status
+        };
+        !self.take(ends).is_empty()
+    }
+
+    /// Ends the vote and reviewer overlays of `key` that expired at or before `asked`, the ask
+    /// time of a requested status that names reviewers (module doc, rule 2); true when one ended.
+    pub(super) fn end_by_status(&mut self, key: &PullRequestKey, asked: WallTime) -> bool {
+        let ends = |laid: &Laid| {
+            laid.overlay.row == *key
+                && laid.overlay.part.is_on_reviewers()
+                && laid.overlay.expires <= asked
+        };
+        !self.take(ends).is_empty()
+    }
+
+    /// An overlay lies on a row past its expiry at `now`.
+    pub(super) fn has_expired(&self, now: WallTime) -> bool {
+        self.laid.iter().any(|laid| laid.overlay.expires <= now)
+    }
+
+    /// The earliest expiry of a vote or reviewer overlay on `key`: the row's status is asked once
+    /// when it passed (module doc).
+    pub(super) fn awaits(&self, key: &PullRequestKey) -> Option<WallTime> {
+        self.laid
+            .iter()
+            .filter(|laid| laid.overlay.row == *key && laid.overlay.part.is_on_reviewers())
+            .map(|laid| laid.overlay.expires)
+            .min()
     }
 
     /// Drops the overlays `ends` picks; returns their rows, empty when none ended.

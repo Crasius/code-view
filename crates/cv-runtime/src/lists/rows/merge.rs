@@ -4,19 +4,22 @@
 use review_core::listing::{Reports, ReviewerReport};
 use review_core::{DiffStat, PullRequestDetail, PullRequestSummary, Reviewer, Timestamp, WallTime};
 
+use super::Guard;
+
 /// Rules 2 to 4 of the module doc: whether `row`, asked for at `asked`, takes over from `held`
-/// at `now`. A held copy asked after `now` was asked before the wall clock was set back: the
-/// incoming one is the newer.
-pub(super) fn takes_over(
+/// at `now`, and why not. A held copy asked after `now` was asked before the wall clock was set
+/// back: the incoming one is the newer.
+pub(super) fn guard(
     row: &PullRequestSummary,
     asked: WallTime,
     held: &PullRequestSummary,
     held_asked: WallTime,
     now: WallTime,
-) -> bool {
+) -> Guard {
+    let took = |takes: bool, refused: Guard| if takes { Guard::Took } else { refused };
     match (row.updated_at, held.updated_at) {
-        (Some(incoming), Some(kept)) if incoming != kept => incoming > kept,
-        _ => is_newer_ask(asked, held_asked, now),
+        (Some(incoming), Some(kept)) if incoming != kept => took(incoming > kept, Guard::Behind),
+        _ => took(is_newer_ask(asked, held_asked, now), Guard::AskedEarlier),
     }
 }
 
@@ -89,7 +92,7 @@ fn reviewers_over(
 /// not its own: both name a head, the heads differ, and the held copy is older (its update time
 /// is earlier, or one of the two carries none). The one proof for a listing that reports neither
 /// and for a detail (module doc).
-fn is_other_commit(incoming: &PullRequestSummary, held: &PullRequestSummary) -> bool {
+pub(super) fn is_other_commit(incoming: &PullRequestSummary, held: &PullRequestSummary) -> bool {
     let is_other_head = matches!(
         (&incoming.head_sha, &held.head_sha),
         (Some(head), Some(held_head)) if head != held_head

@@ -53,7 +53,7 @@ use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
     Apply, ConnectionStamp, DetailBy, Engine, HeldStatus, Lease, ListKey, ListStore, ListView,
-    Marks, Parts, Presence, Reason, Restored, Schedule, Source, UnitKey, Want,
+    Marks, Parts, Presence, Reason, Restored, Schedule, Source, UnitKey, Want, WrittenPart,
 };
 use cv_runtime::route::PullRequestKey;
 use egui::Event;
@@ -387,11 +387,17 @@ impl Lists {
         self.units_reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// An own write that succeeded at `written`: `change` shows on the row of `key` in every list
-    /// at once and asks the units that list it for a later answer; it shows until one of them takes
-    /// an answer asked after the writes' settle window (`overlay.rs`).
-    pub fn apply_write(&self, key: PullRequestKey, written: WallTime, change: Apply) {
-        let overlay = overlay::of_write(key, change, written, SETTLE_WINDOW);
+    /// An own write of `part` of the row of `key` that succeeded at `written`: `change` shows on
+    /// the row in every list at once and asks the units that list it for a later answer; past the
+    /// writes' settle window it shows until an answer that can carry `part` ends it (`overlay.rs`).
+    pub fn apply_write(
+        &self,
+        key: PullRequestKey,
+        written: WallTime,
+        part: WrittenPart,
+        change: Apply,
+    ) {
+        let overlay = overlay::of_write(key, change, part, written, SETTLE_WINDOW);
         self.store.overlay(overlay, overlay::AFTER_A_WRITE);
     }
 

@@ -105,19 +105,42 @@ impl State {
         }
     }
 
-    /// The overlays at `now` (`rows.rs`): the units that list the row of one that reached its
-    /// expiry are asked once more; one past its bound leaves.
+    /// The overlays at `now` (`rows/overlays.rs`): the units that list the row of one that reached
+    /// its expiry are asked once more, and where no unit lists it the overlay ends (rule 3); one
+    /// past its bound leaves.
     pub(crate) fn expire(&mut self, now: WallTime) {
         let (is_changed, asks) = self.rows.expire(now);
         if !is_changed && asks.is_empty() {
             return;
         }
         let tick = self.touch();
+        let mut is_unlisted = false;
         for ask in asks {
             let listing = self.units.values_mut().flat_map(HashMap::values_mut);
+            let mut is_listed = false;
             for record in listing.filter(|record| record.ids.contains(&ask.row)) {
                 record.want(ask.want, ask.at, tick);
+                is_listed = true;
             }
+            is_unlisted |= !is_listed;
+        }
+        if is_unlisted {
+            self.end_unlisted(now);
+        }
+    }
+
+    /// The overlays past their expiry at `now` whose row no unit lists any more end
+    /// (`rows/overlays.rs`, rule 3); the change count moves when a shown copy changed.
+    pub(crate) fn end_unlisted(&mut self, now: WallTime) {
+        if !self.rows.has_expired(now) {
+            return;
+        }
+        let State { rows, units, .. } = self;
+        let is_listed = |key: &PullRequestKey| {
+            units.values().flat_map(HashMap::values).any(|record| record.ids.contains(key))
+        };
+        if rows.end_unlisted(now, is_listed) {
+            self.touch();
         }
     }
 

@@ -18,7 +18,8 @@ use super::leases::Lease;
 use super::persist::{self, Restored};
 use super::policy::SHOWN;
 use super::rows::{
-    AskUnder, DetailBy, HeldStatus, Incoming, Observation, Overlay, StatusPart, is_shared_moved,
+    AskUnder, DetailBy, Guard, HeldStatus, Incoming, Observation, Overlay, StatusPart,
+    is_shared_moved,
 };
 use super::state::{State, key_of};
 use super::units::{Answered, Want};
@@ -218,8 +219,10 @@ impl ListStore {
     }
 
     /// Takes in one status answer: the part of each row it asked for (module doc of
-    /// `rows/status.rs`). Weighed before the lock; moves the statuses' count only, never the change
-    /// count, a unit's content or a row's copy, so nothing is saved for it.
+    /// `rows/status.rs`). Weighed before the lock; moves the statuses' count, never a unit's
+    /// content or a row's copy, so nothing is saved for it. The change count moves only where a
+    /// status that names reviewers ended a write of the user's and so changed a row lists show
+    /// (`rows/overlays.rs`, rule 2).
     pub fn learn_status(&self, parts: Vec<(PullRequestKey, StatusPart)>) {
         let now = self.clock.wall();
         let weighed: Vec<(PullRequestKey, Arc<StatusPart>, usize)> = parts
@@ -230,8 +233,12 @@ impl ListStore {
             })
             .collect();
         let mut state = self.lock();
+        let mut is_shown = false;
         for (key, part, weight) in weighed {
-            state.rows.learn_status(&key, part, weight, now);
+            is_shown |= state.rows.learn_status(&key, part, weight, now);
+        }
+        if is_shown {
+            state.touch();
         }
     }
 
@@ -313,9 +320,6 @@ impl ListStore {
             }
             ids.push(key);
         }
-        // An answer asked at or after an overlay's expiry ends it, whether the unit still lists
-        // the row or listed it before (a merge leaves the open list).
-        rows.settle(asked, |key| ids.contains(key) || record.ids.contains(key));
         record.answered(
             asked,
             now,
@@ -332,6 +336,8 @@ impl ListStore {
             }
         }
         state.take_found(unit, found, kind, tick);
+        // A row the answer left may be listed by no unit any more (`rows/overlays.rs`, rule 3).
+        state.end_unlisted(now);
         state.evict();
         Merged::Taken
     }
@@ -407,7 +413,7 @@ impl ListStore {
             return;
         };
         let taken = state.rows.observe(key, Incoming::Detail(row, by), asked, weight, now);
-        if !taken.took {
+        if taken.guard != Guard::Took {
             return;
         }
         let is_saved =
@@ -436,8 +442,8 @@ impl ListStore {
     /// Lays a write of the user's on its row (the module doc of `rows.rs`), and asks every unit
     /// that lists the row with `want` for a load sent after the write: its answer shows the write
     /// before the overlay expires. At the expiry those units are asked once more, and the overlay
-    /// stays until one of them takes an answer asked after it, so the row does not fall back to an
-    /// answer that still lagged.
+    /// stays until an answer that can carry what it wrote ends it (`rows/overlays.rs`), so the row
+    /// does not fall back to an answer that still lagged or cannot show the write.
     pub fn overlay(&self, overlay: Overlay, want: Want) {
         let mut state = self.lock();
         let tick = state.touch();

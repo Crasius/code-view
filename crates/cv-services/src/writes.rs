@@ -297,8 +297,9 @@ pub fn record(
     cache.mark_outdated(&pull_request_part(&storage_key, ""));
     if written.is_for_lists(now) {
         let change = change.clone();
+        let part = change.part();
         let apply: Apply = Arc::new(move |row| change.apply_summary(row) == Outcome::Changed);
-        services.lists.apply_write(key.clone(), written_wall, apply);
+        services.lists.apply_write(key.clone(), written_wall, part, apply);
     }
     true
 }

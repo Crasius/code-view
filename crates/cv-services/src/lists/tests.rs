@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cv_runtime::lists::policy::{KEPT, SHOWN};
-use cv_runtime::lists::{ConnectionStamp, DetailBy, Fetcher, Lease, ListKey, ListState, Want};
+use cv_runtime::lists::{
+    ConnectionStamp, DetailBy, Fetcher, Lease, ListKey, ListState, Want, WrittenPart,
+};
 use cv_runtime::route::PullRequestKey;
 use cv_testkit::ScratchDir;
 use cv_testkit::clock::ManualClock;
@@ -459,7 +461,7 @@ fn a_write_shows_at_once_and_ends_with_an_answer_after_the_settle_window() {
         row.title = "Renamed".to_owned();
         is_changed
     });
-    rig.services.lists.apply_write(pr("gh", 1), START, rename);
+    rig.services.lists.apply_write(pr("gh", 1), START, WrittenPart::Row, rename);
     assert_eq!((title(&rig), shown(&rig)), ("Renamed".to_owned(), "Renamed".to_owned()));
 
     rig.clock.advance(SETTLE_WINDOW.saturating_sub(Duration::from_secs(1)));

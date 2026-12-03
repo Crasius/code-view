@@ -33,6 +33,9 @@ pub(crate) struct StatusRow {
     pub held: Option<Arc<StatusPart>>,
     /// A listing sent after the held status overrules it (`cv_runtime::lists::columns`).
     pub is_overruled: bool,
+    /// The earliest expiry of a vote or reviewer write of the user's still laid on the row
+    /// (`HeldStatus::awaits`): past it the row asks once for a status asked after it.
+    pub awaits: Option<WallTime>,
     /// The wall clock of the frame that reads the row: its renewal and its failure are decided
     /// against it (the parent module's doc).
     pub now: WallTime,
@@ -62,6 +65,7 @@ impl StatusRow {
             fingerprint: fingerprint(summary),
             held: held.map(|held| Arc::clone(&held.part)),
             is_overruled: columns.is_overruled,
+            awaits: held.and_then(|held| held.awaits),
             now,
         }
     }
