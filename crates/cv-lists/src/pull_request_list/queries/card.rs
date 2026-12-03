@@ -3,8 +3,8 @@
 //! lists service's view ([`Shown`], `view.rs`); how current it is, whether the owner's refresh of
 //! it runs, and what each of its sources says ([`Source`]).
 
-use cv_runtime::lists::ListKey;
 use cv_runtime::lists::policy::Schedule;
+use cv_runtime::lists::{HeldStatus, ListKey};
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use review_core::http::Api;
@@ -208,6 +208,17 @@ impl ConnectionResult {
     /// another list; "{source}: {failure}".
     pub(crate) fn row_failure(&self, repository: &str, number: u64) -> Option<&str> {
         self.shown.row_failures.get(repository)?.get(&number).map(String::as_str)
+    }
+
+    /// The status the lists hold for the row stored under `storage_key`, as the card last read it
+    /// (`view.rs`): a lookup, no lock.
+    pub(crate) fn status(&self, storage_key: &str) -> Option<&HeldStatus> {
+        self.shown.statuses.get(storage_key)
+    }
+
+    /// The card lists the row stored under `storage_key`, or it leaves the card.
+    pub(crate) fn lists(&self, storage_key: &str) -> bool {
+        self.shown.statuses.lists(storage_key)
     }
 
     /// Why the card has no rows: a unit failed and none answered.

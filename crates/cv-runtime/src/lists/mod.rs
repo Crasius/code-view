@@ -17,6 +17,10 @@
 //!   (checks and line counts while the head is the same); a saved copy adopted at a start stands
 //!   whole; the user's writes lie on top as overlays until they expire or a reload by hand; no
 //!   answer retires them.
+//! - **Row statuses** (`rows/status.rs`): a row's checks and votes as the app last read them are
+//!   one state for every list, beside the row's copy and in memory only; an older ask never
+//!   replaces a newer one, and one function decides what a list shows of the status and the
+//!   listing (`columns`).
 //! - **Membership** (`entry.rs`): a full answer replaces its unit's ids, a delta adds and updates.
 //!   A view lists a row when a unit of its entry names it, the entry's [`Keep`] rule holds and the
 //!   state filter lists the row's state now: a merge seen on the pull request page leaves every
@@ -57,8 +61,11 @@ pub use entry::{ConnectionStamp, ListKey, ListState, ListView, UnitKey, UnitNote
 pub use leases::Lease;
 pub use persist::{Restored, restore};
 pub use policy::{Cause, ConnectionFacts, Decision, Presence, Reason, Refusal, Schedule};
-pub use rows::{Apply, Observation, Overlay, Source, take_shared};
-pub use store::{ListStore, Merged, UnitFacts};
+pub use rows::{
+    Apply, AskUnder, Checks, Columns, HeldStatus, Observation, Overlay, Source, StatusPart, Under,
+    columns, take_shared,
+};
+pub use store::{ListStore, Marks, Merged, UnitFacts};
 pub use units::{Origin, Pending, UnitError, Want};
 
 /// What the store's tests share: a store on a [`ManualClock`], one connection, lists and units

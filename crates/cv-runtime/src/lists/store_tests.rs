@@ -1327,3 +1327,104 @@ fn a_row_fails_only_when_every_unit_that_names_it_failed() {
     store.fail_unit(&unit_key("repo:acme/app"), at(3), ProviderError::Network("reset".into()));
     assert_eq!(failed(&store, &site, 1).as_deref(), Some("a"), "the same mark as the overview's");
 }
+
+// Row statuses beside the rows (`rows/status.rs`).
+
+/// A status of pull request `number` that passed, asked at `asked` seconds.
+fn status_of(asked: u64) -> crate::lists::StatusPart {
+    let status = review_core::RowStatus {
+        checks: vec![review_core::Check::new("build", review_core::CheckState::Passed)],
+        ..review_core::RowStatus::default()
+    };
+    let under = crate::lists::Under { head: None, rollup: None, listed_at: None, mark: 0 };
+    crate::lists::StatusPart { status: Some(status), asked: at(asked), under }
+}
+
+/// The store at 100 s with the open list of unit `search`, which listed pull requests 1 and 2.
+fn listed_store() -> (ListStore, ListKey) {
+    let (store, clock) = store();
+    clock.advance(Duration::from_secs(100));
+    let open = key(StateFilter::Open);
+    planned(&store, &open, &["search"]);
+    store.merge_answer(&unit_key("search"), at(0), full(vec![row(1), row(2)]));
+    (store, open)
+}
+
+/// The content mark and the bytes of unit `id`.
+fn unit_marks(store: &ListStore, id: &str) -> (u64, usize) {
+    let state = store.lock();
+    let record = &state.units[&stamp()][&UnitId::new(id)];
+    (record.content, record.bytes)
+}
+
+#[test]
+fn a_status_for_an_unknown_row_is_not_kept() {
+    let (store, _) = listed_store();
+    let marks = store.marks();
+    store.learn_status(vec![(pr(9), status_of(10))]);
+    assert_eq!(store.statuses(&[pr(9)]).1, [None]);
+    assert_eq!(store.marks(), marks, "nothing was stored");
+    store.learn_status(vec![(pr(1), status_of(10))]);
+    assert_ne!(store.marks().statuses, marks.statuses, "a stored status moves its own count");
+}
+
+/// A status is in no view and never saved: it moves no change count, no view and no unit's content
+/// mark.
+#[test]
+fn a_status_moves_no_units_content() {
+    let (store, open) = listed_store();
+    let (changes, version, (content, _)) =
+        (store.changes(), store.version(&open), unit_marks(&store, "search"));
+    store.learn_status(vec![(pr(1), status_of(10)), (pr(2), status_of(10))]);
+    assert_eq!(store.changes(), changes, "the store's change count");
+    assert_eq!(store.version(&open), version, "the view");
+    assert_eq!(unit_marks(&store, "search").0, content, "the unit's content mark");
+}
+
+/// The observation, both copies, the reviewers' time and the listing times stand.
+#[test]
+fn a_status_leaves_the_observation_untouched() {
+    let (store, _) = listed_store();
+    let before = |store: &ListStore| {
+        let state = store.lock();
+        let observed = state.rows.observed(&pr(1)).cloned().expect("held");
+        let shown = state.rows.shown(&pr(1)).cloned().expect("held");
+        let saved = state.rows.saved(&pr(1)).expect("held");
+        (observed, shown, saved.named_for(), state.rows.observation(&pr(1)))
+    };
+    let (observed, shown, named_for, observation) = before(&store);
+    let times = |store: &ListStore| {
+        store.statuses(&[pr(1)]).1[0].as_ref().map(|held| (held.checks_listed, held.votes_listed))
+    };
+    store.learn_status(vec![(pr(1), status_of(5))]);
+    // The unit reports neither checks nor votes, so its listing moved neither time.
+    assert_eq!(times(&store), Some((None, None)), "the listing times, after one status");
+    store.learn_status(vec![(pr(1), status_of(10))]);
+    let (after_observed, after_shown, after_named_for, after_observation) = before(&store);
+    assert!(Arc::ptr_eq(&observed, &after_observed), "the observed copy");
+    assert!(Arc::ptr_eq(&shown, &after_shown), "the shown copy");
+    assert_eq!((after_named_for, after_observation), (named_for, observation));
+    assert_eq!(times(&store), Some((None, None)), "the listing times, after two");
+}
+
+#[test]
+fn a_status_leaves_with_its_row() {
+    let (store, _) = listed_store();
+    store.learn_status(vec![(pr(1), status_of(10)), (pr(2), status_of(10))]);
+    store.merge_answer(&unit_key("search"), at(20), full(vec![row(2)]));
+    assert_eq!(store.statuses(&[pr(1)]).1, [None], "the row left");
+    store.merge_answer(&unit_key("search"), at(30), full(vec![row(1), row(2)]));
+    assert_eq!(store.statuses(&[pr(1)]).1, [None], "it came back without one");
+    assert!(store.statuses(&[pr(2)]).1[0].is_some());
+}
+
+/// A unit's bytes take the statuses of its rows in at its next own answer, not at the status's.
+#[test]
+fn a_status_weighs_on_its_units_at_their_next_answer() {
+    let (store, _) = listed_store();
+    let (_, bytes) = unit_marks(&store, "search");
+    store.learn_status(vec![(pr(1), status_of(10))]);
+    assert_eq!(unit_marks(&store, "search").1, bytes, "no weigh pass per status");
+    store.merge_answer(&unit_key("search"), at(20), full(vec![row(1), row(2)]));
+    assert!(unit_marks(&store, "search").1 > bytes, "weighed with the unit's answer");
+}

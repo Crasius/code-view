@@ -25,7 +25,9 @@ const UNLEASED_BUDGET: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct State {
-    /// Moves with every change; views rebuild when it moved.
+    /// Moves with every change; views rebuild when it moved. A row status stored moves the row
+    /// table's own count instead (`Rows::status_rev`), and a unit's `bytes` take statuses in at the
+    /// unit's next own answer only.
     pub(crate) tick: u64,
     /// `None` until the connections are set: until then nothing is pruned.
     pub(crate) connections: Option<HashSet<ConnectionStamp>>,

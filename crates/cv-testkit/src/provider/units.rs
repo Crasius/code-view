@@ -76,7 +76,8 @@ impl Hold {
         self.0.send_replace(true);
     }
 
-    async fn wait(&self) {
+    /// Waits until the gate is released: a scripted answer of the test's own holds here.
+    pub async fn wait(&self) {
         let mut released = self.0.subscribe();
         // The sender lives in `self`, so the wait ends only by the release; the guard it returns
         // goes at once.

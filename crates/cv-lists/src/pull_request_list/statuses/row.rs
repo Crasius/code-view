@@ -1,8 +1,10 @@
-//! A list row as the statuses see it: what its listing tells about its checks and votes, and when
-//! that listing answered (the parent module's doc).
+//! A list row as the statuses see it: what its listing tells about its checks and votes, when that
+//! listing answered, and the status the lists hold for it (the parent module's doc).
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
+use cv_runtime::lists::{Columns, HeldStatus, StatusPart};
 use review_core::{CheckState, ProviderKind, PullRequestSummary, WallTime};
 
 use super::super::queries::ConnectionResult;
@@ -15,7 +17,7 @@ pub(crate) struct StatusRow {
     pub has_token: bool,
     pub repository_key: String,
     pub number: u64,
-    /// The pull request's storage key: answers are kept by it.
+    /// The pull request's storage key: the page's requests and failures are kept by it.
     pub storage_key: String,
     /// When the listing that shows the row last answered, its own answer or another page's it
     /// caught up with; `None` before any.
@@ -27,14 +29,25 @@ pub(crate) struct StatusRow {
     pub waits_for_listing: bool,
     /// What the listing tells about the pull request: head, update time, state, votes, rollup.
     pub fingerprint: u64,
+    /// The status the lists hold for the row, as its card last read it.
+    pub held: Option<Arc<StatusPart>>,
+    /// A listing sent after the held status overrules it (`cv_runtime::lists::columns`).
+    pub is_overruled: bool,
+    /// The wall clock of the frame that reads the row: its renewal and its failure are decided
+    /// against it (the parent module's doc).
+    pub now: WallTime,
 }
 
 impl StatusRow {
-    /// `summary`, stored under `storage_key`, as `card` shows it.
+    /// `summary`, stored under `storage_key`, as `card` shows it at `now` with the status `held`,
+    /// whose `columns` say whether its listing overrules it.
     pub(crate) fn new(
         card: &ConnectionResult,
         storage_key: String,
         summary: &PullRequestSummary,
+        held: Option<&HeldStatus>,
+        columns: &Columns<'_>,
+        now: WallTime,
     ) -> Self {
         Self {
             connection_id: card.connection_id.clone(),
@@ -47,6 +60,9 @@ impl StatusRow {
             rollup: summary.checks.map(CheckState::from),
             waits_for_listing: card.is_saved() && card.refresh_error().is_none(),
             fingerprint: fingerprint(summary),
+            held: held.map(|held| Arc::clone(&held.part)),
+            is_overruled: columns.is_overruled,
+            now,
         }
     }
 }

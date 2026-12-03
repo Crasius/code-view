@@ -20,8 +20,8 @@
 //!   (GitHub's search index trails its REST API). Until an answer confirms an effect, every newly
 //!   arrived detail and thread list for that pull request gets it applied again
 //!   ([`Writes::settle_detail`], [`Writes::settle_threads`]); one that shows it retires it for its
-//!   kind. A row's votes from its checks get the reviewer effects ([`Writes::settle_reviewers`])
-//!   until the window ends or a reload by hand.
+//!   kind. A row's votes from its checks get the reviewer effects through the lists' overlay, which
+//!   lies on the row's status as on its copy (`cv_runtime::lists`), until the overlay ends.
 //! - A later write of the same thing (a second vote, reopening after a close) replaces the earlier
 //!   entry. A reload by hand (F5, Refresh) retires the entries it reloads: the user asked for the
 //!   host's word.
@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use review_core::{
-    AutoComplete, Label, PullRequestDetail, PullRequestState, ReviewThread, ReviewVote, Reviewer,
+    AutoComplete, Label, PullRequestDetail, PullRequestState, ReviewThread, ReviewVote,
     ThreadStatus, UserIdentity,
 };
 
@@ -201,25 +201,6 @@ impl Writes {
                 Outcome::Shown => written.is_threads_settled |= answer != Answer::Shown,
                 Outcome::Unrelated => {}
             }
-        }
-        is_changed
-    }
-
-    /// Applies the reviewer effects on the pull request `storage_key` names to `reviewers`, a
-    /// list row's votes that its checks brought; true when they changed.
-    pub fn settle_reviewers(
-        &self,
-        storage_key: &str,
-        reviewers: &mut Vec<Reviewer>,
-        now: f64,
-    ) -> bool {
-        let mut is_changed = false;
-        for written in self
-            .log
-            .iter()
-            .filter(|written| written.is_for_lists(now) && written.key.storage_key() == storage_key)
-        {
-            is_changed |= written.change.apply_reviewers(reviewers) == Outcome::Changed;
         }
         is_changed
     }

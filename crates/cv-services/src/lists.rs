@@ -31,10 +31,16 @@
 //!   flush it had to skip.
 //! - **Journal** (`journal.rs`): every load and every held load the owner may ask about, the last
 //!   lines in memory and in a file.
+//! - **Row statuses** (`status.rs`): a row's checks and votes are one state for every list, held by
+//!   the store beside the row. One request per row at a time across pages, and its own task writes
+//!   the answer, so it reaches every list whatever became of the page that asked. A status answer
+//!   moves the statuses' own count ([`Lists::marks`]), not [`Lists::changes`]: it rebuilds no view
+//!   and saves nothing.
 
 mod fetch;
 mod journal;
 mod overlay;
+mod status;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -46,8 +52,8 @@ use cv_runtime::background::{Background, Task, TaskPoll};
 use cv_runtime::cache::cold::ColdTier;
 use cv_runtime::lists::policy::KEPT;
 use cv_runtime::lists::{
-    Apply, ConnectionStamp, Engine, Lease, ListKey, ListStore, ListView, Parts, Presence, Reason,
-    Restored, Schedule, Source, UnitKey, Want,
+    Apply, ConnectionStamp, Engine, HeldStatus, Lease, ListKey, ListStore, ListView, Marks, Parts,
+    Presence, Reason, Restored, Schedule, Source, UnitKey, Want,
 };
 use cv_runtime::route::PullRequestKey;
 use egui::Event;
@@ -56,6 +62,7 @@ use review_core::{Clock, Connection, Provider, PullRequestSummary, WallTime};
 
 use self::fetch::{Host, Hosts};
 use self::journal::Journal;
+pub use self::status::{Asking, Begun, Flight, StatusFeed};
 use crate::writes::SETTLE_WINDOW;
 
 /// How long the app's exit waits for the lists to reach the disk: our number. Past it the exit
@@ -80,6 +87,8 @@ fn seed(_now: WallTime) -> u64 {
 pub struct Lists {
     store: ListStore,
     engine: Engine,
+    /// The row status requests of every page.
+    status_feed: StatusFeed,
     hosts: Arc<Hosts>,
     clock: Arc<dyn Clock>,
     cold: ColdTier,
@@ -108,6 +117,9 @@ pub struct Lists {
     /// Counts the lookups of a connection's stamp (`Self::stamp_lookups`).
     #[cfg(any(test, feature = "test-support"))]
     stamp_lookups: std::sync::atomic::AtomicU64,
+    /// Counts the reads of row statuses (`Self::status_reads`).
+    #[cfg(any(test, feature = "test-support"))]
+    status_reads: std::sync::atomic::AtomicU64,
 }
 
 /// What the loads of one list do now ([`Lists::activity`]).
@@ -150,6 +162,7 @@ impl Lists {
         });
         Self {
             saved: store.changes(),
+            status_feed: StatusFeed::new(store.clone()),
             store,
             engine,
             hosts,
@@ -168,6 +181,8 @@ impl Lists {
             units_reads: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
             stamp_lookups: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            status_reads: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -279,6 +294,32 @@ impl Lists {
     /// reading again only when it moved.
     pub fn changes(&self) -> u64 {
         self.store.changes()
+    }
+
+    /// The change count and the row statuses' count (module doc): a list's read of its statuses
+    /// is due only when either moved.
+    pub fn marks(&self) -> Marks {
+        self.store.marks()
+    }
+
+    /// The statuses of the rows `keys`, in their order, with the marks they were read at; counted
+    /// for the tests (`Self::status_reads`).
+    pub fn statuses(&self, keys: &[PullRequestKey]) -> (Marks, Vec<Option<HeldStatus>>) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.status_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.store.statuses(keys)
+    }
+
+    /// How often a list read row statuses: a card reads them when the marks moved, never per
+    /// frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn status_reads(&self) -> u64 {
+        self.status_reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The row status requests of every page (`status.rs`).
+    pub fn status_feed(&self) -> &StatusFeed {
+        &self.status_feed
     }
 
     /// Up to `limit` rows, one per pull request, that match `text` by title, author, repository,
