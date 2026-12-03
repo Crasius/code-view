@@ -26,8 +26,8 @@ pub(in crate::pull_request_list) fn failed_keys(results: &[ConnectionResult]) ->
     failed.filter_map(|card| card.key().cloned()).collect()
 }
 
-/// A card shows a saved copy, an answer older than a lease that appears loads, or no answer of its
-/// own: a preview of rows other lists brought has no age. The owner expanding it asks for a load.
+/// The card as synced is stale ([`is_stale`]); a preview of rows other lists brought has no age.
+/// The owner expanding it asks for a load.
 pub(in crate::pull_request_list) fn is_due(card: &ConnectionResult, services: &Services) -> bool {
     is_stale(card.is_saved(), card.answered_wall(), services.wall_now())
 }

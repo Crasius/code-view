@@ -330,10 +330,11 @@ impl Leasing {
             // load that lands between the reads shows as neither served nor flying and the card's
             // ask is owed a second time. Only a key in the set reads the flight (no lock for one
             // off it, which is never owed here).
-            let is_flying = keys.contains(key) && lists.is_loading(key);
+            let is_leased = keys.contains(key);
+            let is_flying = is_leased && lists.is_loading(key);
             if lists.is_served(key, *at) {
                 served.push(key.clone());
-            } else if keys.contains(key) && !is_flying && !lists.is_checking(key) {
+            } else if is_leased && !is_flying && !lists.is_checking(key) {
                 owed.push(key.clone());
             }
         }
