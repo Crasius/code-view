@@ -272,6 +272,63 @@ fn a_held_path_answers_after_release() {
 }
 
 #[test]
+fn a_hold_lets_one_answer_go_at_a_time_and_counts_the_most_held() {
+    let host = GitHubListHost::start(World::generated(3, 1, 1));
+    let client = Client::to(host.uri());
+    let held = host.script().hold("/api/v3/users/*");
+    let pending: Vec<_> = ["org-01", "org-02", "org-03"]
+        .map(|owner| {
+            client
+                .runtime
+                .spawn(answer(client.http.get(client.url(&format!("/api/v3/users/{owner}")))))
+        })
+        .into();
+    cv_testkit::poll_until("three held answers", || held.waiting() == 3);
+    held.release_one();
+    cv_testkit::poll_until("one answer let go", || held.waiting() == 2);
+    cv_testkit::poll_until("its request ends", || {
+        pending.iter().filter(|task| task.is_finished()).count() == 1
+    });
+    assert_eq!(held.most_waiting(), 3, "three waited at one time");
+    let late = client.runtime.spawn(answer(client.http.get(client.url("/api/v3/users/ada"))));
+    cv_testkit::poll_until("a later answer held too", || held.waiting() == 3);
+    assert_eq!(held.most_waiting(), 3, "never more than three at one time");
+    held.release_one();
+    held.release_one();
+    cv_testkit::poll_until("two more let go", || held.waiting() == 1);
+    held.release();
+    for task in pending.into_iter().chain([late]) {
+        assert_eq!(client.runtime.block_on(task).expect("the request ends").status, 200);
+    }
+    assert_eq!(held.most_waiting(), 3);
+}
+
+#[test]
+#[should_panic(expected = "no held answer to release")]
+fn releasing_one_with_nothing_held_is_refused() {
+    let host = GitHubListHost::start(World::generated(1, 1, 1));
+    host.script().hold("/api/v3/user").release_one();
+}
+
+#[test]
+fn the_log_picks_requests_by_their_query() {
+    let host = GitHubListHost::start(World::generated(2, 1, 2));
+    let client = Client::to(host.uri());
+    search(&client, "is:pr involves:@me is:open", 100, None);
+    search(&client, "is:pr org:org-01 org:org-02 is:open", 100, None);
+    search(&client, "is:pr org:org-02 is:open", 100, None);
+    client.get("/api/v3/user/orgs?per_page=100");
+    let log = host.script().log();
+    let owners = log.with_query("/api/graphql#search", "org:");
+    let seqs: Vec<usize> = owners.iter().map(|entry| entry.seq).collect();
+    assert_eq!(seqs, [1, 2], "{log}");
+    assert_eq!(owners[0].query, "is:pr org:org-01 org:org-02 is:open");
+    assert_eq!(log.with_query("/api/graphql#search", "involves:@me").len(), 1);
+    assert_eq!(log.with_query("/api/v3/user/orgs", "per_page=100").len(), 1, "the URL's query");
+    assert!(log.with_query("/api/graphql#statuses", "org:").is_empty(), "the target counts");
+}
+
+#[test]
 #[should_panic(expected = "one hold at a time")]
 fn a_second_open_hold_is_refused() {
     let host = GitHubListHost::start(World::generated(1, 1, 1));

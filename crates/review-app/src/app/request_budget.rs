@@ -561,6 +561,14 @@ fn rate_limit_banner_retries_now() {
     });
     pump(&mut harness, 1.0);
     assert!(!has(&harness, "is rate-limiting"), "the banner is gone once the host answers");
+    // The rows' line counts and checks are asked once the rows show, the line counts in the
+    // background class: under load they can still be on their way after the pump, and leaving the
+    // list for Settings drops what has not started. The totals below count them, so the
+    // walkthrough waits until the host has seen both before it leaves.
+    wait_until_unsettled(&mut harness, "the rows' line counts and checks", |_| {
+        let sent = fixture.recorder.endpoints("limited");
+        sent.contains_key(GRAPHQL) && sent.contains_key(STATUSES)
+    });
     let limited = fixture.recorder.endpoints("limited");
     assert_eq!(
         limited.get("GET /api/v4/groups/group/merge_requests").copied(),

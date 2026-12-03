@@ -1,0 +1,281 @@
+//! What the owner names loads first (plan D9, section 4.1), in the whole app on the scripted hosts:
+//! the overview's repository filter, a collapsed card the owner expands, a role switch that reads
+//! the units "All" already holds, the footer of a cut card and the repository page that opens with
+//! the rows other lists brought. Each test asserts what the screen shows and the host's ordered
+//! log; an answer the test keeps back is held at the host (`Script::hold`), and the waits step
+//! frames for a signal while it is held, never for the lists to be quiet.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{AccessKitNode, NodeT, Queryable};
+use review_store::AppSettings;
+
+use super::super::ReviewApp;
+use super::super::walkthrough::{
+    app_with, has, press, press_role, pump, saved_paths, settle_background, step, wait_until,
+    wait_until_unsettled,
+};
+use super::hosts::{GitHubListHost, GitLabListHost, World};
+use super::scale::{journal, label, rows, slot};
+use cv_runtime::route::Route;
+use cv_testkit::{Clicks, ScratchDir};
+use egui::accesskit::Role;
+
+/// Every list request of the GitHub host: the searches, the repositories' pull requests, the user,
+/// the organizations and the owners' kinds.
+const GITHUB_LISTS: [&str; 5] = [
+    "/api/graphql#search",
+    "/api/v3/repos/*/pulls",
+    "/api/v3/user",
+    "/api/v3/user/orgs",
+    "/api/v3/users/*",
+];
+/// Every list request of the GitLab host: the group, project and own listings.
+const GITLAB_LISTS: &str = "/api/v4/*merge_requests";
+
+/// The whole app on `connection` saved, with `stars` of it starred and `collapsed` connections
+/// collapsed, in a window of `size` at a quarter second a frame.
+fn app(
+    scratch: &ScratchDir,
+    connection: &review_core::Connection,
+    stars: &[String],
+    collapsed: bool,
+    size: [f32; 2],
+) -> Harness<'static, ReviewApp> {
+    let paths = saved_paths(scratch, std::slice::from_ref(connection));
+    let mut settings = AppSettings::default();
+    for repository in stars {
+        settings.favorites.toggle(&connection.id, repository);
+    }
+    if collapsed {
+        settings.collapsed_connections.insert(connection.id.clone());
+    }
+    settings.save(&paths.settings_file()).expect("save the settings");
+    let builder = Harness::builder().with_size(size).with_step_dt(0.25);
+    app_with(builder, paths, cv_providers::create_provider)
+}
+
+/// Whether a header of the page counts its rows (", 4 pull requests, expanded").
+fn counts(harness: &Harness<'_, ReviewApp>) -> bool {
+    harness.query_all_by_label_contains(" pull requests, ").next().is_some()
+        || harness.query_all_by_label_contains(" pull request, ").next().is_some()
+}
+
+/// Whether a label that holds `name` says its list loads ("Pull requests: Loading", a card's
+/// header "…, expanded, loading").
+fn says_loading(harness: &Harness<'_, ReviewApp>, name: &str) -> bool {
+    harness.query_all_by_label_contains(name).any(|node| {
+        let label = node.accesskit_node().label().unwrap_or_default();
+        label.to_lowercase().contains("loading")
+    })
+}
+
+/// Ten owners with a repository each on GitHub, nine of them starred, their listings held until
+/// the request gate's six slots are full and three more wait in the gate. The owner picks the
+/// tenth repository in the repository filter: its listing is the first list request after the
+/// pick, ahead of the starred listings queued before it, as soon as one slot frees, and its rows
+/// show while the rest is held.
+#[test]
+fn a_repository_filter_loads_that_repository_first() {
+    let host = GitHubListHost::start(World::generated(10, 1, 2));
+    let starred: Vec<String> = (1..=9).map(|owner| format!("org-0{owner}/repo-01")).collect();
+    let listings = host.script().hold("/api/v3/repos/org-0*");
+    let scratch = ScratchDir::new("named-filter");
+    let connection = host.connection("github", "Scripted GitHub");
+    let mut harness = app(&scratch, &connection, &starred, false, [1440.0, 6_000.0]);
+    let log = host.script().log();
+    let filtered = "org-10/repo-01";
+    wait_until_unsettled(&mut harness, "the starred listings held, the own rows in", |harness| {
+        listings.waiting() == 6 && rows(harness).contains(&(filtered.to_owned(), 1))
+    });
+
+    press(&mut harness, "Repository: All repositories");
+    log.enter("filter");
+    press(&mut harness, &format!("{filtered}  ·  Scripted GitHub"));
+    wait_until_unsettled(&mut harness, "the filter's card loading", |harness| {
+        says_loading(harness, "Scripted GitHub, ")
+    });
+    assert!(log.in_phase("filter").is_empty(), "the gate's slots are full: {log}");
+    listings.release_one();
+    wait_until_unsettled(&mut harness, "the filtered repository's rows", |harness| {
+        has(harness, &label(filtered, 2)) && has(harness, &label(filtered, 1))
+    });
+    let lists: Vec<_> = log
+        .in_phase("filter")
+        .into_iter()
+        .filter(|entry| GITHUB_LISTS.iter().any(|pattern| entry.is(pattern)))
+        .collect();
+    let first = lists.first().map(|entry| entry.path.clone()).unwrap_or_default();
+    assert_eq!(first, format!("/api/v3/repos/{filtered}/pulls"), "the filter's first: {log}");
+    assert!(listings.waiting() >= 5, "the rest is held: {log}");
+    listings.release();
+}
+
+/// A GitLab connection collapsed from the start asks nothing; expanding its card asks its lists
+/// at once, as the owner's own load (class "user" in the journal).
+#[test]
+fn an_expanded_card_loads_at_once() {
+    let host = GitLabListHost::start(World::generated(2, 1, 2));
+    let scratch = ScratchDir::new("named-expand");
+    let connection = host.connection("gitlab", "Scripted GitLab");
+    let mut harness = app(&scratch, &connection, &[], true, [1440.0, 900.0]);
+    let log = host.script().log();
+    wait_until(&mut harness, "the collapsed card", |harness| {
+        has(harness, "Scripted GitLab, collapsed")
+    });
+    settle_background(&mut harness);
+    pump(&mut harness, 30.0);
+    assert_eq!(
+        log.count(super::hosts::START, GITLAB_LISTS),
+        0,
+        "a collapsed card asks nothing: {log}"
+    );
+
+    log.enter("expand");
+    harness.click_at(harness.get_by_label_contains("Scripted GitLab, collapsed").rect());
+    // Two groups and the owner's two own listings inside them.
+    wait_until_unsettled(&mut harness, "the card's four listings", |_| {
+        log.count("expand", GITLAB_LISTS) == 4
+    });
+    wait_until_unsettled(&mut harness, "the rows of both groups", |harness| {
+        has(harness, &label("org-01/repo-01", 2)) && has(harness, &label("org-02/repo-01", 2))
+    });
+    let journal = journal(&harness);
+    let loads: Vec<&str> = journal.lines().filter(|line| line.contains(" loaded ")).collect();
+    assert_eq!(loads.len(), 4, "four loads: {journal}");
+    assert!(loads.iter().all(|line| line.contains(" user loaded ")), "by the owner: {journal}");
+}
+
+/// GitHub's "All" names the role units, so after it answered a switch to "Created by me" and to
+/// "Assigned to me" shows their rows at once from the units it holds, asks the host nothing, and
+/// the page still says when it checked.
+#[test]
+fn switching_role_shows_current_rows_without_a_load() {
+    let host = GitHubListHost::start(World::generated(2, 2, 4));
+    let scratch = ScratchDir::new("named-role-switch");
+    let mut harness = host.harness(&scratch);
+    let log = host.script().log();
+    // The newest repository's rows, at the top of the page.
+    let (mine, asked, other) =
+        (label("org-01/repo-01", 1), label("org-01/repo-01", 4), label("org-01/repo-01", 2));
+    wait_until_unsettled(&mut harness, "All with every source answered", |harness| {
+        has(harness, &mine) && has(harness, &other) && slot(harness).contains("Checked")
+    });
+
+    log.enter("switch");
+    press(&mut harness, "Created by me");
+    wait_until_unsettled(&mut harness, "the owner's own rows", |harness| {
+        has(harness, &mine) && !has(harness, &other) && !has(harness, &asked)
+    });
+    assert!(slot(&harness).contains("Checked"), "still checked: {}", slot(&harness));
+    press(&mut harness, "Assigned to me");
+    wait_until_unsettled(&mut harness, "the review requests", |harness| {
+        has(harness, &asked) && !has(harness, &mine) && !has(harness, &other)
+    });
+    assert!(slot(&harness).contains("Checked"), "still checked: {}", slot(&harness));
+    let lists: Vec<_> = log
+        .in_phase("switch")
+        .into_iter()
+        .filter(|entry| GITHUB_LISTS.iter().any(|pattern| entry.is(pattern)))
+        .collect();
+    assert!(lists.is_empty(), "no list request: {log}");
+}
+
+/// A GitLab group of 120 merge requests in two projects: its listing reads one page of 100, so the
+/// connection's card is cut and its footer says how many rows show, with "Choose repository" (a
+/// window tall enough to lay the footer out). The
+/// button opens the repository picker; choosing a project lists that project's rows, those past
+/// the cut included, with one request.
+#[test]
+fn a_cut_card_says_so_and_the_repository_filter_lists_the_rest() {
+    let host = GitLabListHost::start(World::generated(1, 2, 60));
+    let scratch = ScratchDir::new("named-cut-card");
+    let connection = host.connection("gitlab", "Scripted GitLab");
+    // Tall enough for the card's footer to be laid out: the list lays out only the rows on screen.
+    let mut harness = app(&scratch, &connection, &[], false, [1440.0, 24_000.0]);
+    let log = host.script().log();
+    let chosen = "org-01/repo-02";
+    wait_until(&mut harness, "the group's page and the own rows", |harness| {
+        rows(harness).len() > 100 && slot(harness).contains("Checked")
+    });
+    settle_background(&mut harness);
+    let shown = rows(&harness);
+    assert!(!shown.contains(&(chosen.to_owned(), 2)), "row 2 is past the cut");
+
+    // The count is the card's own rows (`cards/footer.rs`), not every row of the overview.
+    // A label keeps its text in its value (`cv_widgets::glyph::speak_as`).
+    let value = |node: &AccessKitNode<'_>| node.value().unwrap_or_default();
+    let footer = harness
+        .query_all_by(move |node| value(node).starts_with("Showing the newest "))
+        .next()
+        .map(|node| value(&node.accesskit_node()))
+        .unwrap_or_default();
+    // Every row of the overview is this card's here: the group's page and the own listings.
+    let says = format!("Showing the newest {} pull requests.", shown.len());
+    assert_eq!(footer, says, "the cut card's footer");
+    press_role(&mut harness, Role::Button, "Choose repository");
+    log.enter("pick");
+    press(&mut harness, &format!("{chosen}  ·  Scripted GitLab"));
+    wait_until(&mut harness, "the chosen project's rows", |harness| {
+        rows(harness).contains(&(chosen.to_owned(), 2))
+    });
+    assert!(has(&harness, "Repository: org-01/repo-02"), "the filter is set");
+    let lists: Vec<_> =
+        log.in_phase("pick").into_iter().filter(|entry| entry.is(GITLAB_LISTS)).collect();
+    assert_eq!(lists.len(), 1, "one request: {log}");
+    assert!(lists[0].is("/api/v4/projects/*/merge_requests"), "the project's listing: {log}");
+}
+
+/// The repository page opens with the rows the overview's units brought, on its first frame:
+/// no count (the page counts its rows nowhere) and "Loading"; it asks its own unit once, as the
+/// owner's load, and says it checked once that answered.
+#[test]
+fn a_repository_page_opens_with_known_rows_and_checks_its_own_unit() {
+    let host = GitHubListHost::start(World::generated(2, 2, 4));
+    let scratch = ScratchDir::new("named-repository-page");
+    let mut harness = host.harness(&scratch);
+    let log = host.script().log();
+    let repository = "org-01/repo-02";
+    wait_until(&mut harness, "every row of the overview", |harness| {
+        let rows = rows(harness);
+        (1..=4).all(|number| rows.contains(&(repository.to_owned(), number)))
+    });
+    settle_background(&mut harness);
+
+    let page = host.script().hold("/api/v3/repos/*");
+    log.enter("open");
+    let route = Route::RepositoryPullRequests {
+        connection_id: "github".to_owned(),
+        repository_key: repository.to_owned(),
+    };
+    harness.state_mut().navigator.go(route);
+    step(&mut harness);
+    let known = (1..=4).all(|number| has(&harness, &label(repository, number)));
+    assert!(known, "the known rows on the first frame");
+    assert!(!counts(&harness), "no count from known rows");
+    wait_until_unsettled(&mut harness, "the page's own listing held", |_| page.waiting() == 1);
+    assert!(says_loading(&harness, ""), "the page says it loads: {}", slot(&harness));
+    assert!(!counts(&harness), "no count while its own unit has not answered");
+    page.release();
+    // The page has no header that counts its rows: its own status says it checked.
+    let checked = format!("{repository}: Checked");
+    wait_until_unsettled(&mut harness, "its own unit checked", |harness| {
+        harness.query_all_by_label_contains(&checked).next().is_some()
+    });
+    assert!((1..=4).all(|number| has(&harness, &label(repository, number))), "the rows stay");
+    assert!(!counts(&harness), "no count on the repository page");
+    // `GET /user` is no list: the page reads the signed-in user (reported, not pinned here).
+    let lists: Vec<_> = log
+        .in_phase("open")
+        .into_iter()
+        .filter(|entry| GITHUB_LISTS.iter().any(|pattern| entry.is(pattern)))
+        .filter(|entry| !entry.is("/api/v3/user"))
+        .collect();
+    let paths: Vec<&str> = lists.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, [format!("/api/v3/repos/{repository}/pulls")], "its own unit once: {log}");
+    let journal = journal(&harness);
+    let own = journal.lines().filter(|line| line.contains(repository) && line.contains(" loaded "));
+    assert!(
+        own.clone().count() == 1 && own.clone().all(|line| line.contains(" user loaded ")),
+        "{journal}"
+    );
+}
