@@ -24,7 +24,9 @@
 //! - **A repository page the owner opened**: its lists without an answer of their own in this run
 //!   are owed as by the owner's refresh, so the first frame that leases them asks them by the owner;
 //!   one whose load flies (the Favorites lane's, or the page's own before the owner left and came
-//!   back) is not asked again, its load answers it. The rows other lists brought show meanwhile
+//!   back) is not asked again, its load answers it. When that load ends and the list still has no
+//!   answer of this run (it failed), the owner's ask is owed then and goes out at once, in class
+//!   `User`, not at the retry step. The rows other lists brought show meanwhile
 //!   (`Lists::view`, known rows). Opened by hand means
 //!   the shown page built its cards for the first time (a navigation: the menu, a row's or a
 //!   section's arrow, a footer, back and forward) or for a state the owner switched to on it
@@ -70,6 +72,9 @@ pub(crate) struct Leasing {
     owed: HashSet<ListKey>,
     /// The keys the owner asked and not seen served yet, with when they were asked.
     asked: HashMap<ListKey, WallTime>,
+    /// The lists a page the owner opened did not ask because their load flew: once it ended
+    /// without an answer, the owner's ask is owed (module doc).
+    waiting: HashSet<ListKey>,
     /// Failed cards the page's Retry leases until their load landed.
     retrying: HashSet<ListKey>,
     /// The cards of the last-used other state filter, kept current in the background.
@@ -211,6 +216,7 @@ impl Leasing {
         self.other.retain(|key| !is_of(key));
         self.owed.retain(|key| !is_of(key));
         self.asked.retain(|key, _| !is_of(key));
+        self.waiting.retain(|key| !is_of(key));
         self.retrying.retain(|key| !is_of(key));
     }
 
@@ -230,8 +236,12 @@ impl Leasing {
     /// repository page the owner opened (`Asked::ByOwner`: the shown page, on its first build with
     /// a list or the owner's state switch) owes its lists without an answer of their own in this
     /// run the owner's refresh, unless a load of theirs flies: that load answers them, and a second
-    /// request would ask the host the same again. A rebuild the app makes (a connection changed, a
-    /// read-ahead, the overview's, whose groups ask when expanded) asks nothing (module doc).
+    /// request would ask the host the same again. Such a list waits for its load; when the load
+    /// ends without an answer, the owner's ask is owed then ([`Self::follow_asks`]). The flight is
+    /// read before the view, as `Engine::decide` reads them: a landing writes the store before it
+    /// leaves the flight, so a load that lands between the two reads shows as answered. A rebuild
+    /// the app makes (a connection changed, a read-ahead, the overview's, whose groups ask when
+    /// expanded) asks nothing (module doc).
     pub(super) fn rebuilt(&mut self, services: &Services, keys: &HashSet<&ListKey>, asked: Asked) {
         let is_switch = std::mem::take(&mut self.is_switched);
         let by_hand = asked == Asked::ByOwner && !keys.is_empty();
@@ -239,13 +249,19 @@ impl Leasing {
         self.is_built |= by_hand;
         self.keep_owed(keys);
         if by_hand && (is_first || is_switch) {
-            let is_answered = |key: &ListKey| {
-                let answered = |note: &UnitNote| note.origin == Some(Origin::Answered);
-                services.lists.view(key).is_some_and(|view| view.units.iter().any(answered))
-            };
-            let is_waiting = |key: &&&ListKey| !is_answered(key) && !services.lists.is_loading(key);
-            let unanswered = keys.iter().filter(is_waiting).map(|key| (*key).clone());
-            self.refresh(services, unanswered.collect::<Vec<_>>());
+            let mut unanswered = Vec::new();
+            for &key in keys {
+                let is_flying = services.lists.is_loading(key);
+                if is_answered(&services.lists, key) {
+                    continue;
+                }
+                if is_flying {
+                    self.waiting.insert(key.clone());
+                } else {
+                    unanswered.push(key.clone());
+                }
+            }
+            self.refresh(services, unanswered);
         }
     }
 
@@ -253,6 +269,7 @@ impl Leasing {
     pub(crate) fn keep_owed(&mut self, keys: &HashSet<&ListKey>) {
         self.owed.retain(|key| keys.contains(key));
         self.asked.retain(|key, _| keys.contains(key));
+        self.waiting.retain(|key| keys.contains(key));
         self.retrying.retain(|key| keys.contains(key));
     }
 
@@ -268,6 +285,12 @@ impl Leasing {
     /// load in flight is owed again. A card off the set keeps its ask, and so does one whose load
     /// flies: that load may still serve it (module doc). A card that left the set while its load
     /// flew lost the owner's want there, and came back before the load landed: it waits for it.
+    /// A list an opened page left to its flying load ([`Self::rebuilt`]) is done once that load
+    /// ended with an answer of this run, whether its card is in the set or not: nothing is asked.
+    /// Ended without one, it is done when its card is in the set: without the owner's want on it,
+    /// the owner's ask is owed. A card off the set keeps waiting; one whose answer this holder did
+    /// not see (it was not set while the answer lasted) is asked by the owner when it comes back
+    /// unanswered. The flight is read first, as there.
     fn follow_asks(&mut self, services: &Services, keys: &[ListKey]) {
         let lists = &services.lists;
         let mut served = Vec::new();
@@ -279,6 +302,21 @@ impl Leasing {
                 owed.push(key.clone());
             }
         }
+        let mut landed = Vec::new();
+        self.waiting.retain(|key| {
+            if lists.is_loading(key) {
+                return true;
+            }
+            if is_answered(lists, key) {
+                return false;
+            }
+            if !keys.contains(key) {
+                return true;
+            }
+            landed.push(key.clone());
+            false
+        });
+        owed.extend(landed.into_iter().filter(|key| !lists.is_checking(key)));
         for key in served.iter().chain(&owed) {
             self.asked.remove(key);
         }
@@ -287,6 +325,12 @@ impl Leasing {
         }
         self.owed.extend(owed);
     }
+}
+
+/// A unit of the list of `key` answered in this run.
+fn is_answered(lists: &Lists, key: &ListKey) -> bool {
+    let answered = |note: &UnitNote| note.origin == Some(Origin::Answered);
+    lists.view(key).is_some_and(|view| view.units.iter().any(answered))
 }
 
 /// `key` names its connection as it is configured now.

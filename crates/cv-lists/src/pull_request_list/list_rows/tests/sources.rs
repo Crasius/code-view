@@ -134,9 +134,15 @@ fn shared_unit(repository: &str) -> String {
 
 /// The repository page's unit of `repository` in its default filters.
 fn repository_unit(repository: &str) -> String {
+    repository_unit_in(repository, ListFilters::default().repository_state)
+}
+
+/// The repository page's unit of `repository` in the state filter `state`.
+fn repository_unit_in(repository: &str, state: StateFilter) -> String {
     let source =
         ListSource::Repository { connection_id: "gl".into(), repository_key: repository.into() };
-    let (scope, state) = PullRequestListPage::new(source).query(&ListFilters::default());
+    let filters = ListFilters { repository_state: state, ..ListFilters::default() };
+    let (scope, state) = PullRequestListPage::new(source).query(&filters);
     let ask = crate::pull_request_list::queries::ask(scope, state, Some(repository.to_owned()));
     ask_unit(&ask).id.to_string()
 }

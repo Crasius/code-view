@@ -14,19 +14,11 @@ use std::collections::hash_map::Entry as Slot;
 use review_core::listing::ErrorKind;
 
 use super::super::units::UnitError;
-use super::UnitNote;
 use crate::route::PullRequestKey;
 
 /// The unit's last load failed for a reason other than a host's rate limit.
 pub(super) fn is_failure(error: Option<&UnitError>) -> bool {
     error.is_some_and(|error| error.kind != ErrorKind::RateLimited)
-}
-
-impl UnitNote {
-    /// The unit's last load failed for a reason other than a host's rate limit.
-    pub(super) fn is_failed(&self) -> bool {
-        is_failure(self.error.as_ref())
-    }
 }
 
 /// Per row the view lists: the index of the note that marks it failed, if one does (module doc).

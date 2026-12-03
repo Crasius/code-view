@@ -35,7 +35,7 @@ use review_core::http::Api;
 use review_core::listing::{Keep, Rank, Truncated, UnitId, Window};
 use review_core::{AccessProblem, PullRequestScope, PullRequestSummary, StateFilter, WallTime};
 
-use self::failures::Marks;
+use self::failures::{Marks, is_failure};
 use self::found::FoundUnits;
 use self::notes::{note, state_of, truncated};
 use super::rows::Rows;
@@ -294,7 +294,7 @@ impl Entry {
         let mut marks = Marks::default();
         let mut shown: Vec<Arc<PullRequestSummary>> = Vec::new();
         for (index, record) in records.iter().enumerate() {
-            let is_failed = notes[index].is_failed();
+            let is_failed = is_failure(notes[index].error.as_ref());
             for id in record.iter().flat_map(|record| &record.ids) {
                 if !marks.name(id, index, is_failed) {
                     continue;

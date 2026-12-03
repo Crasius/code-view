@@ -1,6 +1,6 @@
 //! What a list page asks when the owner opens it: one request for a list without an answer, none
-//! more while a load of its unit flies, and a list restored from disk without its unit is planned
-//! and asked again.
+//! more while a load of its unit flies unless that load fails, and a list restored from disk
+//! without its unit is planned and asked again.
 
 use std::time::Duration;
 
@@ -70,6 +70,85 @@ fn a_page_opened_while_its_unit_loads_sends_no_second_request() {
     assert!(has(&harness, "Change 1"));
     assert!(has(&harness, "acme/app: Checked"), "the answer is the list's");
     assert!(!has(&harness, "acme/app: Checking"), "no request of the owner's waits");
+}
+
+/// Regression (review of round b's fix2, entry 1): the repository page opened while the Favorites
+/// lane's load of the same unit flew skipped the owner's ask, and when that load failed nothing
+/// asked: the page the owner just opened said "Not updated" until the retry step. The owner's ask
+/// is owed once the flying load ended without an answer, and goes out at once in class `User`,
+/// without a click and before the retry step (the clock stands still).
+#[test]
+fn an_opened_page_whose_flying_load_fails_is_asked_at_once() {
+    let hold = Hold::default();
+    let shared = shared_unit("acme/app");
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(), Vec::new())
+        .failing(&shared, network())
+        .held(&shared, &hold);
+    let host = Host { shares_units: true, ..Host::new(answers) };
+    let mut harness = page("sources-open-load-fails", ListSource::Overview, &host, &["acme/app"]);
+    cv_testkit::poll_until("the lane's load of the repository", || {
+        harness.step();
+        host.asked(&shared) == 1
+    });
+    harness.state().clock.advance(Duration::from_secs(1));
+    harness.state_mut().page = PullRequestListPage::after(repository_page("acme/app"), None);
+    harness.run_steps(3);
+    assert_eq!(host.asked(&shared), 1, "the flying load answers the page");
+    let key = harness.state().page.queries.cards()[0].key().cloned().expect("a list");
+
+    hold.release();
+    cv_testkit::poll_until("the flying load failed", || {
+        harness.step();
+        let view = harness.state_mut().services().lists.view(&key);
+        view.is_some_and(|view| view.units.iter().any(|note| note.error.is_some()))
+    });
+    harness.run_steps(5);
+    settle(&mut harness);
+    assert_eq!(host.asked(&shared), 2, "the owner's ask goes out once the load failed");
+    let classes = known::load_classes(&mut harness, "acme/app");
+    assert_eq!(classes.last().map(String::as_str), Some("user"), "{classes:?}");
+}
+
+/// Review of round b's fix3: the same for the owner's state switch on a shown repository page.
+/// Merged's first load still flies (held) when the owner switches back to Open and on to Merged
+/// again: the switch leaves Merged to that load, and when it fails the owner's ask goes out at
+/// once in class `User`, without a click and before the retry step (the clock stands still).
+#[test]
+fn a_state_switch_onto_a_list_whose_flying_load_fails_is_asked_at_once() {
+    let hold = Hold::default();
+    let merged = repository_unit_in("acme/app", StateFilter::Merged);
+    let answers = UnitAnswers::default()
+        .rows(&repository_unit("acme/app"), vec![samples::summary("acme/app", 1)])
+        .failing(&merged, network())
+        .held(&merged, &hold);
+    let host = Host::new(answers);
+    let mut harness = page("sources-switch-load-fails", repository_page("acme/app"), &host, &[]);
+    settle(&mut harness);
+
+    harness.state_mut().services().settings.list_filters.repository_state = StateFilter::Merged;
+    cv_testkit::poll_until("Merged's first load", || {
+        harness.step();
+        host.asked(&merged) == 1
+    });
+    harness.state_mut().services().settings.list_filters.repository_state = StateFilter::Open;
+    harness.run_steps(3);
+    harness.state_mut().services().settings.list_filters.repository_state = StateFilter::Merged;
+    harness.run_steps(3);
+    assert_eq!(host.asked(&merged), 1, "the flying load answers the switched-to list");
+    let key = harness.state().page.queries.cards()[0].key().cloned().expect("a list");
+
+    hold.release();
+    cv_testkit::poll_until("the flying load failed", || {
+        harness.step();
+        let view = harness.state_mut().services().lists.view(&key);
+        view.is_some_and(|view| view.units.iter().any(|note| note.error.is_some()))
+    });
+    harness.run_steps(5);
+    settle(&mut harness);
+    assert_eq!(host.asked(&merged), 2, "the owner's ask goes out once the load failed");
+    let classes = known::load_classes(&mut harness, "acme/app");
+    assert_eq!(classes.last().map(String::as_str), Some("user"), "{classes:?}");
 }
 
 /// Regression (review of round b's last round, entry 8, second case): repository A, then B, then

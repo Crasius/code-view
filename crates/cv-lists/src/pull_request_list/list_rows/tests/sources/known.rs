@@ -158,28 +158,117 @@ fn a_collapsed_lane_over_saved_known_rows_names_no_state() {
     hold.release();
 }
 
-/// Regression (review of round b's fix, should-fix 2): a card whose own list never answered and
-/// whose unit our quota guard held said "Checked {age} · slowed" with the age of the rows other
-/// lists brought. Without an answer of its own it names no age, also when they came from disk.
+/// Regression (review of round b's fix, should-fix 2; review of its fix2, entry 5): a card whose
+/// own list never answered and whose unit our quota guard held said "Checked {age} · slowed" with
+/// the age of the rows other lists brought. Through the page: the overview brought `acme/app`'s
+/// row, the host's quota of the connection runs low, and with the window minimized the overview's
+/// filter on `acme/app` leases its list as a kept one, which the guard holds. The card shows the
+/// row and names no state; shown again, the list loads and its own answer names its age.
 #[test]
 fn a_held_own_list_under_known_rows_names_no_age() {
+    let filtered = favorite_unit("acme/app");
+    let own = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(), vec![samples::summary("acme/app", 1)])
+        .rows(&filtered, own);
+    let host = Host::new(answers);
+    let mut harness = overview("sources-known-slowed", &host);
+    harness.step();
+    let origin = low_quota(&mut harness, "gl");
+    let services = harness.state_mut().services();
+    let on_host =
+        services.connection("gl").cloned().map(|it| Connection { base_url: origin, ..it });
+    services.connections.upsert(on_host.expect("the connection")).expect("saved");
+    settle(&mut harness);
+    assert!(has(&harness, "Change 1"), "the overview's row");
+
+    set_minimized(&mut harness, true);
+    harness.state_mut().is_hidden = true;
+    let filter = Some(("gl".into(), "acme/app".into()));
+    harness.state_mut().services().settings.list_filters.repository = filter;
+    cv_testkit::poll_until("our quota guard holds the filter's list", || {
+        harness.step();
+        let lists = &harness.state_mut().services().lists;
+        lists.journal().any(|line| line.contains(" acme/app ") && line.contains("held:slowed"))
+    });
+    harness.state_mut().is_hidden = false;
+    harness.run_steps(2);
+    assert!(has(&harness, "Change 1"), "the row the overview brought");
+    assert_eq!(card_state(&harness), None, "no age and no state of other lists");
+    assert_eq!(host.asked(&filtered), 0, "held");
+
+    set_minimized(&mut harness, false);
+    cv_testkit::poll_until("the filter's own answer", || {
+        harness.step();
+        has(&harness, "Change 2")
+    });
+    settle(&mut harness);
+    let state = card_state(&harness);
+    assert!(matches!(state, Some(CardFreshness::Checked { .. })), "{state:?}");
+}
+
+/// A card of rows other lists brought, as `sync` builds it (no age of its own): quiet it names
+/// nothing, while its own list loads it says so.
+#[test]
+fn a_card_of_known_rows_names_only_its_own_load() {
     use crate::pull_request_list::queries::ConnectionResult;
-    let now = START.plus(std::time::Duration::from_secs(600));
-    let moment = Moment::at(now);
-    let known = |is_saved| {
+    let moment = Moment::at(START);
+    let known = || {
         let rows = vec![samples::summary("acme/app", 1)];
-        ConnectionResult::loaded_for_test("gl", ProviderKind::GitLab, rows)
-            .answered_at_for_test(START, is_saved)
-            .known_for_test()
+        ConnectionResult::loaded_for_test("gl", ProviderKind::GitLab, rows).known_for_test()
     };
-    let slowed = known(false).slowed_for_test(now.plus(std::time::Duration::from_secs(300)));
-    assert_eq!(card_freshness::of(&slowed, &moment), None, "held by the guard");
-    assert_eq!(card_freshness::of(&known(true), &moment), None, "rows from disk");
-    assert_eq!(card_freshness::of(&known(false), &moment), None, "rows of this run");
-    let mut loading = known(true);
+    assert_eq!(card_freshness::of(&known(), &moment), None);
+    let mut loading = known();
     loading.loading_for_test(false);
     let state = card_freshness::of(&loading, &moment);
     assert_eq!(state, Some(CardFreshness::Loading { done: 0, of: 1, pending: Vec::new() }));
+}
+
+/// The window's minimized state from the next frame on.
+fn set_minimized(harness: &mut Harness<'_, Scene>, is_minimized: bool) {
+    let viewport = harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+    viewport.minimized = Some(is_minimized);
+}
+
+/// The quota our guard reads for the connection `connection_id`: a host on loopback answers one
+/// request of the connection's with 100 of 2,000 requests left (5 %) until a reset in an hour.
+/// Returns the host's origin, which the connection must name for its lists to read that quota.
+fn low_quota(harness: &mut Harness<'_, Scene>, connection_id: &str) -> String {
+    use std::io::{Read, Write};
+
+    use cv_runtime::background::TaskPoll;
+    use review_core::http::image::{Anonymous, Validators, fetch};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let origin = format!("http://{}", listener.local_addr().expect("bound"));
+    let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let reset = since_epoch.expect("after the epoch").as_secs() + 3_600;
+    // Detached: it ends with its one answer.
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("the request");
+        let (mut request, mut buffer) = (Vec::new(), [0; 1024]);
+        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).expect("read");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nRateLimit-Limit: 2000\r\nRateLimit-Remaining: 100\r\n\
+             RateLimit-Reset: {reset}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(answer.as_bytes()).expect("answered");
+    });
+    let (url, id) = (format!("{origin}/quota"), connection_id.to_owned());
+    let mut task = harness.state_mut().services().background.spawn(async move {
+        let known = Validators::default();
+        let fetched = fetch(&url, "*/*", 1_024, &known, &Anonymous);
+        // Only the quota its headers named counts; the body is empty.
+        let _answer = review_core::http::for_connection(&id, fetched).await;
+    });
+    cv_testkit::poll_until("the host's quota read", || !matches!(task.poll(), TaskPoll::Pending));
+    origin
 }
 
 /// Regression (review of round b's fix, should-fix 5): nothing pinned that the owner's state
