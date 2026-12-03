@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cv_runtime::lists::ListKey;
-use cv_runtime::lists::policy::{BACKGROUND, KEPT};
+use cv_runtime::lists::policy::{BACKGROUND, KEPT, Schedule};
 use cv_services::Services;
 use cv_testkit::clock::ManualClock;
-use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, ask_unit};
+use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, ask_unit, unit};
 use cv_testkit::{ScratchDir, samples};
 use review_core::http::Api;
-use review_core::listing::{ListAsk, UnitRequest, UnitRows};
+use review_core::listing::{Keep, ListAsk, Listed, UnitRequest, UnitRows};
 use review_core::{
     Connection, ProviderError, ProviderKind, PullRequestScope, StateFilter, WallTime,
 };
@@ -187,11 +187,18 @@ type Answer<'a> = Pin<Box<dyn Future<Output = review_core::Result<UnitRows>> + S
 struct Host {
     answers: Arc<Mutex<UnitAnswers>>,
     asked: Arc<Mutex<Vec<String>>>,
+    /// The units every ask lists; none: one unit per ask ([`ask_unit`]).
+    units: Vec<String>,
 }
 
 impl Host {
     fn new(answers: UnitAnswers) -> Self {
         Self { answers: Arc::new(Mutex::new(answers)), ..Self::default() }
+    }
+
+    /// A host that lists `units` for every ask.
+    fn with_units(answers: UnitAnswers, units: &[&str]) -> Self {
+        Self { units: units.iter().map(|&id| id.to_owned()).collect(), ..Self::new(answers) }
     }
 
     fn answer(&self, answers: UnitAnswers) {
@@ -206,6 +213,14 @@ impl Host {
 }
 
 impl Script for Host {
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        let units = match self.units.as_slice() {
+            [] => vec![ask_unit(ask)],
+            ids => ids.iter().map(|id| unit(id)).collect(),
+        };
+        Listed { units, keep: Keep::All }
+    }
+
     fn load_unit<'host, 'request, 'async_trait>(
         &'host self,
         request: &'request UnitRequest,
@@ -269,13 +284,19 @@ impl Rig {
         Self { services, queries, favorites, clock, _scratch: scratch }
     }
 
-    fn frame(&mut self) {
+    /// The start of a frame: the cards built and synced with the lists' views.
+    fn sync(&mut self) {
         let Self { services, queries, favorites, .. } = self;
         let (scope, state) = (PullRequestScope::Visible, StateFilter::Open);
         queries.ensure(services, &ListSource::Overview, scope, state, Asked::ByOwner);
         favorites.ensure(services, scope, state);
         queries.sync(services, super::view::Reader::Shown);
         favorites.sync(services, super::view::Reader::Shown);
+    }
+
+    fn frame(&mut self) {
+        self.sync();
+        let Self { services, queries, favorites, .. } = self;
         queries.lease(services, &BTreeSet::from(["gl".to_owned()]));
         favorites.lease(services, true);
         let ctx = services.background.ctx();
@@ -409,6 +430,63 @@ fn an_expanded_card_whose_flying_load_fails_is_asked_by_the_owner() {
     let loads = rig.loads_of(&open);
     assert_eq!(host.asked(&open), 2, "the failed load and the owner's ask: {loads:?}");
     assert!(loads.iter().any(|line| line.contains(" user loaded")), "by the owner: {loads:?}");
+}
+
+/// Regression (review of prl-fast-proof-fix2): the card's load landed after the frame's sync, so
+/// the card as synced was due and its load no longer flew when the owner expanded it; the expand
+/// asked the host a second time. The store, read after the flight, shows the fresh answer
+/// (`leases::is_fresh`).
+#[test]
+fn expanding_a_card_whose_load_landed_since_the_sync_asks_nothing_more() {
+    let open = overview_unit();
+    let hold = Hold::default();
+    let answers = UnitAnswers::default().rows(&open, vec![samples::summary("acme/app", 1)]);
+    let host = Host::new(answers.held(&open, &hold));
+    let mut rig = Rig::new("lists-expand-landed-since-sync", &host, &[]);
+    rig.frames_until("the card's first load", |_| host.asked(&open) == 1);
+    let key = card_key(&rig);
+
+    // The frame's sync copies the card while the load is held; the load lands before the click.
+    rig.sync();
+    hold.release();
+    cv_testkit::poll_until("the load to land", || !rig.services.lists.is_loading(&key));
+    let card = &rig.queries.cards()[0];
+    assert!(super::is_due(card, &rig.services), "the card as synced shows no answer yet");
+    rig.queries.expand(&rig.services, "gl");
+    rig.settle(&key);
+    let loads = rig.loads_of(&open);
+    assert_eq!(host.asked(&open), 1, "the landed load answers the owner: {loads:?}");
+}
+
+/// A card of two units, one of whose loads flies, is expanded once its answer is older than a
+/// lease's `on_lease`: the flight is the list's (`leases`, module doc), so the owner asks neither
+/// unit. The flying unit's load answers the card; the other unit loads in its lease's class, not
+/// by the owner.
+#[test]
+fn expanding_a_card_of_two_units_one_flying_asks_neither_by_the_owner() {
+    let (flying, idle) = ("group:a", "group:b");
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows(flying, vec![samples::summary("acme/app", 1)])
+        .rows(idle, vec![samples::summary("acme/lib", 2)]);
+    let host = Host::with_units(answers.held(flying, &hold), &[flying, idle]);
+    let mut rig = Rig::new("lists-expand-two-units", &host, &[]);
+    rig.frames_until("the idle unit's answer", |rig| {
+        host.asked(flying) == 1 && !rig.loads_of(idle).is_empty()
+    });
+    let key = card_key(&rig);
+    // The idle unit's answer ages past `on_lease` while the other unit's load flies (the
+    // expand below moves the clock one second more): the card is due.
+    rig.clock.advance(Schedule::unseen().on_lease);
+    assert!(rig.services.lists.is_loading(&key), "held at the host");
+
+    collapse_and_expand_the_card(&mut rig);
+    hold.release();
+    rig.settle(&key);
+    let loads = rig.loads_of(idle);
+    assert_eq!(host.asked(flying), 1, "the flying load answers the card: {loads:?}");
+    let by_owner = loads.iter().filter(|line| line.contains(" user loaded")).count();
+    assert_eq!(by_owner, 0, "the owner asked neither unit: {loads:?}");
 }
 
 /// Regression (review of prl-interest-b-fix2): with gone repositories of two connections behind

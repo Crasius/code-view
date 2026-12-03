@@ -22,7 +22,7 @@ use cv_runtime::lists::{ConnectionStamp, ListKey};
 use cv_services::Services;
 use review_core::{PullRequestScope, PullRequestSummary, StateFilter};
 
-use super::queries::leases::{Leasing, Names};
+use super::queries::leases::{self, Leasing, Names};
 use super::queries::{self, ConnectionResult, Listing, view};
 
 /// What the cards were built for; a change rebuilds the cards whose key changed.
@@ -151,11 +151,15 @@ impl FavoriteQueries {
 
     /// The lane was expanded (a user action): the owner asks for every card without a fresh answer,
     /// except one whose load flies; that load answers the owner, and when it ends without an answer
-    /// of this run the owner's ask goes out then (`Leasing::ask_unless_flying`).
+    /// of this run the owner's ask goes out then (`Leasing::ask_unless_flying`). The cards as the
+    /// frame's sync copied them say which are due; the store, read after the flight, says whether
+    /// a load landed since (`leases::is_fresh`).
     pub(crate) fn expand(&mut self, services: &Services) {
         let due = self.results.iter().filter(|card| queries::is_due(card, services));
         let keys = due.filter_map(|card| card.key().cloned()).collect::<Vec<_>>();
-        self.leasing.ask_unless_flying(services, keys, |_, _| false);
+        let now = services.wall_now();
+        self.leasing
+            .ask_unless_flying(services, keys, |lists, key| leases::is_fresh(lists, key, now));
     }
 
     /// The owner's Refresh or Retry of the lane: every card, the leased ones now, the failed ones

@@ -261,11 +261,13 @@ fn describe(window: &str, frames: &[f32]) -> String {
 /// The frame cost of 80 starred repositories landing at once. A whole-app frame
 /// (`Harness::step`: UI and the lists' tick, no rendering) is timed in three windows: while the
 /// listings are held (the empty cards, [`BENCH_FRAMES`]), from the release until the rows landed
-/// (each frame in which the lists' journal grew merged rows: a load that ends writes one line), and
+/// (a frame merged rows when the lists' journal grew in it or in the frame before, since a load
+/// journaled at one frame's end merges in the next frame's sync, or when the rows on screen
+/// changed in it), and
 /// at rest ([`BENCH_FRAMES`] once the background work ended untimed; a load that lands in it fails
 /// the bench). The window is tall enough to lay every card out each frame, so a frame's own cost
 /// is mostly that layout. Besides each window's percentiles it prints three numbers: how many
-/// frames merged rows, the worst of them, and what that worst frame adds to the median frame at
+/// frames merged rows (and of them, how many grew the journal), the worst of them, and what that worst frame adds to the median frame at
 /// rest. Without a frame that merged rows it fails. Our bound, asserted only in a build without
 /// debug assertions: the worst adds at most `BUDGET_165_HZ_MS`. A debug build prints the numbers.
 #[test]
@@ -296,14 +298,21 @@ fn frame_budget_eighty_favorites_land() {
     let landed = "Favorites (80 repositories), 80 pull requests";
     let started = Instant::now();
     let (mut landing, mut merging) = (Vec::new(), Vec::new());
+    // A landing journaled at the end of one frame's tick merges its rows in the next frame's sync:
+    // a frame counts as merging when the journal grew in it or in the frame before, or when the
+    // rows on screen changed in it. `journaled` counts the frames whose own tick grew the journal.
+    let (mut grew_before, mut journaled) = (false, 0);
     while !has(&harness, landed) {
         assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "the 80 rows never landed");
-        let before = journal_end(&harness);
+        let (before, shown) = (journal_end(&harness), rows(&harness).len());
         let frame = timed_frame(&mut harness);
         landing.push(frame);
-        if journal_end(&harness) != before {
+        let grew = journal_end(&harness) != before;
+        journaled += usize::from(grew);
+        if grew || grew_before || rows(&harness).len() != shown {
             merging.push(frame);
         }
+        grew_before = grew;
     }
     // The rows' checks and the overview's own loads still land after the header counts 80.
     settle_background(&mut harness);
@@ -318,7 +327,8 @@ fn frame_budget_eighty_favorites_land() {
     let worst = merging.iter().copied().fold(0.0, f32::max);
     let added = worst - Percentiles::of(rest).p50;
     println!(
-        "{} frames merged rows, the worst {worst:.2} ms, {added:.2} ms over the median at rest",
+        "{} frames merged rows ({journaled} grew the journal), the worst {worst:.2} ms, \
+         {added:.2} ms over the median at rest",
         merging.len()
     );
     assert!(!merging.is_empty(), "no frame merged rows");

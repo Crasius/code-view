@@ -715,10 +715,14 @@ impl Gate {
 /// A release past the held answers is refused: with one answer held, a second `release_one` would
 /// leave a permit that lets the next request through unheld (`Held::release_one`).
 #[test]
-#[should_panic(expected = "no held answer to release")]
 fn a_release_past_the_held_answers_is_refused() {
     let gate = Gate::default();
     gate.state().waiting = 1;
     gate.release_one();
-    gate.release_one();
+    assert_eq!(gate.state().permits, 1, "the release of the one held answer is taken");
+    let past = std::panic::catch_unwind(|| gate.release_one());
+    let message = past.expect_err("a second release is refused");
+    let message = message.downcast_ref::<&str>().copied().unwrap_or_default();
+    assert_eq!(message, "no held answer to release");
+    assert_eq!(gate.state().permits, 1, "the refused release leaves no permit");
 }

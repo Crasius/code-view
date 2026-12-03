@@ -242,7 +242,9 @@ pub fn slots(origin: &str, api: Api) -> Slots {
 /// Sets how long a request at `origin`'s `api` waits before it goes first inside its own room
 /// (`gate.rs`, the aging; 10 s by default), also before the first request; `Duration::MAX`
 /// switches the aging off. A test seam: a test whose order of classes must hold whatever real time
-/// passes takes it out. No shipped code calls it.
+/// passes takes it out. No shipped code calls it. The gate is the process's: the setting lasts for
+/// the process and is never reset: a later host of the same process on a reused loopback port
+/// inherits it. No walkthrough asserts the aging, so such a host loses nothing a test checks.
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_aging(origin: &str, api: Api, aging: Duration) {
     gate::of(origin, api).set_aging(aging);

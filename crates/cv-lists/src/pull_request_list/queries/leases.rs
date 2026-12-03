@@ -40,7 +40,12 @@
 //!   not asked again, its load answers it, and when that load ends without an answer of this run
 //!   the owner's ask goes out at once ([`Leasing::ask_unless_flying`], the one place of the rule).
 //!   A card with an earlier answer of this run whose flying load fails keeps that answer and is
-//!   not asked; the retry step asks it.
+//!   not asked; the retry step asks it. The flight and the answer are the list's, not a unit's: a
+//!   load of any of its units flying keeps the owner's ask from all of them, and an answer of any
+//!   of its units in this run ends the wait. A card of several units (GitHub's "All", a GitLab
+//!   card of several listings) whose other units are due loads them in its lease's class meanwhile,
+//!   not the owner's: asking those units alone would need each unit's flight, which `Lists` does
+//!   not read out.
 //! - **The page's Retry of failed cards**: a failed card collapsed or below the fold is what the
 //!   header's "Not updated" speaks of. The page's Retry leases it with the shown ones until its
 //!   load landed, answered or failed, and asks it by the owner; a healthy card off screen is still
@@ -48,7 +53,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cv_runtime::lists::policy::{BACKGROUND, KEPT, SHOWN};
+use cv_runtime::lists::policy::{BACKGROUND, KEPT, SHOWN, Schedule};
 use cv_runtime::lists::{ConnectionStamp, Lease, ListKey, Origin, UnitNote, Want};
 use cv_services::Services;
 use cv_services::lists::Lists;
@@ -265,7 +270,9 @@ impl Leasing {
     /// answer of this run, the owner's ask is owed then and goes out at once ([`Self::follow_asks`]).
     /// The others are refreshed ([`Self::refresh`]). The flight is read before `is_done`: a landing
     /// writes the store before it leaves the flight, so a load that lands between the two reads
-    /// shows as done.
+    /// shows as done. That holds only for what `is_done` reads from the store it is handed: a
+    /// caller that chose `keys` from an older copy (an expand, from the frame's sync) passes a
+    /// live read ([`is_fresh`]).
     pub(crate) fn ask_unless_flying(
         &mut self,
         services: &Services,
@@ -357,6 +364,20 @@ impl Leasing {
 fn is_answered(lists: &Lists, key: &ListKey) -> bool {
     let answered = |note: &UnitNote| note.origin == Some(Origin::Answered);
     lists.view(key).is_some_and(|view| view.units.iter().any(answered))
+}
+
+/// The list of `key` shows a fresh answer now: no saved copy of an earlier run, and its oldest
+/// answer no older than a lease's `on_lease` at `now`. The live counterpart of a card's `is_due`
+/// (`queries::card`), which reads the card as the frame's sync copied it: an expand passes this
+/// as its `is_done` ([`Leasing::ask_unless_flying`]), so a load that landed after that sync, or
+/// lands between the flight's read and this one, is not asked again.
+pub(crate) fn is_fresh(lists: &Lists, key: &ListKey, now: WallTime) -> bool {
+    let on_lease = Schedule::unseen().on_lease;
+    lists.view(key).is_some_and(|view| {
+        let is_saved = view.known == Some(Origin::Restored)
+            || view.units.iter().any(|note| note.origin == Some(Origin::Restored));
+        !is_saved && view.age.is_some_and(|at| now.since(at) <= on_lease)
+    })
 }
 
 /// `key` names its connection as it is configured now.
