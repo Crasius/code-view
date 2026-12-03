@@ -161,11 +161,13 @@ impl ConnectionQueries {
         self.leasing.rebuilt(services, &keys, asked);
     }
 
-    /// A group was expanded (a user action): the owner asks for it unless a fresh answer shows.
+    /// A group was expanded (a user action): the owner asks for it unless a fresh answer shows or a
+    /// load of it flies; that load answers the owner, and when it ends without an answer of this
+    /// run the owner's ask goes out then (`Leasing::ask_unless_flying`).
     pub(crate) fn expand(&mut self, services: &Services, connection_id: &str) {
         let card = self.results.iter().find(|result| result.connection_id == connection_id);
         let due = card.filter(|card| is_due(card, services)).and_then(|card| card.key().cloned());
-        self.leasing.refresh(services, due);
+        self.leasing.ask_unless_flying(services, due, |_, _| false);
     }
 
     /// Brings every card up to date with its view, as `reader` reads it, the filtered

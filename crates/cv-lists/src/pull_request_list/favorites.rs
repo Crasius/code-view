@@ -149,11 +149,13 @@ impl FavoriteQueries {
         self.leasing.set(services, HOLDER, keys.collect(), Names::Nothing);
     }
 
-    /// The lane was expanded (a user action): the owner asks for every card without a fresh answer.
+    /// The lane was expanded (a user action): the owner asks for every card without a fresh answer,
+    /// except one whose load flies; that load answers the owner, and when it ends without an answer
+    /// of this run the owner's ask goes out then (`Leasing::ask_unless_flying`).
     pub(crate) fn expand(&mut self, services: &Services) {
         let due = self.results.iter().filter(|card| queries::is_due(card, services));
-        self.leasing
-            .refresh(services, due.filter_map(|card| card.key().cloned()).collect::<Vec<_>>());
+        let keys = due.filter_map(|card| card.key().cloned()).collect::<Vec<_>>();
+        self.leasing.ask_unless_flying(services, keys, |_, _| false);
     }
 
     /// The owner's Refresh or Retry of the lane: every card, the leased ones now, the failed ones
