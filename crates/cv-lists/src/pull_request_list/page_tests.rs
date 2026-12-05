@@ -67,6 +67,11 @@ struct Host {
     /// unit under "All" kept by the account's rows, final. Every other list's plan is final. A
     /// scripted answer of the login unit makes it known, as GitHub's `GET /user` does.
     login: Arc<Mutex<Option<bool>>>,
+    /// A scripted plan no provider makes, for a waiting list that two cards share: `None` not at
+    /// all; `Some(false)` before the [`AWAITED_UNIT`] answered, a starred repository's list is
+    /// planned as its own unit and the awaited one, a plan that awaits the latter; `Some(true)`
+    /// once it answered, as another unit ([`final_unit`]), final.
+    stars_await: Arc<Mutex<Option<bool>>>,
     /// The login of the account the token belongs to; `None` is [`LOGIN`].
     account: Arc<Mutex<Option<String>>>,
     /// How many times the host planned "Created by me" while it planned around the login.
@@ -106,6 +111,15 @@ const LOGIN: &str = "ada";
 
 /// The unit a [`Host`]'s plan awaits before it knows the login, as GitHub's `login` unit.
 const LOGIN_UNIT: &str = "login";
+
+/// The unit a starred repository's plan awaits on a [`Host`] whose `stars_await`.
+const AWAITED_UNIT: &str = "awaited";
+
+/// The unit of the final plan a [`Host`] whose `stars_await` gives the ask that planned `unit`
+/// before the [`AWAITED_UNIT`] answered.
+fn final_unit(unit: &str) -> String {
+    format!("{unit}:final")
+}
 
 /// The unit of the overview's "Created by me" in state Open: a [`Host`]'s plan before it knows the
 /// login names it beside the [`LOGIN_UNIT`].
@@ -243,6 +257,17 @@ impl Script for Host {
             let units = vec![ask_unit(ask), unit(LOGIN_UNIT)];
             return Listed { units, keep: Keep::All, awaits: vec![unit(LOGIN_UNIT).id] };
         }
+        let stars_await = *self.stars_await.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(has_answered), [_]) = (stars_await, ask.repositories.as_slice()) {
+            let own = ask_unit(ask);
+            if has_answered {
+                let id = final_unit(own.id.as_str());
+                let units = vec![ListUnit { id: UnitId::new(&id), label: id, ..own }];
+                return Listed { units, keep: Keep::All, awaits: Vec::new() };
+            }
+            let units = vec![own, unit(AWAITED_UNIT)];
+            return Listed { units, keep: Keep::All, awaits: vec![unit(AWAITED_UNIT).id] };
+        }
         let units = match (ask.repositories.as_slice(), &ask.repository) {
             _ if self.is_split && is_overview => vec![unit("mine:a"), unit("mine:b")],
             ([starred], _) if self.ranks_stars => shared(starred),
@@ -351,11 +376,15 @@ impl Script for Host {
         let id = request.unit.id.as_str();
         let brought =
             brings.iter().find(|(unit, _)| unit == id).map(|(_, brought)| brought.clone());
-        let login = (id == LOGIN_UNIT).then(|| self.login.clone());
+        let awaited = match id {
+            LOGIN_UNIT => Some(self.login.clone()),
+            AWAITED_UNIT => Some(self.stars_await.clone()),
+            _ => None,
+        };
         Box::pin(async move {
             let mut rows = answers.answer(request).await?;
-            if let Some(login) = login {
-                login.lock().unwrap_or_else(PoisonError::into_inner).replace(true);
+            if let Some(awaited) = awaited {
+                awaited.lock().unwrap_or_else(PoisonError::into_inner).replace(true);
             }
             for (number, status) in brought.unwrap_or_default() {
                 let row = rows.rows.iter().find(|row| row.number == number);
@@ -2861,8 +2890,8 @@ fn a_pick_keeps_the_recipe_another_card_planned() {
     assert_eq!(
         moved(&harness),
         (plans + 1, content),
-        "the second card plans nothing: the provider is asked once, for its units' APIs, and the \
-         entry's saved form does not move"
+        "the provider is asked once (the second card's units' APIs) and the entry's saved form \
+         does not move"
     );
     let services = harness.state().services.as_ref().expect("made");
     let view = services.lists.view(&lane_key).expect("the lane's list");
@@ -3066,6 +3095,52 @@ fn a_restart_before_the_login_learns_it_beside_the_restored_recipe() {
     assert_eq!(host.login_plans(), plans, "no plan after the final one");
     assert_eq!(asked(&host, &created_unit()), 0, "{:?}", host.asked());
     assert!(has(&harness, "Change 1"), "the author's row");
+}
+
+/// Two cards on one list whose plan awaits a unit, the lane's and the filter's on the starred
+/// repository, both built before that unit answered: once it answers the one list takes the final
+/// plan, both cards show its rows, and no frame after plans it again. No provider plans a list two
+/// cards share this way today; the host scripts it (`stars_await`) so the store's mechanic keeps
+/// its test.
+#[test]
+fn two_cards_on_one_waiting_list_take_its_final_plan_once() {
+    let own = favorite_unit("acme/app");
+    let hold = Hold::default();
+    let answers = UnitAnswers::default()
+        .rows(&overview_unit(StateFilter::Open), Vec::new())
+        .rows(&own, vec![row("acme/app", 1)])
+        .rows(&final_unit(&own), vec![row("acme/app", 1)])
+        .rows(AWAITED_UNIT, Vec::new())
+        .held(AWAITED_UNIT, &hold);
+    let host = Host::new(answers);
+    *host.stars_await.lock().unwrap_or_else(PoisonError::into_inner) = Some(false);
+    let setup = Setup::new(&[("gl", &host)]).starring("gl", &["acme/app"]);
+    let mut harness = page("lists-two-cards-final-plan", setup);
+    until_the_row_shows(&mut harness);
+    filter(&mut harness, Some("acme/app"));
+    let key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    step_until(&mut harness, "the filter's card", |harness| {
+        harness.state().card("gl").key() == Some(&key)
+    });
+    // The held awaited unit flies: the lists do not settle before its release.
+    harness.run_steps(5);
+    assert_eq!(recipe(&harness, &key), [own.as_str(), AWAITED_UNIT], "not final yet");
+
+    hold.release();
+    step_until(&mut harness, "the final plan", |harness| is_final(harness, &key));
+    settle(&mut harness);
+    assert_eq!(recipe(&harness, &key), [final_unit(&own)], "the final plan");
+    let rows = |card: &ConnectionResult| card.rows().map(<[PullRequestSummary]>::len);
+    assert_eq!(rows(harness.state().favorite("acme/app")), Some(1), "the lane's rows");
+    assert_eq!(rows(harness.state().card("gl")), Some(1), "the filter's rows");
+    let held = |harness: &Harness<'_, Scene>| {
+        let services = harness.state().services.as_ref().expect("made in the first frame");
+        (host.plans(), services.lists.entry_content(&key))
+    };
+    let before = held(&harness);
+    harness.run_steps(10);
+    assert_eq!(held(&harness), before, "no plan after the final one, and the entry stays");
+    assert_eq!(recipe(&harness, &key), [final_unit(&own)], "the final plan stays");
 }
 
 /// Regression (review of prl-units-tidy, entry 7): while the login unit could not answer (offline,
