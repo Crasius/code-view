@@ -78,12 +78,15 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
         log.count(START, LISTS[1]) >= repositories.len() && is_involved()
     });
     assert_eq!(log.count(START, LISTS[1]), 80, "one listing per starred repository: {log}");
-    assert_card_on_screen(&harness);
     // The hour begins once every request of the first load is on the host's record: the rows'
     // statuses and line counts and the searches of the other lists follow the listings above by
     // a number of frames that depends on when each answer lands.
     let requests = || log.entries().len();
     frames_until_at_rest(&mut harness, "the first load at rest", requests);
+    // Asserted at rest, not in the frame that sent the first loads: that frame was drawn before
+    // them, and a card whose load has not started says nothing yet. Where the saved lists' read
+    // outlasts the start (a loaded machine), that is the frame the wait above ends on.
+    assert_card_on_screen(&harness);
     // At rest is no proof that nothing of the first load falls due later. The four lists' searches
     // and the 80 listings are pinned exactly. The line counts hold in every order of answers: no
     // row is read twice, so at most 80 reads. A search row brings its line counts as GitHub's
