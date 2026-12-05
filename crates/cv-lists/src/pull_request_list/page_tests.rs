@@ -18,7 +18,9 @@ use cv_testkit::provider::{
 use cv_testkit::{ScratchDir, samples};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use review_core::listing::{Keep, ListAsk, Listed, ListedStatus, Rank, UnitRequest, UnitRows};
+use review_core::listing::{
+    Keep, ListAsk, ListUnit, Listed, ListedStatus, Rank, UnitId, UnitRequest, UnitRows,
+};
 use review_core::{
     Check, CheckState, Clock, Connection, ProviderError, ProviderKind, PullRequestDetail,
     PullRequestScope, PullRequestState, PullRequestSummary, RepositoryInfo, Reviewer, RowStatus,
@@ -55,15 +57,15 @@ struct Host {
     asked: Arc<Mutex<Vec<String>>>,
     is_split: bool,
     ranks_stars: bool,
-    /// Plans a starred repository's ask anew from now on, as GitHub does once it knows the login:
-    /// another unit ([`replanned_unit`]) whose rows the list keeps by author.
+    /// A host whose plan for an ask changed: from now on every ask is planned as another unit
+    /// ([`replanned_unit`]) whose rows the list keeps by author, so a list planned again shows it.
     replans: Arc<Mutex<bool>>,
-    /// Plans "Created by me" (the overview's and a starred repository's) as GitHub does around the
-    /// login: `None` not at all; `Some(false)` before the host named it, the role's own unit and
-    /// the [`LOGIN_UNIT`], a plan that awaits the latter; `Some(true)` once it is known, the list's
-    /// unit under "All" ([`shared_recipe_unit`] for a starred repository) kept by the account's
-    /// rows, final. A scripted answer of the login unit makes it known, as GitHub's `GET /user`
-    /// does.
+    /// Plans the overview's "Created by me" in state Open around the login, as GitHub does (the
+    /// recipe table of `provider-github`'s `pull_requests/units.rs`): `None` not at all;
+    /// `Some(false)` before the host named it, the role's own unit ([`created_unit`]) and the
+    /// [`LOGIN_UNIT`], a plan that awaits the latter; `Some(true)` once it is known, the overview's
+    /// unit under "All" kept by the account's rows, final. Every other list's plan is final. A
+    /// scripted answer of the login unit makes it known, as GitHub's `GET /user` does.
     login: Arc<Mutex<Option<bool>>>,
     /// The login of the account the token belongs to; `None` is [`LOGIN`].
     account: Arc<Mutex<Option<String>>>,
@@ -105,16 +107,11 @@ const LOGIN: &str = "ada";
 /// The unit a [`Host`]'s plan awaits before it knows the login, as GitHub's `login` unit.
 const LOGIN_UNIT: &str = "login";
 
-/// The unit of the starred `repository`'s "Created by me" list in Open once a [`Host`] knows the
-/// login: the unit of its list under "All".
-fn shared_recipe_unit(repository: &str) -> String {
-    favorite_unit_of(repository, PullRequestScope::Visible, StateFilter::Open)
-}
-
-/// The unit of the starred `repository`'s "Created by me" list in Open before a [`Host`] knows the
-/// login: the role's own.
-fn waiting_unit(repository: &str) -> String {
-    favorite_unit_of(repository, PullRequestScope::CreatedByMe, StateFilter::Open)
+/// The unit of the overview's "Created by me" in state Open: a [`Host`]'s plan before it knows the
+/// login names it beside the [`LOGIN_UNIT`].
+fn created_unit() -> String {
+    let ask = super::queries::ask(PullRequestScope::CreatedByMe, StateFilter::Open, None);
+    ask_unit(&ask).id.to_string()
 }
 
 /// What [`Host`] notes for a listing of the connection's repositories.
@@ -223,20 +220,21 @@ impl Script for Host {
             vec![ranked_unit(&id, repository, Rank::Favorite)]
         };
         let replans = *self.replans.lock().unwrap_or_else(PoisonError::into_inner);
-        if replans && ask.repositories.len() == 1 {
+        if replans {
             let planned = ask_unit(ask);
             let id = replanned_unit(planned.id.as_str());
-            let units = vec![ranked_unit(&id, &ask.repositories[0], planned.rank)];
+            let units = vec![ListUnit { id: UnitId::new(&id), label: id, ..planned }];
             return Listed { units, keep: Keep::AuthoredBy("me".into()), awaits: Vec::new() };
         }
         let login = *self.login.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(is_known) = login
+            && is_overview
             && ask.scope == PullRequestScope::CreatedByMe
-            && (is_overview || ask.repositories.len() == 1)
+            && ask.state == StateFilter::Open
         {
             *self.login_plans.lock().unwrap_or_else(PoisonError::into_inner) += 1;
             if is_known {
-                // The shared recipe: the list's unit under "All", kept by the author.
+                // The shared recipe: the overview's unit under "All", kept by the author.
                 let all = ListAsk { scope: PullRequestScope::Visible, ..ask.clone() };
                 let account = self.account.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let keep = Keep::AuthoredBy(account.unwrap_or_else(|| LOGIN.into()));
@@ -2834,7 +2832,8 @@ fn a_filter_on_a_loading_starred_repository_names_it_once() {
 /// Regression (second review of round a's fix, entry 2): every card built for a list set its
 /// recipe, so the filter's card on a starred repository planned the lane's list again; a provider
 /// whose plan for that ask changed meanwhile rewrote the shared entry, and the lane's unit left
-/// with its rows. A card plans only a list without a final recipe: one key, one final plan.
+/// with its rows. A card plans only a list without a final recipe: one key, one final plan, and
+/// the second card's provider call (for its units' APIs) leaves the entry's saved form as it was.
 #[test]
 fn a_pick_keeps_the_recipe_another_card_planned() {
     let app = favorite_unit_of("acme/app", PullRequestScope::CreatedByMe, StateFilter::Open);
@@ -2849,9 +2848,22 @@ fn a_pick_keeps_the_recipe_another_card_planned() {
     let mut harness = page("lists-filter-keeps-recipe", setup);
     settle(&mut harness);
     let lane_key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    let moved = |harness: &Harness<'_, Scene>| {
+        let services = harness.state().services.as_ref().expect("made in the first frame");
+        (host.plans(), services.lists.entry_content(&lane_key))
+    };
+    let (plans, content) = moved(&harness);
 
     *host.replans.lock().unwrap_or_else(PoisonError::into_inner) = true;
     pick(&mut harness, "acme/app");
+    settle(&mut harness);
+    assert_eq!(harness.state().card("gl").key(), Some(&lane_key), "the second card");
+    assert_eq!(
+        moved(&harness),
+        (plans + 1, content),
+        "the second card plans nothing: the provider is asked once, for its units' APIs, and the \
+         entry's saved form does not move"
+    );
     let services = harness.state().services.as_ref().expect("made");
     let view = services.lists.view(&lane_key).expect("the lane's list");
     let units: Vec<String> = view.units.iter().map(|note| note.id.to_string()).collect();
@@ -2868,30 +2880,26 @@ fn recipe(harness: &Harness<'_, Scene>, key: &ListKey) -> Vec<String> {
     view.units.iter().map(|note| note.id.to_string()).collect()
 }
 
-/// The answers of a page in "Created by me" with `acme/app` starred: its own list and the starred
-/// repository's units before and after the login answer row 1 of `acme/app`, and the login unit
-/// answers, as GitHub's `GET /user` does.
+/// The answers of the overview in "Created by me": its units before and after the login
+/// ([`created_unit`], the unit under "All") answer row 1 of `acme/app`, whose author is the
+/// [`LOGIN`].
 fn created_by_me_answers() -> UnitAnswers {
-    let mine =
-        ask_unit(&super::queries::ask(PullRequestScope::CreatedByMe, StateFilter::Open, None));
     UnitAnswers::default()
-        .rows(mine.id.as_str(), Vec::new())
-        .rows(&overview_unit(StateFilter::Open), Vec::new())
-        .rows(&waiting_unit("acme/app"), vec![row("acme/app", 1)])
-        .rows(&shared_recipe_unit("acme/app"), vec![row("acme/app", 1)])
+        .rows(&created_unit(), vec![row("acme/app", 1)])
+        .rows(&overview_unit(StateFilter::Open), vec![row("acme/app", 1)])
 }
 
-/// The setup of a page in "Created by me" with `acme/app` starred on `host`, which answers
+/// The setup of the overview in "Created by me" on `host`, which answers
 /// [`created_by_me_answers`] and the login unit.
 fn created_by_me(host: &Host) -> Setup {
     host.answer(created_by_me_answers().rows(LOGIN_UNIT, Vec::new()));
     let filters = ListFilters { scope: PullRequestScope::CreatedByMe, ..ListFilters::default() };
-    Setup { filters, ..Setup::new(&[("gl", host)]) }.starring("gl", &["acme/app"])
+    Setup { filters, ..Setup::new(&[("gl", host)]) }
 }
 
-/// The key of the lane's list of `acme/app`.
-fn lane_key(harness: &Harness<'_, Scene>) -> ListKey {
-    harness.state().favorite("acme/app").key().cloned().expect("the lane's list")
+/// The key of the list the overview's card of `gl` shows.
+fn card_key(harness: &Harness<'_, Scene>) -> ListKey {
+    harness.state().card("gl").key().cloned().expect("the card's list")
 }
 
 /// The list of `key` has a final recipe of this run.
@@ -2900,9 +2908,9 @@ fn is_final(harness: &Harness<'_, Scene>, key: &ListKey) -> bool {
     services.lists.has_final_recipe(key)
 }
 
-/// Steps the page until the starred `acme/app` shows its row 1.
-fn until_the_lane_shows(harness: &mut Harness<'_, Scene>) {
-    step_until(harness, "the lane's rows", |harness| {
+/// Steps the page until it shows row 1 of `acme/app`.
+fn until_the_row_shows(harness: &mut Harness<'_, Scene>) {
+    step_until(harness, "the row", |harness| {
         harness.state().services.is_some() && has(harness, "Change 1")
     });
 }
@@ -2919,32 +2927,29 @@ fn a_rebuilt_card_keeps_the_recipe_until_the_plan_is_final() {
     let hold = Hold::default();
     host.answer(created_by_me_answers().rows(LOGIN_UNIT, Vec::new()).held(LOGIN_UNIT, &hold));
     let mut harness = page("lists-rebuilt-final-plan", setup);
-    until_the_lane_shows(&mut harness);
-    let key = lane_key(&harness);
+    until_the_row_shows(&mut harness);
+    let key = card_key(&harness);
     let rebuild = |harness: &mut Harness<'_, Scene>| {
         for state in [StateFilter::Merged, StateFilter::Open] {
             harness.state_mut().services().settings.list_filters.state = state;
             step_until(harness, "the card rebuilt", |harness| {
-                harness.state().favorite("acme/app").key().is_some_and(|key| key.state == state)
+                harness.state().card("gl").key().is_some_and(|key| key.state == state)
             });
         }
     };
     rebuild(&mut harness);
-    assert_eq!(
-        recipe(&harness, &key),
-        [waiting_unit("acme/app").as_str(), LOGIN_UNIT],
-        "not final yet"
-    );
+    assert_eq!(recipe(&harness, &key), [created_unit().as_str(), LOGIN_UNIT], "not final yet");
 
     hold.release();
     settle(&mut harness);
-    assert_eq!(recipe(&harness, &key), [shared_recipe_unit("acme/app")], "the final plan");
+    let shared = overview_unit(StateFilter::Open);
+    assert_eq!(recipe(&harness, &key), std::slice::from_ref(&shared), "the final plan");
 
     *host.replans.lock().unwrap_or_else(PoisonError::into_inner) = true;
     rebuild(&mut harness);
     settle(&mut harness);
-    assert_eq!(recipe(&harness, &key), [shared_recipe_unit("acme/app")], "planned once");
-    assert!(has(&harness, "Change 1"), "the lane's rows stay");
+    assert_eq!(recipe(&harness, &key), [shared], "planned once");
+    assert!(has(&harness, "Change 1"), "the card's rows stay");
 }
 
 /// A list planned before the login keeps no search of its own once the login is known: its card
@@ -2957,12 +2962,12 @@ fn a_list_planned_before_the_login_takes_the_shared_recipe_once_it_is_known() {
     let host = Host::default();
     host.knows_login(false);
     let setup = created_by_me(&host);
-    let (waiting, shared) = (waiting_unit("acme/app"), shared_recipe_unit("acme/app"));
+    let (waiting, shared) = (created_unit(), overview_unit(StateFilter::Open));
     let hold = Hold::default();
     host.answer(created_by_me_answers().rows(LOGIN_UNIT, Vec::new()).held(&waiting, &hold));
     let mut harness = page("lists-login-shared-recipe", setup);
     step_until(&mut harness, "the final plan during the first load", |harness| {
-        harness.state().services.is_some() && is_final(harness, &lane_key(harness))
+        harness.state().services.is_some() && is_final(harness, &card_key(harness))
     });
     settle(&mut harness);
     assert_eq!((asked(&host, &waiting), asked(&host, &shared)), (1, 1), "{:?}", host.asked());
@@ -2972,7 +2977,7 @@ fn a_list_planned_before_the_login_takes_the_shared_recipe_once_it_is_known() {
     step_until(&mut harness, "the early search's answer", |harness| {
         harness.state().services.as_ref().is_some_and(|services| services.background.running() == 0)
     });
-    harness.state_mut().apply(ListAction::RefreshCard(super::list_rows::FAVORITES_KEY.into()));
+    harness.state_mut().apply(ListAction::RefreshCard("gl".into()));
     settle(&mut harness);
     assert_eq!(
         (asked(&host, &waiting), asked(&host, &shared)),
@@ -2980,7 +2985,7 @@ fn a_list_planned_before_the_login_takes_the_shared_recipe_once_it_is_known() {
         "the shared unit's two loads: {:?}",
         host.asked()
     );
-    assert_eq!(recipe(&harness, &lane_key(&harness)), [shared]);
+    assert_eq!(recipe(&harness, &card_key(&harness)), [shared]);
     assert!(has(&harness, "Change 1"), "the author's row");
 }
 
@@ -3003,7 +3008,7 @@ fn a_restart_before_the_login_keeps_the_restored_recipe() {
 
     host.knows_login(false);
     let hold = Hold::default();
-    let shared = shared_recipe_unit("acme/app");
+    let shared = overview_unit(StateFilter::Open);
     host.answer(
         UnitAnswers::default().rows(&shared, vec![row("acme/app", 1)]).held(&shared, &hold),
     );
@@ -3011,11 +3016,11 @@ fn a_restart_before_the_login_keeps_the_restored_recipe() {
     step_until(&mut harness, "the saved rows", |harness| {
         harness.state().services.is_some() && has(harness, "Change 1")
     });
-    assert!(harness.state().favorite("acme/app").is_saved(), "the saved copy");
+    assert!(harness.state().card("gl").is_saved(), "the saved copy");
     harness.run_steps(5);
-    let key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    let key = card_key(&harness);
     assert_eq!(recipe(&harness, &key), [shared.as_str(), LOGIN_UNIT], "the restored recipe stays");
-    assert_eq!(asked(&host, &waiting_unit("acme/app")), 0, "{:?}", host.asked());
+    assert_eq!(asked(&host, &created_unit()), 0, "{:?}", host.asked());
     hold.release();
 }
 
@@ -3039,75 +3044,28 @@ fn a_restart_before_the_login_learns_it_beside_the_restored_recipe() {
     }
 
     host.knows_login(false);
-    let shared = shared_recipe_unit("acme/app");
+    let shared = overview_unit(StateFilter::Open);
     host.answer(
         UnitAnswers::default().rows(&shared, vec![row("acme/app", 1)]).rows(LOGIN_UNIT, Vec::new()),
     );
     let mut harness = page_in(dir, setup, size);
     step_until(&mut harness, "the final plan", |harness| {
         let state = harness.state();
-        let key = state.favorite("acme/app").key();
+        let key = state.card("gl").key();
         state
             .services
             .as_ref()
             .zip(key)
             .is_some_and(|(services, key)| services.lists.has_final_recipe(key))
     });
-    let key = harness.state().favorite("acme/app").key().cloned().expect("the lane's list");
+    let key = card_key(&harness);
     assert_eq!(recipe(&harness, &key), [shared.as_str()], "the final plan");
     assert_eq!(asked(&host, LOGIN_UNIT), 1, "the login, once: {:?}", host.asked());
     let plans = host.login_plans();
     harness.run_steps(10);
     assert_eq!(host.login_plans(), plans, "no plan after the final one");
-    assert_eq!(asked(&host, &waiting_unit("acme/app")), 0, "{:?}", host.asked());
+    assert_eq!(asked(&host, &created_unit()), 0, "{:?}", host.asked());
     assert!(has(&harness, "Change 1"), "the author's row");
-}
-
-/// Two cards on one list, the lane's and the filter's on the starred repository, both built before
-/// the login: once it is known the list takes the final plan once, both cards show its rows, and a
-/// card built on the list afterwards plans nothing, though the provider's plan moved again.
-#[test]
-fn two_cards_on_one_list_take_its_final_plan_once() {
-    let host = Host::default();
-    host.knows_login(false);
-    let setup = created_by_me(&host);
-    let hold = Hold::default();
-    host.answer(created_by_me_answers().rows(LOGIN_UNIT, Vec::new()).held(LOGIN_UNIT, &hold));
-    let mut harness = page("lists-two-cards-final-plan", setup);
-    until_the_lane_shows(&mut harness);
-    filter(&mut harness, Some("acme/app"));
-    let key = lane_key(&harness);
-    step_until(&mut harness, "the filter's card", |harness| {
-        harness.state().card("gl").key() == Some(&key)
-    });
-
-    hold.release();
-    settle(&mut harness);
-    let shared = shared_recipe_unit("acme/app");
-    assert_eq!(recipe(&harness, &key), std::slice::from_ref(&shared), "the final plan");
-    let rows = |card: &ConnectionResult| card.rows().map(<[PullRequestSummary]>::len);
-    assert_eq!(rows(harness.state().favorite("acme/app")), Some(1), "the lane's rows");
-    assert_eq!(rows(harness.state().card("gl")), Some(1), "the filter's rows");
-
-    *host.replans.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    filter(&mut harness, None);
-    settle(&mut harness);
-    let moved = |harness: &Harness<'_, Scene>| {
-        let services = harness.state().services.as_ref().expect("made in the first frame");
-        (host.login_plans(), host.plans(), services.lists.entry_content(&key))
-    };
-    let before = moved(&harness);
-    filter(&mut harness, Some("acme/app"));
-    settle(&mut harness);
-    assert_eq!(harness.state().card("gl").key(), Some(&key), "the second card");
-    let (login_plans, plans, content) = before;
-    assert_eq!(
-        moved(&harness),
-        (login_plans, plans + 1, content),
-        "the second card plans nothing: the provider is asked once, for its units' APIs, and the \
-         entry's saved form does not move"
-    );
-    assert_eq!(recipe(&harness, &key), [shared], "planned once");
 }
 
 /// Regression (review of prl-units-tidy, entry 7): while the login unit could not answer (offline,
@@ -3123,8 +3081,8 @@ fn a_login_that_cannot_answer_plans_the_waiting_list_once() {
     host.answer(created_by_me_answers().failing(LOGIN_UNIT, network()));
     let mut harness = page("lists-login-cannot-answer", setup);
     settle(&mut harness);
-    let key = lane_key(&harness);
-    assert_eq!(recipe(&harness, &key), [waiting_unit("acme/app").as_str(), LOGIN_UNIT]);
+    let key = card_key(&harness);
+    assert_eq!(recipe(&harness, &key), [created_unit().as_str(), LOGIN_UNIT]);
     let plans = host.login_plans();
     harness.run_steps(10);
     assert_eq!(host.login_plans(), plans, "nothing it awaits landed: no plan");
@@ -3133,13 +3091,9 @@ fn a_login_that_cannot_answer_plans_the_waiting_list_once() {
     harness.state().clock.advance(Duration::from_secs(6));
     step_until(&mut harness, "the final plan", |harness| is_final(harness, &key));
     settle(&mut harness);
-    assert_eq!(
-        host.login_plans(),
-        plans + 2,
-        "the overview's list and the lane's, once each, after the login answered"
-    );
+    assert_eq!(host.login_plans(), plans + 1, "the list, once, after the login answered");
     assert_eq!(asked(&host, LOGIN_UNIT), 2, "the failed read and its retry: {:?}", host.asked());
-    assert_eq!(recipe(&harness, &key), [shared_recipe_unit("acme/app")]);
+    assert_eq!(recipe(&harness, &key), [overview_unit(StateFilter::Open)]);
 }
 
 /// Regression (review of prl-units-tidy, entry 2, case 3): a page kept hidden while its connection
@@ -3192,15 +3146,12 @@ fn a_token_of_another_account_replans_created_by_me() {
         author: UserIdentity { login: Some(login.into()), ..UserIdentity::default() },
         ..row("acme/app", number)
     };
-    let mine =
-        ask_unit(&super::queries::ask(PullRequestScope::CreatedByMe, StateFilter::Open, None));
     let all = overview_unit(StateFilter::Open);
     // The shared unit answers what the signed-in account takes part in.
     let answers = |rows| {
         UnitAnswers::default()
-            .rows(mine.id.as_str(), Vec::new())
+            .rows(&created_unit(), Vec::new())
             .rows(&all, rows)
-            .rows(&shared_recipe_unit("acme/app"), vec![row("acme/app", 1)])
             .rows(LOGIN_UNIT, Vec::new())
     };
     host.answer(answers(vec![row("acme/app", 1), by("bob", 2)]));
