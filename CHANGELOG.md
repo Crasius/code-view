@@ -2,6 +2,13 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.13 (2026-12-05)
+
+### Improved
+
+- The Repositories page remembers the connection you picked. After a restart it opens on that connection again instead of the first one.
+- Search fields show their magnifier as an icon beside the hint, and the hint text sits centered in the field.
+
 ## 0.1.12 (2026-12-05)
 
 Most of this release is about the pull request lists. The first start after the update does not show the pull request lists, pull requests and comments that the previous version saved. Each loads from its host once, and later starts show the saved rows again.
