@@ -8,7 +8,6 @@ use cv_runtime::background::Background;
 use cv_runtime::load::Load;
 use cv_shell::focus_mode::{self, strip};
 use cv_widgets::find_bar::{self, FieldLook, Step};
-use cv_widgets::glyph;
 use cv_widgets::numbers::group_digits;
 use egui::{Id, Ui};
 use review_core::ProviderError;
@@ -102,9 +101,13 @@ impl LogSearch {
         background: &Background,
         width: f32,
     ) -> Option<Step> {
-        let hint = format!("{}  Search log", icons::MAGNIFYING_GLASS);
-        let mut look =
-            FieldLook { id: Id::unique("pipeline_log_search"), hint: &hint, width, margin: None };
+        let mut look = FieldLook {
+            id: Id::unique("pipeline_log_search"),
+            icon: Some(icons::MAGNIFYING_GLASS),
+            hint: "Search log",
+            width,
+            margin: None,
+        };
         // In the focus strip the box keeps to the height of the strip's buttons.
         let field = if focus_mode::is_shown(ui.ctx()) {
             look.margin = Some(egui::Margin::symmetric(6, 2));
@@ -116,7 +119,6 @@ impl LogSearch {
         } else {
             find_bar::field(ui, &mut self.text, &look)
         };
-        glyph::hint_as(&field.response, "Search log");
         let step = field.submitted?;
         if self.should_search() {
             self.searched_for.clone_from(&self.text);

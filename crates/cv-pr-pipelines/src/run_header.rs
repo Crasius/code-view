@@ -169,15 +169,13 @@ impl RunHeader {
         let mut picked = keys.picked.take();
 
         ui.add_space(style::SPACE_XS);
-        let search = ui.add(
-            TextEdit::singleline(&mut self.search)
-                .hint_text(format!("{}  Jump to check…", icons::MAGNIFYING_GLASS))
-                .desired_width(f32::INFINITY),
-        );
+        let field = TextEdit::singleline(&mut self.search)
+            .hint_text("Jump to check…")
+            .desired_width(f32::INFINITY);
+        let search = ui.add(glyph::lead_icon(field, icons::MAGNIFYING_GLASS));
         search.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Jump to check")
         });
-        glyph::hint_as(&search, "Jump to check…");
         if just_opened {
             search.request_focus();
         }

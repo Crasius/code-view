@@ -8,7 +8,7 @@ use egui::text_edit::TextEditState;
 use egui::text_selection::CCursorRange;
 use egui::{Id, Key, Margin, Response, TextEdit, Ui};
 
-use super::buttons;
+use super::{buttons, glyph};
 
 /// Which way to move from the current match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,8 @@ pub fn step_index(current: Option<usize>, count: usize, step: Step) -> Option<us
 /// How a search field looks.
 pub struct FieldLook<'a> {
     pub id: Id,
+    /// Leads the field, before the hint and the typed text ([`glyph::lead_icon`]).
+    pub icon: Option<&'a str>,
     /// Shown while the field is empty.
     pub hint: &'a str,
     pub width: f32,
@@ -59,6 +61,9 @@ pub fn field(ui: &mut Ui, text: &mut String, look: &FieldLook<'_>) -> FieldOutco
         TextEdit::singleline(text).id(look.id).hint_text(look.hint).desired_width(look.width);
     if let Some(margin) = look.margin {
         edit = edit.margin(margin);
+    }
+    if let Some(icon) = look.icon {
+        edit = glyph::lead_icon(edit, icon);
     }
     let response = ui.add(edit);
     let submitted = (response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)))

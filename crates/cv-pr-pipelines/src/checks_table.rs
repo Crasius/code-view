@@ -141,15 +141,13 @@ impl ChecksTable {
                 {
                     action = Some(picked);
                 }
-                let search = ui.add(
-                    TextEdit::singleline(&mut self.search)
-                        .hint_text(format!("{}  Filter checks", icons::MAGNIFYING_GLASS))
-                        .desired_width(SEARCH_WIDTH),
-                );
+                let field = TextEdit::singleline(&mut self.search)
+                    .hint_text("Filter checks")
+                    .desired_width(SEARCH_WIDTH);
+                let search = ui.add(glyph::lead_icon(field, icons::MAGNIFYING_GLASS));
                 search.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Filter checks")
                 });
-                glyph::hint_as(&search, "Filter checks");
                 // Squeezed below its width by the chips (a wide font, a narrow window), the
                 // field may cut its hint; the hint then reads in full on hover.
                 if self.search.is_empty() && search.rect.width() < SEARCH_WIDTH {

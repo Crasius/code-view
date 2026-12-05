@@ -199,12 +199,10 @@ impl RepositoriesPage {
 
     /// The search field and its button; true when the term was submitted.
     fn search_box(&mut self, ui: &mut egui::Ui) -> bool {
-        let search = ui.add(
-            TextEdit::singleline(&mut self.search)
-                .hint_text(format!("{}  Search repositories", icons::MAGNIFYING_GLASS))
-                .desired_width(SEARCH_WIDTH),
-        );
-        glyph::hint_as(&search, "Search repositories");
+        let field = TextEdit::singleline(&mut self.search)
+            .hint_text("Search repositories")
+            .desired_width(SEARCH_WIDTH);
+        let search = ui.add(glyph::lead_icon(field, icons::MAGNIFYING_GLASS));
         let pressed_enter =
             search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         let is_submitted = buttons::secondary_icon(ui, icons::MAGNIFYING_GLASS, "Search")

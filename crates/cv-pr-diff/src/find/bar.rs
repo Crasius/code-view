@@ -347,8 +347,13 @@ impl FindBar {
             top: 5,
             bottom: 5,
         };
-        let look =
-            FieldLook { id: field_id(), hint: "Find", width: fit.field, margin: Some(margin) };
+        let look = FieldLook {
+            id: field_id(),
+            icon: None,
+            hint: "Find",
+            width: fit.field,
+            margin: Some(margin),
+        };
         let field = find_bar::field(ui, &mut self.text, &look);
         if field.response.changed() {
             self.typed_at = Some(ui.input(|input| input.time));
