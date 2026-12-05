@@ -16,7 +16,7 @@ use super::github_mock::GitHubHost;
 use super::mock_host::MockHost;
 use super::walkthrough::{
     app_with, has, paint_until, paint_while_hidden, press, pump, saved_paths, saved_settings,
-    secondary_press, set_minimized, wait_until, wait_until_unsettled,
+    secondary_press, set_minimized, settle_background, wait_until, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::FAVORITES_LANE;
 use cv_runtime::route::Route;
@@ -204,8 +204,8 @@ fn card_follows_the_role_filter() {
         STARRED.iter().map(|repository| github.count("GET", &pulls_path(repository))).collect();
     assert_eq!(listed_after, listed_before, "the role sends no REST list");
     assert_eq!(listed_before, [1, 1], "one REST list per starred repository");
-    // Settled: the switch's requests are all in the log.
-    pump(&mut harness, 2.0);
+    // The lists are quiet: every request of the switch is in the log.
+    settle_background(&mut harness);
     let searches = github_searches(&github).split_off(searched_before);
     let inside: Vec<&String> = searches.iter().filter(|query| query.contains("repo:")).collect();
     assert_eq!(inside.len(), 1, "one search for the batch of starred repositories: {searches:?}");

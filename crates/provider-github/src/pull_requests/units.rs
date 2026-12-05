@@ -1,6 +1,7 @@
 //! The units of a GitHub pull request list ([`review_core::listing`]). A list is the set of units a
 //! host answers on its own, so the owner's own rows land after one round trip, one owner that
-//! fails keeps the others' rows, and a role switch reads the rows the shared units already hold.
+//! fails keeps the others' rows, and a role switch in the overview's state Open reads the rows the
+//! shared units already hold (the recipes below say where a role asks the host instead).
 //!
 //! The units, each with its request, its batch (units one load answers together), its node and
 //! its row limit. A search unit in state Open pages to its limit; a search unit in any other state
