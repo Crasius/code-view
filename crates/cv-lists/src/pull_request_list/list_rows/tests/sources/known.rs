@@ -565,7 +565,7 @@ fn expanding_a_lane_over_known_rows_asks_its_list_as_the_owner() {
 #[test]
 fn a_cut_favorite_and_the_filters_cut_list_say_their_count() {
     let starred = favorite_unit("acme/app");
-    let rows = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
+    let rows = vec![super::updated("acme/app", 1), super::updated("acme/app", 2)];
     let host = Host::new(UnitAnswers::default().rows(&overview_unit(), Vec::new()))
         .whole(&starred, cut(rows, Some(250)));
     let info = RepositoryInfo {
