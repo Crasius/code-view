@@ -488,6 +488,9 @@ pub struct AppSettings {
     /// Settings › Local checkouts.
     #[serde(deserialize_with = "or_default")]
     pub checkouts: CheckoutSettings,
+    /// The connection the Repositories page shows, kept across restarts; `None` shows the first.
+    #[serde(deserialize_with = "or_default")]
+    pub repositories_connection: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -527,6 +530,7 @@ impl Default for AppSettings {
             open_next_unviewed: true,
             comment_editors: CommentEditors::default(),
             checkouts: CheckoutSettings::default(),
+            repositories_connection: None,
         }
     }
 }
@@ -558,6 +562,9 @@ impl AppSettings {
             .is_some_and(|(connection_id, _)| !is_known(connection_id))
         {
             self.list_filters.repository = None;
+        }
+        if self.repositories_connection.as_deref().is_some_and(|id| !is_known(id)) {
+            self.repositories_connection = None;
         }
     }
 }
