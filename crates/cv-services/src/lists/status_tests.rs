@@ -68,12 +68,24 @@ fn files(dir: &Path) -> Vec<(String, u64, Option<SystemTime>)> {
     found
 }
 
+/// Waits until the lists' two disk writers wrote all they were handed: the cold tier's and the
+/// journal's own thread.
+fn written(rig: &Rig) {
+    let lists = &rig.services.lists;
+    assert!(lists.cold.flush_within(Duration::from_secs(30)), "the writer is stuck");
+    assert!(lists.journal.flush_within(Duration::from_secs(30)), "the journal's writer is stuck");
+}
+
 /// Regression for the brief's decision 1: a status is never saved, so status answers on an idle
 /// list write no file, also once the time-only save of an unchanged unit would be due.
 ///
 /// The shown list's own refresh falls due inside the six minutes (its interval, 120 s and its
 /// jitter) and its answer moves the change count from the background task, whenever that runs: the
 /// host holds that answer until the end, so only the status answers can move the count here.
+///
+/// The first load's journal line reaches `lists.log` through the journal's own thread, so the
+/// files are read once both writers are done: read earlier, the journal file could appear between
+/// the two readings (seen once in the CI's test job).
 #[test]
 fn an_idle_list_with_status_answers_writes_no_file() {
     let dir = ScratchDir::new("lists-status-no-file");
@@ -82,7 +94,7 @@ fn an_idle_list_with_status_answers_writes_no_file() {
     units.answer_with(
         UnitAnswers::default().rows("mine:open", vec![row(1), row(2)]).held("mine:open", &hold),
     );
-    assert!(rig.services.lists.cold.flush_within(Duration::from_secs(30)), "the writer is stuck");
+    written(&rig);
     let before = files(dir.path());
     let changes = rig.services.lists.changes();
     for minute in 1..=6 {
@@ -94,7 +106,7 @@ fn an_idle_list_with_status_answers_writes_no_file() {
         assert_eq!(rig.services.lists.changes(), changes, "minute {minute}: no change count");
     }
     assert!(!rig.services.lists.quiet(), "the list's own refresh fell due and is held");
-    assert!(rig.services.lists.cold.flush_within(Duration::from_secs(30)), "the writer is stuck");
+    written(&rig);
     assert_eq!(files(dir.path()), before);
     hold.release();
     rig.settle();
