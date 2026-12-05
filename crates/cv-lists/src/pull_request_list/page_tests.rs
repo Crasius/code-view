@@ -3125,11 +3125,13 @@ fn two_cards_on_one_waiting_list_take_its_final_plan_once() {
     // The held awaited unit flies: the lists do not settle before its release.
     harness.run_steps(5);
     assert_eq!(recipe(&harness, &key), [own.as_str(), AWAITED_UNIT], "not final yet");
+    let plans = host.plans();
 
     hold.release();
     step_until(&mut harness, "the final plan", |harness| is_final(harness, &key));
     settle(&mut harness);
     assert_eq!(recipe(&harness, &key), [final_unit(&own)], "the final plan");
+    assert_eq!(host.plans(), plans + 1, "one list, one plan, though two cards hold it");
     let rows = |card: &ConnectionResult| card.rows().map(<[PullRequestSummary]>::len);
     assert_eq!(rows(harness.state().favorite("acme/app")), Some(1), "the lane's rows");
     assert_eq!(rows(harness.state().card("gl")), Some(1), "the filter's rows");

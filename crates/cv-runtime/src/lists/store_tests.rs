@@ -730,6 +730,25 @@ fn a_waiting_list_is_planned_again_once_what_it_awaits_landed() {
     assert!(store.unplanned([&open]).keys.is_empty(), "a key of a stamp the store no longer holds");
 }
 
+/// Regression (found by the page tests' case of two cards on one waiting list): two holders may
+/// name one list in a frame, the overview filter's card and the Favorites lane on a starred
+/// repository, and the store named its key once per holder, so the page asked the provider for the
+/// same plan twice. Each list to plan is named once, in the order first asked.
+#[test]
+fn a_list_two_holders_name_is_planned_once() {
+    let (store, _clock) = store();
+    let (open, merged) = (key(StateFilter::Open), key(StateFilter::Merged));
+    let unplanned = store.unplanned([&open, &merged, &open]);
+    assert_eq!(unplanned.keys, [open.clone(), merged.clone()]);
+
+    store.set_recipe(&open, final_plan(&["shared"], Keep::All));
+    assert_eq!(
+        store.unplanned([&open, &merged, &merged, &open]).keys,
+        [merged],
+        "final: not named"
+    );
+}
+
 /// Regression (review of prl-units-tidy-fix3): the units land on the engine's tasks while a page
 /// asks the provider outside the lock, and the waiting plan was stored under the change count at
 /// the store, so a login that answered between the ask and the store was dated before the plan:
