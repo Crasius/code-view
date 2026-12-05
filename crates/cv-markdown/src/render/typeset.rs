@@ -32,6 +32,9 @@ pub(super) struct Laid {
     /// The code spans and keys as byte ranges of the galley text, with their fills (painted by
     /// [`super::chips`]).
     pub chips: Vec<Fill>,
+    /// The marked words as byte ranges of the galley text, with their fills (painted by
+    /// [`super::chips::paint_marks`]).
+    pub marks: Vec<Fill>,
 }
 
 /// The text of `runs` as screen readers get it: the galley's text also holds the links' icon
@@ -95,6 +98,7 @@ impl Typesetter<'_> {
         };
         let mut run_ends = Vec::with_capacity(runs.len());
         let mut chips = Vec::new();
+        let mut filled = Vec::new();
         let mut offset = 0;
         for (index, run) in runs.iter().enumerate() {
             let link = links.get(index).and_then(Option::as_ref);
@@ -110,14 +114,14 @@ impl Typesetter<'_> {
                 job.append(&format!("{icon}\u{2009}"), 0.0, icon_format);
             }
             let start = job.text.len();
-            append_marked(&mut job, &run.text, offset, marks, &format, self.px(1.0));
+            append_marked(&mut job, &run.text, offset, marks, &format, &mut filled);
             if let Some(color) = chip {
                 chips.push((start..job.text.len(), color));
             }
             offset += run.text.len();
             run_ends.push(job.text.len());
         }
-        Laid { job, run_ends, chips }
+        Laid { job, run_ends, chips, marks: filled }
     }
 
     pub(super) fn format(
@@ -273,17 +277,20 @@ pub(super) fn layer(marks: &[Marks], span: Range<usize>) -> Vec<Fill> {
     fills
 }
 
-/// Appends `text`, whose first byte is byte `offset` of its block's text, with the parts inside
-/// `marks` filled.
+/// Appends `text` in `format`, whose first byte is byte `offset` of its block's text, and adds the parts of
+/// it inside `marks` to `filled` as byte ranges of the galley text. They are painted from the
+/// laid-out rows, not as egui's section background: that fills a section's line box, which for
+/// code is the line height that puts it on the prose baseline, so a marked code span's fill would
+/// hang below the marked prose beside it.
 fn append_marked(
     job: &mut LayoutJob,
     text: &str,
     offset: usize,
     marks: &[Fill],
     format: &TextFormat,
-    expand: f32,
+    filled: &mut Vec<Fill>,
 ) {
-    let end = offset + text.len();
+    let (end, base) = (offset + text.len(), job.text.len());
     let mut position = offset;
     for (range, color) in marks.iter().filter(|(range, _)| range.start < end && range.end > offset)
     {
@@ -294,16 +301,10 @@ fn append_marked(
         {
             continue;
         }
-        if start > position {
-            job.append(&text[position - offset..start - offset], 0.0, format.clone());
-        }
-        let marked = TextFormat { background: *color, expand_bg: expand, ..format.clone() };
-        job.append(&text[start - offset..stop - offset], 0.0, marked);
+        filled.push((base + start - offset..base + stop - offset, *color));
         position = stop;
     }
-    if position < end {
-        job.append(&text[position - offset..], 0.0, format.clone());
-    }
+    job.append(text, 0.0, format.clone());
 }
 
 #[cfg(test)]

@@ -349,6 +349,49 @@ fn wrapped_rows_of_only_code_keep_the_prose_line() {
     assert!(failures.is_empty(), "{} rows fail:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// A marked word of prose and a marked code span on one row fill the same band, the row's full
+/// height, at whole and fractional pixel densities: egui's section background followed the line
+/// height that sets code on the prose baseline and hung the code's fill below the prose's.
+#[test]
+fn marked_prose_and_code_fill_the_same_band() {
+    let color = Color32::from_rgb(200, 40, 40);
+    let units = super::Units::parse("Hg `Hg` Hg", None);
+    let mut harness = Harness::builder()
+        .with_size([800.0, 200.0])
+        .with_context_setup(test_document::light)
+        .build_ui(move |ui| {
+            let marks = super::Marks { ranges: vec![0..2, 3..5], color };
+            let id = ui.scope_id().with("marked");
+            units.show(ui, id, 0, RenderOptions::default(), [marks]);
+        });
+    for pixels_per_point in [1.0, 1.25, 1.5] {
+        harness.set_pixels_per_point(pixels_per_point);
+        harness.run();
+        let mut row = None;
+        let mut fills = Vec::new();
+        for clipped in &harness.output().shapes {
+            match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Hg Hg Hg" => {
+                    let top = (text.pos.y * pixels_per_point).round() / pixels_per_point;
+                    row = Some((top, top + text.galley.rows[0].row.size.y));
+                }
+                egui::Shape::Rect(rect) if rect.fill == color => fills.push(rect.rect),
+                _ => {}
+            }
+        }
+        let (top, bottom) = row.expect("the line is painted");
+        assert_eq!(fills.len(), 2, "one fill for the prose, one for the code ({pixels_per_point})");
+        for fill in &fills {
+            let off = |a: f32, b: f32| ((a - b) * pixels_per_point).abs();
+            assert!(
+                off(fill.top(), top) <= 0.5 && off(fill.bottom(), bottom) <= 0.5,
+                "fill {fill:?} against the row {top}..{bottom} ({pixels_per_point} ppp)"
+            );
+        }
+        assert!(fills[0].left() < fills[1].left(), "the prose's fill, then the code's");
+    }
+}
+
 /// Code inside a subscript stands on the row's bottom in its own font, below the prose baseline,
 /// and code inside a superscript hangs from the row's top, as the scripts' text does: the line
 /// height that puts code on the prose baseline is not theirs.

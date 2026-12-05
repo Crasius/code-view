@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use cv_testkit::{Clicks, poll_until};
 use egui::accesskit::Role;
-use egui::epaint::text::ByteRangeExt as _;
 use egui::{
     Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase,
     Vec2, pos2, vec2,
@@ -493,33 +492,47 @@ fn edited_words_are_filled_in_their_side_color() {
     let mut harness = harness(Scene::new(&old, &new, DiffLayout::SideBySide, 2), [900.0, 1400.0]);
     harness.run();
     let palette = Palette::LIGHT;
+    // The characters of the galley of `text` whose middles lie in a fill of `color`.
     let marked = |text: &str, color: egui::Color32| {
-        let mut jobs = Vec::new();
+        let mut galleys = Vec::new();
+        let mut fills = Vec::new();
         for clipped in &harness.output().shapes {
-            walk(&clipped.shape, &mut |galley: &egui::Galley| {
-                if galley.text() == text {
-                    jobs.push(Arc::clone(&galley.job));
+            walk(&clipped.shape, &mut |shape: &egui::Shape| match shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => {
+                    galleys.push((Arc::clone(&shape.galley), shape.pos));
                 }
+                egui::Shape::Rect(rect) if rect.fill == color => fills.push(rect.rect),
+                _ => {}
             });
         }
-        jobs.iter()
-            .flat_map(|job| {
-                job.sections
-                    .iter()
-                    .filter(|section| section.format.background == color)
-                    .map(|section| job.text[section.byte_range.as_usize()].to_owned())
-            })
-            .collect::<Vec<_>>()
+        let mut found = String::new();
+        for (galley, pos) in &galleys {
+            let mut chars = galley.text().chars();
+            for placed in &galley.rows {
+                for glyph in &placed.row.glyphs {
+                    let middle = *pos
+                        + placed.pos.to_vec2()
+                        + egui::vec2(glyph.pos.x + glyph.advance_width / 2.0, glyph.pos.y - 1.0);
+                    let char = chars.next().unwrap_or_default();
+                    if fills.iter().any(|fill| fill.contains(middle)) && char != ' ' {
+                        found.push(char);
+                    }
+                }
+                if placed.ends_with_newline {
+                    chars.next();
+                }
+            }
+        }
+        found
     };
-    assert_eq!(marked(EDITED_OLD, palette.diff_deleted_word).concat(), "brownlazy");
-    assert_eq!(marked(EDITED_NEW, palette.diff_added_word).concat(), "redsleepy");
+    assert_eq!(marked(EDITED_OLD, palette.diff_deleted_word), "brownlazy");
+    assert_eq!(marked(EDITED_NEW, palette.diff_added_word), "redsleepy");
 }
 
-fn walk(shape: &egui::Shape, visit: &mut impl FnMut(&egui::Galley)) {
+fn walk(shape: &egui::Shape, visit: &mut impl FnMut(&egui::Shape)) {
     match shape {
-        egui::Shape::Text(text) => visit(&text.galley),
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, visit)),
-        _ => {}
+        shape => visit(shape),
     }
 }
 
