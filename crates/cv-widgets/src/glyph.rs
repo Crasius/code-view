@@ -7,12 +7,16 @@
 //! * [`named`]: an icon that carries meaning of its own (the arrow between two branches) is read
 //!   as the word it stands for.
 //! * [`speak_as`] and [`button`]: a label or button whose painted text starts with an icon is
-//!   read as its words; [`hint_as`] does the same for a text field's hint.
+//!   read as its words.
+//! * [`lead_icon`]: a text field's icon (a search field's magnifier) is an atom of its own before
+//!   the hint, out of the hint's words and centered with them on the line.
 //! * [`truncated`]: a text cut to its room keeps its icon out of the label, since egui repeats a
 //!   cut label's whole text in its tooltip, which no [`speak_as`] reaches.
 
 use egui::accesskit::Role;
-use egui::{Label, Response, RichText, Sense, TextStyle, TextWrapMode, Ui, WidgetText};
+use egui::{
+    Align2, Label, Response, RichText, Sense, TextEdit, TextStyle, TextWrapMode, Ui, WidgetText,
+};
 
 /// Between an icon and the text it leads, about the two spaces of an inline `"{icon}  text"`.
 const GAP: f32 = 6.0;
@@ -44,10 +48,11 @@ pub fn button(ui: &mut Ui, icon: &str, text: &str) -> Response {
     response
 }
 
-/// Makes screen readers read the hint of the text field of `response` as `words`, for a hint that
-/// starts with an icon.
-pub fn hint_as(response: &Response, words: &str) {
-    response.ctx.accesskit_node_builder(response.id, |node| node.set_placeholder(words));
+/// Leads the text field `edit` with `icon`, shown while the field is empty and while it holds text.
+/// Inside the hint's own text the glyph would set the line's baseline from the icon font, so the
+/// words sat off center, and screen readers would read it as part of the hint.
+pub fn lead_icon<'t>(edit: TextEdit<'t>, icon: &str) -> TextEdit<'t> {
+    edit.prefix(icon.to_owned()).align(Align2::LEFT_CENTER)
 }
 
 /// `icon` (styled like `text`) and then `text` on one line, the text cut with an ellipsis to the
@@ -73,4 +78,47 @@ pub fn speak_as(response: &Response, name: &str) {
             node.set_label(name);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use cv_base::theme::{self, icons};
+    use egui::epaint::TextShape;
+    use egui::{Context, RawInput, Rect, Shape, TextEdit};
+
+    use super::lead_icon;
+
+    fn texts(shape: &Shape, found: &mut Vec<(String, Rect)>) {
+        match shape {
+            Shape::Text(TextShape { galley, pos, .. }) => {
+                found.push((galley.text().to_owned(), galley.rect.translate(pos.to_vec2())));
+            }
+            Shape::Vec(shapes) => shapes.iter().for_each(|inner| texts(inner, found)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_lead_icon_is_its_own_text_centred_with_the_hint() {
+        let ctx = Context::default();
+        theme::fonts::install(&ctx);
+        let mut search = String::new();
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            let field = TextEdit::singleline(&mut search).hint_text("Search repositories");
+            ui.add(lead_icon(field, icons::MAGNIFYING_GLASS));
+        });
+        let mut found = Vec::new();
+        output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut found));
+        output.drop_without_applying_deltas();
+        let rect_of = |wanted: &str| {
+            let rects: Vec<Rect> =
+                found.iter().filter(|(text, _)| text == wanted).map(|(_, rect)| *rect).collect();
+            assert_eq!(rects.len(), 1, "one {wanted:?} painted among {found:?}");
+            rects[0]
+        };
+        let icon = rect_of(icons::MAGNIFYING_GLASS);
+        let hint = rect_of("Search repositories");
+        assert!((icon.center().y - hint.center().y).abs() < 0.5, "icon {icon:?}, hint {hint:?}");
+        assert!(icon.max.x < hint.min.x, "the icon leads: icon {icon:?}, hint {hint:?}");
+    }
 }

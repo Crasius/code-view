@@ -34,15 +34,13 @@ pub fn show(
     panel(width, &palette).show(ui, |ui| {
         // Exact gaps below instead of the default item spacing.
         ui.spacing_mut().item_spacing.y = 0.0;
-        let search = ui.add(
-            TextEdit::singleline(&mut tree.filter.search)
-                .id(goto::filter_id())
-                .hint_text(format!("{}  Filter files", icons::MAGNIFYING_GLASS))
-                .min_size(vec2(0.0, style::CONTROL_HEIGHT))
-                .align(egui::Align2::LEFT_CENTER)
-                .desired_width(f32::INFINITY),
-        );
-        glyph::hint_as(&search, "Filter files");
+        let field = TextEdit::singleline(&mut tree.filter.search)
+            .id(goto::filter_id())
+            .hint_text("Filter files")
+            .min_size(vec2(0.0, style::CONTROL_HEIGHT))
+            .align(egui::Align2::LEFT_CENTER)
+            .desired_width(f32::INFINITY);
+        let search = ui.add(glyph::lead_icon(field, icons::MAGNIFYING_GLASS));
         if tree.goto.take_focus_request() {
             search.request_focus();
         }
