@@ -2,6 +2,50 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.12 (2026-12-05)
+
+Most of this release is about the pull request lists. The first start after the update does not show the pull request lists, pull requests and comments that the previous version saved. Each loads from its host once, and later starts show the saved rows again.
+
+### New
+
+- Every pull request list says how current it is. The page header and each card show when the list was last checked, for example "Checked 2 min ago", and a click checks again. They say "Saved" with an age when the rows are a copy from an earlier run. While the host makes the app wait, they count down to the next try, and a click tries at once.
+- When a list fails to load, it offers the fix for what went wrong: "Fix" for a refused sign-in, "Authorize" for single sign-on, "Remove star" for a starred repository that is gone, and "Retry" for the rest. When parts of a list fail in different ways, it says how many, for example "2 of 3 not updated". "Show" then lists each failed part with its own button, and "Retry all" retries the ones that can be tried again.
+- The repository filter of the overview shows a repository's own pull requests, also when none of the loaded rows names it. The repository picker also lists the repositories the Repositories page knows and ends with "Browse repositories".
+
+### Improved
+
+- The pull request lists stay current by themselves. They refresh in the background while the window is visible, whether it has the focus or not, and at a slower pace while it is minimized. Before, they waited until you came back to the window. A refresh that runs on its own no longer shows on the list, and the rows update when its answer arrives.
+- The lists you use stay current while another page is open: the overview while you read a pull request, Favorites, the lists of the last three repositories you opened, and the state filter you switched away from. Going back shows current rows without a reload.
+- Lists show their first rows sooner on accounts with many organizations, groups or repositories. Rows appear as each of them answers, and the list's status counts along, for example "Loading 2 of 3". Before, a list showed its rows once all of it had loaded. On GitHub your own pull requests and review requests no longer wait until your organizations have been looked up. On GitLab, groups and projects load several at a time.
+- One repository, group or organization that fails no longer fails the whole list. It keeps its rows and its age. After a network or server error the app tries it again by itself, first after a few seconds and then less often.
+- The lists slow down when you are away. Normally they refresh about every 2 minutes. After 30 minutes without mouse or keyboard input they refresh every 5 minutes, and after 2 hours every 15 minutes. The next click or key brings back the normal pace. When a host's request quota runs low, the lists you are not looking at wait for its reset, and such a list says "slowed" in its status. On a connection with dozens of starred repositories or organizations, their lists refresh less often, and your own pull requests keep the normal pace longest.
+- In the overview, active lists reach past the first 100 pull requests of a connection. "Created by me" and "Assigned to me" read up to 1,000 active pull requests. On Azure DevOps, "All" shows the 100 newest active pull requests at once and then loads the older ones, up to 1,000 per organization.
+- Where a list holds more pull requests than it shows, GitHub and GitLab lists now pick the most recently updated ones, so an older pull request with new activity is listed. A list cut at its limit says how many pull requests it shows. On an overview card the note offers "Choose repository", and a repository's or project's own list adds the host's total where the host gives one.
+- On GitHub, a few lists are shorter than before. In Favorites, "Created by me" and "Assigned to me" load ten starred repositories with one search that lists up to 300 active pull requests, or up to 100 under "Merged" or "Abandoned". A repository's "Merged" or "Abandoned" list looks through fewer closed pull requests than before and can end before it reaches 100.
+- On GitLab, the lists of your own merge requests leave out merge requests of archived projects.
+- A repository's list opens with the pull requests other lists already loaded while its own list loads. A pull request shows the same reviewers, approvals, checks and line counts in every list, and checks and approvals follow every refresh.
+- When the app reads a pull request, the lists show what it found right away. A pull request that was merged, closed, retitled or pushed on the host updates or leaves its row as soon as you open it or a link to it, without waiting for the list's next refresh. The same goes for the pull requests the app reads ahead when you rest the pointer on a row.
+- The lists keep what you are reading in place when a background refresh adds or removes pull requests above it, or an account's card above finishes loading. At the top of a list new pull requests still appear at the top.
+- A repository's section header says "Last activity" with the time of the newest change among its pull requests, or "Newest created" on Azure DevOps. It said "Updated" before, which read like the time the list was refreshed.
+- On GitHub, a token that cannot list your organizations no longer quietly limits the overview to your own account. The overview shows a warning that leads to the fix, and the organizations found before stay listed. The overview also covers every organization you belong to, past the first 100.
+- When GitHub's GraphQL limit runs out, the lists and pull request details that load through it no longer fail. They wait until the reset time GitHub names, and the rest of the app keeps loading. "Retry now" no longer sends every waiting request at once. It lets one request through as a test, and the wait ends only when the host accepts it.
+- While the Azure CLI renews the sign-in of an Azure DevOps connection, only that connection's refreshes wait. Your other connections keep refreshing.
+- After you save a connection with a new token, its lists reload right away, without waiting for their next refresh. Lists that were refused a sign-in also load again as soon as the sign-in is renewed. With a token of another account, "Created by me" shows that account's pull requests at once, and the "Me" filter follows the new account without a restart.
+- When several lists hold the same pull request, the search in the title bar shows its current title. Before, it could show an older copy from one of the lists. The search lists up to 200 matches.
+- Clicking "Pull requests" in the navigation while the overview is open refreshes it, like F5.
+- A checkout that cannot follow a new commit because git failed tries again by itself several times. When the app cannot tell how far behind the checkout is, its chip says "Checked out · Not updated" with the reason on hover, and the menu offers "Update checkout" in that case too.
+
+### Fixed
+
+- A refresh you ask for while the list is loading is no longer lost. It runs as soon as that load is done.
+- A pull request you merged, your vote, or adding yourself as a reviewer no longer flips back in the lists when the host takes more than two minutes to show the change. The lists keep your change for several more minutes while the host catches up.
+- A pull request that changed on the host is marked as changed in the list once, even when several lists report the change one after the other. A pull request you just read on its page is no longer marked as changed at the next refresh.
+- A GitHub pull request that appears both in your own lists and in its repository's list no longer switches its author between the profile name and the login.
+- A GitHub pull request that is updated while a long list loads no longer goes missing from that list until the next refresh.
+- A wrong clock on this computer no longer shortens or stretches a rate-limit pause.
+- An Azure DevOps permission error that arrives while Azure DevOps is slowing down your requests is no longer taken for a rate limit. It shows as a permission problem.
+- When the app cannot reach a host to learn who you are, it tries again after a minute. Before, the "Me" filter stayed empty until the next start.
+
 ## 0.1.11 (2026-12-01)
 
 ### Improved
