@@ -91,6 +91,13 @@ impl Section<'_> {
     }
 }
 
+/// Whether `rows` carry the host's update time: one of them does. Else their times are creation
+/// times, as Azure DevOps lists them, newest created first. The one rule of the section header's
+/// words and of the cut card's footer.
+pub(crate) fn has_update_time<'a>(rows: impl IntoIterator<Item = &'a PullRequestSummary>) -> bool {
+    rows.into_iter().any(|row| row.updated_at.is_some())
+}
+
 /// The pull request of a row that shows one.
 fn listed<'a>(row: &Row<'a>) -> Option<(&'a ConnectionResult, &'a PullRequestSummary)> {
     match row {
@@ -146,13 +153,11 @@ fn section<'a>(
     let mut own = 0;
     let mut newest: Option<&'a PullRequestSummary> = None;
     let mut leaving_left: f32 = 0.0;
-    let mut has_update_time = false;
     for row in rows {
         match row {
             Row::Item(_, pull_request) => {
                 count += 1;
                 own += usize::from(result.counts(pull_request));
-                has_update_time |= pull_request.updated_at.is_some();
                 let pull_request: &'a PullRequestSummary = pull_request;
                 if newest.is_none_or(|known| known.last_activity() < pull_request.last_activity()) {
                     newest = Some(pull_request);
@@ -168,7 +173,10 @@ fn section<'a>(
         repository_key,
         counted: result.has_own_answer().then_some(own),
         newest,
-        has_update_time,
+        has_update_time: has_update_time(rows.iter().filter_map(|row| match row {
+            Row::Item(_, pull_request) => Some(*pull_request),
+            _ => None,
+        })),
         is_open: !sections.is_collapsed(card, &result.connection_id, repository_key),
         presence: if count > 0 { 1.0 } else { leaving_left },
     }

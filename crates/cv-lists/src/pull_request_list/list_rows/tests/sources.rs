@@ -546,13 +546,19 @@ fn a_cut_overview_card_offers_the_repository_filter() {
     assert_eq!(routed(&mut harness), None, "the page stays");
 }
 
+/// Pull request `number` of `repository` as GitHub and GitLab list it: with the host's update time.
+fn updated(repository: &str, number: u64) -> review_core::PullRequestSummary {
+    let summary = samples::summary(repository, number);
+    review_core::PullRequestSummary { updated_at: Some(summary.created_at), ..summary }
+}
+
 /// A card of one repository cut at its row limit says how many of the most recently updated pull
 /// requests show and of how many, and opens the repository on its host where its web address is
 /// at hand; without one it only says so.
 #[test]
 fn a_cut_repository_card_names_its_count_and_total() {
     let unit = repository_unit("acme/app");
-    let rows = vec![samples::summary("acme/app", 1), samples::summary("acme/app", 2)];
+    let rows = vec![updated("acme/app", 1), updated("acme/app", 2)];
     let host = Host::default().whole(&unit, cut(rows, Some(250)));
     let info = RepositoryInfo {
         key: "acme/app".into(),
@@ -569,13 +575,41 @@ fn a_cut_repository_card_names_its_count_and_total() {
     harness.step();
     assert_eq!(opened(&harness), ["https://gitlab.example.com/acme/app"]);
 
-    let host = Host::default().whole(&unit, cut(vec![samples::summary("acme/app", 1)], None));
+    let host = Host::default().whole(&unit, cut(vec![updated("acme/app", 1)], None));
     let mut harness =
         page("sources-cut-repository-unknown", repository_page("acme/app"), &host, &[]);
     settle(&mut harness);
     assert!(has(&harness, "Showing the 1 most recently updated pull request."));
     let action = harness.query_by_role_and_label(Role::Button, "Open acme/app in browser");
     assert!(action.is_none(), "no web address at hand: no action");
+}
+
+/// The connection `gl` as an Azure DevOps organization.
+fn on_azure_devops(services: &mut Services) {
+    let connection = Connection {
+        token: Some("scripted".into()),
+        ..samples::connection("gl", ProviderKind::AzureDevOps, "https://dev.azure.com/acme")
+    };
+    services.connections.upsert(connection).expect("the test profile keeps tokens");
+}
+
+/// Regression (the release check of 0.1.12): a cut Azure DevOps repository card said it showed
+/// the most recently updated pull requests, but Azure DevOps rows carry no update time and its
+/// lists come newest created first. Its footer says it shows the newest ones.
+#[test]
+fn a_cut_azure_devops_repository_card_says_newest() {
+    let unit = repository_unit("acme/app");
+    let rows = vec![samples::summary("acme/app", 2), samples::summary("acme/app", 1)];
+    assert!(rows.iter().all(|row| row.updated_at.is_none()), "as Azure DevOps lists them");
+    let host = Host::default().whole(&unit, cut(rows, None));
+    let source = (repository_page("acme/app"), Vec::new());
+    let mut harness = prepared("sources-cut-azure", source, &host, (&[], on_azure_devops));
+    settle(&mut harness);
+    let services = harness.state().services.as_ref();
+    let kind = services.and_then(|services| services.connections.find("gl")).map(|it| it.kind);
+    assert_eq!(kind, Some(ProviderKind::AzureDevOps), "the card's connection");
+    assert!(has(&harness, "Showing the newest 2 pull requests."), "the order Azure DevOps lists");
+    assert!(!has(&harness, "most recently updated"), "no order the rows cannot tell");
 }
 
 /// Regression: one failed source of a card marked every row of it "was not updated", also the rows
