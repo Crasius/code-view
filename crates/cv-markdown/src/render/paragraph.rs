@@ -1,5 +1,6 @@
 //! Paragraphs, headings and table cells: one galley of text per stretch between images, with its
-//! links hit-tested on the glyphs, their context menu, and the chips behind code and keys; a
+//! links hit-tested on the glyphs, their context menu, the chips behind code and keys and the
+//! fills behind marked words; a
 //! paragraph with images flows its text and images in rows.
 
 use egui::text_selection::LabelSelectionState;
@@ -81,7 +82,7 @@ impl Paragraph {
         let marks = renderer.take_marks(runs.iter().map(|run| run.text.len()).sum());
         let typesetter = renderer.typesetter();
         let links = typesetter.resolve_links(runs);
-        let Laid { job, run_ends, chips } =
+        let Laid { job, run_ends, chips, marks } =
             typesetter.layout_job(ui.ctx(), runs, look, hovered, &links, &marks);
         // Every row as tall as the first, which the job gives the height of a row of prose.
         let min_height = job.first_row_min_height;
@@ -100,6 +101,7 @@ impl Paragraph {
         }
         if ui.is_rect_visible(response.rect) {
             chips::paint(ui.painter(), &galley, pos, &chips, renderer.scale);
+            chips::paint_marks(ui.painter(), &galley, pos, &marks, renderer.scale);
             LabelSelectionState::label_text_selection(
                 ui,
                 &response,
