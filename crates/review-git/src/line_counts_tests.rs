@@ -370,9 +370,12 @@ fn fetched_blobs(mirror: &GitMirror) -> Vec<String> {
     blobs
 }
 
-#[tokio::test]
-async fn a_diff_during_the_count_downloads_no_blob_twice() {
-    let scratch = Scratch::new("counts-once");
+/// A count of the fixture with a diff of the file it counts last in tree order (`ws.txt`), asked
+/// once the count's first chunk was published: the blobs that lie in more than one pack of the
+/// mirror afterwards, and that file. `waits` asks the diff that waits for its chunk however long
+/// it takes ([`GitMirror::file_diff_after_count`]), else the user's ([`GitMirror::file_diff`]).
+async fn blobs_fetched_twice(name: &str, waits: bool) -> (Vec<String>, ChangedFile) {
+    let scratch = Scratch::new(name);
     let (origin, base, head) = fixture(&scratch);
     let mirror = mirror(&scratch, "mirror", &origin, [&base, &head]).await;
     let files = mirror.changed_files_fast(&base, &head).await.unwrap();
@@ -380,14 +383,40 @@ async fn a_diff_during_the_count_downloads_no_blob_twice() {
     let first_chunk = tokio::sync::Notify::new();
     let publish = |_: &[ChangedFile]| first_chunk.notify_one();
     let diff = async {
-        // Once the count is on its way, the user opens the file it counts last in tree order.
         first_chunk.notified().await;
-        mirror.file_diff(&base, &head, &last, DiffOptions::context(3)).await
+        let options = DiffOptions::context(3);
+        if waits {
+            mirror.file_diff_after_count(&base, &head, &last, options).await
+        } else {
+            mirror.file_diff(&base, &head, &last, options).await
+        }
     };
     let (counted, diff) = tokio::join!(mirror.changed_files_detailed(&base, &head, &publish), diff);
     counted.unwrap();
-    assert!(!diff.unwrap().lines().is_empty(), "the diff came from the blobs the count brought");
+    assert!(!diff.unwrap().lines().is_empty(), "the diff shows the file's lines");
     let blobs = fetched_blobs(&mirror);
-    let distinct: HashSet<&String> = blobs.iter().collect();
-    assert_eq!(blobs.len(), distinct.len(), "a blob came in two fetches");
+    let mut seen = HashSet::new();
+    let twice = blobs.iter().filter(|id| !seen.insert(*id)).cloned().collect();
+    (twice, last)
+}
+
+/// A diff that waits for the count brings no blob a second time: it starts only once the count
+/// counted its file, when the file's blobs are in the mirror, however slow that chunk is.
+#[tokio::test]
+async fn a_diff_that_waits_for_the_count_downloads_no_blob_twice() {
+    let (twice, _) = blobs_fetched_twice("counts-once", true).await;
+    assert!(twice.is_empty(), "blobs that came in two fetches: {twice:?}");
+}
+
+/// Regression (seen once in the CI's Linux image under load: 153 blobs in the packs, 151 of them
+/// distinct): the test asked the user's diff and asserted that no blob comes twice. The user's
+/// diff stops waiting for the count after [`COUNT_WAIT`] and fetches its file's blobs itself, so
+/// a chunk slower than that brings the same two again. What holds in every order: only the two
+/// blobs of the diffed file can come twice.
+#[tokio::test]
+async fn a_users_diff_during_the_count_downloads_at_most_its_own_blobs_twice() {
+    let (twice, last) = blobs_fetched_twice("counts-users-diff", false).await;
+    let own = [&last.old_oid, &last.new_oid];
+    let others: Vec<&String> = twice.iter().filter(|id| !own.contains(id)).collect();
+    assert!(others.is_empty(), "blobs of other files came twice: {others:?} of {twice:?}");
 }

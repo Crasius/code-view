@@ -144,10 +144,14 @@ impl ListStore {
     }
 
     /// Of `keys`, the lists a page plans now (`needs_plan`), with the change count, under one
-    /// lock; a frame whose lists need none copies no key.
+    /// lock; a frame whose lists need none copies no key. Each list is named once, in the order
+    /// first asked: two holders may name one key (the overview filter's card and the Favorites
+    /// lane on a starred repository), and one list takes one plan.
     pub fn unplanned<'a>(&self, keys: impl IntoIterator<Item = &'a ListKey>) -> Unplanned {
         let state = self.lock();
-        let keys = keys.into_iter().filter(|key| needs_plan(&state, key)).cloned().collect();
+        let mut named = HashSet::new();
+        let is_new = |key: &&'a ListKey| needs_plan(&state, key) && named.insert(*key);
+        let keys = keys.into_iter().filter(is_new).cloned().collect();
         Unplanned { keys, asked: state.tick }
     }
 
