@@ -414,6 +414,11 @@ fn a_skipped_flush_is_journalled() {
     drop(rig);
     release.send(()).expect("the writer waits");
 
+    // The exit gives the journal's thread `EXIT_WAIT` and goes on: the thread writes what it was
+    // handed before it ends, so the line may reach the file after the drop returned.
+    cv_testkit::poll_until("the skipped flush's line in the journal file", || {
+        journal_file(&dir).iter().any(|line| line.contains("flush skipped at exit"))
+    });
     let lines = journal_file(&dir);
     let skipped: Vec<&String> =
         lines.iter().filter(|line| line.contains("flush skipped at exit")).collect();
