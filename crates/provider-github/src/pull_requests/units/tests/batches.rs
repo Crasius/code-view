@@ -2,7 +2,7 @@
 
 use review_core::listing::{Keep, ListAsk, Truncated, UnitKind, UnitRequest};
 use review_core::{Provider, PullRequestScope, StateFilter};
-use serde_json::json;
+use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -349,23 +349,23 @@ async fn a_connection_with_chosen_owners_lists_nothing_outside_them() {
     }
 }
 
-/// Points 1 to 4 of the login lane: a "Created by me" list in Favorites while the login is unknown
-/// names the `login` unit beside its searches; that unit asks `GET /user` once and answers no rows.
-/// The next list is the shared one (REST kept by author), and no later load asks `GET /user`.
+/// Points 1 to 4 of the login lane: the overview's "Created by me" in state Open while the login
+/// is unknown names the `login` unit beside its search; that unit asks `GET /user` once and
+/// answers no rows. The next list is the shared one (`mine:involved` kept by author), and no later
+/// load asks `GET /user`.
 #[tokio::test]
 async fn a_created_by_me_list_learns_the_login_once() {
     let server = MockServer::start().await;
     mount_user(&server).await;
-    graphql(r#""q":"is:pr is:open author:@me repo:acme/app sort:updated""#)
+    graphql(r#""q":"is:pr is:open author:@me sort:updated""#)
         .respond_with(results(&[node("acme/app", 5, "2026-10-01T10:00:00Z", None)]))
         .expect(1)
         .mount(&server)
         .await;
     let provider = provider_with_token(&server);
-    let mine = favorite("acme/app", PullRequestScope::CreatedByMe);
+    let mine = query(PullRequestScope::CreatedByMe);
     let before = provider.list_units(&mine);
-    let role = PullRequestScope::CreatedByMe.name();
-    assert_eq!(ids(&before.units), [format!("repo:acme/app:{role}:open").as_str(), "login"]);
+    assert_eq!(ids(&before.units), ["mine:created:open", "login"]);
     assert_eq!(before.units[1].kind, UnitKind::Reach);
 
     let requests: Vec<UnitRequest> = before.units.into_iter().map(UnitRequest::full).collect();
@@ -373,7 +373,7 @@ async fn a_created_by_me_list_learns_the_login_once() {
     assert_eq!(numbers(&answers[0].outcome.as_ref().expect("the search").rows), [5]);
     assert_eq!(answers[1].outcome.as_ref().expect("the login").rows, []);
     let after = provider.list_units(&mine);
-    assert_eq!(ids(&after.units), ["repo:acme/app:open"]);
+    assert_eq!(ids(&after.units), ["mine:involved:open"]);
     assert_eq!(after.keep, Keep::AuthoredBy("mona".to_owned()));
     let again = provider.load_units(&requests[1..]).await;
     assert!(again[0].outcome.is_ok(), "answered from memory");
@@ -435,6 +435,156 @@ async fn the_current_user_after_the_reach_sends_nothing() {
     let requests = server.received_requests().await.expect("recorded");
     let users = requests.iter().filter(|request| request.url.path() == "/api/v3/user").count();
     assert_eq!(users, 1, "the reach's alone");
+}
+
+/// The states in which a unit lists only its newest rows.
+const SETTLED: [StateFilter; 3] = [StateFilter::Merged, StateFilter::Closed, StateFilter::All];
+
+/// Regression (the release check of 0.1.12): in every state but Open the overview's "Created by
+/// me" kept the login's rows of `mine:involved`, whose unit lists only the newest 100 rows of
+/// everyone's. It asks the host's author search there, with and without the login, narrowed to the
+/// chosen owners where the connection chose some: a final plan that awaits nothing.
+#[tokio::test]
+async fn created_by_me_outside_open_asks_the_author_search() {
+    for owners in [&[][..], &["acme"][..]] {
+        let server = MockServer::start().await;
+        mount_user(&server).await;
+        let provider = provider(&server, owners, Some(TOKEN));
+        let narrowed =
+            if owners.is_empty() { String::new() } else { format!("{}:", owners.join(",")) };
+        for is_known in [false, true] {
+            if is_known {
+                provider.current_user().await.expect("the user");
+            }
+            for state in SETTLED {
+                let listed =
+                    provider.list_units(&ListAsk { state, ..query(PullRequestScope::CreatedByMe) });
+                let id = format!("mine:created:{narrowed}{}", state.name());
+                let case = format!("{owners:?}, login known: {is_known}, {state:?}");
+                assert_eq!(ids(&listed.units), [id.as_str()], "{case}");
+                assert_eq!(listed.keep, Keep::All, "{case}");
+                assert!(listed.awaits.is_empty() && listed.is_final(), "{case}");
+            }
+        }
+    }
+}
+
+/// Regression (the release check of 0.1.12): once the login was known, "Created by me" in a
+/// repository, the overview's repository filter and Favorites kept the login's rows of the
+/// repository's one REST page of 100, the most recently updated of everyone's. Each repository is
+/// its author search in every state, with and without the login: a final plan with no `login`.
+#[tokio::test]
+async fn created_by_me_in_repositories_searches_them_in_every_state() {
+    let server = MockServer::start().await;
+    mount_user(&server).await;
+    let provider = provider_with_token(&server);
+    let role = PullRequestScope::CreatedByMe.name();
+    let starred = vec!["acme/app".to_owned(), "acme/site".to_owned()];
+    for is_known in [false, true] {
+        if is_known {
+            provider.current_user().await.expect("the user");
+        }
+        for state in [StateFilter::Open, StateFilter::Merged, StateFilter::Closed] {
+            let page = ListAsk {
+                state,
+                ..super::in_repository("acme/app", PullRequestScope::CreatedByMe)
+            };
+            let favorites = ListAsk {
+                state,
+                repositories: starred.clone(),
+                ..query(PullRequestScope::CreatedByMe)
+            };
+            for ask in [page, favorites] {
+                let listed = provider.list_units(&ask);
+                let expected: Vec<String> = ask
+                    .repositories
+                    .iter()
+                    .map(|key| format!("repo:{key}:{role}:{}", state.name()))
+                    .collect();
+                let case = format!("{:?}, login known: {is_known}, {state:?}", ask.repositories);
+                assert_eq!(ids(&listed.units), expected, "{case}");
+                assert_eq!(listed.keep, Keep::All, "{case}");
+                assert!(listed.awaits.is_empty() && listed.is_final(), "{case}");
+            }
+        }
+    }
+}
+
+/// Without a token search is closed: "Created by me" plans as before in every state, the
+/// overview's one unit that fails with the search's refusal, and each repository's REST list
+/// with the role not applied.
+#[test]
+fn without_a_token_created_by_me_plans_as_before() {
+    let provider = super::offline(None, &[]);
+    for state in [StateFilter::Open, StateFilter::Merged, StateFilter::Closed] {
+        let overview =
+            provider.list_units(&ListAsk { state, ..query(PullRequestScope::CreatedByMe) });
+        let involved = format!("mine:involved:{}", state.name());
+        assert_eq!(ids(&overview.units), [involved.as_str()], "{state:?}");
+        assert_eq!(overview.keep, Keep::All, "{state:?}");
+        let favorites = ListAsk {
+            state,
+            repositories: vec!["acme/app".to_owned(), "acme/site".to_owned()],
+            ..query(PullRequestScope::CreatedByMe)
+        };
+        let listed = provider.list_units(&favorites);
+        let expected = ["acme/app", "acme/site"].map(|key| format!("repo:{key}:{}", state.name()));
+        assert_eq!(ids(&listed.units), expected, "{state:?}");
+        assert_eq!(listed.keep, Keep::All, "{state:?}");
+        assert!(listed.is_final(), "{state:?}");
+    }
+}
+
+/// Regression (the release check of 0.1.12): the user is involved in more than 100 merged pull
+/// requests of others, all updated after their own merged pull request #7. "Created by me" in
+/// Merged kept the login's rows of `mine:involved`, which lists the newest 100, so #7 never showed.
+/// It asks `author:@me`, and #7 shows.
+#[tokio::test]
+async fn an_own_merged_pull_request_behind_a_hundred_newer_ones_of_others_shows() {
+    let server = MockServer::start().await;
+    mount_user(&server).await;
+    let merged = |number: u64, updated: &str, author: Value| {
+        let mut row = node("acme/app", number, "2026-09-01T10:00:00Z", None);
+        row["state"] = json!("MERGED");
+        row["updatedAt"] = json!(updated);
+        row["author"] = author;
+        row
+    };
+    let colleague = json!({ "login": "colleague", "databaseId": 4 });
+    let others: Vec<Value> = (101..=200)
+        .map(|number| merged(number, "2026-11-01T10:00:00Z", colleague.clone()))
+        .collect();
+    graphql(r#""q":"is:pr is:merged involves:@me sort:updated""#)
+        .respond_with(super::page_of(&others, true))
+        .mount(&server)
+        .await;
+    let own = merged(7, "2026-10-01T10:00:00Z", json!({ "login": "mona", "databaseId": 1 }));
+    graphql(r#""q":"is:pr is:merged author:@me sort:updated""#)
+        .respond_with(results(&[own]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider_with_token(&server);
+    provider.current_user().await.expect("the user");
+    let ask = ListAsk { state: StateFilter::Merged, ..query(PullRequestScope::CreatedByMe) };
+
+    let listed = provider.list_units(&ask);
+    let requests: Vec<UnitRequest> = listed.units.iter().cloned().map(UnitRequest::full).collect();
+    let answers = provider.load_units(&requests).await;
+    let shown: Vec<u64> = answers
+        .iter()
+        .flat_map(|answer| answer.outcome.as_ref().expect("rows").rows.iter())
+        .filter(|row| listed.keep.keeps(row))
+        .map(|row| row.number)
+        .collect();
+    assert_eq!(shown, [7], "the user's own merged pull request");
+    let requests = server.received_requests().await.expect("recorded");
+    let searched: Vec<String> = requests
+        .iter()
+        .filter_map(|request| request.body_json::<Value>().ok())
+        .filter_map(|body| body["variables"]["q"].as_str().map(str::to_owned))
+        .collect();
+    assert!(searched.iter().any(|q| q.contains("author:@me")), "the author search: {searched:?}");
 }
 
 /// How many `GET /user` `server` received.

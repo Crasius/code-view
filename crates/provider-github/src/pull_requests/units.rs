@@ -23,46 +23,51 @@
 //! The recipes: what [`list`] names for a list ("login" is whether an answer named the signed-in
 //! user's login in this process, "owners" whether the connection chose owners).
 //!
-//! | List | Filter | Login | Owners | Units | Keep |
+//! | List | Filter | State, login | Owners | Units | Keep |
 //! |---|---|---|---|---|---|
 //! | overview | All | any | none | `mine:involved`, `mine:review`, `reach`, the owners the reach found | all |
 //! | overview | All | any | chosen | `mine:involved:{owners}`, `mine:review:{owners}`, `reach` (login only), each chosen owner | all |
-//! | overview | Created by me | known | any | `mine:involved[:{owners}]` | authored by the login |
-//! | overview | Created by me | unknown | any | `mine:created[:{owners}]`, `login` | all |
+//! | overview | Created by me | Open, known | any | `mine:involved[:{owners}]` | authored by the login |
+//! | overview | Created by me | Open, unknown | any | `mine:created[:{owners}]`, `login` | all |
+//! | overview | Created by me | any other state | any | `mine:created[:{owners}]` | all |
 //! | overview | Review requested | any | any | `mine:review[:{owners}]` | all |
 //! | repository, Favorites | All | any | any | `repo:{key}` each | all |
-//! | repository, Favorites | Created by me | known | any | `repo:{key}` each | authored by the login |
-//! | repository, Favorites | Created by me | unknown | any | `repo:{key}:{role}` each, `login` | all |
-//! | repository, Favorites | Review requested | any | any | `repo:{key}:{role}` each | all |
+//! | repository, Favorites | Created by me, Review requested | any | any | `repo:{key}:{role}` each | all |
 //! | any | any, no token | - | any | `repo:{key}` each; the overview `mine:involved`, which fails with the search's refusal without a request | all |
+//!
+//! "Repository" is the repository page, the overview's repository filter and each starred
+//! repository of the Favorites lane alike.
 //!
 //! - The roles (\[docs\] searching-issues-and-pull-requests, also on GitHub Enterprise Server: "find
 //!   issues and pull requests you have created or have interacted with by following the desired
 //!   qualifier with @me"; `involves` is "a logical OR between the author, assignee, mentions, and
 //!   commenter qualifiers", `review-requested:USERNAME` "matches pull requests where a specific
-//!   person is requested for review"). "Created by me" keeps the rows of `mine:involved` its login
-//!   wrote, "Review requested" is `mine:review`, "All" is both, `reach` and the owner units: a role
-//!   switch sends nothing.
+//!   person is requested for review"). "Review requested" is `mine:review`, "All" is it,
+//!   `mine:involved`, `reach` and the owner units. "Created by me" in state Open keeps the rows of
+//!   `mine:involved` its login wrote: that shared unit pages to the host's search cap, so it holds
+//!   the user's rows, and a switch from "All" sends nothing. In every other state, and in a
+//!   repository in every state, "Created by me" asks the host (`author:@me`): a unit there lists
+//!   one cut of everyone's rows (the newest [`SETTLED_ROWS`], or one REST page), and the user's own
+//!   rows among them are a part of that cut, not their list.
 //! - A connection that chose owners lists nothing outside them: its role searches carry the
 //!   owners' qualifiers, and their ids name the owners, so rows of a narrowed and an unnarrowed
 //!   search never share a unit.
-//! - The login: a keep rule needs it, so until an answer named it in this process "Created by me"
-//!   asks `author:@me` (`mine:created`) and inside repositories searches them
-//!   (`repo:{key}:created_by_me`), and such a recipe also names the `login` unit: one `GET /user`
-//!   with no rows, failing alone, answered from memory once known. Such a plan is not final: it
-//!   awaits the `login` unit (`Listed::awaits`). Once the login is known the plan of every such
-//!   list is the shared recipe (`repo:{key}` or `mine:involved` kept by author; `repo:{key}`
-//!   answers 304 while unchanged), and the lists replace the list's recipe with it once, a list
-//!   planned before the login included, in the frame after the `login` unit answered. A recipe a
-//!   start restored stays until then and takes the `login` unit beside its own (in memory only:
-//!   no saved list names it), so a start in "Created by me" learns the login although its
-//!   restored recipe is the shared one. Until then a "Created by me" list planned without a saved
-//!   recipe costs one search per load more than "All" shares, and one `GET /user` per session.
-//!   The login lives in memory only: each start learns it again, and a saved connection (a new
-//!   token can be another account's) learns it once more. A stated limit: a start without a
-//!   usable saved recipe (a new connection, the first start after an update that raised the unit
-//!   files' version) in "Created by me" sends the early search (`author:@me`, or the role search
-//!   of each starred repository) once, and drops its answer when the user answers first.
+//! - The login: the keep rule of the overview's "Created by me" in state Open needs it, so until an
+//!   answer named it in this process that list asks `author:@me` (`mine:created`) and also names
+//!   the `login` unit: one `GET /user` with no rows, failing alone, answered from memory once
+//!   known. That plan is not final: it awaits the `login` unit (`Listed::awaits`). Once the login
+//!   is known its plan is the shared recipe (`mine:involved` kept by author), and the lists replace
+//!   the list's recipe with it once, a list planned before the login included, in the frame after
+//!   the `login` unit answered. A recipe a start restored stays until then and takes the `login`
+//!   unit beside its own (in memory only: no saved list names it), so a start in "Created by me"
+//!   learns the login although its restored recipe is the shared one. Every other plan needs no
+//!   login and is final. The login lives in memory only: each start learns it again, and a saved
+//!   connection (a new token can be another account's) learns it once more. A stated limit: a
+//!   start in the overview's "Created by me" in state Open without a usable saved recipe (a new
+//!   connection, the first start after an update that raised the unit files' version) sends the
+//!   early search (`author:@me`) once, and drops its answer when the user answers first.
+//! - A restored recipe of an earlier build is replaced in the first frame: the lists plan every
+//!   restored list once per run (`Planned::Not` in `cv-runtime`), and a final plan replaces it.
 //! - "Review requested" inside repositories always searches: the search drops a request once the
 //!   review is in (\[docs\] "Requested reviewers are no longer listed in the search results after
 //!   they review a pull request") and matches a request through a team (\[docs\] only
@@ -343,29 +348,31 @@ impl Spec {
     }
 }
 
-/// The units of `ask` on `client`'s connection, without a request (see the module doc). A plan
-/// that names the `login` unit awaits it: once the login is known the list's plan is the shared
-/// one, and the lists take it once (`Listed::awaits`).
+/// The units of `ask` on `client`'s connection, without a request (see the module doc). Only the
+/// overview's "Created by me" in state Open names the `login` unit while the login is unknown, and
+/// awaits it: once the login is known its plan is the shared one, and the lists take it once
+/// (`Listed::awaits`). Every other plan is final.
 pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
     let state = ask.state;
     let has_token = client.has_token();
-    let login = client.login();
-    let needs_login = has_token && ask.scope == PullRequestScope::CreatedByMe && login.is_none();
-    let (mut units, keep) =
-        if !ask.repositories.is_empty() || ask.scope == PullRequestScope::Repository {
-            let repositories = if ask.repositories.is_empty() {
-                ask.repository.iter().cloned().collect::<Vec<_>>()
-            } else {
-                ask.repositories.clone()
-            };
-            in_repositories(&repositories, ask.scope, state, has_token, login.as_deref())
-        } else if !has_token {
-            // The search needs a token: the overview's unit fails with its refusal, sending nothing.
-            let mine = Spec::Mine { role: Role::Involved, owners: Vec::new(), state };
-            (vec![mine.unit(Rank::Mine)], Keep::All)
+    if !ask.repositories.is_empty() || ask.scope == PullRequestScope::Repository {
+        let repositories = if ask.repositories.is_empty() {
+            ask.repository.iter().cloned().collect::<Vec<_>>()
         } else {
-            overview(client, ask, login)
+            ask.repositories.clone()
         };
+        let units = in_repositories(&repositories, ask.scope, state, has_token);
+        return Listed { units, keep: Keep::All, awaits: Vec::new() };
+    }
+    if !has_token {
+        // The search needs a token: the overview's unit fails with its refusal, sending nothing.
+        let mine = Spec::Mine { role: Role::Involved, owners: Vec::new(), state };
+        return Listed { units: vec![mine.unit(Rank::Mine)], keep: Keep::All, awaits: Vec::new() };
+    }
+    let login = client.login();
+    let needs_login =
+        ask.scope == PullRequestScope::CreatedByMe && state == StateFilter::Open && login.is_none();
+    let (mut units, keep) = overview(client, ask, login);
     let mut awaits = Vec::new();
     if needs_login {
         units.push(Spec::Login.unit(Rank::Mine));
@@ -380,10 +387,10 @@ fn overview(client: &GitHubClient, ask: &ListAsk, login: Option<String>) -> (Vec
     let owners: Vec<String> = chosen_owners(client).collect();
     let mine = |role: Role| Spec::Mine { role, owners: owners.clone(), state }.unit(Rank::Mine);
     match (ask.scope, login) {
-        (PullRequestScope::CreatedByMe, Some(login)) => {
+        (PullRequestScope::CreatedByMe, Some(login)) if state == StateFilter::Open => {
             (vec![mine(Role::Involved)], Keep::AuthoredBy(login))
         }
-        (PullRequestScope::CreatedByMe, None) => (vec![mine(Role::Created)], Keep::All),
+        (PullRequestScope::CreatedByMe, _) => (vec![mine(Role::Created)], Keep::All),
         (PullRequestScope::ReviewRequested, _) => (vec![mine(Role::Review)], Keep::All),
         // "All": the roles, the reach and the chosen owners.
         _ => {
@@ -396,9 +403,9 @@ fn overview(client: &GitHubClient, ask: &ListAsk, login: Option<String>) -> (Vec
     }
 }
 
-/// The units of `repositories`: each one's REST list, "Created by me" kept to the login's rows.
-/// "Review requested", and "Created by me" while the login is unknown, search each repository
-/// instead; without a token the role is not applied (the search is closed, REST cannot tell it).
+/// The units of `repositories`, all rows kept: each one's REST list, or under a role its search
+/// (batched), since a role's rows among one REST page of everyone's are a cut, not the role's
+/// list. Without a token the role is not applied (the search is closed, REST cannot tell it).
 /// Every one is `Favorite`, for the repository page as for a star: one unit id, one description
 /// (`Rank`); the store counts it `Named` while a shown lease names its repository.
 fn in_repositories(
@@ -406,13 +413,8 @@ fn in_repositories(
     role: PullRequestScope,
     state: StateFilter,
     has_token: bool,
-    login: Option<&str>,
-) -> (Vec<ListUnit>, Keep) {
-    let keep = match (role, login) {
-        (PullRequestScope::CreatedByMe, Some(login)) if has_token => Keep::AuthoredBy(login.into()),
-        _ => Keep::All,
-    };
-    let searches = has_token && keep == Keep::All && !role_qualifier(role).is_empty();
+) -> Vec<ListUnit> {
+    let searches = has_token && !role_qualifier(role).is_empty();
     let spec = |key: &String| {
         if searches {
             Spec::RepositoryRole { key: key.clone(), role, state }
@@ -420,7 +422,7 @@ fn in_repositories(
             Spec::Repository { key: key.clone(), state }
         }
     };
-    (repositories.iter().map(|key| spec(key).unit(Rank::Favorite)).collect(), keep)
+    repositories.iter().map(|key| spec(key).unit(Rank::Favorite)).collect()
 }
 
 /// The owners the connection chose ("Everything this token can see" chooses none).
