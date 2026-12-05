@@ -110,6 +110,7 @@ fn customized() -> AppSettings {
             azure_devops: CommentEditor::Rich,
         },
         checkouts: customized_checkouts(),
+        repositories_connection: Some("ado-work".to_owned()),
     }
 }
 
@@ -470,6 +471,7 @@ fn a_removed_connection_takes_its_settings_along() {
     assert_eq!(settings.merge.last_used("removed", "x/y"), None);
     assert_eq!(settings.list_filters.repository, None, "the filter on an ado-work repository goes");
     assert_eq!(settings.list_filters.scope, PullRequestScope::ReviewRequested, "the rest stays");
+    assert_eq!(settings.repositories_connection, None, "the Repositories page shows the first");
 }
 
 /// The frame pacing reads the limit through `cap()`: a hand-edited `{"Fps":0}` caps at one frame

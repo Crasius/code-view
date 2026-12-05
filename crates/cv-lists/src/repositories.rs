@@ -142,12 +142,21 @@ impl RepositoriesPage {
             }
             return;
         };
-        let connection_id = match &self.connection_id {
-            Some(id) if connections.iter().any(|connection| &connection.id == id) => id.clone(),
-            _ => first.id.clone(),
-        };
+        // The page's own pick, else the one shown before the last restart, else the first.
+        let is_known = |id: &&String| connections.iter().any(|connection| &connection.id == *id);
+        let connection_id = self
+            .connection_id
+            .as_ref()
+            .filter(is_known)
+            .or(services.settings.repositories_connection.as_ref().filter(is_known))
+            .unwrap_or(&first.id)
+            .clone();
         self.connection_id = Some(connection_id.clone());
         let wants_search = self.header(ui, connections, &connection_id, navigator);
+        if services.settings.repositories_connection.as_ref() != Some(&connection_id) {
+            services.settings.repositories_connection = Some(connection_id.clone());
+            services.save_settings();
+        }
         ui.painter().hline(
             ui.max_rect().x_range(),
             ui.min_rect().bottom(),
@@ -538,13 +547,18 @@ fn paint_line(
 
 #[cfg(test)]
 mod tests {
-    use cv_testkit::Clicks;
+    use std::sync::Arc;
+
+    use cv_runtime::route::Navigator;
+    use cv_services::Services;
+    use cv_testkit::provider::Scripted;
+    use cv_testkit::{Clicks, ScratchDir, samples};
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use review_core::{Connection, ProviderKind, RepositoryInfo};
 
-    use super::{connection_picker, repository_row};
+    use super::{RepositoriesPage, connection_picker, repository_row};
 
     const KEY: &str = "platform-team/an-uncommonly-long-repository-name";
     const DESCRIPTION: &str = "Builds, tests and ships every service of the platform";
@@ -605,5 +619,65 @@ mod tests {
         let long = harness.get_by_label("Platform/Payments-Service  Azure DevOps").rect();
         let short = harness.get_by_label("acme  GitLab").rect();
         assert_eq!(long.x_range(), short.x_range(), "a short choice hovers as wide as the longest");
+    }
+
+    struct EmptyHost;
+
+    impl cv_testkit::provider::Script for EmptyHost {}
+
+    /// The Repositories page on services in `dir`, made in the first frame from what `dir` saved.
+    struct Scene {
+        page: RepositoriesPage,
+        services: Option<Services>,
+        dir: Arc<ScratchDir>,
+    }
+
+    /// A fresh app on `dir`: its first frame loads the settings and connections saved there.
+    fn app_on(dir: &Arc<ScratchDir>) -> Harness<'static, Scene> {
+        let state = Scene { page: RepositoriesPage::default(), services: None, dir: dir.clone() };
+        Harness::builder().with_size([900.0, 500.0]).build_ui_state(
+            |ui, scene: &mut Scene| {
+                let Scene { page, services, dir } = scene;
+                let services = services.get_or_insert_with(|| {
+                    cv_base::theme::fonts::install(ui.ctx());
+                    Services::new(ui.ctx().clone(), dir.app_paths(), |_, _| {
+                        Arc::new(Scripted(EmptyHost))
+                    })
+                });
+                page.show(ui, services, &mut Navigator::default());
+            },
+            state,
+        )
+    }
+
+    #[test]
+    fn the_picked_connection_shows_again_after_a_restart() {
+        let dir = Arc::new(ScratchDir::new("repositories-picked-connection"));
+        let mut first = app_on(&dir);
+        first.run_steps(1);
+        let services = first.state_mut().services.as_mut().expect("made in the first frame");
+        for (id, name, kind) in
+            [("az", "Platform", ProviderKind::AzureDevOps), ("gl", "acme", ProviderKind::GitLab)]
+        {
+            let connection = Connection {
+                name: name.into(),
+                ..samples::connection(id, kind, kind.default_base_url())
+            };
+            services.connections.upsert(connection).expect("the test profile keeps connections");
+        }
+        first.run_steps(1);
+        first.click_at(first.get_by_role(Role::ComboBox).rect());
+        first.run_steps(2);
+        first.click_at(first.get_by_label("acme  GitLab").rect());
+        first.run_steps(2);
+        drop(first);
+
+        let mut restarted = app_on(&dir);
+        restarted.run_steps(2);
+        assert_eq!(
+            restarted.state().page.connection_id.as_deref(),
+            Some("gl"),
+            "the pick, not the first"
+        );
     }
 }
