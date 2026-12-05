@@ -426,6 +426,11 @@ fn the_search_follows_its_qualifiers() {
     assert_eq!(count("is:pr is:open user:org-01 org:org-02"), 16, "owners widen each other");
     let (_, mine) = search(&client, "is:pr author:@me is:open", 100, None);
     assert!(mine.len() == 4 && mine.iter().all(|key| key.ends_with("#1")), "{mine:?}");
+    // "Created by me" in a batch of repositories: the author's rows of each named one.
+    let batch = "is:pr is:open author:@me repo:org-01/repo-01 repo:org-02/repo-02 sort:updated";
+    let (_, mut starred) = search(&client, batch, 100, None);
+    starred.sort();
+    assert_eq!(starred, ["org-01/repo-01#1", "org-02/repo-02#1"], "{starred:?}");
     let (_, asked) = search(&client, "is:pr review-requested:@me", 100, None);
     assert!(asked.len() == 4 && asked.iter().all(|key| key.ends_with("#4")), "{asked:?}");
     assert_eq!(count("is:pr involves:@me -org:org-02"), 4, "author or asked, outside org-02");

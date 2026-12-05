@@ -835,8 +835,10 @@ async fn review_requested_in_a_repository_asks_the_search_also_with_the_login_kn
         rows.iter().filter(|row| listed.keep.keeps(row)).map(|row| row.number).collect();
     assert_eq!(kept, [21]);
     let created = provider.list_units(&in_repository("contoso/app", PullRequestScope::CreatedByMe));
-    assert_eq!(ids(&created.units), ["repo:contoso/app:open"], "REST, kept by the login");
-    assert_eq!(created.keep, Keep::AuthoredBy("mona".to_owned()));
+    let role = PullRequestScope::CreatedByMe.name();
+    let searched = format!("repo:contoso/app:{role}:open");
+    assert_eq!(ids(&created.units), [searched.as_str()], "the author search, also with the login");
+    assert_eq!(created.keep, Keep::All);
 }
 
 /// "Created by me" and "Review requested" read the units of "All": once the login is known,
