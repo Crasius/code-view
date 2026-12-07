@@ -106,7 +106,10 @@ fn author_line(ui: &mut Ui, summary: &PullRequestSummary, is_busy: bool, reserve
         elide::text_width(ui, &prefix, &body).min((room - 2.0 * least_chip).max(0.0));
     ui.scope(|ui| {
         ui.set_max_width(prefix_width);
-        ui.add(egui::Label::new(RichText::new(prefix).color(palette.text_secondary)).truncate());
+        row::label(
+            ui,
+            egui::Label::new(RichText::new(prefix).color(palette.text_secondary)).truncate(),
+        );
     });
     let (source_width, target_width) = branch_widths(
         room - prefix_width,
@@ -198,7 +201,8 @@ pub(crate) fn show(
                         None => skeleton::command_bar(ui),
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(
+                        row::label(
+                            ui,
                             egui::Label::new(RichText::new(&summary.title).heading()).truncate(),
                         );
                     });
@@ -281,10 +285,9 @@ fn number_link(ui: &mut Ui, prefix: &str, number: impl std::fmt::Display, web_ur
     });
     let prefix_width = prefix_galley.size().x.max(icons::SIZE);
     let pad = theme::style::SPACE_S;
-    let size = egui::vec2(
-        pad * 2.0 + prefix_width + digits.size().x,
-        digits.size().y + theme::style::SPACE_XS * 2.0,
-    );
+    // A control's height, as the command bar's buttons: taller, it grew the title line after the
+    // state pill before it was placed, and the pill sat above the line's middle.
+    let size = egui::vec2(pad * 2.0 + prefix_width + digits.size().x, theme::style::CONTROL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let name = format!("{prefix}{}", digits.text());
     let is_copied = copy_chip::copy_on_click(ui, &response, web_url);
@@ -297,6 +300,8 @@ fn number_link(ui: &mut Ui, prefix: &str, number: impl std::fmt::Display, web_ur
         let painter = ui.painter();
         painter.rect_filled(rect, theme::style::RADIUS_CONTROL, fill);
         let slot_center = egui::pos2(rect.left() + pad + prefix_width / 2.0, rect.center().y);
+        // The words' optical centre on the line's axis, as the title's beside them.
+        let words_top = theme::fonts::optical_top(painter, &digits, rect.center().y);
         if is_copied {
             painter.text(
                 slot_center,
@@ -306,11 +311,14 @@ fn number_link(ui: &mut Ui, prefix: &str, number: impl std::fmt::Display, web_ur
                 palette.success,
             );
         } else {
-            let prefix_size = prefix_galley.size();
-            painter.galley(slot_center - prefix_size / 2.0, prefix_galley, palette.text_secondary);
+            let prefix_left = slot_center.x - prefix_galley.size().x / 2.0;
+            painter.galley(
+                egui::pos2(prefix_left, words_top),
+                prefix_galley,
+                palette.text_secondary,
+            );
         }
-        let digits_pos =
-            egui::pos2(rect.left() + pad + prefix_width, rect.center().y - digits.size().y / 2.0);
+        let digits_pos = egui::pos2(rect.left() + pad + prefix_width, words_top);
         painter.galley(digits_pos, digits, palette.text_secondary);
     }
     focus::ring(ui, &response, rect);
@@ -399,7 +407,82 @@ fn abandon_label(session: &PullRequestSession) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use cv_base::theme::{self, fonts};
+    use cv_widgets::{badges, row};
+    use egui::epaint::TextShape;
+    use egui::{Context, RawInput, RichText, Shape, Ui};
+
     use super::branch_widths;
+
+    /// Where a painted shape reads as centred: words on their optical centre (midway between cap
+    /// height and baseline), icon glyphs on their ink, fills and circles on their middle.
+    fn middles(ctx: &Context, shape: &Shape, found: &mut Vec<(String, f32)>) {
+        match shape {
+            Shape::Text(TextShape { galley, pos, .. }) if !galley.text().is_empty() => {
+                let text = galley.text().to_owned();
+                let is_icon = text.chars().all(|glyph| ('\u{E000}'..='\u{F8FF}').contains(&glyph));
+                let middle = if is_icon {
+                    pos.y + galley.mesh_bounds.center().y
+                } else {
+                    let font = &galley.job.sections[0].format.font_id;
+                    let line = fonts::line_metrics(ctx, font);
+                    pos.y + line.baseline - line.cap_height / 2.0
+                };
+                found.push((text, middle));
+            }
+            Shape::Circle(circle) => found.push(("circle".to_owned(), circle.center.y)),
+            Shape::Rect(rect) => found.push(("fill".to_owned(), rect.rect.center().y)),
+            Shape::Vec(shapes) => shapes.iter().for_each(|inner| middles(ctx, inner, found)),
+            _ => {}
+        }
+    }
+
+    /// Lays out `line` in a horizontal row, as the header does, until the fonts are in; asserts
+    /// that every word, icon, chip and avatar centres on the row's middle.
+    fn assert_on_one_axis(what: &str, line: impl Fn(&mut Ui)) {
+        let ctx = Context::default();
+        theme::activate(&ctx, review_store::ThemePreference::Light);
+        fonts::install(&ctx);
+        // The fonts land with the frame after the one that installs them.
+        let mut axis = 0.0;
+        let mut found = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_ui(RawInput::default(), |ui| {
+                axis = ui.horizontal(|ui| line(ui)).response.rect.center().y;
+            });
+            found.clear();
+            output.shapes.iter().for_each(|clipped| middles(&ctx, &clipped.shape, &mut found));
+            output.drop_without_applying_deltas();
+        }
+        assert!(found.len() > 3, "{what}: the line painted {found:?}");
+        // Text is snapped to whole pixels, so half a pixel is the most it can be off.
+        let off: Vec<_> = found.iter().filter(|(_, middle)| (middle - axis).abs() > 0.5).collect();
+        assert!(off.is_empty(), "{what}: off the axis at {axis}: {off:?}");
+    }
+
+    /// The author's name before the branch chips sat two pixels under them: egui centred the
+    /// label's line box, whose room under the baseline set the words low.
+    #[test]
+    fn the_author_line_centres_words_chips_and_icons_on_one_axis() {
+        let summary = cv_testkit::samples::summary("acme/widgets", 1010);
+        assert_on_one_axis("author line", |ui| {
+            row::with_trailing(
+                ui,
+                egui::Align::Center,
+                |_| (),
+                |ui| super::author_line(ui, &summary, false, 0.0),
+            );
+        });
+    }
+
+    #[test]
+    fn the_title_line_centres_the_state_number_and_title_on_one_axis() {
+        assert_on_one_axis("title line", |ui| {
+            badges::state_pill(ui, review_core::PullRequestState::Merged, false);
+            super::number_link(ui, "#", 1010, "https://example.com/pull/1010");
+            row::label(ui, egui::Label::new(RichText::new("Show every list").heading()).truncate());
+        });
+    }
 
     #[test]
     fn branches_that_fit_stay_whole() {

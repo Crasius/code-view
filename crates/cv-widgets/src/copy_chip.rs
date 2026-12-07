@@ -63,7 +63,7 @@ pub fn show(ui: &mut Ui, icon: &str, text: &str, tooltip: &str, max_width: f32) 
             color,
         );
         let text_left = icon_center.x + icons::SIZE_SMALL / 2.0 + ICON_GAP;
-        let text_top = rect.center().y - galley.size().y / 2.0;
+        let text_top = fonts::optical_top(painter, &galley, rect.center().y);
         painter.galley(pos2(text_left, text_top), galley, palette.text);
     }
     focus::ring(ui, &response, rect);

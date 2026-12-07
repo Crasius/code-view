@@ -1,10 +1,47 @@
 //! Backgrounds for custom-painted clickable rows and cards: eased hover, an immediate pressed tint
 //! and an animated selection, so state changes glide instead of snapping. And the layouts inside
 //! rows: [`with_trailing`] for text that shares the line with buttons, [`centered_lines`] for a
-//! name with a line below it beside a centered mark.
+//! name with a line below it beside a centered mark, [`label`] for words on the line's axis.
 
 use cv_base::theme::{self, Palette, motion};
-use egui::{Align, Color32, Layout, Rect, Response, Ui, UiBuilder, pos2, vec2};
+use egui::text_selection::LabelSelectionState;
+use egui::{
+    Align, Color32, Label, Layout, Rect, Response, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+};
+
+/// `label` in a horizontal row, its words' optical centre ([`theme::fonts::optical_top`]) on the
+/// row's centre line, where the row's icons, avatars and chips centre. egui centres a label's line
+/// box instead, and the room below the baseline in it sets the words low: Segoe UI at 14 px sat with
+/// its baseline a pixel under a code chip's beside it and its small letters two pixels under the
+/// row's middle. Otherwise it is `ui.add(label)`: selectable, with the whole text in a tooltip when
+/// cut. A label that wraps to several lines keeps egui's placement.
+pub fn label(ui: &mut Ui, label: Label) -> Response {
+    let (pos, galley, response) = label.layout_in_ui(ui);
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text()));
+    if !ui.is_rect_visible(response.rect) {
+        return response;
+    }
+    let pos = if galley.rows.len() == 1 {
+        pos2(pos.x, theme::fonts::optical_top(ui.painter(), &galley, response.rect.center().y))
+    } else {
+        pos
+    };
+    let response =
+        if galley.elided { response.on_hover_text(galley.job.text.clone()) } else { response };
+    let color = ui.visuals().text_color();
+    let underline = if response.has_focus() || response.highlighted() {
+        Stroke::new(1.0, color)
+    } else {
+        Stroke::NONE
+    };
+    if ui.style().interaction.selectable_labels {
+        LabelSelectionState::label_text_selection(ui, &response, pos, galley, color, underline);
+    } else {
+        ui.painter()
+            .add(egui::epaint::TextShape::new(pos, galley, color).with_underline(underline));
+    }
+    response
+}
 
 /// Width of the accent bar marking the selected row in a list.
 const INDICATOR_WIDTH: f32 = 3.0;
