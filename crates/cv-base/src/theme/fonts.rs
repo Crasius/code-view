@@ -102,6 +102,20 @@ pub fn optical_center(painter: &egui::Painter, font: &FontId) -> f32 {
     if line.cap_height > 0.0 { line.baseline - line.cap_height / 2.0 } else { line.height / 2.0 }
 }
 
+/// The y at which to paint the one-line `galley` so its words' [`optical_center`] falls on
+/// `middle`, snapped to the pixel grid so the text stays crisp. Everything on a line (icons,
+/// avatars, chips, words in other fonts) then centres on the same axis, and two fonts beside each
+/// other share their baseline to within a pixel. The galley's first font decides; a galley without
+/// text centres its box.
+pub fn optical_top(painter: &egui::Painter, galley: &egui::Galley, middle: f32) -> f32 {
+    let top = match galley.job.sections.first() {
+        Some(section) => middle - optical_center(painter, &section.format.font_id),
+        None => middle - galley.size().y / 2.0,
+    };
+    let pixels_per_point = painter.pixels_per_point();
+    (top * pixels_per_point).round() / pixels_per_point
+}
+
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(definitions(&platform::font_sources()));
 }

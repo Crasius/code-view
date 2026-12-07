@@ -1,4 +1,4 @@
-use egui::{Align2, Color32, Painter, Pos2, Response, Sense, Stroke, Ui, vec2};
+use egui::{Align2, Color32, Painter, Pos2, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use cv_base::theme::{Palette, icons};
 use review_core::{ReviewVote, UserIdentity};
@@ -103,13 +103,14 @@ pub fn paint_voted(
 pub fn paint(painter: &Painter, center: Pos2, size: f32, identity: &UserIdentity) {
     let fill = color_for(&identity.id, &identity.display_name);
     painter.circle_filled(center, size / 2.0, fill);
-    painter.text(
-        center,
-        Align2::CENTER_CENTER,
+    // The initials' optical centre on the circle's, as the words beside the avatar sit on the line.
+    let letters = painter.layout_no_wrap(
         initials(&identity.display_name),
         cv_base::theme::fonts::semibold_font(size * 0.4),
         Color32::WHITE,
     );
+    let top = cv_base::theme::fonts::optical_top(painter, &letters, center.y);
+    painter.galley(pos2(center.x - letters.size().x / 2.0, top), letters, Color32::WHITE);
 }
 
 /// The first letters of the first and last word. Directory names carry notes in brackets

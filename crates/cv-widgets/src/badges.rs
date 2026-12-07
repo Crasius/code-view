@@ -33,7 +33,10 @@ fn paint_pill(
     let (rect, response) =
         ui.allocate_exact_size(galley.size() + PILL_PADDING * 2.0, egui::Sense::hover());
     ui.painter().rect_filled(rect, style::RADIUS_CHIP, fill);
-    ui.painter().galley(rect.min + PILL_PADDING, galley, text_color);
+    // The words' optical centre on the chip's middle: the line box's room under the baseline
+    // would set them low in it.
+    let top = theme::fonts::optical_top(ui.painter(), &galley, rect.center().y);
+    ui.painter().galley(egui::pos2(rect.min.x + PILL_PADDING.x, top), galley, text_color);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     response
 }
