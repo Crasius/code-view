@@ -146,10 +146,13 @@ impl ConnectionQueries {
                 Some(repository_key),
             ),
         };
+        let reviewed_by = super::person::reviewed_by(&services.settings.list_filters);
         for connection in connections {
             let listing = repository.map_or_else(
                 || Listing::connection(scope, state),
-                |repository| Listing::repository(scope, state, repository),
+                |repository| {
+                    Listing::repository(scope, state, repository).reviewed_by(reviewed_by.clone())
+                },
             );
             self.results.push(ConnectionResult::new(services, &connection, listing));
         }

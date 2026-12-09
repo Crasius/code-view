@@ -60,7 +60,7 @@ use cv_runtime::lists::{
 };
 use cv_runtime::route::PullRequestKey;
 use egui::Event;
-use review_core::listing::Listed;
+use review_core::listing::{Listed, ReviewedBy};
 use review_core::{Clock, Connection, Provider, PullRequestSummary, WallTime};
 
 use self::fetch::{Host, Hosts};
@@ -114,6 +114,8 @@ pub struct Lists {
     read_pass: Option<u64>,
     /// The window's last known visibility and focus, `None` before the system named one.
     window: (Option<bool>, Option<bool>),
+    /// The repository pages' "Reviewed by" person as last followed ([`Self::follow_reviewed_by`]).
+    reviewed_by: Option<ReviewedBy>,
     /// Counts the reads of a list's units (`Self::units_reads`).
     #[cfg(any(test, feature = "test-support"))]
     units_reads: std::sync::atomic::AtomicU64,
@@ -189,6 +191,7 @@ impl Lists {
             last_input,
             read_pass: None,
             window: (None, None),
+            reviewed_by: None,
             #[cfg(any(test, feature = "test-support"))]
             units_reads: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -321,6 +324,19 @@ impl Lists {
         self.store.replan(&stamp, want);
         if by == SavedBy::Owner {
             self.store.want_units(&units, want, self.clock.wall());
+        }
+    }
+
+    /// The repository pages' "Reviewed by" person in force, once per frame before their lists are
+    /// planned: a change from the one followed before plans every repository page's list again
+    /// (`ListStore::replan_repository_pages`), since a provider plans that person's search beside
+    /// the repository's listing (`ListAsk::reviewed_by`). A plan equal to the held one moves
+    /// nothing, so a start with a person (the first call) costs one plan per repository page's
+    /// list and no request.
+    pub fn follow_reviewed_by(&mut self, reviewed_by: Option<ReviewedBy>) {
+        if self.reviewed_by != reviewed_by {
+            self.reviewed_by = reviewed_by;
+            self.store.replan_repository_pages();
         }
     }
 

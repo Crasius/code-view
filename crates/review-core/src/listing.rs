@@ -4,7 +4,8 @@
 //!   one group, one project, one repository. It pages inside one load; nothing pages across time,
 //!   because pages fetched at different moments skip or repeat rows. A unit fails alone: the other
 //!   units of the list keep their rows.
-//! - [`ListAsk`] is what a page shows (scope, state, repository); the provider answers it
+//! - [`ListAsk`] is what a page shows (scope, state, repository, the repository page's reviewer
+//!   filter); the provider answers it
 //!   with [`Listed`], the units and a [`Keep`] rule, without a request. A role list may share the
 //!   units of "All" and keep only its own rows of them, so a role switch needs no request.
 //! - A load asks a [`UnitRequest`] and gets a [`UnitAnswer`]: every row of the unit
@@ -50,6 +51,22 @@ pub struct ListAsk {
     /// unit of rank [`Rank::Favorite`], the same unit, field by field, as the repository page's
     /// of that repository under "All".
     pub repositories: Vec<String>,
+    /// The person of a repository page's "Reviewed by" filter; a provider reads it under scope
+    /// [`PullRequestScope::Repository`] only. A provider whose repository listing names only the
+    /// pending review requests (GitHub's REST listing) plans a search of that person's reviews
+    /// beside it, so a pull request whose review is in arrives with every reviewer; a provider
+    /// whose listing names every reviewer (Azure DevOps, GitLab) leaves it alone. The page's
+    /// rows are narrowed to the person on the client either way (`cv_lists`, `person`).
+    pub reviewed_by: Option<ReviewedBy>,
+}
+
+/// Whom a repository page's "Reviewed by" filter names ([`ListAsk::reviewed_by`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ReviewedBy {
+    /// The signed-in user of the connection.
+    Me,
+    /// An account by its login.
+    Login(String),
 }
 
 /// A provider's answer to a [`ListAsk`], made without a request.

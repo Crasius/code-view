@@ -19,7 +19,13 @@ pub(crate) const ME: &str = "me-id";
 
 /// The overview's list of `scope`, open pull requests.
 pub(crate) fn query(scope: PullRequestScope) -> ListAsk {
-    ListAsk { scope, state: StateFilter::Open, repository: None, repositories: Vec::new() }
+    ListAsk {
+        scope,
+        state: StateFilter::Open,
+        repository: None,
+        repositories: Vec::new(),
+        reviewed_by: None,
+    }
 }
 
 /// Every unit of `ask` loaded as the engine loads them: the planned units at the same time, then

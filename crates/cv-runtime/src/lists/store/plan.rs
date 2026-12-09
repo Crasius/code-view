@@ -25,10 +25,12 @@ pub(super) fn holds_recipe(state: &State, key: &ListKey) -> bool {
 /// ([`holds_recipe`]), or this run has not planned it ([`Planned::Not`]: restored, or its
 /// connection was saved), or its last plan waited and a unit that plan awaits answered or failed
 /// since. A final plan is not planned again, also when another holder of the key asks: a key's
-/// final plan is one plan (its ask comes from the key alone). A waiting one is not planned while
-/// nothing it awaits landed: the provider's plan changes with an answer it awaits (GitHub's
-/// `login` unit; its client may also learn the user from another read, and the unit then answers
-/// from memory at its next load, which plans the list again).
+/// final plan is one plan (its ask comes from the key, and a repository page's also from the one
+/// "Reviewed by" filter of every repository page, whose change plans those lists again:
+/// [`ListStore::replan_repository_pages`](super::ListStore::replan_repository_pages)). A waiting
+/// one is not planned while nothing it awaits landed: the provider's plan changes with an answer
+/// it awaits (GitHub's `login` unit; its client may also learn the user from another read, and the
+/// unit then answers from memory at its next load, which plans the list again).
 pub(super) fn needs_plan(state: &State, key: &ListKey) -> bool {
     if !state.is_current(&key.connection) {
         return false;

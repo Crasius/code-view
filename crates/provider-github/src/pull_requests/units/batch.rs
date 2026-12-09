@@ -1,6 +1,6 @@
-//! The batched units: owner units and repository role units that one load answers with one search
-//! for each role and state, the rows split by owner or repository (module doc of
-//! [`super`], Batches).
+//! The batched units: owner units, and repository units of a role or a reviewer, that one load
+//! answers with one search for each qualifier and state, the rows split by owner or repository
+//! (module doc of [`super`], Batches).
 //!
 //! Each member's answer carries the statuses of its own rows only.
 //!
@@ -15,10 +15,10 @@ use std::time::Instant;
 
 use futures_util::future::{join, join_all};
 use review_core::listing::{Truncated, UnitAnswer, UnitId, UnitRequest, UnitRows};
-use review_core::{ProviderError, PullRequestScope, PullRequestSummary, Result, StateFilter};
+use review_core::{ProviderError, PullRequestSummary, Result, StateFilter};
 
 use super::search::{self, FIRST_REPOSITORY_PAGE, Node, Search, Searched};
-use super::{OWNER_ROWS, ROLE_BATCH_ROWS, limit, role_qualifier};
+use super::{OWNER_ROWS, ROLE_BATCH_ROWS, limit};
 use crate::client::{Alone, GitHubClient};
 use crate::owners;
 use crate::sso::{self, Blocked};
@@ -26,8 +26,15 @@ use crate::sso::{self, Blocked};
 /// What the units of one search share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Key {
-    Owners { state: StateFilter },
-    Repositories { role: PullRequestScope, state: StateFilter },
+    Owners {
+        state: StateFilter,
+    },
+    /// Repository units of one search qualifier: a role's (`author:@me`) or a reviewer's
+    /// (`reviewed-by:ada`).
+    Repositories {
+        qualifier: String,
+        state: StateFilter,
+    },
 }
 
 /// One unit of a batch: what its search names and which rows are its own.
@@ -182,9 +189,9 @@ impl<'a> Group<'a> {
 
     /// The search of `members`.
     async fn search(&self, client: &GitHubClient, members: &[Asked<'_, '_>]) -> Result<Searched> {
-        let (role, state) = match self.key {
-            Key::Owners { state } => ("", state),
-            Key::Repositories { role, state } => (role_qualifier(role), state),
+        let (role, state) = match &self.key {
+            Key::Owners { state } => ("", *state),
+            Key::Repositories { qualifier, state } => (qualifier.as_str(), *state),
         };
         let terms: Vec<&str> = std::iter::once(role)
             .chain(members.iter().map(|(_, qualifier)| qualifier.as_str()))

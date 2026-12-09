@@ -730,6 +730,25 @@ fn a_waiting_list_is_planned_again_once_what_it_awaits_landed() {
     assert!(store.unplanned([&open]).keys.is_empty(), "a key of a stamp the store no longer holds");
 }
 
+/// A changed "Reviewed by" plans every repository page's list again, once, and no other list: a
+/// plan that drops the person's search drops its unit.
+#[test]
+fn a_changed_reviewer_plans_the_repository_pages_again() {
+    let (store, _clock) = store();
+    let (open, page) = (key(StateFilter::Open), repository("acme/app"));
+    store.set_recipe(&open, final_plan(&["shared"], Keep::All));
+    store.set_recipe(&page, final_plan(&["repo", "reviewed-by:ada"], Keep::All));
+    assert!(!store.needs_plan(&open) && !store.needs_plan(&page), "both final");
+
+    store.replan_repository_pages();
+    assert!(store.needs_plan(&page), "the repository page");
+    assert!(!store.needs_plan(&open), "not the overview");
+    store.set_recipe(&page, final_plan(&["repo"], Keep::All));
+    assert_eq!(recipe_of(&store, &page), ["repo"]);
+    assert!(store.facts().iter().all(|facts| facts.unit.id.as_str() != "reviewed-by:ada"));
+    assert!(!store.needs_plan(&page), "planned once");
+}
+
 /// Regression (found by the page tests' case of two cards on one waiting list): two holders may
 /// name one list in a frame, the overview filter's card and the Favorites lane on a starred
 /// repository, and the store named its key once per holder, so the page asked the provider for the

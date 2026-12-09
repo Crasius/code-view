@@ -269,6 +269,10 @@ impl PullRequestListPage {
     /// that makes it final, and a frame with nothing to plan (every list final, or waiting with
     /// nothing new) takes that one lock and copies no key.
     pub fn keep(&mut self, services: &mut Services) {
+        // Before any list is planned: a changed "Reviewed by" plans the repository pages' lists
+        // again (`queries::listing`).
+        let reviewed_by = person::reviewed_by(&services.settings.list_filters);
+        services.lists.follow_reviewed_by(reviewed_by);
         if self.source.is_overview() {
             let cards = self.queries.leasing();
             let lane = self.favorites.leasing();

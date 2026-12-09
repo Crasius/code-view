@@ -78,6 +78,7 @@ fn unit_ids_name_their_request() {
             role: PullRequestScope::CreatedByMe,
             state: open,
         },
+        Spec::RepositoryReviewedBy { key: "acme/site".into(), login: "@me".into(), state: open },
     ];
     let ids: Vec<String> = specs.iter().map(|spec| spec.id().to_string()).collect();
     assert_eq!(
@@ -91,21 +92,34 @@ fn unit_ids_name_their_request() {
             "owner:acme:all",
             "repo:acme/site:closed",
             format!("repo:acme/site:{}:open", PullRequestScope::CreatedByMe.name()).as_str(),
+            "repo:acme/site:reviewed-by:@me:open",
         ]
     );
     for spec in specs {
         assert_eq!(Spec::parse(&spec.id()), Some(spec));
     }
-    for unknown in
-        ["all:visible:open", "reach", "owner::open", "mine:nobody:open", "mine:involved:a,,b:open"]
-    {
+    for unknown in [
+        "all:visible:open",
+        "reach",
+        "owner::open",
+        "mine:nobody:open",
+        "mine:involved:a,,b:open",
+        "repo:acme/site:reviewed-by::open",
+        "repo::reviewed-by:ada:open",
+    ] {
         assert_eq!(Spec::parse(&UnitId::new(unknown)), None, "{unknown}");
     }
 }
 
 /// The overview's list of `scope`, open pull requests.
 fn query(scope: PullRequestScope) -> ListAsk {
-    ListAsk { scope, state: StateFilter::Open, repository: None, repositories: Vec::new() }
+    ListAsk {
+        scope,
+        state: StateFilter::Open,
+        repository: None,
+        repositories: Vec::new(),
+        reviewed_by: None,
+    }
 }
 
 /// `role`'s part of the open pull requests of `repository`, as the app asks a repository's list
@@ -1182,5 +1196,6 @@ async fn a_missing_pull_request_in_the_status_batch_is_left_out() {
 }
 
 mod batches;
+mod reviewed_by;
 mod rows;
 mod walks;

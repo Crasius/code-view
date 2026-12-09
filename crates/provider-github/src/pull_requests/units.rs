@@ -20,6 +20,7 @@
 //! | `owner:{name}:{state}` | one search with the batch's `org:` and `user:` qualifiers, rows split by owner | [`SEARCH_BATCH`] | slim | [`OWNER_ROWS`] / 100 for the batch |
 //! | `repo:{key}:{state}` | `GET /repos/{o}/{r}/pulls?state&sort=updated&direction=desc&per_page=100` | 1 | REST | [`REPOSITORY_ROWS`], one page / All the same; Merged and Closed 100 kept rows in at most [`SETTLED_SCAN_PAGES`] pages |
 //! | `repo:{key}:{role}:{state}` | one search with the role and the batch's `repo:` qualifiers, rows split by repository | [`SEARCH_BATCH`] | full, first page 20 | [`ROLE_BATCH_ROWS`] / 100 for the batch |
+//! | `repo:{key}:reviewed-by:{login}:{state}` | the same with `reviewed-by:{login}` (`@me` for the user) in place of the role | [`SEARCH_BATCH`] | full, first page 20 | the same |
 //!
 //! The recipes: what [`list`] names for a list ("login" is whether an answer named the signed-in
 //! user's login in this process, "owners" whether the connection chose owners).
@@ -33,11 +34,22 @@
 //! | overview | Created by me | any other state | any | `mine:created[:{owners}]` | all |
 //! | overview | Review requested | any | any | `mine:review[:{owners}]` | all |
 //! | repository, Favorites | All | any | any | `repo:{key}` each | all |
+//! | repository page | All, "Reviewed by" a person | any | any | `repo:{key}`, `repo:{key}:reviewed-by:{login}` | all |
 //! | repository, Favorites | Created by me, Review requested | any | any | `repo:{key}:{role}` each | all |
 //! | any | any, no token | - | any | `repo:{key}` each; the overview `mine:involved`, which fails with the search's refusal without a request | all |
 //!
 //! "Repository" is the repository page, the overview's repository filter and each starred
 //! repository of the Favorites lane alike.
+//!
+//! - The repository page's "Reviewed by" filter (`ListAsk::reviewed_by`): the REST rows name only
+//!   the pending requests, so a pull request whose review is in would match only while some search
+//!   happened to name it at its current update time. The page's plan therefore adds the person's
+//!   search (\[docs\] `reviewed-by:USERNAME` "finds pull requests reviewed by a particular user"),
+//!   whose full node names every reviewer with their vote; the page narrows the rows of both units
+//!   to the person on the client. Its unit names the login, so each person is a unit of its own,
+//!   and the list plans again when the filter changes (`cv_runtime::lists`,
+//!   `ListStore::replan_repository_pages`). "Created by" and "Anyone" add nothing: a REST row names
+//!   its author. Without a token the search is closed and the page keeps its REST unit alone.
 //!
 //! - The roles (\[docs\] searching-issues-and-pull-requests, also on GitHub Enterprise Server: "find
 //!   issues and pull requests you have created or have interacted with by following the desired
@@ -113,15 +125,16 @@
 //!   `row_statuses`. A full search unit brings its rows' statuses with them
 //!   (`UnitRows::statuses`).
 //! - Rows: what a unit's rows report ([`Reports`]) follows its node. The full node (a `mine:` unit,
-//!   a repository role unit) reports the head commit's rollup, the line counts and every reviewer
-//!   with their vote (`mapping::search`: `from_search` over the review requests and both review
-//!   lists). The slim node (an owner unit) reports the rollup and the line counts and no reviewer.
-//!   A REST row (a `repo:{key}` unit) names only the pending requests (`requested_reviewers`,
-//!   `requested_teams`, no reviews: `ReviewerReport::Requested`) and carries neither a rollup nor line
-//!   counts (the listing has no `additions`). Both nodes name the author by the profile name
-//!   (`identity::actor` reads `name`); a REST row names the account by login only (its user object
-//!   has no `name`, `dto::user`), so it does not report the author's name (`author_name`) and a
-//!   row both kinds list keeps the searches' author. `login` and `reach` list no rows.
+//!   a repository role or reviewer unit) reports the head commit's rollup, the line counts and
+//!   every reviewer with their vote (`mapping::search`: `from_search` over the review requests and
+//!   both review lists). The slim node (an owner unit) reports the rollup and the line counts and
+//!   no reviewer. A REST row (a `repo:{key}` unit) names only the pending requests
+//!   (`requested_reviewers`, `requested_teams`, no reviews: `ReviewerReport::Requested`) and
+//!   carries neither a rollup nor line counts (the listing has no `additions`). Both nodes name
+//!   the author by the profile name (`identity::actor` reads `name`); a REST row names the account
+//!   by login only (its user object has no `name`, `dto::user`), so it does not report the
+//!   author's name (`author_name`) and a row both kinds list keeps the searches' author. `login`
+//!   and `reach` list no rows.
 //! - Whether a unit says `Truncated` is decided by whether the host named a further page when the
 //!   walk stopped (a search also by `issueCount` at its limit), never by the row count alone.
 //!
@@ -135,8 +148,8 @@ use futures_util::FutureExt as _;
 use futures_util::future::{self, BoxFuture, join_all};
 use review_core::http::Api;
 use review_core::listing::{
-    AnswerKind, Keep, ListAsk, ListUnit, Listed, Rank, Reports, ReviewerReport, Truncated,
-    UnitAnswer, UnitId, UnitKind, UnitRequest, UnitRows,
+    AnswerKind, Keep, ListAsk, ListUnit, Listed, Rank, Reports, ReviewedBy, ReviewerReport,
+    Truncated, UnitAnswer, UnitId, UnitKind, UnitRequest, UnitRows,
 };
 use review_core::{ProviderError, PullRequestScope, Result, StateFilter};
 
@@ -193,7 +206,17 @@ enum Spec {
         role: PullRequestScope,
         state: StateFilter,
     },
+    /// The pull requests of one repository a person reviewed (`login`, `@me` for the user),
+    /// searched: the repository page's "Reviewed by" filter.
+    RepositoryReviewedBy {
+        key: String,
+        login: String,
+        state: StateFilter,
+    },
 }
+
+/// What a reviewed-by unit's id names between its repository and its login.
+const REVIEWED_BY: &str = ":reviewed-by:";
 
 /// The roles a `mine:` unit searches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +256,19 @@ fn role_qualifier(role: PullRequestScope) -> &'static str {
     }
 }
 
+/// The search qualifier of the pull requests `login` reviewed (\[docs\] `reviewed-by:USERNAME`).
+fn reviewed_by_qualifier(login: &str) -> String {
+    format!("reviewed-by:{login}")
+}
+
+/// The login a search names `person` by: `@me` for the signed-in user.
+fn login_of(person: &ReviewedBy) -> &str {
+    match person {
+        ReviewedBy::Me => "@me",
+        ReviewedBy::Login(login) => login,
+    }
+}
+
 /// The rows a unit in `state` lists at most when it lists `open` rows in Open.
 fn limit(state: StateFilter, open: usize) -> usize {
     if state == StateFilter::Open { open } else { SETTLED_ROWS }
@@ -253,6 +289,9 @@ impl Spec {
             Self::Repository { key, state } => format!("repo:{key}:{}", state.name()),
             Self::RepositoryRole { key, role, state } => {
                 format!("repo:{key}:{}:{}", role.name(), state.name())
+            }
+            Self::RepositoryReviewedBy { key, login, state } => {
+                format!("repo:{key}{REVIEWED_BY}{login}:{}", state.name())
             }
         };
         UnitId::new(&id)
@@ -278,6 +317,15 @@ impl Spec {
             }
             "reach" if rest.is_empty() => Some(Self::Reach { state }),
             "owner" if !rest.is_empty() => Some(Self::Owner { name: rest.to_owned(), state }),
+            "repo" if rest.contains(REVIEWED_BY) => {
+                let (key, login) = rest.split_once(REVIEWED_BY)?;
+                let is_named = !key.is_empty() && !login.is_empty() && !login.contains(':');
+                is_named.then(|| Self::RepositoryReviewedBy {
+                    key: key.to_owned(),
+                    login: login.to_owned(),
+                    state,
+                })
+            }
             "repo" => match rest.rsplit_once(':') {
                 Some((key, role)) => {
                     let role = PullRequestScope::from_name(role)?;
@@ -310,7 +358,7 @@ impl Spec {
             Self::Repository { key, .. } => {
                 (key.clone(), Api::Rest, UnitKind::Repository, Some(key.clone()), 1)
             }
-            Self::RepositoryRole { key, .. } => {
+            Self::RepositoryRole { key, .. } | Self::RepositoryReviewedBy { key, .. } => {
                 (key.clone(), Api::GraphQl, UnitKind::Repository, Some(key.clone()), SEARCH_BATCH)
             }
         };
@@ -329,12 +377,14 @@ impl Spec {
     /// What the unit's rows report (module doc, Rows).
     fn reports(&self) -> Reports {
         match self {
-            Self::Mine { .. } | Self::RepositoryRole { .. } => Reports {
-                checks: true,
-                line_counts: true,
-                reviewers: ReviewerReport::WithVotes,
-                author_name: true,
-            },
+            Self::Mine { .. } | Self::RepositoryRole { .. } | Self::RepositoryReviewedBy { .. } => {
+                Reports {
+                    checks: true,
+                    line_counts: true,
+                    reviewers: ReviewerReport::WithVotes,
+                    author_name: true,
+                }
+            }
             Self::Owner { .. } => Reports {
                 checks: true,
                 line_counts: true,
@@ -362,7 +412,17 @@ pub(crate) fn list(client: &GitHubClient, ask: &ListAsk) -> Listed {
         } else {
             ask.repositories.clone()
         };
-        let units = in_repositories(&repositories, ask.scope, state, has_token);
+        let mut units = in_repositories(&repositories, ask.scope, state, has_token);
+        // The repository page's "Reviewed by": the person's search, which needs a token.
+        let is_page = has_token && ask.scope == PullRequestScope::Repository;
+        if let Some(person) = ask.reviewed_by.as_ref().filter(|_| is_page) {
+            let login = login_of(person);
+            units.extend(repositories.iter().map(|key| {
+                let spec =
+                    Spec::RepositoryReviewedBy { key: key.clone(), login: login.to_owned(), state };
+                spec.unit(Rank::Favorite)
+            }));
+        }
         return Listed { units, keep: Keep::All, awaits: Vec::new() };
     }
     if !has_token {
@@ -463,7 +523,13 @@ pub(crate) async fn load(client: &GitHubClient, requests: &[UnitRequest]) -> Vec
                 continue;
             }
             Spec::RepositoryRole { key, role, state } => {
-                group(batch::Key::Repositories { role, state }, key, request);
+                let qualifier = role_qualifier(role).to_owned();
+                group(batch::Key::Repositories { qualifier, state }, key, request);
+                continue;
+            }
+            Spec::RepositoryReviewedBy { key, login, state } => {
+                let qualifier = reviewed_by_qualifier(&login);
+                group(batch::Key::Repositories { qualifier, state }, key, request);
                 continue;
             }
         };

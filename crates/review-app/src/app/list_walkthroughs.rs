@@ -14,5 +14,6 @@ mod hosts_check;
 mod leaving;
 mod named_interest;
 mod one_truth;
+mod reviewed_by;
 mod scale;
 mod unseen_refresh;

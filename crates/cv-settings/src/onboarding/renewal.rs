@@ -472,7 +472,13 @@ mod tests {
                 let connection = rig.services.lists.stamp(id).expect("a stored connection");
                 let (scope, state) = (PullRequestScope::Visible, StateFilter::Open);
                 let key = ListKey { connection, scope, state, repository: None };
-                let ask = ListAsk { scope, state, repository: None, repositories: Vec::new() };
+                let ask = ListAsk {
+                    scope,
+                    state,
+                    repository: None,
+                    repositories: Vec::new(),
+                    reviewed_by: None,
+                };
                 let listed =
                     Listed { units: vec![ask_unit(&ask)], keep: Keep::All, awaits: Vec::new() };
                 rig.services.lists.set_recipe(&key, listed);

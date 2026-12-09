@@ -402,6 +402,7 @@ mod tests {
             state: StateFilter::Open,
             repository: repository.map(str::to_owned),
             repositories: Vec::new(),
+            reviewed_by: None,
         }
     }
 
