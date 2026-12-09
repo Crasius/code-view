@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use review_core::PullRequestScope::Repository;
 use review_core::listing::{Listed, ListedStatus, UnitId, UnitRows};
 use review_core::{CheckState, Clock, ProviderError, PullRequestSummary, WallTime};
 
@@ -196,6 +197,18 @@ impl ListStore {
             if let Some(record) = units.get_mut(id) {
                 record.want(want, now, tick);
             }
+        }
+    }
+
+    /// Every repository page's list (scope `Repository`) is planned again, once (`Planned::Not`):
+    /// the repository pages' "Reviewed by" filter changed, and a provider plans the person's
+    /// search beside the repository's listing (`ListAsk::reviewed_by`). A plan equal to the held
+    /// one moves nothing; one that drops the search prunes its unit with its rows.
+    pub fn replan_repository_pages(&self) {
+        let mut state = self.lock();
+        let pages = state.entries.iter_mut().filter(|(key, _)| key.scope == Repository);
+        for (_, entry) in pages {
+            entry.planned = Planned::Not;
         }
     }
 

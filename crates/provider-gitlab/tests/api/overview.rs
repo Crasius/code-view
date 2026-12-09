@@ -30,7 +30,13 @@ fn provider(server: &MockServer, groups: &[&str], token: Option<&str>) -> GitLab
 
 /// The overview's list of `scope`, open merge requests.
 fn query(scope: PullRequestScope) -> ListAsk {
-    ListAsk { scope, state: StateFilter::Open, repository: None, repositories: Vec::new() }
+    ListAsk {
+        scope,
+        state: StateFilter::Open,
+        repository: None,
+        repositories: Vec::new(),
+        reviewed_by: None,
+    }
 }
 
 /// The rows of every unit of `ask` in unit order, or the first failure.

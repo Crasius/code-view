@@ -36,7 +36,11 @@ const MUTATION_STEP: Duration = Duration::from_mins(1);
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
     pub summary: PullRequestSummary,
+    /// The logins asked for a review that is still pending.
     pub requested: Vec<String>,
+    /// The logins whose review is in (an approval): a host's repository listing no longer names
+    /// them as requested, its searches name them as reviewers.
+    pub reviewed: Vec<String>,
     pub pushes: u32,
 }
 
@@ -111,7 +115,12 @@ impl World {
                     .position(|(login, _)| summary.author.login.as_deref() == Some(*login));
                 let next = (author.unwrap_or_default() + 1) % samples::AUTHORS.len();
                 let reviewer = samples::AUTHORS[next].0;
-                Row { summary, requested: vec![reviewer.to_owned()], pushes: 0 }
+                Row {
+                    summary,
+                    requested: vec![reviewer.to_owned()],
+                    reviewed: Vec::new(),
+                    pushes: 0,
+                }
             })
             .collect();
         Self {
@@ -180,6 +189,7 @@ impl World {
                 ..summary
             },
             requested: Vec::new(),
+            reviewed: Vec::new(),
             pushes: 0,
         };
         self.rows.push(row);

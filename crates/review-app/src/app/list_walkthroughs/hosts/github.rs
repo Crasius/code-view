@@ -4,7 +4,9 @@
 //! SSO-blocked organisations left out and named in `x-github-sso`), `GET /users/{owner}`,
 //! `GET /organizations/{id}`, the GraphQL `search(type: ISSUE ...)` filtered by its qualifiers
 //! and paged by cursor, `GET /repos/{o}/{r}/pulls` paged with an `ETag` and 304,
-//! `GET /repos/{o}/{r}/pulls/{n}` with its line counts, and the GraphQL row statuses. Other
+//! `GET /repos/{o}/{r}/pulls/{n}` with its line counts, and the GraphQL row statuses. A REST row
+//! names only the pending review requests ([`Row::requested`]); the full search node and the row
+//! statuses also name the reviews that are in ([`Row::reviewed`]). Other
 //! requests get 404 and land in the log like every request.
 //!
 //! The routes sit in one table at the end of the file, the extension section: a later lane adds
@@ -269,7 +271,8 @@ fn statuses(ask: &Ask<'_>, world: &World) -> Option<ResponseTemplate> {
             json!({
                 "number": number, "reviewDecision": null,
                 "reviewRequests": { "nodes": review_requests(row) },
-                "latestOpinionatedReviews": { "nodes": [] }, "latestReviews": { "nodes": [] },
+                "latestOpinionatedReviews": { "nodes": reviews(row) },
+                "latestReviews": { "nodes": reviews(row) },
                 "commits": { "nodes": [] }
             })
         });
@@ -294,6 +297,7 @@ struct Filter {
     author: Option<String>,
     involves: Option<String>,
     reviewer: Option<String>,
+    reviewed_by: Option<String>,
     is_open: Option<bool>,
     is_merged: Option<bool>,
     by_update: bool,
@@ -320,6 +324,7 @@ impl Filter {
                 ("author", login) => filter.author = Some(person(login)),
                 ("involves", login) => filter.involves = Some(person(login)),
                 ("review-requested", login) => filter.reviewer = Some(person(login)),
+                ("reviewed-by", login) => filter.reviewed_by = Some(person(login)),
                 _ => return Err(term.to_owned()),
             }
         }
@@ -346,6 +351,7 @@ impl Filter {
             self.author.as_ref().is_none_or(|login| row.author() == login),
             self.involves.as_ref().is_none_or(|login| row.author() == login || asks(login)),
             self.reviewer.as_ref().is_none_or(asks),
+            self.reviewed_by.as_ref().is_none_or(|login| row.reviewed.contains(login)),
         ];
         let states = [
             self.is_open.is_none_or(|is_open| (summary.state == PullRequestState::Open) == is_open),
@@ -384,7 +390,20 @@ fn search_node(row: &Row, is_full: bool) -> Value {
     node["author"] = actor(row.author());
     node["reviewRequests"] =
         json!({ "pageInfo": { "hasNextPage": false }, "nodes": review_requests(row) });
+    if is_full {
+        let reviews = json!({ "pageInfo": { "hasNextPage": false }, "nodes": reviews(row) });
+        node["latestOpinionatedReviews"] = reviews.clone();
+        node["latestReviews"] = reviews;
+    }
     node
+}
+
+/// The reviews of `row` that are in, as GraphQL review nodes: an approval each.
+fn reviews(row: &Row) -> Vec<Value> {
+    row.reviewed
+        .iter()
+        .map(|login| json!({ "state": "APPROVED", "author": actor(login) }))
+        .collect()
 }
 
 /// The review requests of `row` as GraphQL nodes.

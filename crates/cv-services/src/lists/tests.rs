@@ -1356,6 +1356,7 @@ fn two_recipes_that_name_one_unit_rewrite_nothing() {
             state: StateFilter::Open,
             repository: repository.map(str::to_owned),
             repositories: Vec::new(),
+            reviewed_by: None,
         };
         let page = ask(PullRequestScope::Repository, Some(repository));
         let star = ListAsk {

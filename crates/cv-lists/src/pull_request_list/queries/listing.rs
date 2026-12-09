@@ -6,7 +6,11 @@
 //! made by [`Listing::repository`] alone, and its ask follows from its key:
 //!
 //! - scope `Repository` (the repository page): the repository's own unit, asked as
-//!   `ListAsk::repository`.
+//!   `ListAsk::repository`, with the person of the "Reviewed by" filter (`ListAsk::reviewed_by`,
+//!   [`Listing::reviewed_by`]). That filter is one setting for every repository page, not part of
+//!   the key: when it changes, the lists plan every repository page's list again
+//!   (`Lists::follow_reviewed_by`, at the start of each page's keep), so a key's recipe follows it
+//!   without a second key per person.
 //! - a role, "All" among them (the Favorites lane and the overview's repository filter, both in
 //!   every role): the repository among `ListAsk::repositories`, the starred repository's unit.
 //!
@@ -45,9 +49,10 @@
 use cv_runtime::lists::{ConnectionStamp, ListKey, Unplanned};
 use cv_services::Services;
 use cv_services::lists::Lists;
-use review_core::listing::ListAsk;
+use review_core::listing::{ListAsk, ReviewedBy};
 use review_core::{PullRequestScope, StateFilter};
 
+use super::super::person;
 use super::ConnectionResult;
 use super::leases::Leasing;
 
@@ -81,12 +86,22 @@ impl Listing {
         Self { scope, state, repository: Some(repository.to_owned()), ask }
     }
 
-    /// The listing `key` names.
-    pub(crate) fn of_key(key: &ListKey) -> Self {
-        match &key.repository {
+    /// The listing names `reviewed_by` (the repository pages' "Reviewed by" person) when it is a
+    /// repository page's; any other listing stays as it is (module doc).
+    pub(crate) fn reviewed_by(mut self, reviewed_by: Option<ReviewedBy>) -> Self {
+        if self.scope == PullRequestScope::Repository {
+            self.ask.reviewed_by = reviewed_by;
+        }
+        self
+    }
+
+    /// The listing `key` names, a repository page's with `reviewed_by`.
+    pub(crate) fn of_key(key: &ListKey, reviewed_by: Option<ReviewedBy>) -> Self {
+        let listing = match &key.repository {
             Some(repository) => Self::repository(key.scope, key.state, repository),
             None => Self::connection(key.scope, key.state),
-        }
+        };
+        listing.reviewed_by(reviewed_by)
     }
 
     /// Its key on the connection of `stamp`.
@@ -102,7 +117,7 @@ pub(in crate::pull_request_list) fn ask(
     state: StateFilter,
     repository: Option<String>,
 ) -> ListAsk {
-    ListAsk { scope, state, repository, repositories: Vec::new() }
+    ListAsk { scope, state, repository, repositories: Vec::new(), reviewed_by: None }
 }
 
 /// The lists of `keys` the page plans now (`ListStore::needs_plan`), asked of the store once, under
@@ -134,8 +149,9 @@ pub(crate) fn set_recipes(services: &mut Services, unplanned: Unplanned) {
         return;
     }
     let mut plans = Vec::with_capacity(keys.len());
+    let reviewed_by = person::reviewed_by(&services.settings.list_filters);
     for key in keys {
-        let ask = Listing::of_key(&key).ask;
+        let ask = Listing::of_key(&key, reviewed_by.clone()).ask;
         if let Some(provider) = services.provider(&key.connection.id) {
             plans.push((key, provider.list_units(&ask)));
         }

@@ -8,11 +8,14 @@
 //! GitHub's repository listing names only the reviewers still asked for, with or without a token;
 //! everyone whose review is in comes from a search that lists the pull request, and stays on the
 //! row while the repository listing names the update time the search named them for
-//! (`cv_runtime::lists`, `rows/merge.rs`). So on GitHub "Reviewed by" finds the pending requests,
-//! the reviewers of rows a search named for their current update time, and the user's own vote
-//! while its write still shows. The votes of a row's status (the approvals column) are not read
-//! here. The listing reaches as far as the host's page limit, so the filter narrows those rows,
-//! not the repository's whole history.
+//! (`cv_runtime::lists`, `rows/merge.rs`). So while "Reviewed by" names a person, the page's ask
+//! names them too ([`reviewed_by`], `ListAsk::reviewed_by`): GitHub plans that person's
+//! `reviewed-by:` search beside the repository's listing, and the pull requests they reviewed
+//! arrive with every reviewer and vote (`provider-github`, `units.rs`). Without a token GitHub
+//! cannot search, and "Reviewed by" finds the pending requests and the reviewers some other search
+//! brought. The votes of a row's status (the approvals column) are not read here. The listings
+//! reach as far as the host's limits, so the filter narrows those rows, not the repository's whole
+//! history. "Created by" asks nothing more: every listing names the author.
 //!
 //! The choice lives in the settings (`ListFilters::repository_role` and `repository_person`), the
 //! same in every repository, like the state tab. "Me" is the signed-in user of each repository's
@@ -33,6 +36,7 @@ mod picker_tests;
 use cv_base::theme::style;
 use cv_services::self_review::is_same_person;
 use cv_widgets::tabs::Segment;
+use review_core::listing::ReviewedBy;
 use review_core::{PullRequestSummary, UserIdentity};
 use review_store::{ListFilters, ListPerson, PersonRole};
 
@@ -111,6 +115,21 @@ pub(crate) fn known<'a>(
     people
 }
 
+/// The person the repository pages' ask names (`ListAsk::reviewed_by`): the filter's person while
+/// the role is "Reviewed by", by login or as the signed-in user; `None` for "Created by", for
+/// anyone, and for a person the host knows by no login (an id alone cannot be searched).
+pub(crate) fn reviewed_by(filters: &ListFilters) -> Option<ReviewedBy> {
+    if filters.repository_role != PersonRole::ReviewedBy {
+        return None;
+    }
+    match filters.repository_person.as_ref()? {
+        ListPerson::Me => Some(ReviewedBy::Me),
+        ListPerson::Someone { login, .. } => {
+            login.clone().filter(|login| !login.is_empty()).map(ReviewedBy::Login)
+        }
+    }
+}
+
 /// The saved person filter of one repository list, with "Me" resolved for its connection.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PersonMatch {
@@ -163,10 +182,11 @@ impl PersonMatch {
 #[cfg(test)]
 mod tests {
     use cv_testkit::samples;
+    use review_core::listing::ReviewedBy;
     use review_core::{ReviewVote, Reviewer, UserIdentity};
     use review_store::{ListFilters, ListPerson, PersonRole};
 
-    use super::{PersonMatch, known};
+    use super::{PersonMatch, known, reviewed_by};
     use crate::pull_request_list::list_rows::tests::row;
 
     fn person(id: &str, name: &str) -> UserIdentity {
@@ -233,6 +253,18 @@ mod tests {
         let me = PersonMatch::of(&filters(PersonRole::CreatedBy, Some(ListPerson::Me)), Some(ada));
         assert_eq!(numbers(&me.expect("a person is chosen")), [1], "me is the connection's user");
         assert_eq!(PersonMatch::of(&filters(PersonRole::ReviewedBy, None), None), None, "anyone");
+    }
+
+    #[test]
+    fn the_ask_names_the_reviewer_only_under_reviewed_by() {
+        let ada = someone(&person("1", "Ada"));
+        let reviewed = |person| reviewed_by(&filters(PersonRole::ReviewedBy, person));
+        assert_eq!(reviewed(Some(ada.clone())), Some(ReviewedBy::Login("ada".to_owned())));
+        assert_eq!(reviewed(Some(ListPerson::Me)), Some(ReviewedBy::Me));
+        assert_eq!(reviewed(None), None, "anyone");
+        let by_id = ListPerson::Someone { id: "7".into(), login: None, display_name: "Bo".into() };
+        assert_eq!(reviewed(Some(by_id)), None, "an id alone cannot be searched");
+        assert_eq!(reviewed_by(&filters(PersonRole::CreatedBy, Some(ada))), None, "created by");
     }
 
     #[test]
