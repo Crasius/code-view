@@ -2,6 +2,17 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.14 (2026-12-09)
+
+### Improved
+
+- The pull request header lines up its text, branch chips, icons and avatar on one line, so the words no longer sit a little lower than the chips beside them.
+- In the rendered Markdown diff, marked code and marked prose in the same line fill the same band, so a marked code span no longer hangs below the words beside it.
+
+### Fixed
+
+- On GitHub, a repository's list filtered to "Reviewed by" someone, or to "Reviewed by Me", now shows the pull requests they already reviewed, not only those still waiting for their review.
+
 ## 0.1.13 (2026-12-05)
 
 ### Improved
