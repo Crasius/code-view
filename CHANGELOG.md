@@ -2,6 +2,13 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.15 (2026-12-10)
+
+### Fixed
+
+- On GitHub, the comment button and a selection of lines offer a comment only where GitHub takes one: on changed lines and the three lines around them, whatever context the diff shows. Before, with more context, a comment on lines farther away failed with "Validation Failed".
+- When GitHub refuses a comment on a line, the message says GitHub's reason instead of only "Validation Failed".
+
 ## 0.1.14 (2026-12-09)
 
 ### Improved
