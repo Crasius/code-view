@@ -8,6 +8,7 @@ use crate::client::{GitHubClient, PER_PAGE, Paging};
 use crate::dto::review::ReviewDto;
 use crate::dto::user::RequestedReviewersDto;
 use crate::mapping::identity::TEAM_ID_PREFIX;
+use crate::refusal;
 use crate::repo_key::RepoKey;
 
 const MAX_REVIEW_PAGES: usize = 30;
@@ -37,33 +38,9 @@ pub(crate) async fn set_vote(
     let body = vote_body(vote, comment)?;
     let request =
         client.rest(Method::POST, &format!("{}/reviews", repo.pull_path(number))).json(&body);
-    http::unit(request).await.map_err(refused_review)
-}
-
-/// GitHub answers 422 "Unprocessable Entity" and says why only in `errors` (seen live: "Review Can
-/// not approve your own pull request"), so the reason a vote failed names those.
-fn refused_review(error: ProviderError) -> ProviderError {
-    let ProviderError::Status { status: 422, body, .. } = &error else {
-        return error;
-    };
-    let reasons = review_errors(body);
-    if reasons.is_empty() {
-        return error;
-    }
-    ProviderError::Local(format!("GitHub did not take the review: {}.", reasons.join("; ")))
-}
-
-/// The `errors` of a GitHub error body: plain strings, or objects with a `message`.
-fn review_errors(body: &str) -> Vec<String> {
-    let Ok(parsed) = serde_json::from_str::<Value>(body) else {
-        return Vec::new();
-    };
-    let errors = parsed.get("errors").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    errors
-        .iter()
-        .filter_map(|error| error.as_str().or_else(|| error.get("message")?.as_str()))
-        .map(str::to_owned)
-        .collect()
+    http::unit(request)
+        .await
+        .map_err(|error| refusal::with_reasons(error, "GitHub did not take the review"))
 }
 
 /// `POST /pulls/{n}/reviews` payload; GitHub has no way to reset an opinion through this endpoint.

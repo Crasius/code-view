@@ -838,8 +838,7 @@ impl DiffView {
             line: line_source::code_line(inputs.diff, inputs.contents, &row, pane)
                 .map(|line| (line.text.to_owned(), line.new_line.max(line.old_line))),
             path: inputs.path,
-            can_comment: inputs.can_comment
-                && (row.kind == RowKind::Line || inputs.can_comment_outside_hunks),
+            can_comment: inputs.can_comment && inputs.takes_comment_on(&row),
         };
         let shown = menu::show(background, &items);
         match shown.choice {

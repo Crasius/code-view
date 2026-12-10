@@ -18,7 +18,8 @@ use crate::find::FindInputs;
 use cv_base::theme::motion;
 use cv_code::contents::FileContents;
 use cv_code::diff_paint::{Metrics, TEXT_END_PADDING};
-use cv_code::diff_rows::Layout;
+use cv_code::diff_rows::{Layout, Row};
+use cv_code::github_hunks;
 use cv_pr_threads::ThreadsUi;
 use cv_syntax::highlight::LineSpans;
 use cv_widgets::surfaces;
@@ -35,7 +36,8 @@ pub struct DiffInputs<'a> {
     pub font_size: f32,
     pub wrap: bool,
     pub can_comment: bool,
-    /// The platform takes comments on unchanged lines outside the hunks (GitHub does not).
+    /// The platform takes comments on any line. GitHub does not: only on the lines of its own
+    /// diff ([`github_hunks`]), whatever context ours shows.
     pub can_comment_outside_hunks: bool,
     pub path: &'a str,
     pub old_path: Option<&'a str>,
@@ -56,6 +58,11 @@ impl DiffInputs<'_> {
     /// Both file versions are loaded, so collapsed lines can be shown.
     pub(crate) fn can_expand(&self) -> bool {
         self.contents.is_some_and(|contents| contents.old.is_some() && contents.new.is_some())
+    }
+
+    /// The platform takes a comment on `row`, a comment button or menu entry may offer one.
+    pub(crate) fn takes_comment_on(&self, row: &Row) -> bool {
+        self.can_comment_outside_hunks || github_hunks::contains(self.diff, row)
     }
 
     /// The file's versions are in or failed to load: no more lines will come with them.

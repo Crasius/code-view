@@ -153,7 +153,7 @@ pub struct Fixture {
     pub split: f32,
     /// What the view asked for, in order.
     pub events: Vec<DiffEvent>,
-    /// GitHub takes comments only on lines of the diff's hunks.
+    /// False: GitHub, which takes comments only on the lines of its own three-line hunks.
     pub can_comment_outside_hunks: bool,
     /// Long lines wrap at the pane's width.
     pub wrap: bool,

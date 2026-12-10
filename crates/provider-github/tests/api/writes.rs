@@ -241,6 +241,47 @@ async fn create_thread_on_a_line_range_sends_start_and_end() {
     assert_eq!((range.start_new_line, range.side), (Some(10), DiffSide::New));
 }
 
+/// GitHub's 422 "Validation Failed" says why only in `errors`; the failure names that reason (the
+/// body's shape as GitHub documents validation errors; this exact reason is NOT-VERIFIED live).
+#[tokio::test]
+async fn a_refused_line_comment_names_githubs_reason() {
+    let (server, provider) = support::start().await;
+    mount_pull(&server, fixture("pull_request")).await;
+    rest("POST", &format!("/pulls/{NUMBER}/comments"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+            "message": "Validation Failed",
+            "errors": [{ "resource": "PullRequestReviewComment", "code": "custom",
+                "field": "pull_request_review_thread.start_line",
+                "message": "pull_request_review_thread.start_line must be part of the same hunk as the line." }],
+            "status": "422"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let anchor = ThreadAnchor {
+        path: "src/main.rs".to_owned(),
+        old_path: None,
+        old_line: None,
+        new_line: Some(66),
+        range: Some(LineRange {
+            start_old_line: Some(58),
+            start_new_line: Some(58),
+            side: DiffSide::New,
+            detail: None,
+        }),
+    };
+    let error = provider
+        .create_thread(REPO, NUMBER, &NewThread { body: "range".to_owned(), anchor: Some(anchor) })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "GitHub did not take the comment: \
+         pull_request_review_thread.start_line must be part of the same hunk as the line."
+    );
+}
+
 #[tokio::test]
 async fn reply_uses_graphql_for_threads_and_rest_for_review_comments() {
     let (server, provider) = support::start().await;

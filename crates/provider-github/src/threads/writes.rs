@@ -16,6 +16,7 @@ use crate::graphql::{self, ACTOR_FRAGMENT};
 use crate::mapping::thread_id::ThreadId;
 use crate::mapping::threads as mapping;
 use crate::pull_requests;
+use crate::refusal;
 use crate::repo_key::RepoKey;
 
 /// A new thread is among the newest; look at most this many pages of 20 back for it.
@@ -55,7 +56,9 @@ pub(crate) async fn create(
     let request = client
         .rest(Method::POST, &format!("{}/comments", repo.pull_path(number)))
         .json(&inline_comment_body(&thread.body, anchor, &head_sha));
-    let created: ReviewCommentDto = http::json(request).await?;
+    let created: ReviewCommentDto = http::json(request)
+        .await
+        .map_err(|error| refusal::with_reasons(error, "GitHub did not take the comment"))?;
     if let Some(thread) = find_thread_by_root(client, &repo, number, created.id).await? {
         return Ok(thread);
     }
