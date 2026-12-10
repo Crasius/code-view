@@ -23,6 +23,7 @@ use crate::selection::{DiffSelection, Selection};
 use cv_base::theme;
 use cv_code::code_job::{self, JobStyle};
 use cv_code::diff_rows::{self, RangePick, Row, RowKind};
+use cv_code::github_hunks;
 use cv_code::line_source::{self, CodeLine, Pane};
 use cv_pr_session::assistant_link as assistant;
 use cv_widgets::text_selection::{self, Caret, Unit};
@@ -505,7 +506,7 @@ fn target_for(
     })
 }
 
-/// GitHub takes comments on diff lines only, and a range only within one hunk.
+/// GitHub takes comments only on the lines of its own diff, and a range only within one of its hunks.
 fn why_not_commentable(
     rows: &[Row],
     inputs: &DiffInputs<'_>,
@@ -515,14 +516,14 @@ fn why_not_commentable(
     if inputs.can_comment_outside_hunks {
         return None;
     }
-    if [first, last].iter().any(|row| rows[*row].kind == RowKind::Expanded) {
+    if [first, last].iter().any(|row| !github_hunks::contains(inputs.diff, &rows[*row])) {
         return Some(
-            "GitHub takes comments only on lines of the diff. Start and end the selection on lines next to the changes.",
+            "GitHub takes comments only on changed lines and the three lines around them. Start and end the selection there.",
         );
     }
-    if first != last && diff_rows::spans_hunks(inputs.diff, rows, first, last) {
+    if first != last && github_hunks::spans_several(inputs.diff, rows, first, last) {
         return Some(
-            "GitHub takes a comment on several lines only within one block of changes. Start and end the selection between the same two collapsed sections.",
+            "GitHub takes a comment on several lines only within one block of changes: no collapsed lines and at most six unchanged lines in a row between its first and last line.",
         );
     }
     None

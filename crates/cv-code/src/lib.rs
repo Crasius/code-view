@@ -21,4 +21,5 @@ pub mod diff_paint;
 pub mod diff_rows;
 pub mod find_paint;
 pub mod gaps;
+pub mod github_hunks;
 pub mod line_source;

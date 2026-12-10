@@ -20,7 +20,7 @@ use super::{DiffInputs, Frame, pane_rects};
 use crate::find::text::TextFind;
 use cv_base::theme;
 use cv_code::diff_paint::{self, LineStyle, PaintContext, PaneLine};
-use cv_code::diff_rows::{self, Layout, Row, RowKind};
+use cv_code::diff_rows::{self, Layout, Row};
 use cv_code::find_paint::{self as find_paint, FindMark, MarkLook};
 use cv_code::line_source::{self, CodeLine, Pane};
 use cv_pr_session::assistant_link;
@@ -250,9 +250,8 @@ impl CodeRows<'_> {
         if let Some(thread) = marker {
             return Gutter { is_hovered, control: Control::Marker(thread) };
         }
-        let can_comment_here = inputs.can_comment
-            && (spot.row.kind == RowKind::Line || inputs.can_comment_outside_hunks)
-            && !self.has_composer;
+        let can_comment_here =
+            inputs.can_comment && inputs.takes_comment_on(&spot.row) && !self.has_composer;
         // A removal wedge on the row's edge takes the pointer there; the comment button would sit under it.
         let is_on_wedge = spot.pointer.is_some_and(|pointer| {
             self.built.is_on_wedge(pointer, spot.row_index, spot.row_rect, frame.metrics)

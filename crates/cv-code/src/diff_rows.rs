@@ -636,32 +636,6 @@ pub(crate) fn file_positions(
     }
 }
 
-/// Rows `start..=end` run across more than one hunk: a collapsed or revealed gap lies between
-/// them, or their diff lines include a hunk header. GitHub takes a multi-line comment only
-/// within one hunk.
-pub fn spans_hunks(diff: &FileDiff, rows: &[Row], start: usize, end: usize) -> bool {
-    let mut indices = None::<(u32, u32)>;
-    for row in rows.get(start..=end).unwrap_or_default() {
-        match row.kind {
-            RowKind::Gap(_) | RowKind::Expanded => return true,
-            RowKind::Line | RowKind::Removal => {
-                for index in [row.left, row.right].into_iter().flatten() {
-                    indices =
-                        Some(indices.map_or((index, index), |(low, high)| {
-                            (low.min(index), high.max(index))
-                        }));
-                }
-            }
-            // Left-out lines of a compact diff: a hunk header among them shows in the indices.
-            RowKind::Separator | RowKind::Thread(_) | RowKind::Composer => {}
-        }
-    }
-    let Some((low, high)) = indices else {
-        return false;
-    };
-    diff.lines()[low as usize..=high as usize].iter().any(|line| line.kind == LineKind::Hunk)
-}
-
 /// The rows of `diff` without a comment being written.
 #[cfg(test)]
 pub(crate) fn rows_of(
@@ -678,6 +652,7 @@ pub(crate) fn rows_of(
 mod tests {
     use super::*;
     use crate::gaps::{self, Expand};
+    use crate::github_hunks;
 
     /// Head line number a code row shows.
     fn new_number(diff: &FileDiff, row: &Row) -> Option<u32> {
@@ -1061,11 +1036,17 @@ mod tests {
     fn tells_when_rows_cross_a_hunk() {
         let diff = two_hunks();
         let rows = rows_of(&diff, Layout::Inline, &[], &[], &[]).rows;
-        assert!(!spans_hunks(&diff, &rows, 0, 2));
-        assert!(spans_hunks(&diff, &rows, 2, 3), "the second hunk starts between them");
+        assert!(!github_hunks::spans_several(&diff, &rows, 0, 2));
+        assert!(
+            github_hunks::spans_several(&diff, &rows, 2, 3),
+            "the second hunk starts between them"
+        );
         let gaps = gaps::find(&diff, Some(70));
         let with_gaps = rows_of(&diff, Layout::Inline, &gaps, &[], &[]).rows;
-        assert!(spans_hunks(&diff, &with_gaps, 1, 5), "a collapsed gap lies between");
+        assert!(
+            github_hunks::spans_several(&diff, &with_gaps, 1, 5),
+            "a collapsed gap lies between"
+        );
     }
 
     fn on_new(line: u32) -> ReviewThread {

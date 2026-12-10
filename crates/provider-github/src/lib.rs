@@ -13,6 +13,7 @@ mod mapping;
 mod owners;
 mod pipelines;
 mod pull_requests;
+mod refusal;
 mod repo_key;
 mod repositories;
 pub mod setup;
