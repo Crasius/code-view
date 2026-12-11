@@ -1,4 +1,4 @@
-# Step 3 of rule `rust`, Ship: stop the running instances, wait until they are gone, copy the
+# Step 2 of rule `rust`, Ship: stop the running instances, wait until they are gone, copy the
 # release build to dist/ and start it without taking the focus. A copy right after a kill fails
 # while Windows still holds the file, so each process is waited for before the copy.
 # Usage: pwsh -NoProfile -File scripts/ship.ps1

@@ -76,7 +76,7 @@ published=$(git -c core.quotepath=off log -p -U0 --no-color --no-ext-diff --no-r
         names[++nn] = w
       }
       placeholder = " you me user username name runner runneradmin public default shared all "
-      todo = "Fix the commit before it is merged, by rewording it or by resetting its author: a sole writer whose HEAD is that commit may amend it with the shell comment # history-rewrite-ok: <reason> (rule git-flow, Always); otherwise stop and tell the owner."
+      todo = "Fix the commit before it is merged, by rewording it or by resetting its author: a sole writer whose HEAD is that commit may amend it with the shell comment # history-rewrite-ok: <reason> (AGENTS.md, Git); otherwise stop and tell the owner."
     }
     function word(c) { return c ~ /[a-z0-9_]/ }
     function own_name(line,    l, i, p, from, at, w) {
