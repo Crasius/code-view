@@ -1,7 +1,7 @@
 #!/bin/sh
-# repo-check-selftest: the self-test of check 3 of repo-check.sh (what a push would publish).
-#   sh .agents/hooks/repo-check-selftest.sh [<hook>]
-# Builds one scratch repository, runs the hook (default: repo-check.sh beside this file) in it
+# publish-selftest: the self-test of check-publish.sh (what a push would publish).
+#   sh .agents/hooks/publish-selftest.sh [<hook>]
+# Builds one scratch repository, runs the hook (default: check-publish.sh beside this file) in it
 # under an invented login and prints one line per case, "ok <case>" or "FAIL <case>: expected ...,
 # got ...", then the count. Exit 0 = every case ok, 1 = a case failed.
 # Hermetic: everything lives in a scratch folder that is removed on exit; git reads no system
@@ -11,25 +11,25 @@
 # Process starts are slow on Windows, so the commits that need a given author only come from
 # git fast-import (one run, and one more for a message with control bytes), and most cases share
 # one hook run; a real git commit is made where the case is about what git itself writes.
-# scripts/check.sh runs it in step hygiene when the hook or this file changed.
+# scripts/stacks/publish.json runs it when the hook or this file changed.
 # POSIX sh.
 
 nl='
 '
 here=${0%/*}
 [ "$here" = "$0" ] && here=.
-hook=${1:-$here/repo-check.sh}
+hook=${1:-$here/check-publish.sh}
 case $hook in
   /* | [A-Za-z]:[/\\]*) ;;
   *) hook=$PWD/$hook ;;
 esac
 [ -f "$hook" ] || {
-  printf 'repo-check-selftest: no hook at %s\n' "$hook"
+  printf 'publish-selftest: no hook at %s\n' "$hook"
   exit 1
 }
 
 scratch=$(mktemp -d 2>/dev/null) || {
-  scratch=${TMPDIR:-/tmp}/repo-check-selftest.$$
+  scratch=${TMPDIR:-/tmp}/publish-selftest.$$
   mkdir "$scratch" || exit 1
 }
 trap 'rm -rf "$scratch"' EXIT
@@ -93,7 +93,7 @@ findings() {
     [ -n "$line" ] || continue
     leak=""
     case $line in *[Mm][Aa][Rr][Ii][Aa][Ss][Cc][Hh][Uu][Ll][Zz]*) leak="leak " ;; esac
-    rest=${line#repo-check: commit }
+    rest=${line#check-publish: commit }
     if [ "$rest" = "$line" ]; then
       found="$found- ${leak}other $line$nl"
       continue

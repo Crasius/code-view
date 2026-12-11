@@ -4,7 +4,7 @@ Every release has builds for Linux x64 and arm64, for glibc 2.31 or newer (`docs
 workspace lints clean and its tests pass on Debian 12 in a container
 ([Tests in a container](#tests-in-a-container)), the store and the app have Linux files of their
 own, and a first run on an Ubuntu-like GNOME desktop found the problems this page now answers. The
-**NOT-VERIFIED** list at the end names what still needs a Linux desktop.
+**Not checked yet** list at the end names what still needs a Linux desktop.
 
 ## Building
 
@@ -14,8 +14,7 @@ You need rustup and a C compiler; nothing else from the system at build time:
 sudo apt install build-essential        # Fedora: sudo dnf install gcc; Arch: sudo pacman -S base-devel
 cargo run -p review-app --bin CodeView   # debug build, runs from the terminal
 sh ci/install-build-deps.sh cargo-deny cargo-shear cargo-about cargo-nextest   # once (CONTRIBUTING.md, Set up)
-sh scripts/check.sh                      # the checks; --list names their commands
-sh scripts/check.sh test                 # the tests the change affects, as CI runs them
+sh scripts/check-rust.sh --all           # every check and every test; --list names the steps
 ```
 
 - **TLS without OpenSSL.** On Linux, HTTPS goes through rustls with the aws-lc-rs crypto provider
@@ -58,7 +57,7 @@ docker run --rm --cpus 6 -v "$PWD:/src:ro" -v codeview-linux-target:/target   -v
   cargo test -j 6 --workspace --no-fail-fast'
 ```
 
-Before a push that changes the UI (rule `git-flow`, step 7), the tests of `review-app` and of each
+To reproduce a UI test that fails only on Linux (the merge request's `test` job runs in this image), run the tests of `review-app` and of each
 `cv-*` crate the push changes or that depends on a changed one, from the main checkout or a
 worktree (the tests make their own repositories, so a worktree's `.git` file that points outside
 the mount does not matter). A `cv-*` crate's own tests measure text in the system's fonts too and
@@ -82,7 +81,7 @@ cargo-nextest` (`docs/release.md`, Tests). The two volumes keep the build and th
 runs, for every checkout: cargo takes a crate as built when its sources are older than the last
 build, also when that build read another worktree, so the `cargo clean` line forgets the
 workspace's own crates first and each run compiles them from the mounted sources (the
-dependencies stay built); the empty `RUSTC_WRAPPER` turns off the Windows sccache that `.cargo/config.toml` names. No test reaches for a GPU, a display, a
+dependencies stay built); the empty `RUSTC_WRAPPER` turns off a compiler wrapper that a machine-local `.cargo/config.toml` may name. No test reaches for a GPU, a display, a
 keyring or the network. What depends on the machine is kept out of the tests:
 
 - **Fonts.** The app takes the desktop's fonts; tests that assert what fits beside what in a row
@@ -201,7 +200,7 @@ If text still looks wrong, find out whether the GL driver is the cause:
 | Git child processes | Nothing to hide | `crates/review-git/src/platform/other.rs` |
 | Housekeeping priority | Normal priority | `crates/review-store/src/platform/linux.rs` |
 
-## NOT-VERIFIED
+## Not checked yet
 
 Clippy and the workspace's tests pass in the container above; they never touch a desktop, a
 keyring or a real host. None of this has run on a Linux desktop yet:

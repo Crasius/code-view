@@ -109,7 +109,7 @@ jobs:
           key: test-macos-${{ steps.key.outputs.key }}
           lookup-only: true
 
-  # GitLab's lint job: the default steps of scripts/check.sh (ci/lint.sh).
+  # GitLab's lint job: repo-check.sh and the static steps of scripts/check-rust.sh (ci/lint.sh).
   lint:
     needs: plan
     if: needs.plan.outputs.lint == 'true'

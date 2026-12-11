@@ -53,7 +53,7 @@ default:
   - .config/**/*
   - .gitattributes
   - scripts/affected-tests.sh
-  - scripts/check.sh
+  - scripts/check-rust.sh
   - deny.toml
 
 # The downloads every cargo job shares, keyed by the lockfile; lint and test write them in main's
@@ -118,7 +118,7 @@ default:
   variables:
     # The test selection compares with the merge request's base, which must be in the clone.
     GIT_DEPTH: "50"
-    # Restoring test's two archives took 72 to 76 s with one stream each [observed 2026-11-26].
+    # Restoring test's two archives took 72 to 76 s with one stream each (seen 2026-11-26).
     FF_USE_PARALLEL_CACHE_TRANSFER: "true"
   before_script:
     - export PATH="$BUILD_DEPS/usr/bin:$PATH"
@@ -154,7 +154,7 @@ default:
     - target/ci-build-id-bins
     - target/debug/deps/*-????????????????
 
-# The default steps of scripts/check.sh (`--list` names them; ci/lint.sh).
+# repo-check.sh and the static steps of scripts/check-rust.sh (`--list` names them; ci/lint.sh).
 lint:
   extends: .cargo-checks
   variables:
@@ -176,7 +176,7 @@ lint:
     - sh ci/lint.sh
 
 # Every test the change needs, with cargo-nextest (ci/test.sh). Its `target` zips to about 1.2 GB,
-# above the runner's upload limit of 1 GiB [observed 2026-11-26, pipeline 4900], so it is two
+# above the runner's upload limit of 1 GiB (seen 2026-11-26, pipeline 4900), so it is two
 # archives: the test executables (deps/<name>-<16 hex>, no extension) and everything else. Each
 # carries the build id of ci/target-stamp.sh, which deletes the executables when the two differ.
 test:
@@ -224,7 +224,7 @@ measurements:
     - sh ci/install-build-deps.sh cargo-nextest
     - sh ci/measurements.sh
 
-# The supply chain (scripts/check.sh advisories licenses): the RustSec advisories of the locked
+# The supply chain (scripts/check-rust.sh --steps advisories,licenses): the RustSec advisories of the locked
 # crates, and the licences of the crates that link on each of the six shipped targets, which the
 # release build checks again (ci/notices.sh). It compiles nothing. Advisories appear without a
 # commit, so it also runs alone in a scheduled pipeline. In a merge request only when the
@@ -247,7 +247,7 @@ supply-chain:
           - ci/about.*
           - ci/install-build-deps.sh
           - ci/notices.sh
-          - scripts/check.sh
+          - scripts/check-rust.sh
           - ci/checks.yml
           - .gitlab-ci.yml
         compare_to: refs/heads/main
@@ -255,10 +255,11 @@ supply-chain:
   script:
     - rustup show active-toolchain || rustup toolchain install
     - sh ci/install-build-deps.sh cargo-deny cargo-about
-    - sh scripts/check.sh advisories licenses
+    - sh scripts/check-rust.sh --all --steps advisories,licenses
 
-# Secret scan of the full git history, in every pipeline that checks. Findings are redacted in the
-# job log.
+# Secret scan (ci/secret-scan.sh): a merge request's own commits, every other pipeline that checks
+# the full history; gitleaks reads .gitleaks.toml and .gitleaksignore from the root. Findings are
+# redacted in the job log.
 secret-scan:
   stage: test
   image:
@@ -273,4 +274,4 @@ secret-scan:
     GIT_DEPTH: "0"
   script:
     - git config --global --add safe.directory "$CI_PROJECT_DIR"
-    - gitleaks git --redact --no-banner --verbose "$CI_PROJECT_DIR"
+    - sh ci/secret-scan.sh

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs repo-lint in the lint job of both CIs (the repo-lint step of scripts/check.sh with CI set).
+# Runs repo-lint in the lint job of both CIs (the repo-lint step of scripts/check-rust.sh with CI set).
 # Only RL002 depends on a base revision: the length allowlist may not grow against it
 # (tools/repo-lint/README.md). Every other rule checks the whole tree in every run.
 # A merge request or pull request compares with its base: LINT_BASE (GitHub's pull request base),

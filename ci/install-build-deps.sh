@@ -5,7 +5,7 @@
 # dependencies; the GitHub CLI (gh) checks a release's files against GitHub's attestation.
 #
 #   sh ci/install-build-deps.sh <tool>...    download, check and unpack the named tools
-#   sh ci/install-build-deps.sh --path <tool>     the executable scripts/check.sh uses; exit 1 and
+#   sh ci/install-build-deps.sh --path <tool>     the executable scripts/check-rust.sh uses; exit 1 and
 #                                                 the reason on stdout when there is none
 #   sh ci/install-build-deps.sh --version <tool>  the pinned version
 #

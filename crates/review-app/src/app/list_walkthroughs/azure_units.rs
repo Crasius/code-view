@@ -125,7 +125,7 @@ fn a_limit_answer_carries_retry_after() {
     let host = AzureListHost::start(World::generated(1, 1, 1));
     let client = Client::to(host.uri());
     // Azure DevOps blocks with 429, `Retry-After` in seconds and its `X-RateLimit-*` headers
-    // ([docs] rate limits).
+    // (documented: rate limits).
     let limit = LimitAnswer::AzureDevOps { retry_after: Duration::from_secs(30) };
     host.script().limit(&project_listing("org-01"), limit, 1);
     let limited = client.get(&project_listing("org-01"));

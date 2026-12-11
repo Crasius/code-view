@@ -242,7 +242,7 @@ async fn create_thread_on_a_line_range_sends_start_and_end() {
 }
 
 /// GitHub's 422 "Validation Failed" says why only in `errors`; the failure names that reason (the
-/// body's shape as GitHub documents validation errors; this exact reason is NOT-VERIFIED live).
+/// body's shape as GitHub documents validation errors; this exact reason is not checked live).
 #[tokio::test]
 async fn a_refused_line_comment_names_githubs_reason() {
     let (server, provider) = support::start().await;

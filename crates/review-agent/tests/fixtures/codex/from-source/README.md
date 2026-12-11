@@ -1,6 +1,6 @@
 # Codex shapes written from the protocol source
 
-These files are not recorded, and every shape in them is NOT-VERIFIED live: no Codex CLI ran to produce them. Each is hand-written after the Rust types of the Codex app-server protocol, read in `openai/codex` on `main` on 2026-11-29 (`codex-rs/app-server-protocol/src/protocol/`, the `v2/` files and `common.rs`; `codex-rs/core/src/agents_md.rs`). Line numbers name the file as read that day. Ids, paths, commands and texts are invented; paths use the neutral checkout `C:\work\pr-1`, as `../thread-start.jsonl` does. When a recording of a shape exists, it replaces the file here.
+These files are not recorded, and every shape in them is not checked live: no Codex CLI ran to produce them. Each is hand-written after the Rust types of the Codex app-server protocol, read in `openai/codex` on `main` on 2026-11-29 (`codex-rs/app-server-protocol/src/protocol/`, the `v2/` files and `common.rs`; `codex-rs/core/src/agents_md.rs`). Line numbers name the file as read that day. Ids, paths, commands and texts are invented; paths use the neutral checkout `C:\work\pr-1`, as `../thread-start.jsonl` does. When a recording of a shape exists, it replaces the file here.
 
 | File | Follows |
 |---|---|

@@ -6,19 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"$CLAUDE_PROJECT_DIR/.agents/hooks/history-guard.sh\"",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.agents/hooks/pre-shell.sh\"",
             "timeout": 10
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh \"$CLAUDE_PROJECT_DIR/.agents/hooks/rust-stop-gate.sh\"",
-            "timeout": 300
           }
         ]
       }

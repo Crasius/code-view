@@ -39,7 +39,7 @@ else
         case "$f" in
             crates/* | tools/* | browser-extension/* | .cargo/* | Cargo.toml | Cargo.lock | \
                 rust-toolchain.toml | clippy.toml | rustfmt.toml | .gitattributes | .github/workflows/* | \
-                ci/* | .agents/hooks/* | .config/* | scripts/affected-tests.sh | scripts/check.sh | deny.toml)
+                ci/* | .agents/hooks/* | .config/* | scripts/affected-tests.sh | scripts/check-rust.sh | deny.toml)
                 rust=true
                 ;;
         esac

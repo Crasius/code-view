@@ -1,0 +1,2 @@
+# Adopted debt of .agents/hooks/check-budgets.sh: <path> <lines> or <folder>/ <file groups>.
+# An entry never grows and leaves when its file is within the limit. New code gets no entry.

@@ -10,8 +10,8 @@
 //! the wall clock (the policy's ages count there); a tick is due when either has passed. Where the
 //! monotonic clock stands still while the machine sleeps, the wall clock still runs: std's
 //! `Instant` is `CLOCK_MONOTONIC` on Linux and `mach_absolute_time` on macOS, which leave suspend
-//! out \[docs of those clocks\]; Windows' `QueryPerformanceCounter` counts it \[docs, not observed
-//! here\]. Nobody observed a wake on any of them. A wall clock set back leaves the monotonic due
+//! out (documented for those clocks); Windows' `QueryPerformanceCounter` counts it (documented, not observed
+//! here). Nobody observed a wake on any of them. A wall clock set back leaves the monotonic due
 //! time as it is. The request gate's pause and quota reading run on the monotonic clock alone
 //! (`review_core::http`): after such a sleep a pause lasts its whole monotonic length.
 //!

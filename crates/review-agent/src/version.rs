@@ -22,7 +22,7 @@ pub(crate) fn parse(line: &str) -> Option<[u32; 3]> {
 ///
 /// Our own floor. 2.1.248 is the Claude Code release whose changelog entry adds `--restricted`,
 /// the newest flag the session's arguments need. When the permission mode `dontAsk` arrived is
-/// NOT-VERIFIED (no changelog entry names it). Codex has no floor: nothing observed needs one.
+/// not checked (no changelog entry names it). Codex has no floor: nothing observed needs one.
 pub(crate) fn minimum(kind: AgentKind) -> Option<[u32; 3]> {
     match kind {
         AgentKind::Claude => Some([2, 1, 248]),

@@ -177,7 +177,7 @@ attested() {
 
 # GitHub's archive of a platform: downloaded, or from the bundle's folder. A failed download is
 # tried again: the release asset of v0.1.11 answered the runner HTTP 500 on two job runs while it
-# answered 200 elsewhere [observed 2026-12-01]. Attempts and delay are our own limits; the
+# answered 200 elsewhere (seen 2026-12-01). Attempts and delay are our own limits; the
 # attestation check that follows still decides on the bytes.
 github_archive() {
     if [ -n "$bundle_file" ]; then

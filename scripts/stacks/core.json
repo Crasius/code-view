@@ -1,0 +1,17 @@
+{"steps":[
+  {"name":"repo",
+   "paths":["**"],
+   "all":[],
+   "run":"sh .agents/hooks/repo-check.sh --files {files} --base {base}",
+   "runAll":"sh .agents/hooks/repo-check.sh --base {base}"},
+  {"name":"guard",
+   "paths":[".agents/hooks/pre-shell.sh",".agents/hooks/history-guard.sh"],
+   "all":[],
+   "run":"m=$(git worktree list --porcelain | sed -n '1s/^worktree //p'); b=$(sed -n 's/.*\"base\" *: *\"\\([^\"]*\\)\".*/\\1/p' scripts/flow.json 2>/dev/null); for h in history-guard pre-shell; do printf '%s' '{\"tool_input\":{\"command\":\"git commit --amend -m x\"}}' | sh .agents/hooks/$h.sh >/dev/null 2>&1; x=$?; printf '{\"cwd\":\"%s\",\"tool_input\":{\"command\":\"git push origin %s\"}}' \"$m\" \"${b:-main}\" | sh .agents/hooks/$h.sh >/dev/null 2>&1; y=$?; if [ \"$x\" = 2 ] && [ \"$y\" = 2 ]; then echo \"history guard: $h.sh denies amend and a push to the base branch\"; else echo \"history guard: $h.sh: amend exit $x, push to ${b:-main} exit $y (want 2 and 2)\"; exit 1; fi; done",
+   "runAll":"m=$(git worktree list --porcelain | sed -n '1s/^worktree //p'); b=$(sed -n 's/.*\"base\" *: *\"\\([^\"]*\\)\".*/\\1/p' scripts/flow.json 2>/dev/null); for h in history-guard pre-shell; do printf '%s' '{\"tool_input\":{\"command\":\"git commit --amend -m x\"}}' | sh .agents/hooks/$h.sh >/dev/null 2>&1; x=$?; printf '{\"cwd\":\"%s\",\"tool_input\":{\"command\":\"git push origin %s\"}}' \"$m\" \"${b:-main}\" | sh .agents/hooks/$h.sh >/dev/null 2>&1; y=$?; if [ \"$x\" = 2 ] && [ \"$y\" = 2 ]; then echo \"history guard: $h.sh denies amend and a push to the base branch\"; else echo \"history guard: $h.sh: amend exit $x, push to ${b:-main} exit $y (want 2 and 2)\"; exit 1; fi; done"},
+  {"name":"secrets",
+   "paths":["**"],
+   "all":[],
+   "run":"if command -v gitleaks >/dev/null 2>&1; then gitleaks git --redact --no-banner --log-opts='{base}..HEAD' .; else echo 'SKIPPED secrets: gitleaks is not installed; install it (https://github.com/gitleaks/gitleaks#installing) or rely on the CI secret scan'; fi",
+   "runAll":"if command -v gitleaks >/dev/null 2>&1; then gitleaks git --redact --no-banner --log-opts=HEAD .; else echo 'SKIPPED secrets: gitleaks is not installed; install it (https://github.com/gitleaks/gitleaks#installing) or rely on the CI secret scan'; fi"}],
+ "seed":[]}

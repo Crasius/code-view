@@ -9,14 +9,14 @@
 //! For the rows the lists ask for, the ones on screen, one GraphQL request per [`ROWS_PER_QUERY`] asks each
 //! pull request under an alias (`pr7: pullRequest(number: 7)`), which also tells the required
 //! checks and every user's latest review. `isRequired` takes the pull request as an argument
-//! (\[docs\] GraphQL objects `CheckRun` and `StatusContext`, field `isRequired` with the argument
+//! (documented: GraphQL objects `CheckRun` and `StatusContext`, field `isRequired` with the argument
 //! `pullRequestNumber`), so only a query that names the pull request can ask. A listing asks no
 //! status itself: a repository unit answers its rows at once, also off screen and when every page
 //! answered 304.
 //!
-//! A number GitHub does not know comes back as `null` with a `NOT_FOUND` error (\[untested\]
+//! A number GitHub does not know comes back as `null` with a `NOT_FOUND` error (not tested:
 //! against github.com; the shape the mock answers, `graphql::execute_found`) and is left out.
-//! Without a token no status is asked (\[docs\] "Forming calls with GraphQL": the GraphQL API
+//! Without a token no status is asked (documented: "Forming calls with GraphQL": the GraphQL API
 //! needs authentication): anonymous rows report nothing and keep the listed reviewers.
 
 use std::collections::HashMap;

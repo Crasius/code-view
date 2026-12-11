@@ -23,7 +23,7 @@ pub(super) struct Probing(pub(super) Option<Ticket>);
 
 impl Probing {
     /// Answered with a success status. GraphQL reports a spent quota in the body of such an
-    /// answer (GitHub's `RATE_LIMITED` \[docs\]), so there the response carries the decision to
+    /// answer (GitHub's `RATE_LIMITED` (documented)), so there the response carries the decision to
     /// whoever reads the body ([`ProbeAnswer`]); elsewhere the success ends the pause now.
     pub(super) fn succeeded(&mut self, response: &mut Response, api: Api) {
         let Some(ticket) = self.0.take() else {

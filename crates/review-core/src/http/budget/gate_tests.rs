@@ -765,11 +765,11 @@ async fn an_error_answer_frees_its_slot_before_its_body() {
     send.abort();
 }
 
-/// GitHub GraphQL's spent quota: 200 with a `RATE_LIMITED` error \[docs\].
+/// GitHub GraphQL's spent quota: 200 with a `RATE_LIMITED` error (documented).
 const RATE_LIMITED: &str =
     r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#;
 
-/// The `graphql` quota spent until `reset_in` from now, as GitHub's headers name it \[docs\].
+/// The `graphql` quota spent until `reset_in` from now, as GitHub's headers name it (documented).
 fn spent_for(reset_in: Duration) -> Vec<(&'static str, String)> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

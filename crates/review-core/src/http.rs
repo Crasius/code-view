@@ -110,7 +110,7 @@ pub struct Fetched {
     pub next_link: Option<String>,
     /// How many items a paged listing has in all, from its `x-total` header: GitLab documents it
     /// among its pagination headers and leaves it out above 10,000 records
-    /// (\[docs\] <https://docs.gitlab.com/api/rest/#other-pagination-headers>). `None` when the
+    /// (documented: <https://docs.gitlab.com/api/rest/#other-pagination-headers>). `None` when the
     /// answer has none or it is no number.
     pub total: Option<u64>,
     pub url: Url,

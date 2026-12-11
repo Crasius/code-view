@@ -4,21 +4,30 @@
 # read at run time), and every package that depends on one of them through any kind of dependency,
 # dev-dependencies included. Its callers: both CIs (ci/test.sh, ci/github-plan.sh), which build
 # `--workspace` and filter only the run, so dependencies keep the feature set of `--workspace` and
-# a warm build cache stays valid (docs/release.md, Tests); and the step `test` of scripts/check.sh,
-# which hands the filterset unchanged to ci/run-tests.sh, the script ci/test.sh calls too (rule
-# testing, Running). A developer runs `sh scripts/check.sh test [--base <rev>]`.
+# a warm build cache stays valid (docs/release.md, Tests); and the step `test` of
+# scripts/check-rust.sh, which hands the filterset unchanged to ci/run-tests.sh, the script
+# ci/test.sh calls too (rule testing, Running).
 # It prints `all()` when a shared input changed (the lockfile, the root manifest, the toolchain,
 # cargo, git or CI configuration, cv-testkit, a build script) or the base is unknown, and `none()`
 # when only files no test reads changed (docs, agent rules, marketing). Otherwise the filterset is
 # `package(=a) | package(=b) ...`, one term per package, so a caller can intersect it with a list of
 # packages (ci/github-plan.sh).
 # Usage: affected-tests.sh <base commit> [<head commit, default HEAD> | --work-tree]
+#        affected-tests.sh --files <list>
 # (run in the repository's root). --work-tree: the change is what differs from the base in the work
-# tree or the index, with the untracked files git does not ignore, so that uncommitted work counts
-# (scripts/check.sh test).
+# tree or the index, with the untracked files git does not ignore, so that uncommitted work counts.
+# --files: the change is the paths in <list>, one per line (scripts/check-rust.sh), read like
+# --work-tree. With CI set, cargo metadata runs with --locked.
 set -eu
 base="${1:-}"
 head="${2:-HEAD}"
+if [ "$base" = --files ]; then
+    [ -f "$head" ] || { echo "affected-tests: no list file $head" >&2; exit 2; }
+    list="$head"
+    head=--work-tree
+fi
+locked=""
+[ -z "${CI:-}" ] || locked=--locked
 
 all() {
     echo "affected-tests: all tests: $1" >&2
@@ -26,13 +35,17 @@ all() {
     exit 0
 }
 
-case "$base" in
-    '' | 0000000000000000000000000000000000000000) all "no base commit" ;;
-esac
-git cat-file -e "$base^{commit}" 2> /dev/null || all "the base $base is not in the clone"
+if [ -z "${list:-}" ]; then
+    case "$base" in
+        '' | 0000000000000000000000000000000000000000) all "no base commit" ;;
+    esac
+    git cat-file -e "$base^{commit}" 2> /dev/null || all "the base $base is not in the clone"
+fi
 # Paths as they are (no octal quoting); lists split at line ends only, and no glob expands a path
 # that holds *, ? or [.
-if [ "$head" = --work-tree ]; then
+if [ -n "${list:-}" ]; then
+    changed="$(tr -d '\r' < "$list")"
+elif [ "$head" = --work-tree ]; then
     changed="$(git -c core.quotePath=false diff --name-only --no-renames "$base" &&
         git -c core.quotePath=false ls-files --others --exclude-standard --full-name -- ':/')"
 else
@@ -57,7 +70,7 @@ set -f
 # cargo metadata of the workspace members, one token per line: a package's name, the path
 # dependencies it lists (any kind), its manifest.
 root="$(git rev-parse --show-toplevel)"
-tokens="$(cargo metadata --no-deps --format-version 1 --locked |
+tokens="$(cargo metadata --no-deps --format-version 1 $locked |
     grep -o '"name":"[^"]*","version"\|"name":"[^"]*","source":null\|"manifest_path":"[^"]*"' |
     sed -e 's/\\\\/\//g')"
 # "<dir relative to the root> <package>" per member.
@@ -89,10 +102,11 @@ for f in $changed; do
             ;;
         docs/* | marketing/* | .agents/rules/* | .agents/templates/* | .claude/* | .github/ISSUE_TEMPLATE/* | \
             .github/PULL_REQUEST_TEMPLATE.md | AGENTS.md | CLAUDE.md | README.md | CONTRIBUTING.md | \
-            CLA.md | SECURITY.md | LICENSE | .gitignore | .gitleaksignore | rustfmt.toml | clippy.toml | \
-            deny.toml | .agents/hooks/* | scripts/check.sh | scripts/worktree.sh | scripts/land-pr.sh | \
-            scripts/start-background.ps1 | scripts/ship.ps1 | scripts/package-macos.sh | scripts/bundle-macos.sh | \
-            browser-extension/README.md)
+            CLA.md | SECURITY.md | LICENSE | .gitignore | .gitleaksignore | .gitleaks.toml | rustfmt.toml | \
+            clippy.toml | deny.toml | .agents/* | .codex/* | scripts/check.sh | scripts/check-rust.sh | \
+            scripts/flow.sh | scripts/flow.json | scripts/land.sh | scripts/worktree.sh | scripts/stacks/* | \
+            scripts/land-pr.sh | scripts/start-background.ps1 | scripts/ship.ps1 | scripts/package-macos.sh | \
+            scripts/bundle-macos.sh | browser-extension/README.md)
             # Read by no test; the lint job checks format, lints and repository rules.
             continue
             ;;

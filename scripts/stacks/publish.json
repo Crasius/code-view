@@ -1,0 +1,6 @@
+{"steps":[{"name":"publish",
+  "paths":[".agents/hooks/check-publish.sh",".agents/hooks/publish-selftest.sh"],
+  "all":[],
+  "run":"sh .agents/hooks/publish-selftest.sh",
+  "runAll":"sh .agents/hooks/publish-selftest.sh"}],
+ "seed":[]}

@@ -1,7 +1,7 @@
 # Code View CI/CD on the project's GitLab instance (docs/release.md, Pipelines).
 # The one runner is shared and busy, so a pipeline runs only what verifies something not yet
 # verified.
-# Merge requests: lint (scripts/check.sh) and test (the tests the change needs,
+# Merge requests: lint (scripts/check-rust.sh) and test (the tests the change needs,
 # scripts/affected-tests.sh) side by side on Linux when a cargo input changed (.rust-inputs,
 # ci/checks.yml), supply-chain when the dependency set changed, the Linux x64 release build when a
 # release input changed (.release-inputs), and a secret scan always. The other platforms' builds

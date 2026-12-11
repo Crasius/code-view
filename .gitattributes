@@ -14,3 +14,14 @@
 *.zip binary
 *.dmg binary
 *.exe binary
+*.jpeg binary
+*.pdf binary
+*.gz binary
+*.woff binary
+*.woff2 binary
+*.mp3 binary
+*.mp4 binary
+*.wav binary
+*.webm binary
+*.dll binary
+*.snk binary

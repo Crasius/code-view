@@ -7,9 +7,9 @@
 //!   (Unix seconds) on API answers. <https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/>
 //! - GitHub REST: primary limit `403`/`429` with `x-ratelimit-remaining: 0` until
 //!   `x-ratelimit-reset` (Unix seconds); secondary limits `403`/`429` with `retry-after`, else
-//!   "wait for at least one minute before retrying" \[docs\].
+//!   "wait for at least one minute before retrying" (documented).
 //!   <https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api>
-//! - GitHub GraphQL \[docs\]: "If you exceed your primary rate limit, the response status will still
+//! - GitHub GraphQL (documented): "If you exceed your primary rate limit, the response status will still
 //!   be `200`, but you will receive an error message, and the value of the `x-ratelimit-remaining`
 //!   header will be `0`"; a secondary limit answers `200` or `403`; `x-ratelimit-resource` "For
 //!   GraphQL requests, this will always be `graphql`".
@@ -18,14 +18,14 @@
 //!   `RATE_LIMITED` error in the body through `http::report_limit`) pause the GraphQL gate alike.
 //! - Azure DevOps: blocked requests get `429` with `Retry-After`; a delayed one is a `200` with
 //!   `Retry-After`: "Honor the Retry-After header: If you receive it in a response, wait the
-//!   specified time before sending another request" \[docs\]. `X-RateLimit-Delay` is documented
+//!   specified time before sending another request" (documented). `X-RateLimit-Delay` is documented
 //!   only as "seconds, ms precision" and asks for no wait, so nothing here reads it. Its
 //!   `X-RateLimit-Resource` is for people: "We recommend displaying this string to a human, but
-//!   not relying on it for computation" \[docs\]; and `X-RateLimit-Remaining` is 0 "If requests are
-//!   already delayed or blocked" \[docs\], so a `403` with it is a limit only under a GitHub
+//!   not relying on it for computation" (documented); and `X-RateLimit-Remaining` is 0 "If requests are
+//!   already delayed or blocked" (documented), so a `403` with it is a limit only under a GitHub
 //!   resource name. A delayed answer carries `Retry-After`, so a `403` with one counts as a limit
 //!   only under a GitHub resource name or none (whether Azure DevOps puts it on a `403` is
-//!   NOT-VERIFIED).
+//!   not checked).
 //!   <https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits>
 //!
 //! Reset times and dated `Retry-After` values are measured against the answer's own `Date` where
@@ -43,7 +43,7 @@ use super::Api;
 /// GitHub: "wait for at least one minute before retrying" when a limited answer names no time.
 pub(super) const DEFAULT_LIMITED_WAIT: Duration = Duration::from_secs(60);
 /// The longest pause a reset time sets (ours): a guard against a broken or skewed header, as long
-/// as the window of GitHub's primary limit, one hour \[docs\].
+/// as the window of GitHub's primary limit, one hour (documented).
 pub(super) const MAX_WAIT: Duration = Duration::from_hours(1);
 /// The longest `Retry-After` honoured (ours): a guard against a broken header only. A wait the
 /// host names itself is kept beyond [`MAX_WAIT`] up to this bound.
@@ -422,7 +422,7 @@ pub(super) mod tests {
 
     /// Regression: an Azure DevOps 403 for a missing permission, sent while the user's requests
     /// were delayed, came back as a rate limit: the gate paused and the screen offered to wait
-    /// instead of the permission's fix. Delayed answers carry `Retry-After` too \[docs\], so the
+    /// instead of the permission's fix. Delayed answers carry `Retry-After` too (documented), so the
     /// second case sends one as well.
     #[tokio::test]
     async fn an_azure_permission_403_while_delayed_is_a_status() {

@@ -11,7 +11,7 @@
 //!
 //! A Codex that does not report either list may still be run in Read only, whose sandbox and
 //! switched-off hooks and MCP servers hold anyway; Auto then cannot run. All of it is read from the
-//! protocol source and NOT-VERIFIED live.
+//! protocol source and not checked live.
 //!
 //! A path is compared as text with every spelling of the checkout ([`roots`]): the configured
 //! folder, its canonical form (Codex may resolve links, junctions, substituted drives and short

@@ -1,31 +1,44 @@
 #!/bin/sh
-# history-guard: deny git commands that rewrite shared history.
+# history-guard: deny git commands that rewrite shared history or write main outside land.
 #
 # Why: worktrees, main and pushed branches are shared. Another agent may have committed
 # on top a moment ago; an amend, rebase, reset or force push folds your change into their
-# commit or drops theirs. Make a new commit or `git revert <sha>` instead.
+# commit or drops theirs. Make a new commit or `git revert <sha>` instead. The main checkout
+# stays clean on main: every change lives in a worktree, and `scripts/land.sh <task>` is the
+# only writer of main (the guard sees the harness call, never land's own git children).
 #
 # Input: the harness hook JSON on stdin; the shell command is tool_input.command
-# (a string or an array of words). Output: exit 2 with one line on stderr to deny,
-# exit 0 to allow. Empty or unparsable input is allowed (exit 0).
-# Escape for a sole writer whose HEAD is its own commit: the shell comment
-#   # history-rewrite-ok: <reason>
-# Denied: commit --amend; rebase (except --abort, --quit, --show-current-patch);
-# reset with --hard/--soft/--keep/--merge or a commit ref; push --force, -f,
-# --force-with-lease or +<refspec>; filter-branch; filter-repo.
-# Plain `git reset` and `git reset [<commit>] -- <path>` stay allowed.
+# (a string or an array of words), the hook directory is cwd. Output: exit 2 with one line
+# on stderr to deny, exit 0 to allow. Empty or unparsable input is allowed (exit 0).
+# History rules: commit --amend; rebase (except --abort, --quit, --show-current-patch);
+# pull --rebase; reset with --hard/--soft/--keep/--merge or a commit ref; push --force, -f,
+# --force-with-lease or +<refspec>; filter-branch; filter-repo. Plain `git reset` and
+# `git reset [<commit>] -- <path>` stay allowed. Escape for a sole writer whose HEAD is its
+# own commit: the shell comment `# history-rewrite-ok: <reason>`.
+# Main rules, where main is `base` in scripts/flow.json next to .agents (default main): push to
+# main (refspec main, <src>:main, refs/heads/main, --all, --mirror, or no refspec or HEAD while
+# the checkout is on main; --tags is a refspec); on a checkout that is on main: commit,
+# cherry-pick, revert, am (except --abort, --quit, --skip), merge and pull without --ff-only,
+# --abort, --quit or --continue, and pull --rebase always. The checkout is the last cd, pushd or
+# Set-Location of the command, else git -C, else cwd. The rules apply only when that checkout
+# shares its git common dir with the hook cwd (or the hook cwd is no repository), so a scratch
+# repository on main is free. One cached `git rev-parse` per checkout gives common dir and
+# branch, run only for these subcommands. Escape: the shell comment `# main-ok: <owner's reason>`.
 # git counts only as the command word of a segment (after X=y, shell keywords and
 # wrappers such as sudo, env, time, xargs). Heredoc bodies are data and are skipped,
-# unless a shell on that line reads them; `sh -c <script>` scripts are scanned.
-# POSIX sh and awk only; works from any working directory.
+# unless a shell on that line reads them; `sh -c <script>` scripts are scanned. A backslash
+# before a path character stays literal, so Windows paths resolve.
+# POSIX sh and awk only, one process chain per call; works from any working directory.
+# pre-shell.sh sources this file with HOOKS_SOURCED=1 and hooks_dir set, and calls history_guard with the payload.
 
-input=$(cat 2>/dev/null) || exit 0
-case $input in
+history_guard() {
+# $1: the hook payload. Status 2 with one line on stderr denies; status 0 allows.
+case $1 in
   *git*) ;;
-  *) exit 0 ;;
+  *) return 0 ;;
 esac
 
-reason=$(printf '%s\n' "$input" | LC_ALL=C awk '
+hg_reason=$(printf '%s\n' "$1" | HG_FLOW="$hooks_dir/../../scripts/flow.json" LC_ALL=C awk '
 function json_string(s, j,    out, n, c, u, rest, m) {
   # s[j..] follows an opening quote. Returns the decoded text; JEND = closing quote index, 0 if none.
   out = ""; n = length(s)
@@ -97,6 +110,103 @@ function command_of(text,    p, rest, j, c, out, item) {
   return ""
 }
 
+function cwd_of(text,    p, rest, j) {
+  p = index(text, "\"cwd\"")
+  if (p == 0) return ""
+  rest = substr(text, p + 5)
+  j = skip_space(rest, 1)
+  if (substr(rest, j, 1) != ":") return ""
+  j = skip_space(rest, j + 1)
+  if (substr(rest, j, 1) != "\"") return ""
+  return json_string(rest, j + 1)
+}
+
+function quote(t) {
+  gsub(/\047/, "\047\\\\\047\047", t)
+  return "\047" t "\047"
+}
+
+function base_of(file,    line, all) {
+  # `base` of scripts/flow.json, read without a process; main when the file or the key is missing.
+  all = ""
+  while ((getline line < file) > 0) all = all line
+  close(file)
+  if (match(all, /"base"[ \t]*:[ \t]*"[^"]+"/)) { all = substr(all, RSTART, RLENGTH); sub(/^"base"[ \t]*:[ \t]*"/, "", all); return substr(all, 1, length(all) - 1) }
+  return "main"
+}
+
+function target(    cmd, k) {
+  # git -C arguments of the checkout the git call works in: hook cwd, then every cd, then git -C.
+  HOME = (HOOK_CWD != "") ? " -C " quote(HOOK_CWD) : ""
+  cmd = HOME
+  for (k = 1; k <= CDN; k++) cmd = cmd " -C " quote(CDV[k])
+  for (k = 1; k <= GCN; k++) cmd = cmd " -C " quote(GCV[k])
+  return cmd
+}
+
+function probe(cmd,    line, n, b, run) {
+  # Common dir and branch of one checkout, one cached git process.
+  if (cmd in COMMON) return
+  run = "git" cmd " rev-parse --path-format=absolute --git-common-dir --symbolic-full-name HEAD 2>/dev/null"
+  n = 0; b = ""; COMMON[cmd] = ""
+  while ((run | getline line) > 0) { if (++n == 1) COMMON[cmd] = tolower(line); else if (n == 2) b = line }
+  close(run)
+  BRANCH[cmd] = (substr(b, 1, 11) == "refs/heads/") ? substr(b, 12) : ""
+}
+
+function same_repo(cmd) {
+  # The main rules guard this repository only; a hook cwd outside any repository guards every checkout.
+  probe(cmd)
+  if (cmd == HOME) return 1
+  probe(HOME)
+  return COMMON[HOME] == "" || COMMON[HOME] == COMMON[cmd]
+}
+
+function on_main(    cmd) {
+  cmd = target()
+  probe(cmd)
+  return BRANCH[cmd] == BASE && same_repo(cmd)
+}
+
+function is_rebase(x) {
+  return x == "-r" || x ~ /^--rebase(=(true|merges|interactive|i|m|preserve|p))?$/
+}
+
+function main_rule(sub_, from,    a, x, n, d, refs, rb) {
+  if (MAIN_OK) return ""
+  if (sub_ == "push") {
+    n = 0; refs = 0
+    for (a = from; a <= NT; a++) {
+      x = T[a]
+      if ((x == "--all" || x == "--mirror") && same_repo(target())) return "main: push " x
+      if (x == "--tags") { refs++; continue }
+      if (substr(x, 1, 1) == "-") {
+        if (x ~ /^(-o|--push-option|--repo|--receive-pack|--exec)$/) a++
+        continue
+      }
+      if (++n == 1) continue
+      refs++
+      d = x
+      if (index(d, ":") > 0) d = substr(d, index(d, ":") + 1)
+      if ((d == BASE || d == "refs/heads/" BASE) && same_repo(target())) return "main: push to main"
+      if (d == "HEAD" && on_main()) return "main: push HEAD from main"
+    }
+    if (refs == 0 && on_main()) return "main: push from main"
+    return ""
+  }
+  if (sub_ !~ /^(commit|cherry-pick|revert|am|merge|pull)$/) return ""
+  rb = 0
+  if (sub_ == "pull") for (a = from; a <= NT; a++) if (is_rebase(T[a])) rb = 1
+  for (a = from; a <= NT; a++) {
+    x = T[a]
+    if (x ~ /^--(abort|quit)$/) return ""
+    if (x == "--skip" && sub_ ~ /^(cherry-pick|revert|am)$/) return ""
+    if (x ~ /^--(ff-only|continue)$/ && sub_ ~ /^(merge|pull)$/ && !rb) return ""
+  }
+  if (on_main()) return "main: " sub_ (rb ? " --rebase" : "") " on main"
+  return ""
+}
+
 function base_name(t,    b) {
   b = t
   sub(/.*[\/\\]/, "", b)
@@ -140,6 +250,10 @@ function rule(sub_, from,    a, x) {
   if (sub_ == "rebase") {
     for (a = from; a <= NT; a++) if (T[a] ~ /^--(abort|quit|show-current-patch)$/) return ""
     return "rebase"
+  }
+  if (sub_ == "pull") {
+    for (a = from; a <= NT; a++) if (is_rebase(T[a])) return "pull --rebase"
+    return ""
   }
   if (sub_ == "push") {
     for (a = from; a <= NT; a++) {
@@ -185,7 +299,7 @@ function command_start(    k, w) {
   return 0
 }
 
-function segment(    k, i, r, a, text) {
+function segment(    k, i, r, a, w, text) {
   if (NT == 0) return
   k = command_start()
   if (k == 0) return
@@ -196,14 +310,25 @@ function segment(    k, i, r, a, text) {
     LINE_SHELL = 1
     return
   }
-  if (base_name(T[k]) != "git") return
-  i = k + 1
+  w = base_name(T[k])
+  if (w ~ /^(cd|chdir|pushd|set-location|sl|push-location)$/) {
+    for (a = k + 1; a <= NT; a++) {
+      if (T[a] ~ /^-(path|literalpath)$/) continue
+      if (substr(T[a], 1, 1) != "-") { CDV[++CDN] = T[a]; break }
+    }
+    return
+  }
+  if (w ~ /^(popd|pop-location)$/) { if (CDN > 0) CDN--; return }
+  if (w != "git") return
+  i = k + 1; GCN = 0
   while (i <= NT && substr(T[i], 1, 1) == "-") {
+    if (T[i] == "-C") GCV[++GCN] = T[i + 1]
     if (T[i] ~ /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix)$/) i += 2
     else i++
   }
   if (i > NT) return
-  r = rule(T[i], i + 1)
+  r = REWRITE_OK ? "" : rule(T[i], i + 1)
+  if (r == "") r = main_rule(T[i], i + 1)
   if (r == "" || HIT != "") return
   text = T[k]
   for (a = k + 1; a <= NT; a++) text = text " " T[a]
@@ -243,11 +368,18 @@ function analyze(cmd,    n, j, c, q, tok, has, w) {
       j++; continue
     }
     if (q == "\"") {
-      if (c == "\\" && j < n) { tok = tok substr(cmd, j + 1, 1); j += 2; continue }
+      # In double quotes a backslash escapes only $ ` " \ and newline; before anything else it stays.
+      if (c == "\\" && j < n && index("$`\"\\\n", substr(cmd, j + 1, 1)) > 0) { tok = tok substr(cmd, j + 1, 1); j += 2; continue }
       if (c == "\"") q = ""; else tok = tok c
       j++; continue
     }
-    if (c == "\\" && j < n) { tok = tok substr(cmd, j + 1, 1); has = 1; j += 2; continue }
+    if (c == "\\" && j < n) {
+      # A backslash before a path character stays (C:\repo); before a newline it joins the lines.
+      c = substr(cmd, j + 1, 1)
+      if (c ~ /[A-Za-z0-9._~-]/) { tok = tok "\\"; has = 1; j++; continue }
+      if (c != "\n") { tok = tok c; has = 1 }
+      j += 2; continue
+    }
     if (c == "\047" || c == "\"") { q = c; has = 1; j++; continue }
     if (c == "#" && !has) {
       while (j <= n && substr(cmd, j, 1) != "\n") j++
@@ -295,19 +427,37 @@ function analyze(cmd,    n, j, c, q, tok, has, w) {
 END {
   cmd = command_of(text)
   if (!FOUND) exit 0
-  if (cmd ~ /#[ \t]*history-rewrite-ok:[ \t]*[^ \t\r\n]/) exit 0
+  REWRITE_OK = (cmd ~ /#[ \t]*history-rewrite-ok:[ \t]*[^ \t\r\n]/)
+  MAIN_OK = (cmd ~ /#[ \t]*main-ok:[ \t]*[^ \t\r\n]/)
+  HOOK_CWD = cwd_of(text)
+  BASE = base_of(ENVIRON["HG_FLOW"])
   QN = 1; Q[1] = cmd
   for (qi = 1; qi <= QN && qi <= 20; qi++) analyze(Q[qi])
   if (HIT == "") exit 0
+  if (HIT ~ /^main: /) {
+    printf "history-guard: denied `%s` (rule: %s). The main checkout stays clean and only `scripts/land.sh <task>` writes main. Work in a worktree: `scripts/worktree.sh new <task>`, commit there, then `scripts/land.sh <task>`. Only an owner order allows it, with the shell comment `# main-ok: <reason the owner gave>`.", HITCMD, substr(HIT, 7)
+    exit 3
+  }
   printf "history-guard: denied `%s` (rule: %s). It rewrites shared history, and another agent may have committed on top. Make a new commit, or undo with `git revert <sha>`. Only a sole writer whose HEAD is its own commit may re-run it with the shell comment `# history-rewrite-ok: <reason>`.", HITCMD, HIT
   exit 3
 }
 ')
 # awk exits 3 to deny; any other failure (including an awk error) allows the command.
-status=$?
-case $status:$reason in
+hg_status=$?
+case $hg_status:$hg_reason in
   3:history-guard:*)
-    printf '%s\n' "$reason" >&2
-    exit 2 ;;
+    printf '%s\n' "$hg_reason" >&2
+    return 2 ;;
 esac
-exit 0
+return 0
+}
+
+if [ -z "${HOOKS_SOURCED:-}" ]; then
+  case $0 in
+    */* | *\\*) hooks_dir=${0%[/\\]*} ;;
+    *) hooks_dir=. ;;
+  esac
+  input=$(cat 2>/dev/null) || exit 0
+  history_guard "$input"
+  exit
+fi

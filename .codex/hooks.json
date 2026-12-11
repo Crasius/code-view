@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$(git rev-parse --show-toplevel)/.agents/hooks/pre-shell.sh\"",
+            "commandWindows": "sh \"$(git rev-parse --show-toplevel)/.agents/hooks/pre-shell.sh\"; exit $LASTEXITCODE",
+            "statusMessage": "shell checks",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

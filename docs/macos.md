@@ -4,7 +4,7 @@ Every release has a universal macOS app, cross-built on Linux (`docs/release.md`
 command below builds one on a Mac. It was last verified on an Apple-silicon Mac on 2026-10-19, with
 an earlier script that used cargo-bundle instead of `scripts/bundle-macos.sh` (Packaging
 verification). The pull request workflow tests the crates with macOS code on a Mac and packages
-the universal app on a manual run. The **NOT-VERIFIED** list tracks remaining checks.
+the universal app on a manual run. The **Not checked yet** list tracks remaining checks.
 
 ## Getting the source
 
@@ -41,8 +41,7 @@ You need Xcode's command-line tools (`xcode-select --install`) and rustup.
 ```sh
 cargo run -p review-app --bin CodeView            # debug build, runs from the terminal
 sh ci/install-build-deps.sh cargo-deny cargo-shear cargo-about cargo-nextest   # once (CONTRIBUTING.md, Set up)
-sh scripts/check.sh                               # the checks; --list names their commands
-sh scripts/check.sh test                          # the tests the change affects, as CI runs them
+sh scripts/check-rust.sh --all                    # every check and every test; --list names the steps
 ```
 
 cargo-deny and cargo-about publish no binary for Intel Macs; there the install script prints the
@@ -196,7 +195,7 @@ On Apple silicon with Rust 1.99.1, with the earlier script that used cargo-bundl
 This is a packaging smoke test, not a pass of the full application test suite.
 An Intel Mac and macOS 12 were not available for runtime testing.
 
-## NOT-VERIFIED
+## Not checked yet
 
 Remaining behavior and compatibility checks:
 

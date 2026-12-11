@@ -590,7 +590,7 @@ impl Lists {
     ///
     /// Each pass's events count once. A tick without a pass (`App::logic` of a minimized window,
     /// egui's `Context::run_logic`) sees the window state of the new input but the events and the
-    /// time of the last pass [docs: egui 0.37 `run_logic`]; read again, a click on the minimize
+    /// time of the last pass (source: egui 0.37 `run_logic`); read again, a click on the minimize
     /// button would keep the owner present for as long as the window stays minimized. A pass is
     /// told by its input time, which moves at every pass and stays between them (the pass count
     /// does not: it moves at a pass's end, so a tick after pass N and pass N+1 read the same).

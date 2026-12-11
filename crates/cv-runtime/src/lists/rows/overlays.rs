@@ -54,7 +54,7 @@
 //! | [`WrittenPart::Reviewers`] | ends | ends | ends | no | no |
 //!
 //! What bounds an overlay's life beyond these: rows off screen, a write whose host does not move
-//! the update time \[untested on the hosts\] and a write the host refused silently end at
+//! the update time (not tested on the hosts) and a write the host refused silently end at
 //! [`OVERLAY_BOUND`]. A vote or reviewer write on a row on screen asks the row's status once at its
 //! expiry (`HeldStatus::awaits`), so rule 2 can end it without a second listing.
 //!

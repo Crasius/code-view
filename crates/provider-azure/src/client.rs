@@ -238,8 +238,8 @@ impl Client {
     }
 
     /// A page of a pull request list (`pull_requests::units`). Azure DevOps answers an anonymous
-    /// read of an organization-level route with a 302 to its sign-in page (\[observed\], see
-    /// [`Client::send`]); an answer whose body is an HTML page (\[untested\] on this route: Azure
+    /// read of an organization-level route with a 302 to its sign-in page (seen, see
+    /// [`Client::send`]); an answer whose body is an HTML page (not tested on this route: Azure
     /// DevOps answers a rejected token with 203 and its sign-in page) is the same sign-in state,
     /// never a decode error.
     pub(crate) async fn list_page<T: DeserializeOwned>(

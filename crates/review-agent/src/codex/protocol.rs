@@ -62,7 +62,7 @@ pub(crate) const AUTO_APPROVAL: &str = "on-request";
 ///   and hooks; what Codex asks becomes a request for the user (`asks.rs`).
 ///
 /// Both set `project_doc_max_bytes` to 0, which makes Codex load no project instructions, so the
-/// checkout's AGENTS.md stays out (protocol source, `agents_md.rs`; NOT-VERIFIED live).
+/// checkout's AGENTS.md stays out (protocol source, `agents_md.rs`; not checked live).
 ///
 /// On Windows both also prefer the MXC sandbox (`features.prefer_mxc`). The elevated sandbox, the
 /// usual `windows.sandbox` choice, runs a setup refresh before every command that re-grants read
