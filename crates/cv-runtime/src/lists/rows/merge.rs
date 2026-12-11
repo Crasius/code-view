@@ -94,7 +94,7 @@
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
 //!   a host's detail reads some of them otherwise than its listing, so a detail would swap them
-//!   back and forth with every read, and the next listing would mark the row changed.
+//!   back and forth with every read, and the next listing would mark the row changed. Seen
 //!   in GitHub's mappings: the REST detail names the author by login where the search names them
 //!   (`identity::optional_user`), and carries no checks; the page strips its line counts before
 //!   it feeds the row ([`detail_row`]). The labels and reviewers it does carry

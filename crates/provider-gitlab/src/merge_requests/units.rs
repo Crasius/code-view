@@ -14,7 +14,7 @@
 //! names a group by its numeric id counts as one without groups for its `mine` units (below).
 //! Row limits (ours): a group or project unit takes the newest [`PAGE_ROWS`] in every state, one
 //! page and one request per load, so a busy project's or group's first rows show after one round
-//! trip ( by the lead on 2026-12-02: a very large public project's overview showed its
+//! trip (seen by the lead on 2026-12-02: a very large public project's overview showed its
 //! rows after 21 s while its unit read three pages and the first once more). A `mine` unit lists
 //! at most [`MINE_ROWS`] in state Open, paging on while the host names a further page (the lead's
 //! decision of 2026-12-02: the user's own rows keep paging to their limit); in any other state it
@@ -23,7 +23,7 @@
 //!
 //! - `group`: (documented) "List all merge requests for a group and its subgroups."
 //!   (<https://docs.gitlab.com/api/merge_requests/#list-group-merge-requests>). A public group's
-//!   listing answered without a token (2026-12-02, on the public host).
+//!   listing answered without a token (seen 2026-12-02, on the public host).
 //! - `mine`: what the token's user takes part in (`GET /merge_requests`), with
 //!   `non_archived=true`: (documented) "If `true`, returns merge requests from non-archived projects
 //!   only. Default is `false`." On the group listing the same parameter defaults to `true`
@@ -47,7 +47,7 @@
 //! and not on the 18.3 page of the archived docs (documented:
 //! <https://archives.docs.gitlab.com/18.4/api/merge_requests/>,
 //! <https://archives.docs.gitlab.com/18.3/api/merge_requests/>), and a host of version 19.6
-//! answered it with 200 (2026-12-02). A host that answers the scope with 400
+//! answered it with 200 (seen 2026-12-02). A host that answers the scope with 400
 //! (not tested: what an older host answers; none was asked) is asked by `reviewer_id` of
 //! `/user` from then on. A project's or group's "review" is `scope=all&reviewer_id` (documented:
 //! `reviewer_id` on the current page of the project and group listings,
@@ -59,10 +59,10 @@
 //! (<https://docs.gitlab.com/api/rest/>). Newest activity first, so a unit cut at its row limit
 //! keeps an old merge request with new activity. Pages follow the `Link` header, (documented) "Be
 //! sure to use these links instead of generating your own URLs."; the public host sends it
-//! (2026-12-02: an anonymous read of a public group's merge requests answered a
+//! (seen 2026-12-02: an anonymous read of a public group's merge requests answered a
 //! `Link` header with `rel="next"`, `x-next-page: 2` and `x-total: 5357`). Every page goes
 //! through the shared answer cache: the public host answered a project's listing with a weak
-//! `ETag` and `If-None-Match` with 304 (2026-12-02, by the lead).
+//! `ETag` and `If-None-Match` with 304 (seen 2026-12-02, by the lead).
 //!
 //! A unit says [`Truncated`] when the host named a further page where its walk stopped (or sent
 //! more than the limit); `total` is the first page's `x-total`, unknown where the host leaves the

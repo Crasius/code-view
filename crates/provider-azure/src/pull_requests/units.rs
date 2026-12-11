@@ -2,23 +2,23 @@
 //! host's answer by identity id, never a filter here: every recipe keeps all rows
 //! ([`Keep::All`]), and [`list`] reads only the ask, the organizations and whether a token is set.
 //!
-//! The requests, each with its claim label:
+//! The requests, each with its source:
 //!
 //! - Q1 `GET {org}/_apis/git/pullrequests` with `searchCriteria.status`, `$top=100`, `$skip=0`:
-//!  , sent since the app's start; not (documented): the reference names the project as a
+//!   seen, sent since the app's start; not (documented): the reference names the project as a
 //!   required path segment ("Pull Requests - Get Pull Requests By Project",
 //!   <https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests-by-project?view=azure-devops-rest-7.1>).
-//!   without a token on a public organization (2026-12-02): a 302 to the sign-in page,
+//!   Seen without a token on a public organization (2026-12-02): a 302 to the sign-in page,
 //!   which is the sign-in state here, never a 404 (`Client::list_page`).
 //! - Q2 the same with `searchCriteria.creatorId` or `searchCriteria.reviewerId`: the parameters
 //!   are (documented) on the project page ("If set, search for pull requests that were created by this
-//!   identity", "... that have this identity as a reviewer"). on this route by the
+//!   identity", "... that have this identity as a reviewer"). Seen on this route by the
 //!   lead on 2026-12-02, read-only, on an organization on dev.azure.com:
 //!   `searchCriteria.status=all&searchCriteria.creatorId=<identity id>` with `$top=3` and `$skip`
 //!   0, 3 and 100 gave three rows each, ids descending without overlap, every row created by that
 //!   identity; `searchCriteria.reviewerId=<identity id>` with `$top=3` and `$skip` 0 and 3 gave
 //!   three rows each, without overlap, every row naming that identity among its reviewers.
-//! - Q3 the same with `$skip` > 0: by the lead on 2026-12-02, read-only, on an
+//! - Q3 the same with `$skip` > 0: seen by the lead on 2026-12-02, read-only, on an
 //!   organization on dev.azure.com: with `searchCriteria.status=all`, `$top=5&$skip=5` gave the
 //!   five pull requests after those of `$skip=0`, and `$top=100&$skip=100` the hundred after the
 //!   first hundred, newest created first; with `searchCriteria.status=active`, `$top=2` and `$skip`
@@ -29,7 +29,7 @@
 //!   (not tested) on this route, (documented) on the project route (Q4), whose reference lists both
 //!   parameters and `$skip` on one operation.
 //! - Q4 `GET {org}/{project}/_apis/git/pullrequests`, the same parameters: (documented) "Pull Requests -
-//!   Get Pull Requests By Project" (above); anonymous on a public project: 200 with
+//!   Get Pull Requests By Project" (above); seen anonymous on a public project: 200 with
 //!   JSON.
 //! - Q5 `GET {org}/_apis/git/repositories`: (documented) "Repositories - List", the project segment
 //!   optional, scope `vso.code`, no paging parameter
@@ -39,8 +39,8 @@
 //!   "Pull Requests - Get Pull Requests"
 //!   (<https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-7.1>);
 //!   the repository's name where the page defines `repositoryId` ("The repository ID") is
-//!  , as the app always sent it, not (documented).
-//! - Q7 `GET {org}/_apis/connectionData?api-version=7.1-preview`:, no reference page;
+//!   seen, as the app always sent it, not (documented).
+//! - Q7 `GET {org}/_apis/connectionData?api-version=7.1-preview`: seen, no reference page;
 //!   sent only by a unit that asks by role, once per organization and process.
 //!
 //! The units (every number is our own):
@@ -76,7 +76,7 @@
 //!   ignored `$skip`), or its limit (then it says `Truncated`). After a walk of more than one page
 //!   that ended so, the first page is read once more: a row that moved forward during the walk is
 //!   not lost. Each pull request is kept once; the rows are sorted newest created first here (the
-//!   host's order is on Q3 only).
+//!   host's order is seen on Q3 only).
 //! - A pause. A request after the walk's first that the gate refuses because the host asked for a
 //!   pause ends the walk: the unit answers the rows it read as `Delta` with `Truncated` (they are
 //!   added and updated, none leaves, and the list says it is cut), so no answered request is

@@ -18,7 +18,7 @@
 //! - GitHub ends a GraphQL request that takes longer than ten seconds and answers 502 or 504
 //!   (documented: "If GitHub takes more than 10 seconds to process an API request, GitHub will terminate
 //!   the request", GraphQL rate and query limits, Timeouts). A full page can time out where a
-//!   smaller one passes ( with a fine-grained token), so such a page is asked again at
+//!   smaller one passes (seen with a fine-grained token), so such a page is asked again at
 //!   half the size it asked, down to [`MIN_SEARCH_PAGE`]; the size that passed goes back with the
 //!   answer and the unit's next load starts there. A smaller learned size is tried at its double
 //!   once [`PAGE_TRIAL_WAIT`] passed since the search first had it in this process, last ran out

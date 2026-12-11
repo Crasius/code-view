@@ -8,7 +8,7 @@
 //! lists the newest [`SETTLED_ROWS`] and no more, since a merged or closed list only grows. A repository
 //! unit reads one page in every state ([`REPOSITORY_ROWS`]): a busy repository's first rows show
 //! after one round trip, and one REST page of 100 open pull requests of a public repository
-//! weighs 2.05 to 2.41 MB ( by the lead on 2026-12-02). Only its merged or closed list
+//! weighs 2.05 to 2.41 MB (seen by the lead on 2026-12-02). Only its merged or closed list
 //! scans further, for its client-side filter. Every number named here is our own.
 //!
 //! | Unit id | Request | Batch | Node | Limit (Open / other states) |
@@ -161,7 +161,7 @@ use crate::owners;
 pub(crate) const OWNER_ROWS: usize = 300;
 
 /// Rows a repository unit lists in every state, the newest: our own number, one REST page, so a
-/// busy repository's first rows show after one round trip. by the lead on 2026-12-02:
+/// busy repository's first rows show after one round trip. Seen by the lead on 2026-12-02:
 /// one REST page of 100 open pull requests of a public repository is 2.05 to 2.41 MB.
 pub(crate) const REPOSITORY_ROWS: usize = 100;
 
