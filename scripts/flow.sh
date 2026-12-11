@@ -207,7 +207,7 @@ trim() {
     # failing trim is named, never fatal. The log lies in <common dir>/flow, since a park cleans the slot. Run under seed.lock.
     t_log="$Common/flow/trim-$2.log"; mkdir -p "$Common/flow"; : >"$t_log"
     printf '%s' "$STACKS" | jq -r '.[].seed[]? | .trim // empty' | while IFS= read -r t_c; do
-        now; t_clock=$NOW; (cd "$1" && FLOW_IDLE_DAYS=$IdleDays sh -c "${CHECK_WRAPPER:+$CHECK_WRAPPER }sh -c '$t_c'") >>"$t_log" 2>&1 </dev/null
+        now; t_clock=$NOW; (cd "$1" && FLOW_IDLE_DAYS=$IdleDays sh -c "${CHECK_WRAPPER:-} sh -c \"\$1\"" _ "$t_c") >>"$t_log" 2>&1 </dev/null
         say "trim $2: $t_c exited $? in $(elapsed "$t_clock") s (log $t_log)"
     done
 }
