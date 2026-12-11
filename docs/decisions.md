@@ -13,3 +13,8 @@ Only an owner ruling or a choice the owner may veto gets an entry; at most one p
 Decision: An agent pushes, lands (`scripts/land.sh`) and cuts a release (`docs/release.md`) without asking; the order stands until the owner revokes it. Writes from the app or a test to the owner's real accounts still need the owner's yes per pull request and action (AGENTS.md, Live hosts).
 Why: Owner decisions of 2026-12-01 (stop asking whether to push) and 2026-12-11 (merges and releases are not permission questions); many owner turns before that only said "push", "release" or "tag".
 Status: owner-approved
+
+## D-0002 The project keeps its own GitLab pipeline
+Decision: `.gitlab-ci.yml` and `ci/checks.yml` stay the project's own: lint runs `ci/lint.sh` over the whole workspace, test runs the tests `scripts/affected-tests.sh` selects, and the `secret-scan` job runs `ci/secret-scan.sh`. The toolkit's `ci/scope.sh` and `ci/gitleaks.yml` are not taken (lock `skip`).
+Why: the scoped mode of `scripts/check-rust.sh` needs jq, which the digest-pinned Rust image lacks and the runner, which drops every capability, cannot install system-wide (`ci/install-build-deps.sh`); the pipeline also serves the GitHub mirror and the release builds (`docs/release.md`, Pipelines), which the toolkit frame does not cover.
+Status: open to veto

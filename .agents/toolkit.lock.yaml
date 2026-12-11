@@ -13,7 +13,7 @@ take: []
 drop: [start]
 machine: []
 slots: {project: review-app, purpose: "Code View is a desktop app for reviewing pull requests on GitHub, GitLab and Azure DevOps."}
-skip: []
+skip: [ci/gitleaks.yml, ci/scope.sh]
 blocks: [core, work, windows, rust, desktop, gitlab-ci]
 files:
   .agents/budgets.debt.txt: ef53f8651e1c3e357ce324f138fef7b8ca2fde9e
