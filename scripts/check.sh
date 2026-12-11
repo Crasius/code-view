@@ -7,7 +7,8 @@
 #   --only        run one step; the others keep what is due for the next run. With --all only that step runs in full
 # Exit: 0 passed or nothing due, 1 a step failed, 2 usage or configuration.
 # Files whose bytes equal a base tip that HEAD contains count as checked: they arrived from the base.
-# CHECK_WRAPPER, when set, goes in front of each step command (the hook for a host build guard). A step that fails
+# CHECK_WRAPPER, when set, goes in front of each step command, and of every seed warm and trim command that worktree.sh
+# and land.sh run (the hook for a host build guard). A step that fails
 # while the wrapper reports a pause (a stdout line with the word PAUSE or PAUSED) runs once more; the result says so.
 FLOW_NAME=check
 case $0 in */*) SCRIPTS=${0%/*} ;; *) SCRIPTS=. ;; esac

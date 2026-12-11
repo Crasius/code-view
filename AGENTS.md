@@ -95,5 +95,5 @@ The app talks to the owner's real accounts on GitHub, GitLab and Azure DevOps.
 - Access tokens belong to the owner and live in the system token store. Never commit `.env`, keys or token files; `.gitignore` and `.agents/hooks/repo-check.sh` catch the common names.
 
 ## Toolkit
-Set up from devtools/ai-toolkit at 1ac7ea2. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
+Set up from devtools/ai-toolkit at f9bf6fa. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
 Without the toolkit skill: read `<toolkit>/START.md`. `<toolkit>` is `$AI_TOOLKIT_HOME`, else `~/ai-toolkit`; neither exists: ask the owner, then clone `https://gitlab.elyse.cc/devtools/ai-toolkit.git`.

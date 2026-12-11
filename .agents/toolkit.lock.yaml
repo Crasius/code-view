@@ -1,5 +1,5 @@
-toolkit: 1ac7ea2baec0a7594039f248275307df363a29d0
-mode: adopt
+toolkit: f9bf6fa635f481e517979641c6a20d71ea39def3
+mode: update
 has: [windows, gitlab, claude, codex, dotnet, node, uv, glab, gitleaks, orca, jq]
 answers:
   purpose: {value: "Code View is a desktop app for reviewing pull requests on GitHub, GitLab and Azure DevOps.", source: described}
@@ -13,8 +13,8 @@ take: []
 drop: [start]
 machine: []
 slots: {project: review-app, purpose: "Code View is a desktop app for reviewing pull requests on GitHub, GitLab and Azure DevOps."}
-blocks: [core, work, windows, rust, desktop, gitlab-ci]
 skip: []
+blocks: [core, work, windows, rust, desktop, gitlab-ci]
 files:
   .agents/budgets.debt.txt: ef53f8651e1c3e357ce324f138fef7b8ca2fde9e
   .agents/hooks/check-budgets.sh: c0193fd76e8efe1aba34094795addf332b64e518
@@ -59,7 +59,7 @@ files:
   .codex/hooks.json: acaa6de28ccadc2685c57f0f376b5dd2de7bc88a
   .gitlab-ci.yml: 390b0b45c0f8632cabfc3da5fed669e5c28a6d37
   .gitleaks.toml: 1fbd8051ac0d75a5d7939323a87e9207172538db
-  AGENTS.md: d35e0dee45133de72349881593736e498cea3c13
+  AGENTS.md: 556b0a88484a13ad1112c7321e4e97bbc676aff1
   CLAUDE.md: ce3a31a51d9706664ca6d39d8b87cb62536153c0
   README.md: c7a7fe3e3f535b186bc8b77584ab04f445ee7f52
   ci/gitleaks.yml: 9cdacc1f8abf4f94e885bda833490aab8bd01259
@@ -68,10 +68,10 @@ files:
   docs/decisions.md: 43ef225adc997cb1ef928bdab2c4430550b32319
   docs/queue.md: 12f2585030a3465bc8b8bec8dd9b227112e1aaf1
   docs/repo-structure.md: 9884eafb7b99cbccfa4cacb93e0a03868350fb6d
-  scripts/check.sh: e16f2d9327d0d85021486e214a7e5740604ebb37
+  scripts/check.sh: 66bb83f72349165c833a8d8d02d5cfd853373e10
   scripts/flow.json: ffc71cb51ba04bde5ee71f496a39b9e75b16a1d8
-  scripts/flow.sh: d1a2de9990a7345d45f3fca5ad522e6cd683fb50
+  scripts/flow.sh: e9de027d7568d3d13cc4fe287fd47232238de02e
   scripts/land.sh: f8b9e347f11012a706866ec03f8e003b9f51de47
   scripts/stacks/core.json: c81e021fca6c549a7c62c27168c78fd68576705b
-  scripts/worktree.sh: ea2a7f475d823f3cd22c941a0fc11bb76eff9b25
+  scripts/worktree.sh: 44f4ba7dadbcf7dfa1cb3b2462aa8f26a4ecdfb4
 applied: 2026-12-11
