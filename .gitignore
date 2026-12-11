@@ -7,7 +7,7 @@
 /.xwin-cache/
 /.build-deps/
 
-# Machine-local cargo settings (sccache wrapper), written by scripts/worktree.sh
+# Machine-local cargo settings (such as a compiler wrapper)
 /.cargo/config.toml
 
 # Scratch (screenshots, logs, briefs, commit messages); never committed
@@ -30,3 +30,10 @@ credentials*.json
 token.json
 *-token.json
 *_token.json
+# Scratch, runtime data and local build output (never committed)
+tmp/
+runtime/
+.build/
+# Example files hold no secrets and are committed (credentials.example.json, app.key.example)
+!*.example
+!*.example.*

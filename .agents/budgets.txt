@@ -1,0 +1,6 @@
+# Budgets of .agents/hooks/check-budgets.sh (rows: see its head). Our own design budgets, not research.
+# Never raise a limit to pass the check: split the file or the folder. A changed limit is an owner decision.
+top
+# tools/repo-lint owns the .folder-budget files (RL008, its folder budget of shipped files). This row only hands
+# them over: a folder with one counts as within budget here, and repo-lint judges it.
+groups **/.folder-budget 0

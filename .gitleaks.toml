@@ -1,0 +1,12 @@
+# gitleaks configuration for ci/secret-scan.sh: the default rules, plus one allowlist entry.
+# .agents/toolkit.lock.yaml maps file paths to git blob hashes. A path such as ci/secret-scan.sh or docs/api.md makes
+# the generic-api-key rule match the hash next to it. The file is generated and holds no secret.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Generated toolkit lock: git blob hashes only"
+paths = [
+    '''^\.agents/toolkit\.lock\.yaml$''',
+]

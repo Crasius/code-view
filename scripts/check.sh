@@ -1,389 +1,157 @@
 #!/bin/sh
-# check.sh: the one entry point for the repository's checks, for contributors, lanes and both CIs.
-#
-#   sh scripts/check.sh [--base <rev>]            the static gate: fmt hygiene repo-lint clippy deps doc
-#                                                 shear
-#   sh scripts/check.sh [--base <rev>] <step>...  only the named steps; also advisories,
-#                                                 licenses, test
-#   sh scripts/check.sh --changed [--base <rev>]  rustfmt on the changed .rs files, clippy on their crates
-#   sh scripts/check.sh --list                    every step with its commands
-#
-# Every named step runs, also after one failed; the summary names each step. Exit 1 = a step
-# failed, 2 = a usage error. --base is repo-lint's allowlist base and the fork point `test`,
-# `hygiene` and --changed compare the work tree with (committed, uncommitted and untracked
-# files); without it repo-lint, `test` and `hygiene` take main when it resolves, else HEAD, and
-# --changed looks at the uncommitted files only. `hygiene` runs the hook's self-test
-# (.agents/hooks/repo-check-selftest.sh) only when the hook or the self-test differs there.
-# The tools beyond the toolchain (cargo-deny, cargo-shear, cargo-about, cargo-nextest) are the ones
-# ci/install-build-deps.sh pins and installs, the same on a development machine as on a runner; a
-# step puts the pinned one first on PATH (`sh ci/install-build-deps.sh --path <tool>` names it).
-# Another version on PATH is never used. A missing tool: without CI set the step prints SKIPPED
-# with the install command and the summary lists it as NOT-VERIFIED, the exit code stays; with CI
-# set the step fails. `test` fails without cargo-nextest everywhere: it never reports tests that
-# did not run.
-# CARGO_BUILD_JOBS limits cargo's jobs; the script passes no -j. CHECK_BUILD_SECONDS=<file>
-# receives the seconds the clippy step took (ci/target-stamp.sh).
-# --changed is what .agents/hooks/rust-stop-gate.sh (the Stop hook) and a lane's turn end run:
-# exit 0 = clean (one line on stdout names what it checked), 2 = findings on stderr, 1 = clippy did
-# not run (stderr says why).
-# Why sh and not cargo aliases or an xtask crate: an alias is one cargo command, and a crate takes
-# the build directory lock and must compile before the format check can start.
-# POSIX sh; macOS, Linux and Windows (Git Bash).
-
-set -u
-nl='
-'
-
-usage_line='usage: sh scripts/check.sh [--base <rev>] [fmt|hygiene|repo-lint|clippy|deps|doc|advisories|licenses|shear|test]... | --changed [--base <rev>] | --list'
-usage() {
-  printf 'check: %s\n%s\n' "$1" "$usage_line" >&2
-  exit 2
-}
-
-default_steps="fmt hygiene repo-lint clippy deps doc shear"
-mode=steps
-base=""
-steps=""
+# check.sh: the incremental local check. Runs the steps of scripts/stacks/*.json only on what changed since the last
+# green check, keeps its state in tmp/check/state.json, and runs every step even after one failed.
+#   check.sh [--all] [--dependents] [--only <step>] [--dry-run]
+#   --all         every step runs its runAll command (the only mode allowed in the main checkout)
+#   --dependents  scope is the whole branch against the merge base, {mode} is --dependents; land runs it once per tree
+#   --only        run one step; the others keep what is due for the next run. With --all only that step runs in full
+# Exit: 0 passed or nothing due, 1 a step failed, 2 usage or configuration.
+# Files whose bytes equal a base tip that HEAD contains count as checked: they arrived from the base.
+# CHECK_WRAPPER, when set, goes in front of each step command (the hook for a host build guard). A step that fails
+# while the wrapper reports a pause (a stdout line with the word PAUSE or PAUSED) runs once more; the result says so.
+FLOW_NAME=check
+case $0 in */*) SCRIPTS=${0%/*} ;; *) SCRIPTS=. ;; esac
+SCRIPTS=$(cd "$SCRIPTS" && pwd)
+. "$SCRIPTS/flow.sh"
+flow_init
+usage='usage: check.sh [--all] [--dependents] [--only <step>] [--dry-run]'
+All= Dependents= Only= DryRun=
 while [ $# -gt 0 ]; do
-  case $1 in
-    --base)
-      [ $# -ge 2 ] || usage "--base needs a revision"
-      base=$2
-      shift 2 ;;
-    --list) mode=list; shift ;;
-    --changed) mode=changed; shift ;;
-    -h | --help) printf '%s\n' "$usage_line"; exit 0 ;;
-    fmt | hygiene | repo-lint | clippy | deps | doc | advisories | licenses | shear | test) steps="$steps $1"; shift ;;
-    *) usage "unknown step or option $1" ;;
-  esac
-done
-[ "$mode" = steps ] || [ -z "$steps" ] || usage "--$mode takes no steps"
-
-# CHECK_BUILD_SECONDS is written after the cd below, so a relative path is made absolute first.
-case ${CHECK_BUILD_SECONDS:-} in
-  '' | /* | [A-Za-z]:[/\\]*) ;;
-  *) CHECK_BUILD_SECONDS=$PWD/$CHECK_BUILD_SECONDS ;;
-esac
-root=$(git rev-parse --show-toplevel 2>/dev/null) || usage "not inside a git work tree"
-cd "$root" || exit 2
-
-# The revision for repo-lint and `test`: --base, else main when it resolves, else HEAD. Printed as
-# its name when that is plain, else as the commit id, so the eval of a command stays safe.
-base_rev() {
-  if [ -n "$base" ]; then
-    id=$(git rev-parse --verify --quiet "$base^{commit}") || {
-      printf 'check: --base %s is not a commit\n' "$base" >&2
-      return 1
-    }
-    case $base in
-      *[!A-Za-z0-9._/-]*) printf '%s\n' "$id" ;;
-      *) printf '%s\n' "$base" ;;
+    case $1 in
+    --all) All=1 ;;
+    --dependents) Dependents=1 ;;
+    --only) [ $# -ge 2 ] || die "$usage" 2; Only=$2; shift ;;
+    --dry-run) DryRun=1 ;;
+    *) die "$usage" 2 ;;
     esac
-  elif git rev-parse --verify --quiet 'main^{commit}' >/dev/null; then
-    echo main
-  else
-    echo HEAD
-  fi
-}
+    shift
+done
+[ -n "$All" ] && [ -n "$Dependents" ] && die "$usage" 2
+top=$(git -C "$SCRIPTS" rev-parse --show-toplevel)
+[ "$top" = "$Main" ] && [ -z "$All" ] && die "the main checkout runs only check.sh --all; check a change in its worktree" 2
+cd "$top" || die "cannot enter $top" 2
+dir="$top/tmp/check"
+mkdir -p "$dir"
+statePath="$dir/state.json"
 
-# The repo-check hook and its self-test where they differ from the fork point in the work tree
-# (committed, uncommitted or untracked), the fork point found as `test` finds it; empty when
-# neither differs.
-hook_files='.agents/hooks/repo-check.sh .agents/hooks/repo-check-selftest.sh'
-hook_changed() {
-  rev=$(base_rev) || return 1
-  fork=$(git merge-base "$rev" HEAD) || {
-    printf 'check: no common ancestor of %s and HEAD\n' "$rev" >&2
-    return 1
-  }
-  # shellcheck disable=SC2086 # $hook_files is a list of paths without spaces
-  git diff --name-only "$fork" -- $hook_files && git ls-files --others --exclude-standard -- $hook_files
-}
-
-# The tool a step needs beyond the toolchain; empty for none.
-step_tool() {
-  case $1 in
-    deps | advisories) echo cargo-deny ;;
-    licenses) echo cargo-about ;;
-    shear) echo cargo-shear ;;
-    test) echo cargo-nextest ;;
-  esac
-}
-
-# The pinned version of <tool>.
-tool_version() {
-  sh ci/install-build-deps.sh --version "$1"
-}
-
-# The tool a step needs: its pinned version, where it comes from, the install command.
-tool_line() {
-  if found=$(sh ci/install-build-deps.sh --path "$1"); then
-    printf '  needs %s %s: %s\n' "$1" "$(tool_version "$1")" "$found"
-  else
-    printf '  needs %s %s: %s; install it with sh ci/install-build-deps.sh %s\n' "$1" "$(tool_version "$1")" "$found" "$1"
-  fi
-}
-
-# The commands of a step, one per line.
-step_commands() {
-  case $1 in
-    fmt) echo 'cargo fmt --all --check' ;;
-    hygiene)
-      echo 'sh .agents/hooks/repo-check.sh'
-      # The self-test starts about a hundred processes, so it runs only when the hook or the
-      # self-test can have changed. When the fork point cannot be found it runs, and the hook
-      # always runs.
-      due=$(hook_changed) || due=x
-      [ -z "$due" ] || echo 'sh .agents/hooks/repo-check-selftest.sh' ;;
-    repo-lint)
-      if [ -n "${CI:-}" ]; then
-        echo 'sh ci/repo-lint-base.sh'
-      else
-        rev=$(base_rev) || return 1
-        echo "cargo run -q --locked -p repo-lint -- --base $rev"
-      fi ;;
-    clippy)
-      # --all-targets lints the libraries with test-support on; the second pass lints the shipped
-      # variant, the only one that sees cfg(not(any(test, feature = "test-support"))). The third
-      # pass is review-app's measurement group (ci/measurements.sh), whose code compiles only with
-      # the feature; with --workspace the other crates keep the features of the first pass, so only
-      # review-app is checked again.
-      echo 'cargo clippy --locked --workspace --all-targets -- -D warnings'
-      echo 'cargo clippy --locked --workspace -- -D warnings'
-      echo 'cargo clippy --locked --workspace --all-targets --features review-app/measurements -- -D warnings' ;;
-    # Without the inclusion graphs: the duplicate-version warnings alone print 12,000 lines of them
-    # on a passing run. `cargo deny check bans` by hand shows who pulls a crate in.
-    deps) echo 'cargo deny --locked check --hide-inclusion-graph bans sources' ;;
-    # Broken intra-doc links and stray HTML in doc comments, private items included.
-    doc) echo 'RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items' ;;
-    advisories) echo 'cargo deny --locked check --hide-inclusion-graph advisories' ;;
-    # The release build's notices for all six shipped targets at once, so that a licence outside
-    # ci/about.toml fails before the release tag; the file itself is scratch.
-    licenses) echo 'sh ci/notices.sh target/check-notices.txt --target x86_64-pc-windows-msvc --target aarch64-pc-windows-msvc --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu --target aarch64-apple-darwin --target x86_64-apple-darwin' ;;
-    shear) echo 'cargo shear' ;;
-    test)
-      rev=$(base_rev) || return 1
-      fork=$(git merge-base "$rev" HEAD) || {
-        printf 'check: no common ancestor of %s and HEAD\n' "$rev" >&2
-        return 1
-      }
-      filter=$(sh scripts/affected-tests.sh "$fork" --work-tree) || return 1
-      # The filterset holds no single quote (package names and nextest operators only).
-      [ "$filter" = 'none()' ] || echo "sh ci/run-tests.sh '$filter'" ;;
-  esac
-}
-
-results=""
-failed=0
-build_seconds=""
-record() {
-  results="$results$(printf '%-11s %s' "$1" "$2")$nl"
-}
-
-# cargo looks for a subcommand on PATH in order, but puts ${CARGO_HOME:-~/.cargo}/bin first when
-# PATH lacks it; listed last, another version there cannot shadow the pinned one.
-cargo_bin=${CARGO_HOME:-$HOME/.cargo}/bin
-command -v cygpath >/dev/null 2>&1 && cargo_bin=$(cygpath -u "$cargo_bin")
-case :$PATH: in
-  *:"$cargo_bin":*) ;;
-  *) PATH=$PATH:$cargo_bin ;;
-esac
-base_path=$PATH
+# One jq call reads the state and the steps. It sets the state values sTree, sGated and sDue (sBad=1: unreadable),
+# total, pending (steps with files due), onlyKnown, stepNames, and for step <i> name_<i>, run_<i> and runAll_<i>.
+# planRows feeds the file selection below: "G<US><i><US><glob>" for paths and all, "A<US><i><US><glob>" for all,
+# "D<US><i><US><file>" for each file still due.
+sTree= sGated= sDue='{}' sBad=
+set -- --arg st ''; [ ! -f "$statePath" ] || set -- --rawfile st "$statePath"
+plan=$(printf '%s' "$STACKS" | jq -r --arg only "$Only" "$@" '
+    def state: if ($st | test("^\\s*$")) then {sh: "", due: {}}
+        else (try ($st | fromjson | {sh: @sh "sTree=\(.tree // "") sGated=\(.gated // "") sDue=\(.due // {} | tojson)", due: (.due // {})}) catch {sh: "sBad=1", due: {}}) end;
+    [.[].steps[]?] as $steps | state as $s | [$steps[].name] as $names
+    | $s.sh,
+      @sh "total=\($steps | length) pending=\([$s.due[] | select(length > 0)] | length) onlyKnown=\(if $only == "" or any($names[]; . == $only) then 1 else "" end) stepNames=\($names | join(", "))",
+      ($steps | to_entries[] | .key as $i | .value | @sh "name_\($i)=\(.name) run_\($i)=\(.run // "") runAll_\($i)=\(.runAll // "")"),
+      @sh "planRows=\([$steps | to_entries[] | .key as $i | .value
+          | (((.paths // []) + (.all // []))[] | "G\u001f\($i)\u001f\(.)"), ((.all // [])[] | "A\u001f\($i)\u001f\(.)"),
+            (($s.due[.name] // [])[] | "D\u001f\($i)\u001f\(.)")] | join("\n"))"') || die "planning the steps from $SCRIPTS/stacks/*.json failed" 2
+eval "$plan"
+[ "$total" -gt 0 ] || die "no steps in $SCRIPTS/stacks/*.json" 2
+[ -n "$onlyKnown" ] || die "no step '$Only'; steps: $stepNames" 2
 
 run_step() {
-  step=$1
-  printf '\n== check: %s\n' "$step"
-  PATH=$base_path
-  tool=$(step_tool "$step")
-  if [ -n "$tool" ]; then
-    if found=$(sh ci/install-build-deps.sh --path "$tool"); then
-      PATH=${found%/*}:$base_path
-      printf 'check: %s\n' "$found"
-    else
-      hint="sh ci/install-build-deps.sh $tool"
-      if [ -n "${CI:-}" ] || [ "$step" = test ]; then
-        printf 'check: %s; install it with %s\n' "$found" "$hint" >&2
-        record "$step" "FAIL ($found; install it with $hint)"
-        failed=1
-      else
-        printf 'SKIPPED (%s; install it with %s)\n' "$found" "$hint"
-        record "$step" "NOT-VERIFIED (SKIPPED, $found; install it with $hint)"
-      fi
-      return
-    fi
-  fi
-  cmds=$(step_commands "$step") || {
-    record "$step" FAIL
-    failed=1
-    return
-  }
-  if [ -z "$cmds" ]; then
-    echo "nothing to run: no test reads the changed files"
-    record "$step" "PASS (nothing to run)"
-    return
-  fi
-  started=$(date +%s)
-  status=PASS
-  set -f
-  old_ifs=$IFS
-  IFS=$nl
-  for cmd in $cmds; do
-    IFS=$old_ifs
-    printf '$ %s\n' "$cmd"
-    eval "$cmd" </dev/null || { status=FAIL; break; }
-  done
-  IFS=$old_ifs
-  set +f
-  case $step in
-    clippy) build_seconds=$((${build_seconds:-0} + $(date +%s) - started)) ;;
-  esac
-  [ "$status" = PASS ] || failed=1
-  record "$step" "$status"
+    # Runs one step script: CODE is its exit code, PAUSED is 1 when the wrapper printed a line with PAUSE or PAUSED.
+    PAUSED=
+    if [ -z "${CHECK_WRAPPER:-}" ]; then sh "tmp/check/$1.sh"; CODE=$?; return; fi
+    { sh -c "$CHECK_WRAPPER sh tmp/check/$1.sh"; echo $? >"$dir/$1.code"; } | tee "$dir/$1.wrap"
+    CODE=$(cat "$dir/$1.code")
+    grep -Eq '(^|[^[:alnum:]_])PAUSED?([^[:alnum:]_]|$)' "$dir/$1.wrap" && PAUSED=1
 }
 
-list() {
-  printf 'Default steps (sh scripts/check.sh [--base <rev>]): %s\n' "$default_steps"
-  for step in $default_steps advisories licenses; do
-    case $step in
-      advisories) printf '\nadvisories (by name; fetches the advisory database)\n' ;;
-      licenses) printf '\nlicenses (by name; the licences of the six shipped targets)\n' ;;
-      *) printf '\n%s\n' "$step" ;;
-    esac
-    tool=$(step_tool "$step")
-    [ -z "$tool" ] || tool_line "$tool"
-    if [ "$step" = hygiene ]; then
-      printf '  sh .agents/hooks/repo-check.sh\n'
-      printf '  sh .agents/hooks/repo-check-selftest.sh, only when repo-check.sh or the self-test differs from the\n'
-      printf '    fork point of --base in the work tree (committed, uncommitted or untracked)\n'
-      continue
-    fi
-    step_commands "$step" | sed 's/^/  /'
-    if [ "$step" = repo-lint ] && [ -z "${CI:-}" ]; then
-      printf '  (with CI set: sh ci/repo-lint-base.sh)\n'
-    fi
-  done
-  printf '\ntest (by name)\n'
-  tool_line cargo-nextest
-  printf '  sh ci/run-tests.sh <filterset of sh scripts/affected-tests.sh <fork point of --base> --work-tree>, which runs\n'
-  printf '    cargo test --locked --workspace --no-run\n'
-  printf '    cargo nextest run --locked --workspace --profile default --no-fail-fast --no-tests=pass -E "(<filterset>) - binary_id(review-app::bin/CodeView)"\n'
-  printf "    review-app's test executable in crates/review-app, all its tests in one process, when the filterset selects any\n"
-  printf '  (none() runs nothing; both CIs run the same script with --profile ci, ci/test.sh)\n'
-  printf '\n--changed [--base <rev>]\n'
-  printf '  rustfmt --check -l <changed .rs files outside vendor/>\n'
-  printf '  cargo clippy -p <crate of each changed file>... --all-targets --message-format=short\n'
-  printf '  (stopped, exit 1, when another cargo holds the build directory lock)\n'
-}
+[ -z "$sBad" ] || say "NOTE: unreadable $statePath; checking from the merge base"
 
-# rustfmt on the changed .rs files and clippy on their crates, at the levels of [workspace.lints]
-# (no -D warnings, so findings stay warnings and keep their file). Warnings count only in the
-# changed files, because other files may still carry warnings another lane fixes; errors count in
-# every file. Changed: differs from HEAD (or from the fork point of --base) in the work tree or the
-# index, or untracked and not ignored; outside vendor/ folders (vendored code keeps its upstream
-# style, rule rust, Dependencies).
-changed() {
-  since=HEAD
-  if [ -n "$base" ]; then
-    since=$(git merge-base "$base" HEAD 2>/dev/null) || {
-      printf 'check --changed: no common ancestor of %s and HEAD; pass the base branch\n' "$base" >&2
-      exit 1
-    }
-  fi
+# Snapshot: the whole work tree, untracked files included, through a private index that keeps its stat cache. It
+# starts as a copy of git's index; before the first commit git may have none, and git add then fills an empty one.
+index="$dir/index"
+gitIndex=$(git rev-parse --path-format=absolute --git-path index)
+[ -f "$index" ] || [ ! -f "$gitIndex" ] || cp "$gitIndex" "$index"
+added=$(GIT_INDEX_FILE=$index git -c core.quotepath=off add --all 2>&1) || die "git add --all into the private index $index failed:$NL$added" 2
+tree=$(GIT_INDEX_FILE=$index git write-tree) && [ -n "$tree" ] || die 'git write-tree failed' 2
 
-  files=$( {
-    git -c core.quotepath=off diff --name-only "$since" -- '*.rs'
-    git -c core.quotepath=off ls-files --others --exclude-standard -- '*.rs'
-  } 2>/dev/null | sort -u | while IFS= read -r f; do
-    case /$f in */vendor/*) continue ;; esac
-    [ -f "$f" ] && printf '%s\n' "$f"
-  done)
-  if [ -z "$files" ]; then
-    echo 'check --changed: clean, no changed .rs file'
-    exit 0
-  fi
+branch=$(git branch --show-current)
+baseName=; [ -z "$branch" ] || baseName=$(record "$branch" base)
+[ -n "$baseName" ] || baseName=$Base
+mergeBase=$(git merge-base HEAD "refs/heads/$baseName" 2>/dev/null) || mergeBase=$(git rev-parse --verify --quiet HEAD) ||
+    mergeBase=$(git hash-object -t tree --stdin </dev/null) # before the first commit: the empty tree, every file changed
 
-  # The package name of the nearest Cargo.toml above each file; the virtual root has none.
-  crates=$(printf '%s\n' "$files" | while IFS= read -r f; do
-    dir=${f%/*}
-    [ "$dir" = "$f" ] && dir=.
-    while [ "$dir" != "." ] && [ ! -f "$dir/Cargo.toml" ]; do
-      case $dir in */*) dir=${dir%/*} ;; *) dir=. ;; esac
-    done
-    awk '/^\[package\]/ { p = 1; next } /^\[/ { p = 0 }
-         p && /^name[ \t]*=/ { sub(/^[^"]*"/, ""); sub(/".*/, ""); print; exit }' "$dir/Cargo.toml"
-  done | sort -u)
+if [ -n "$Dependents" ] && [ "$sGated" = "$tree" ]; then say "tree $(short "$tree") was already gated with --dependents"; exit 0; fi
+if [ -z "$All$Dependents" ] && [ "$sTree" = "$tree" ] && [ "$pending" = 0 ]; then say 'nothing changed since the last check'; exit 0; fi
 
-  report=""
-  skipped=""
-
-  # rustfmt prints absolute paths (verbatim \\?\ ones on Windows); show them repo-relative.
-  fmt=$(printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 rustfmt --check -l 2>&1 |
-    sed -e 's|^\\\\?\\||' -e 's|\\|/|g' -e "s|^$root/||")
-  if [ -n "$fmt" ]; then
-    report="rustfmt: these files are not formatted; run rustfmt --edition 2024 on them:
-$fmt
-"
-  fi
-
-  if [ -n "$crates" ]; then
-    packages=$(printf '%s\n' "$crates" | sed 's/^/-p /' | tr '\n' ' ')
-    log=$(mktemp 2>/dev/null) || log="${TMPDIR:-/tmp}/check-changed.$$"
-    # One reader instead of a poll: awk copies cargo's output into the log and stops at cargo's
-    # "Blocking waiting for file lock" line (hence no --quiet). The subshell starts cargo in the
-    # background and ends at once, so the pipeline waits for awk alone, which ends with cargo's
-    # output or at that line; nothing starts a process per round (rule windows-host). A cargo
-    # that waits for a lock writes nothing more and never sees a broken pipe, so it is killed,
-    # never waited for.
-    # shellcheck disable=SC2086 # $packages is a list of -p flags
-    (cargo clippy $packages --all-targets --message-format=short 2>&1 & echo $! >"$log.pid") |
-      awk -v out="$log" '/Blocking waiting for file lock/ { print "locked" > (out ".lock"); exit }
-                         { print > out }'
-    if [ -f "$log.lock" ]; then
-      read -r cargo_pid <"$log.pid" && kill "$cargo_pid" 2>/dev/null
-      skipped="clippy did not run: another cargo job holds the build directory lock. Run cargo clippy $packages--all-targets -- -D warnings once it has finished."
-    else
-      relevant=$(CHANGED=$files awk '
-        BEGIN { n = split(ENVIRON["CHANGED"], list, "\n"); for (i = 1; i <= n; i++) keep[list[i]] = 1 }
-        {
-          line = $0; gsub(/\\/, "/", line)
-          path = line; sub(/:[0-9]+:[0-9]+: .*/, "", path)
-          if (line ~ /^[^ ]+:[0-9]+:[0-9]+: error/) print line
-          else if (path in keep && line ~ /^[^ ]+:[0-9]+:[0-9]+: warning/) print line
-          else if (line ~ /^error(\[|:)/ && line !~ /could not compile/ && line !~ /aborting due to/) print line
-        }' "$log" 2>/dev/null)
-      if [ -n "$relevant" ]; then
-        report="${report}clippy on $(printf '%s' "$crates" | tr '\n' ' '):
-$relevant
-"
-      fi
-    fi
-    rm -f "$log" "$log.pid" "$log.lock"
-  fi
-
-  if [ -n "$report" ]; then
-    printf 'check --changed: fix these before you finish (rule rust, Lints and Format):\n%s' "$report" >&2
-    [ -n "$skipped" ] && printf '%s\n' "$skipped" >&2
-    exit 2
-  fi
-  if [ -n "$skipped" ]; then
-    printf 'check --changed: %s\n' "$skipped" >&2
-    exit 1
-  fi
-  printf 'check --changed: clean, rustfmt on %s changed file(s), clippy on: %s\n' \
-    "$(printf '%s\n' "$files" | wc -l | tr -d ' ')" "$(printf '%s' "${crates:-no crate}" | tr '\n' ' ')"
-  exit 0
-}
-
-case $mode in
-  list) list; exit 0 ;;
-  changed) changed ;;
-esac
-
-for step in ${steps:-$default_steps}; do
-  run_step "$step"
+if [ -n "$Dependents" ] || [ -z "$sTree" ]; then from=$mergeBase; else from=$sTree; fi
+if [ "$from" = "$sTree" ]; then label="the last check ($(short "$from"))"; else label="the merge base ($(short "$from"))"; fi
+delta=$(g diff-tree -r --name-only --no-renames "$from" "$tree")
+for ref in "refs/heads/$baseName" "refs/remotes/origin/$baseName"; do
+    [ -n "$delta" ] || break
+    ok rev-parse --verify --quiet "$ref" && ok merge-base --is-ancestor "$ref" HEAD || continue
+    delta=$(printf '%s\n' "$delta" | pick '**' 1 "$(g diff-tree -r --name-only --no-renames "$ref" "$tree")")
 done
-if [ -n "$build_seconds" ] && [ -n "${CHECK_BUILD_SECONDS:-}" ]; then
-  echo "$build_seconds" >"$CHECK_BUILD_SECONDS"
-fi
-printf '\n== check: summary\n%s' "$results"
-exit "$failed"
+if [ -n "$All" ] && [ -n "$Only" ]; then say "step $Only, full run; $(count "$delta") file(s) changed since $label stay due for the others"
+elif [ -n "$All" ]; then say "all steps, full run"
+else say "$(count "$delta") file(s) changed since $label"; fi
+
+mode=; [ -z "$Dependents" ] || mode=--dependents
+# The files of each step: those still due and the changed ones its paths or all globs match, sorted and unique. A step
+# whose files hold '*' or match an all glob runs in full (hit_<i>). One awk, sort and awk for every step; it sets
+# files_<i>, list_<i> (the files without '*'), count_<i> and hit_<i> for each step with files.
+select=$(printf '%s\n%s\n' "$planRows" "$delta" | awk -v us="$US" "$GLOB_RX"'
+    function out(i, f,   h, k) { h = (f == "*"); for (k = 1; !h && k <= na[i]; k++) if (tolower(f) ~ A[i, k]) h = 1; printf "%04d%s%s%s%d\n", i, us, f, us, h }
+    index($0, us) { split($0, r, us)
+        if (r[1] == "G") { ng[r[2]]++; G[r[2], ng[r[2]]] = rx(tolower(r[3])) }
+        else if (r[1] == "A") { na[r[2]]++; A[r[2], na[r[2]]] = rx(tolower(r[3])) }
+        else if (r[3] != "") out(r[2] + 0, r[3])
+        next }
+    $0 != "" { p = tolower($0); for (i in ng) for (k = 1; k <= ng[i]; k++) if (p ~ G[i, k]) { out(i + 0, $0); break } }' | sort -u | awk -F"$US" '
+    function q(s) { gsub(/\047/, "\047\\\047\047", s); return "\047" s "\047" }
+    { i = $1 + 0; c[i]++; f[i] = f[i] (c[i] > 1 ? "\n" : "") $2; if ($3) h[i] = 1; if ($2 != "*") l[i] = l[i] (l[i] != "" ? "\n" : "") $2 }
+    END { for (i in c) printf "files_%d=%s list_%d=%s count_%d=%d hit_%d=%s\n", i, q(f[i]), i, q(l[i]), i, c[i], i, (i in h) ? 1 : "" }') ||
+    die 'selecting the files of each step failed' 2
+eval "$select"
+failed=; dueRows=; ran=0; i=0
+while [ "$i" -lt "$total" ]; do
+    eval "name=\$name_$i cmdRun=\$run_$i cmdAll=\$runAll_$i files=\${files_$i-} list=\${list_$i-} nFiles=\${count_$i-0} hit=\${hit_$i-}"
+    i=$((i + 1))
+    # A full run that --all forces carries only the changed files when it fails, so the next run checks the normal range.
+    runAll=; { [ -n "$All" ] && { [ -z "$Only" ] || [ "$name" = "$Only" ]; }; } && runAll=1
+    carry=$files; [ -z "$hit" ] || { runAll=1; carry='*'; }
+    [ -n "$runAll" ] || [ -n "$files" ] || continue
+    # dueRows: one record per step that stays due, <US><name><NL><carry><NL>.
+    if [ -n "$Only" ] && [ "$name" != "$Only" ]; then dueRows="$dueRows$US$name$NL$carry$NL"; continue; fi
+    if [ -n "$runAll" ]; then command=$cmdAll; scope=everything; else command=$cmdRun; scope="$nFiles file(s)"; fi
+    for pair in "{files}${US}tmp/check/$name.list" "{mode}$US$mode" "{base}$US$mergeBase"; do
+        key=${pair%%"$US"*}; value=${pair#*"$US"}; out=
+        while :; do case $command in *"$key"*) out=$out${command%%"$key"*}$value; command=${command#*"$key"} ;; *) break ;; esac; done
+        command=$out$command
+    done
+    if [ -n "$DryRun" ]; then say "would run $name on $scope: $command"; continue; fi
+    if [ -z "$files" ]; then echo; elif [ -n "$list" ]; then printf '%s\n' "$list"; fi >"$dir/$name.list"
+    printf "#!/bin/sh\nexec > 'tmp/check/%s.log' 2>&1\n%s\n" "$name" "$command" >"$dir/$name.sh"
+    now; clock=$NOW; ran=$((ran + 1))
+    run_step "$name"; note=
+    if [ "$CODE" -ne 0 ] && [ -n "$PAUSED" ]; then
+        # A pause does not stop the clock of a test with a fixed timeout, so the test can fail. One rerun tells the two apart.
+        cp "$dir/$name.log" "$dir/$name.paused.log" 2>/dev/null
+        echo "== check: $name failed during a guard pause (log $dir/$name.paused.log); one rerun"
+        run_step "$name"; note=' (rerun after a guard pause)'
+    fi
+    if [ "$CODE" -eq 0 ]; then echo "== check: $name passed in $(elapsed "$clock") s$note (log $dir/$name.log)"
+    else
+        failed="$failed${failed:+, }$name"
+        dueRows="$dueRows$US$name$NL$carry$NL"
+        echo "== check: $name FAILED in $(elapsed "$clock") s$note (log $dir/$name.log)"
+    fi
+    awk '/^(SKIPPED|BUDGET)/ { print "   " $0 }' "$dir/$name.log" 2>/dev/null
+done
+[ -z "$DryRun" ] || exit 0
+
+# A tree is gated only when no step stays due: after --only the other steps may still be open.
+gated=$sGated; [ -z "$Dependents" ] || [ -n "$failed" ] || [ -n "$dueRows" ] || gated=$tree
+printf '%s' "$dueRows" | jq -R -s --arg t "$tree" --arg b "$mergeBase" --arg g "$gated" '{tree: $t, base: $b,
+    due: (reduce (split("\u001f")[1:][] | split("\n")) as $r ({}; . + {($r[0]): ($r[1:] | map(select(length > 0)))})), gated: $g}' >"$statePath"
+[ -z "$failed" ] || { say "failed: $failed"; exit 1; }
+if [ "$ran" -eq 0 ]; then say 'no step is due'; else say "all steps passed in $(elapsed) s"; fi
+exit 0
