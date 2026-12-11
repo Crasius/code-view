@@ -11,7 +11,11 @@ paths:
 
 # Rust: workspace, format, lints, rules, performance, shipping
 
-Rules carry stable ids (`RS-<group>-<nn>`). An id never changes meaning and is never reused; a retired rule keeps its id and names its replacement. Each rule says Rule, Why and Enforced by: a lint, a script, or review. Tests and the unit-test matrix are in rule `testing`.
+Rules carry stable ids (`RS-<group>-<nn>`). An id never changes meaning and is never reused; a retired rule keeps its id and names its replacement. Each rule says Rule, Why and Enforced by: a lint, a script, or review. Rule `rust-build` holds the contract of the workspace, lint, toolchain, check and pipeline files; this rule holds this workspace's layers and the code rules. Tests and the unit-test matrix are in rules `rust-tests` and `testing`.
+
+## Check
+- `scripts/check.sh` in the worktree runs the step `rust` (`scripts/check-rust.sh`) on the packages that own a changed file and every package that depends on them: fmt, repo-lint, clippy, deps, doc, shear, the test build and the tests the change needs. Every step runs; read all findings in `tmp/check/rust.log` and fix them in one pass.
+- By hand, while you fix one failure: `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo test -p <crate> <module path> --no-fail-fast`. Never a bare `cargo test` or `cargo test --workspace` by hand: the check picks the scope and the runner (rule `testing`, Running).
 
 ## Workspace
 The layer table. A crate depends only on its domain crates and on `cv-*` crates of a strictly lower layer (normal, optional, dev or build dependency). `DIRECTION` in `tools/repo-lint/src/manifest.rs` holds the same table; change both together. Domain short names: core, git, store, agent and grammars are the `review-*` crates.
@@ -64,25 +68,25 @@ The layer table. A crate depends only on its domain crates and on `cv-*` crates 
 - Add a dependency with `cargo add -p <crate> <dep>` after it is in the workspace table. Commit `Cargo.lock` with the change.
 - Write one comment above a dependency when its reason or its feature choice is not obvious, as the existing entries do.
 - A new dependency must build on Windows, macOS and Linux without system `-dev` packages (no OpenSSL, no libdbus). Why: `docs/linux.md` promises a build with only a C compiler.
-- Vendor a crate only when no release does what the app needs and the fix is not released upstream (syntect 5.3.0 pins fancy-regex 0.16). The copy lives in a `vendor/<crate>` folder of the crate that needs it, wired in through `[patch.crates-io]` in the root `Cargo.toml`. Vendored code keeps its upstream style: repo-lint and the stop gate skip every `vendor/` folder, and the only edits are the local patches. Its `README.md` names the upstream, the base version, each local patch and when to drop the copy.
-- `deny.toml` holds the dependency graph's bans, sources and advisories: the `deps` step of `sh scripts/check.sh` checks bans and sources on every change, and the CI job `supply-chain` (`ci/checks.yml`) checks the RustSec advisories and the licences when the dependency set changes and on a schedule.
+- Vendor a crate only when no release does what the app needs and the fix is not released upstream (syntect 5.3.0 pins fancy-regex 0.16). The copy lives in a `vendor/<crate>` folder of the crate that needs it, wired in through `[patch.crates-io]` in the root `Cargo.toml`. Vendored code keeps its upstream style: repo-lint and the scoped fmt step skip every `vendor/` folder, and the only edits are the local patches. Its `README.md` names the upstream, the base version, each local patch and when to drop the copy.
+- `deny.toml` holds the dependency graph's bans, sources and advisories: the `deps` step of `scripts/check-rust.sh` checks bans and sources when a manifest changes, and the CI job `supply-chain` (`ci/checks.yml`) checks the RustSec advisories and the licences when the dependency set changes and on a schedule.
 - Footprint is a feature (about 70 MB idle). Weigh binary size and startup cost before you add a crate; prefer a few lines of our own over a large crate for a small need (RS-AGENT-07).
 
 ## Format
-- The workspace is formatted with rustfmt (`rustfmt.toml`: edition and style edition 2024, `use_small_heuristics = "Max"`). `cargo fmt --all --check` runs in CI and `.agents/hooks/rust-stop-gate.sh` checks the changed files.
-- Format what you touch: `rustfmt --edition 2024 <changed files>` before you commit. Parallel lanes format only their own files, never the whole workspace.
+- The workspace is formatted with rustfmt (`rustfmt.toml`: edition and style edition 2024, `use_small_heuristics = "Max"`). `cargo fmt --all --check` runs in CI, and the fmt step of `scripts/check-rust.sh` checks the changed files.
+- Format what you touch: `rustfmt --edition 2024 <changed files>` before you commit. A worktree that other agents share is formatted file by file, never as a whole workspace.
 
 ## Lints
 The contract lives in two files; never loosen either without the owner (RS-AGENT-03).
-- Root `Cargo.toml`, `[workspace.lints.rust]` and `[workspace.lints.clippy]`; every crate sets `lints.workspace = true`. Levels stay at warn; `-D warnings` on the command line (CI, ship) makes them errors (RS-LINT-01, RS-DONT-07). The stop gate runs clippy without it, so it can tell the warnings in the changed files from those in other files.
+- Root `Cargo.toml`, `[workspace.lints.rust]` and `[workspace.lints.clippy]`; every crate sets `lints.workspace = true`. Levels stay at warn; `-D warnings` on the command line (the check, CI) makes them errors (RS-LINT-01, RS-DONT-07).
 - `clippy.toml` in the root: thresholds, the test exemptions and `disallowed-methods`. Clippy reads only the nearest `clippy.toml`, so a crate-local one would replace the root file; there is none.
 - Cargo refuses a crate `[lints]` table next to `workspace = true`, so crate-level differences are crate-root attributes: `#![forbid(unsafe_code)]` in `review-core`, `review-git`, the providers, `repo-lint` and every `cv-*` crate except `cv-base` and `cv-shell`, whose `platform/` modules carry `#![expect(unsafe_code, reason)]`; `#![expect(clippy::cast_*, reason)]` in a UI crate root for egui pixel math, listing only the cast lints that crate's shipped code fires (lints that fire only in tests go into `#![cfg_attr(test, expect(...))]`).
 - rustc's `unreachable_pub` keeps `pub` for what is reachable from the crate root (what it exports, and a type that an exported signature names), so the visibility shows the real API; everything else is `pub(crate)` or narrower, which in a binary crate is every item. An item that only other crates' tests reach is `pub(crate)` with a gated alias at the export, `#[cfg(any(test, feature = "test-support"))] pub const X: T = inner::X;`; an item no const can alias keeps `pub` behind its gated `pub use` and carries `#[cfg_attr(not(any(test, feature = "test-support")), expect(unreachable_pub, reason))]` (RS-LINT-04).
-- Check: the `clippy` step of `sh scripts/check.sh` runs `cargo clippy --workspace --all-targets -- -D warnings`, then `cargo clippy --workspace -- -D warnings` (and a third pass with the `review-app` feature `measurements`). The first unifies the dev-dependency features, so it lints the libraries with `test-support` on; the second lints the shipped variant and is the only one that sees code under `cfg(not(any(test, feature = "test-support")))`. A lint that is new to the contract lands together with the fixes or `#[expect]` entries for all its findings, so the check stays green.
+- Check: the `clippy` step of `scripts/check-rust.sh` runs `cargo clippy <scope> --all-targets -- -D warnings`, then `cargo clippy <scope> -- -D warnings` (and, when `review-app` is in scope, a third pass with its feature `measurements`). The first unifies the dev-dependency features, so it lints the libraries with `test-support` on; the second lints the shipped variant and is the only one that sees code under `cfg(not(any(test, feature = "test-support")))`. A lint that is new to the contract lands together with the fixes or `#[expect]` entries for all its findings, so the check stays green.
 
 **RS-LINT-01** Declare lint levels once in `[workspace.lints]`, group entries at `priority = -1` so single lints override them; thresholds go in `clippy.toml`.
 - Why: one place makes the contract visible and diffable instead of living in command-line flags.
-- Enforced by: Cargo `[lints]`, the CI and ship command `-D warnings`.
+- Enforced by: Cargo `[lints]`, `-D warnings` in the check and CI.
 
 **RS-LINT-02** Keep clippy's default groups (correctness deny; suspicious, style, complexity, perf warn) and add `pedantic` as a warn group. A pedantic lint the team rejects on principle is allowed once in `[workspace.lints.clippy]`, with its reason and its finding count in the comment above it; that table is the list. Never enable `restriction` or `nursery` as groups.
 - Why: pedantic carries most readability lints; restriction and nursery hold contradictory and unstable lints that must be picked one by one.
@@ -98,9 +102,9 @@ The contract lives in two files; never loosen either without the owner (RS-AGENT
 
 ## Rules for agents
 
-**RS-AGENT-01** Never report done after `cargo check` or `cargo build`. Done is: `sh scripts/check.sh` clean (`--list` names its steps), the tests of the changed crates pass, and the release build was shipped and started (Ship). Mark what you could not check (Linux, macOS) NOT-VERIFIED.
+**RS-AGENT-01** Never report done after `cargo check` or `cargo build`. Done is: `scripts/check.sh` green (`sh scripts/check-rust.sh --list` names the Rust steps), the change landed, and the release build shipped and started (Ship). Name the systems you could not check (Linux, macOS) when it matters.
 - Why: LLM-written Rust has the most compile and runtime failures of four measured languages (arXiv 2608.00661); runtime failures survive compilation.
-- Enforced by: `.agents/hooks/rust-stop-gate.sh` (the Stop hook of the main session, over `sh scripts/check.sh --changed`, which lanes run by hand, rule `lanes`), CI, AGENTS.md (Done).
+- Enforced by: `scripts/check.sh`, which `scripts/land.sh` runs before it delivers, CI, AGENTS.md (Done).
 
 **RS-AGENT-02** Never end a borrow or lifetime error with `.clone()`, `Rc<RefCell<_>>`, `Arc<Mutex<_>>`, a `'static` bound, `Box::leak`, `mem::forget` or `ManuallyDrop`. Restructure: borrow the field instead of `self`, return owned data from the background task, end the borrow before the mutation. When a clone is the right answer, say why in the commit message.
 - Why: these compile but move the bug to runtime (RefCell panics), leak memory or allocate every frame.
@@ -110,13 +114,13 @@ The contract lives in two files; never loosen either without the owner (RS-AGENT
 - Why: an agent that optimizes for a passing gate lowers the gate; every loosening must be a visible owner decision.
 - Enforced by: `clippy::allow_attributes(_without_reason)`, `clippy::ignore_without_reason`, repo-lint RL002, review of any diff to those files.
 
-**RS-AGENT-04** Format only what you touch, with rustfmt (Format). No PostToolUse formatter hook and no workspace-wide `cargo fmt` in a lane.
-- Why: a hook that rewrites files behind the agent makes its file state stale; a workspace run in a lane touches other lanes' files.
-- Enforced by: `cargo fmt --all --check` in CI, `.agents/hooks/rust-stop-gate.sh` on changed files, review.
+**RS-AGENT-04** Format only what you touch, with rustfmt (Format). No PostToolUse formatter hook and no workspace-wide `cargo fmt` in a worktree that other agents share.
+- Why: a hook that rewrites files behind the agent makes its file state stale; a workspace run touches other agents' files.
+- Enforced by: `cargo fmt --all --check` in CI, the fmt step of `scripts/check-rust.sh` on changed files, review.
 
 **RS-AGENT-05** Never rely on memory of the egui or eframe API: the workspace pins egui 0.37, and the API changes between minor versions. Read docs.rs for the pinned version or the source in `~/.cargo/registry` before you use a method. Run clippy on the touched crate after each logical edit, not only at the end.
 - Why: a short edit-compile loop catches invented methods early and keeps diffs small.
-- Enforced by: `.agents/hooks/rust-stop-gate.sh` (rustfmt on the changed files, clippy on their crates): the Stop hook of the main session; lanes run `sh scripts/check.sh --changed` by hand (rule `lanes`).
+- Enforced by: the clippy step of `scripts/check-rust.sh` on the changed packages; `cargo clippy -p <crate>` by hand while you work.
 
 **RS-AGENT-06** Leave no `todo!()`, `unimplemented!()`, `dbg!()`, `println!`/`eprintln!`, `TODO`/`FIXME` comment, commented-out code or parallel old and new code path in a commit.
 - Why: these are agent-loop leftovers; in a GUI app they ship as panics or console noise.
@@ -184,8 +188,9 @@ The contract lives in two files; never loosen either without the owner (RS-AGENT
 
 ## Errors and platform code
 - Libraries return typed errors (`thiserror`, `review_core::ProviderError`) or `io::Error` with context. `expect` only for true invariants, naming the invariant ("tokio runtime must start").
-- Platform code lives in `platform/` modules behind `cfg(target_os = ...)`, one file per system. Shared code never branches on the OS inline.
-- After a change to platform code or dependencies, also check the other systems: the Linux clippy pass in the container of `docs/linux.md` (Tests in a container); a `--target x86_64-unknown-linux-gnu` run on Windows or macOS would also need a C cross compiler for aws-lc-sys; and both clippy passes with `--target aarch64-apple-darwin` (needs only `rustup target add aarch64-apple-darwin`; clippy links nothing, so it runs on Windows and Linux too). Where a target is not installed, say NOT-VERIFIED for that system. Why: code behind `cfg(target_os = "macos")` is compiled by no other check on this host, so a finding there stayed unseen until the macOS workflow ran.
+- Platform code lives in `platform/` modules behind `cfg(target_os = ...)`, one file per system. Shared code never branches on the OS inline. Raw handles stay inside the module, in owning wrappers that release them on drop.
+- Units live in types: a duration is a `Duration`, a size or rate is a newtype, never a bare `f64` or `u64`.
+- After a change to platform code or dependencies, also check the other systems: the Linux clippy pass in the container of `docs/linux.md` (Tests in a container); a `--target x86_64-unknown-linux-gnu` run on Windows or macOS would also need a C cross compiler for aws-lc-sys; and both clippy passes with `--target aarch64-apple-darwin` (needs only `rustup target add aarch64-apple-darwin`; clippy links nothing, so it runs on Windows and Linux too). Where a target is not installed, name that system as not checked. Why: code behind `cfg(target_os = "macos")` is compiled by no other check on this host, so a finding there stayed unseen until the macOS workflow ran.
 - Comments say why, not what. Module docs (`//!`) explain the design and its trade-offs; keep them true when you change the behaviour.
 
 ## Readability
@@ -258,12 +263,11 @@ The contract lives in two files; never loosen either without the owner (RS-AGENT
 
 ## Analyzer
 `tools/repo-lint` checks the rules above that clippy cannot: file length (RL001/RL002), names (RL003/RL004), crate direction and UI crates (RL005/RL006), unsafe placement (RL007), folder budgets (RL008), `deny(warnings)` (RL009), member profiles (RL010), workspace dependencies (RL011), TODO comments (RL012), `block_on` in app code (RL013), its own waivers (RL014), the `test-support` feature outside tests (RL015) and `motion::install` outside the app's start-up (RL016). Each check, its waiver comment and its registry files are documented in `tools/repo-lint/README.md`.
-- Run: `cargo run -q -p repo-lint [-- [--base <rev>] <paths>]`; the repo-lint step of `sh scripts/check.sh` and CI run it on the whole repository. On a branch, pass `--base main` (or the branch it forked from): the default `HEAD` misses an allowlist raise once it is committed.
+- Run: `cargo run -q -p repo-lint [-- [--base <rev>] <paths>]`; the repo-lint step of `scripts/check-rust.sh` (with the merge base as `--base`) and CI run it on the whole repository. By hand on a branch, pass `--base main`: the default `HEAD` misses an allowlist raise once it is committed.
 
 ## Ship
-After every merge of a feature into `main`:
-1. `sh scripts/check.sh` and the tests (rule `testing`).
-2. `cargo build --release -p review-app`. Only `-p review-app`: a `--workspace --all-targets` build unifies `test-support` into the binary, and the release build refuses it (`cv_base::TEST_SUPPORT`).
-3. `pwsh -NoProfile -File scripts/ship.ps1` (allowed without asking): it stops every running `CodeView.exe` and waits until each is gone, copies `target/release/CodeView.exe` to `dist/CodeView.exe` and starts it through `scripts/start-background.ps1`, which never takes the owner's focus (`stole_focus=False`; not `Start-Process`, which activates the window). Its line also says whether the owner typed or clicked since the start: `stole_focus=True input_since_start=True` may be the owner's own click on the new window, `stole_focus=True input_since_start=False` is a start that took the focus; report either one. Why: a copy right after a kill fails while the file is still locked. Run it as its own command, never chained into the build's wrapper: a wrapper that ends the leftover processes of its task (the resource guard does) ends the app it just started [observed 2026-12-02].
-4. Tell the owner what is new and where to find it, so they can give feedback on each change. The owner checks the UI; agents never take or read screenshots (rule `ui`).
+The owner runs `dist/CodeView.exe`. After every land (`scripts/land.sh` fast-forwards the main checkout to the merged `main`):
+1. In the main checkout: `cargo build --release -p review-app`. Only `-p review-app`: a `--workspace --all-targets` build unifies `test-support` into the binary, and the release build refuses it (`cv_base::TEST_SUPPORT`).
+2. `pwsh -NoProfile -File scripts/ship.ps1` (allowed without asking): it stops every running `CodeView.exe` and waits until each is gone, copies `target/release/CodeView.exe` to `dist/CodeView.exe` and starts it through `scripts/start-background.ps1`, which never takes the owner's focus (`stole_focus=False`; not `Start-Process`, which activates the window). Its line also says whether the owner typed or clicked since the start: `stole_focus=True input_since_start=True` may be the owner's own click on the new window, `stole_focus=True input_since_start=False` is a start that took the focus; report either one. Why: a copy right after a kill fails while the file is still locked. Run it as its own command, never chained into the build's wrapper: a wrapper that ends the leftover processes of its task (the resource guard does) ended the app it had just started (2026-12-02).
+3. Tell the owner what is new and where to find it, so they can give feedback on each change.
 - macOS bundles come from `scripts/package-macos.sh` (`docs/macos.md`); not runnable on this host.
