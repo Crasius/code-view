@@ -18,6 +18,12 @@ Every change lives in its own worktree. The main checkout stays clean on `main`:
 - A release builds each artifact once: the tag reuses the green artifacts of `main`, and no check a green pipeline proved runs again.
 - Each increment lands as soon as it is safe. Why: a long-lived branch collects conflicts with `main`.
 
+## Outcomes
+- A fix for a regression names the commit that caused it in its body: `Regression-of: <sha>`. A revert keeps git's `This reverts commit <sha>` line. Why: `git log --grep` then shows what landed wrong and where, so risk is judged from outcomes, not from opinion.
+- That fix also brings the Risk lines of `AGENTS.md` up to date: the part that broke gets a line, or the check that would have caught it; a line whose reason is gone leaves.
+- A part on the Risk list that ordinary changes keep touching is a design defect: it is narrowed to the least code that carries the risk.
+- A red `main` is repaired once, in its own task. Other tasks wait for that land, which `land` then merges in, instead of repairing `main` in their branches.
+
 ## Facts the scripts rely on
 - Agent shells return to the main checkout: a relative path writes there unless the call starts with `cd <worktree> &&`.
 - `new` refuses while the main checkout has tracked changes and prints how to move them.

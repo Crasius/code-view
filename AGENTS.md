@@ -3,7 +3,7 @@
 A low-footprint pull request review desktop app for Azure DevOps, GitHub and GitLab. The code diff viewer is the first-class feature.
 
 ## Start here
-- The rules in `.agents/rules` that match the touched files apply. Open work: `docs/queue.md`; rulings: `docs/decisions.md`.
+- Open work: `docs/queue.md`; rulings: `docs/decisions.md`.
 - The doc comments (`//!`) of the touched modules explain why the code is shaped as it is.
 
 ## Owner
@@ -90,10 +90,13 @@ The app talks to the owner's real accounts on GitHub, GitLab and Azure DevOps.
 - The UI thread never waits on network, git or disk. Check: such work runs through `cv_runtime::background::Background`; `clippy.toml` bans the blocking calls.
 - No commit that reaches `main` names this machine's user folder or login. Check: `.agents/hooks/check-publish.sh` (rule `git-flow`, Public history).
 
+## Risk
+One line per part where a wrong change is expensive: what breaks and how it is undone.
+
 ## Secrets
 - Never commit a secret. Never print, store or reuse a token.
 - Access tokens belong to the owner and live in the system token store. Never commit `.env`, keys or token files; `.gitignore` and `.agents/hooks/repo-check.sh` catch the common names.
 
 ## Toolkit
-Set up from devtools/ai-toolkit at 8c75f2b. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
+Set up from devtools/ai-toolkit at 0de8445. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
 Without the toolkit skill: read `<toolkit>/START.md`. `<toolkit>` is `$AI_TOOLKIT_HOME`, else `~/ai-toolkit`; neither exists: ask the owner, then clone `https://gitlab.elyse.cc/devtools/ai-toolkit.git`.

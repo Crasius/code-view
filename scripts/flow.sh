@@ -110,7 +110,7 @@ enter_lock() {
         l_owner=$OWNER l_stale=$STALE
         if [ -n "$l_stale" ]; then lock_state "$1" && [ "$OWNER" = "$l_owner" ] && say "taking over $1.lock ($l_stale); old holder: $l_owner" && rm -rf "$l_dir"; continue; fi
         [ "$l_rounds" -gt 0 ] || return 1
-        [ -n "$l_said" ] || { say "waiting for $1.lock, held by: $l_owner"; l_said=1; }
+        [ -n "$l_said" ] || { say "waiting up to $2 s for $1.lock, held by: $l_owner"; l_said=1; }
         nap 1; l_rounds=$((l_rounds - 1))
     done
     printf '%s %s %s\n' "$$" "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$l_dir/owner"

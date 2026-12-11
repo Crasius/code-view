@@ -18,8 +18,10 @@ Code written by agents fails in ways a normal review misses: it calls members th
 A topic a check already reports (size, format, names, placement) is not a review topic, and neither is an edge case nobody can reach or hardening nobody asked for. A red check ends the review: the log goes back.
 
 ## Findings
-- Severity: BLOCKER (a failing input, a broken caller, a second path, a broken invariant, a secret or a hidden failure), SHOULD-FIX (names the caller or the next change that gets harder), else NIT.
-- Each finding has a file and line, why it hurts, the fix, and its origin: the change caused it, only showed it, or it is unrelated. The author judges what to fix now.
+- A finding names a pattern once, with every place it occurs. Why: one comment per place hides the pattern and costs a round per place.
+- Severity: BLOCKER (a failing input, a broken caller, a second path, a broken invariant, a secret or a hidden failure) or SHOULD-FIX (names the caller or the next change that gets harder). Anything smaller is left out.
+- Each finding has a file and line, why it hurts, the fix, and its origin: the change caused it, only showed it, or it is unrelated. A defect the change did not cause never blocks its land; it becomes a queue row. The author judges what to fix now.
+- A later round reads only the commits since the last one (`git diff <reviewed sha>..HEAD`) and reopens no finding that was settled.
 - The review ends with the verdict `land` unless a BLOCKER exists.
 
 ## Facts no agent could derive
