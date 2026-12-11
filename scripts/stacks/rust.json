@@ -4,4 +4,4 @@
   "run":"sh scripts/check-rust.sh --files {files} {mode} --base {base}",
   "runAll":"sh scripts/check-rust.sh --all --base {base}"}],
  "seed":[{"paths":["target"],
-  "trim":"[ ! -d target ] || if command -v cargo-sweep >/dev/null 2>&1; then cargo sweep --time \"$FLOW_IDLE_DAYS\" && cargo sweep --installed; else find target -mindepth 3 -maxdepth 3 -path 'target/*/incremental/*' -type d -mtime +\"$FLOW_IDLE_DAYS\" -exec rm -rf {} +; fi"}]}
+  "trim":"[ ! -d target ] || if command -v cargo-sweep >/dev/null 2>&1; then cargo sweep --time \"$FLOW_IDLE_DAYS\" && cargo sweep --installed; else find target -mindepth 3 -maxdepth 3 -path \"target/*/incremental/*\" -type d -mtime +\"$FLOW_IDLE_DAYS\" -exec rm -rf {} +; fi"}]}
