@@ -11,7 +11,7 @@ Thank you for helping. This page says how to set up, what to check before a pull
 
 ## How to read AGENTS.md
 
-[AGENTS.md](AGENTS.md) and the rules in `.agents/rules/` are the project's rulebook, written for coding agents and the maintainer. As a human contributor, follow its Done, Git and Commands sections and the rules for the files you change; skip what is about agents, models, lanes and the maintainer's chat.
+[AGENTS.md](AGENTS.md) and the rules in `.agents/rules/` are the project's rulebook, written for coding agents and the maintainer. As a human contributor, follow its Done, Git and Commands sections and the rules for the files you change; skip what is about agents, models and the maintainer's chat.
 
 ## Set up
 
