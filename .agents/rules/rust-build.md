@@ -57,9 +57,9 @@ outcome below holds after a change to one of them.
 - Steps: format check, clippy on all targets with `-D warnings`, the test build, the tests. A warning, a format
   difference or a failing test fails. Every step runs after one failed, and the summary names each failed step.
   The script prints the packages it checks. Exit 0 passed or nothing to check, 1 a step failed, 2 usage error.
-- Clippy runs with `--keep-going`. The tests compile first with `cargo build --tests --keep-going`, then run with
-  `cargo test --no-fail-fast`. `cargo test` rejects `--keep-going` and stops at the first package that does not
-  compile, so one round would hide the rest.
+- Clippy runs with `--keep-going`. The tests compile first with `cargo build --workspace --tests --keep-going`, so
+  one package that does not compile hides no other, then run through `ci/run-tests.sh` with cargo-nextest, as both
+  CIs run them (rule `testing`, Running).
 - Scoped run: the packages that own a changed file (the nearest package folder above it, read from
   `cargo metadata`) plus every workspace package that reaches one through a normal, dev or build dependency,
   transitively. A changed root manifest, lock, toolchain, clippy or rustfmt file checks everything. Format checks

@@ -133,7 +133,7 @@ while [ -z "$merged" ] && [ -z "$landed" ]; do
     if [ "$mode" != mr ]; then
         landed=$(g -C "$wt" commit-tree "$head^{tree}" -p "$source" -p "$head" -m "Merge $Task: $Title") && [ -n "$landed" ] || die 'git commit-tree failed'
         if [ "$mode" = direct ] && ! g -C "$Main" push --quiet origin "$landed:refs/heads/$Base"; then say "push to $Base rejected; bringing $Base in again"; landed=; continue; fi
-        g -C "$Main" merge --ff-only --quiet "$landed" || die "git merge --ff-only $landed failed in $Main" "$([ "$mode" = direct ] && echo 4 || echo 1)"
+        g -C "$Main" merge --ff-only --quiet "$landed" || { [ "$mode" != direct ] || die "pushed $(short "$landed") to origin/$Base, so the change is landed, but git merge --ff-only failed in $Main. Fix: git -C $Main merge --ff-only $landed, then worktree.sh sweep" 4; die "git merge --ff-only $landed failed in $Main"; }
         break
     fi
     # No ci.skip: the root workflow rules start no pipeline for a branch push, and ci.skip would list a skipped one.
@@ -173,7 +173,7 @@ while [ -z "$merged" ] && [ -z "$landed" ]; do
         [ "$(json "$request" .merge_when_pipeline_succeeds)" != true ] || { api -X POST "$mrPath/cancel_merge_when_pipeline_succeeds"
             say 'auto-merge removed: this task is held'; }
         leave_lock land # This run writes no main, so other tasks land during the pipeline wait.
-        say "waiting for pipeline $pid of $(short "$head"): $url"
+        say "waiting up to $LockMinutes min for pipeline $pid of $(short "$head"): $url"
         wait_pipeline "$pid"
         [ "$STATUS" = success ] || stop_failed "$pid" "$STATUS"
         say "pipeline $pid passed on $(short "$head"); $Task is held: $url"
@@ -184,8 +184,8 @@ while [ -z "$merged" ] && [ -z "$landed" ]; do
     h_round=0; until api "$mrPath" && [ "$(jqa '.head_pipeline.sha // ""')" = "$head" ]; do
         [ "$h_round" -lt 6 ] || die "$url shows no head pipeline for $(short "$head") after 2 min; run land again"; nap 20; h_round=$((h_round + 1))
     done
-    set_merge "$mrPath" "$head"
-    say "auto-merge set on $(short "$head"); waiting for pipeline $pid: $url"
+    if set_merge "$mrPath" "$head"; then say "auto-merge set on $(short "$head"); waiting up to $LockMinutes min for pipeline $pid: $url"
+    else say "NOTE: setting auto-merge on $(short "$head") failed: $API_TEXT. Waiting up to $LockMinutes min for pipeline $pid; land tries once more if it passes: $url"; fi
     wait_pipeline "$pid"
     MR_NOW=
     if [ "$STATUS" = success ]; then wait_merge "$mrPath" "$head"; elif api "$mrPath" && is_object; then MR_NOW=$API_TEXT; fi
@@ -193,13 +193,13 @@ while [ -z "$merged" ] && [ -z "$landed" ]; do
     [ "$(json "$MR_NOW" .detailed_merge_status)" != need_rebase ] || { say "'$Base' moved; bringing it in again"; continue; }
     [ "$STATUS" != failed ] || stop_failed "$pid" "$STATUS"
     state=unknown; [ -z "$MR_NOW" ] || state="$(json "$MR_NOW" .state), merge status $(json "$MR_NOW" .detailed_merge_status)"
-    die "merge request is $state, pipeline $STATUS: $url"
+    die "merge request is $state, pipeline $STATUS: $url. A merge status that names a blocker (approval, draft, discussions) is cleared on the request first; then run land again: it finds a request that merged meanwhile and starts a new pipeline when this one neither runs nor passed"
 done
 
 set_record "$Task" landed "$(g -C "$wt" rev-parse HEAD)"
 if [ -n "$merged" ]; then
     g -C "$Main" fetch --prune --quiet origin
-    g -C "$Main" merge --ff-only --quiet "refs/remotes/origin/$Base" || die "git merge --ff-only origin/$Base failed in $Main" 4
+    g -C "$Main" merge --ff-only --quiet "refs/remotes/origin/$Base" || die "merged on origin, but git merge --ff-only origin/$Base failed in $Main, so the main checkout is behind. Run land again: it finds the merged request and finishes" 4
     landed=$(json "$merged" '.merge_commit_sha // .squash_commit_sha')
     [ -n "$landed" ] || landed=$(g -C "$Main" rev-parse HEAD)
 fi

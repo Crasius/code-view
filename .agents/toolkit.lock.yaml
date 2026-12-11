@@ -1,4 +1,4 @@
-toolkit: 8c75f2be54a59d30a948a3336b85bf0713b838ad
+toolkit: 0de844536c9ad1928d293786fdfd742851a4b9bf
 mode: update
 has: [windows, gitlab, claude, codex, dotnet, node, uv, glab, gitleaks, orca, jq]
 answers:
@@ -18,11 +18,11 @@ blocks: [core, work, windows, rust, desktop]
 files:
   .agents/budgets.debt.txt: ef53f8651e1c3e357ce324f138fef7b8ca2fde9e
   .agents/hooks/check-budgets.sh: c0193fd76e8efe1aba34094795addf332b64e518
-  .agents/hooks/check-claude.sh: 7ea1ae2fe4f5b5fe6ce80e57e9991945e8c24b34
+  .agents/hooks/check-claude.sh: 7618143f04ccae41b8cd9fab00bef88a4eaf2b10
   .agents/hooks/history-guard.sh: bfa8a77045d50f9ed276a4a2dea487c363af07b6
   .agents/hooks/pre-shell.sh: d3c61121daad3d19dc06455d6b50e579a17e13ab
-  .agents/hooks/repo-check.sh: eb4d0efa0d2fdc01a174bd5df8aa84031e95c9f7
-  .agents/rules/change-loop.md: a12d1c15ff53feb4728edf1cd8ed69fada0d792c
+  .agents/hooks/repo-check.sh: e8846b3c57b2d6e1584797e7a94a13ecf7d14819
+  .agents/rules/change-loop.md: c52377f99eb073b407ed75ab30c8ac001295bcb0
   .agents/rules/ci.md: 3afc8bc2408a1be751ad373ab5c5fca98d7ccd47
   .agents/rules/desktop.md: 27e796b1ef61fee0aa2707425e7c4d9e8249ca33
   .agents/rules/egui.md: d08afb029d35c77a6b97ce2eebe9db46a3936f91
@@ -32,14 +32,14 @@ files:
   .agents/rules/rust.md: c6b4e4c05847e296b8666dbd59bb9dbe3ed25854
   .agents/rules/windows-host.md: 0d0543c38712b6e04891a67051b6ee4fa678758c
   .agents/rules/windows-node.md: 5a9ceb59ec38aa04197bb17bcb43cbadacfc1bd1
-  .agents/skills/work-review/SKILL.md: 762096f8d0ffa9b9e85387b52b546192565f6760
+  .agents/skills/work-review/SKILL.md: f856ce7ccb86b049d16f1c42635f15b23c9df9b5
   .agents/skills/work-review/references/refactor.md: 65d422e8d2b728f8bdef0c6bfa52f2e1351210f9
   .agents/skills/work-review/references/smells.md: b129adea08ee98b646f25362e7c34f53931d6c04
   .agents/skills/work-skills/SKILL.md: ed519df0699d578a372c7f7182ba3bbbc0a16087
   .agents/skills/work-skills/references/formats.md: 0beec22d7ac22bcec4223edbe19215b3537c83b5
   .agents/skills/work-writing/SKILL.md: 91c171b6c44050136917cc4e6a344e857e288c0a
   .agents/skills/work-writing/references/words.md: 991565a8c8ea664e1dc8a7eec3193ad410b684da
-  .agents/skills/work/SKILL.md: ccbdac136a57dddb73479d329fcb1ee6e95eac07
+  .agents/skills/work/SKILL.md: 8629d18718fdf6c303b183b0889e60ed57267604
   .agents/skills/work/references/tests.md: 0b03d278dfec3ad9e75817f4078140b9c44f027a
   .claude/rules/change-loop.md: 3bfd80f171b6ff4fb0ddfb60fbba1ce03cc9e898
   .claude/rules/ci.md: 6fc15313ed28d4f7aa8ba6a5f003736cf30f3e44
@@ -58,7 +58,7 @@ files:
   .claude/skills/work/SKILL.md: 34a29efec2d708594b1b1507f11b784547aa1a20
   .codex/hooks.json: acaa6de28ccadc2685c57f0f376b5dd2de7bc88a
   .gitleaks.toml: f8e8f48d263f47c57e484cb633785d68d3a54cb4
-  AGENTS.md: d2b8639922adf63acdbc71ea030a5a9773f637eb
+  AGENTS.md: 76dd9d84358dd5b065281010815dd4ca4247391b
   CLAUDE.md: d653f2ec661dd643c468b1426d8a3b09d6a8fd71
   README.md: c7a7fe3e3f535b186bc8b77584ab04f445ee7f52
   docs/decisions.md: 43ef225adc997cb1ef928bdab2c4430550b32319
@@ -66,8 +66,8 @@ files:
   docs/repo-structure.md: e1e51238c79a3d387ec0f38630a9a88a4d857514
   scripts/check.sh: 66bb83f72349165c833a8d8d02d5cfd853373e10
   scripts/flow.json: ffc71cb51ba04bde5ee71f496a39b9e75b16a1d8
-  scripts/flow.sh: 65cd3662b5c6abdb0626fdb98dae34257e3a2411
-  scripts/land.sh: f8b9e347f11012a706866ec03f8e003b9f51de47
+  scripts/flow.sh: 7fa99511a44422e7ed3442c7d1978f6cf92bec35
+  scripts/land.sh: 43f37962c28eac61893b47d5aceb5b246ad2f327
   scripts/stacks/core.json: c81e021fca6c549a7c62c27168c78fd68576705b
   scripts/worktree.sh: cd698a7885af30fe3d1d5540780fedd3b42c808a
 applied: 2026-12-11

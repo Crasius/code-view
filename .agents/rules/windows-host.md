@@ -27,11 +27,9 @@ This project runs on Windows. Agents and project scripts use one shell: Git Bash
 
 ## Processes and ports
 - Stopping a background `npm run dev` or `pnpm run dev` task can leave its node child on the port. The listener's process ID comes from `netstat -ano | awk '$2 ~ /:<port>$/ && $3 ~ /:0$/ { print $5 }'`, and `taskkill //PID <pid> //T //F` frees the port for the next start. Why the foreign port 0: Windows translates the state word (`ABHÖREN` in German).
-- Stopping a background shell that runs `dotnet run` leaves the app executable running: it holds the port and locks the build output. A live run starts the built executable directly, so stopping the task stops the app.
 - Dev servers start with a strict port option, and a probe targets only a listener of its own checkout. Never stop another session's server.
-- A held file (running app, build node, scanner) stops `land` from parking its slot: exit 4. Stopping that process by its id and running `worktree.sh sweep` clears it.
 
 ## This app
 - The one exception to POSIX sh: `scripts/ship.ps1` and `scripts/start-background.ps1` run in PowerShell 7, as `pwsh -NoProfile -File <script>`. Why: the start without focus steal needs Win32 calls that sh cannot make.
-- A running `CodeView.exe` locks its file: a release build fails while `target/release/CodeView.exe` runs, and a copy to `dist/` fails while `dist/CodeView.exe` runs. `scripts/ship.ps1` stops every instance, waits for each to exit, then copies and starts the copy (rule `rust`, Ship); a copy by hand after a kill waits for the process to exit first.
+- A running `CodeView.exe` locks its file: a release build fails while `target/release/CodeView.exe` runs, and a copy to `dist/` fails while `dist/CodeView.exe` runs. `scripts/ship.ps1` waits for each stopped instance to exit before it copies (rule `rust`, Ship).
 - A test binary that hangs keeps `target/` locked for the next build. It is stopped by process id, never by name: the test executables of all worktrees share one name pattern (`CodeView-<hash>.exe`), and a cleanup by name once stopped another session's test run.

@@ -8,9 +8,10 @@
 #   4. Every .agents/hooks/check-*.sh (0 = ok, 1 = finding), such as check-budgets.sh.
 # Options: --files <list> (changed paths, one per line) and --base <rev> reach the checks as REPO_CHECK_FILES and
 # REPO_CHECK_BASE, so a check can scope itself to the change. Without --files a check covers the whole tree.
-# Time budget (rule change-loop, our own numbers): the whole run 20 s, one check 10 s, since it runs before every
-# commit. The run prints its duration; a run or a check over budget prints a BUDGET line. A BUDGET line does not
-# change the exit code, but it is a defect: scope that check to the changed files or move it to CI.
+# Time budget (our own numbers): the whole run 20 s, one check 10 s, since it runs as the `repo` step of check.sh,
+# the gate in land included. The run prints its duration; a run or a check over budget prints a BUDGET line. A BUDGET
+# line does not change the exit code, but it is a defect (rule change-loop): scope that check to the changed files or
+# move it to CI.
 # POSIX sh; works from any directory inside the repository.
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || {

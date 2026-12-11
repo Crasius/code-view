@@ -3,8 +3,8 @@
 # Every .agents/skills/*/SKILL.md and .agents/rules/*.md needs a stub with the same name, description and
 # paths; a stub that points to a missing source is stray.
 # Exit 0: all stubs match. Exit 1: one line per finding on stdout.
-# One awk process reads every file. Why: repo-check runs this before every commit, and a few processes per
-# file took 13 s for about 40 skills on Windows, over the pre-commit budget (rule change-loop).
+# One awk process reads every file. Why: repo-check runs this in the `repo` step of check.sh, and a few processes per
+# file took 13 s for about 40 skills on Windows, over repo-check's 10 s share for one check.
 set -u
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd) || exit 1

@@ -46,7 +46,8 @@ The window, data root and instance rules of rule `desktop` apply too. This rule 
 
 ## Behaviour proof: kittest
 - Every UI change gets or updates a kittest test that drives the real drawing function through the AccessKit tree
-  (`Harness::new_ui_state`, `get_by_label`, `click`) and asserts state, focus or geometry, never pixels.
+  (`Harness::new_ui_state`, `get_by_label`, clicks through `cv_testkit::Clicks`, rule `testing`, Walkthroughs) and
+  asserts state, focus or geometry, never pixels.
 - A test for an owner-reported bug follows the owner's path with pointer and key events, not a pushed action.
 - A test steps the harness after an event woke the UI (a repaint request, a worker's done signal), never a fixed
   number of frames (rule `rust-tests`, Time and waits).

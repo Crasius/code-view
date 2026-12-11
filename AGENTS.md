@@ -3,7 +3,7 @@
 A low-footprint pull request review desktop app for Azure DevOps, GitHub and GitLab. The code diff viewer is the first-class feature.
 
 ## Start here
-- The rules in `.agents/rules` that match the touched files apply. Open work: `docs/queue.md`; rulings: `docs/decisions.md`.
+- Open work: `docs/queue.md`; rulings: `docs/decisions.md`.
 - The doc comments (`//!`) of the touched modules explain why the code is shaped as it is.
 
 ## Owner
@@ -90,10 +90,17 @@ The app talks to the owner's real accounts on GitHub, GitLab and Azure DevOps.
 - The UI thread never waits on network, git or disk. Check: such work runs through `cv_runtime::background::Background`; `clippy.toml` bans the blocking calls.
 - No commit that reaches `main` names this machine's user folder or login. Check: `.agents/hooks/check-publish.sh` (rule `git-flow`, Public history).
 
+## Risk
+One line per part where a wrong change is expensive: what breaks and how it is undone.
+- GitHub behaviour (`crates/provider-github`, `crates/cv-code/src/github_hunks.rs`, the scripted hosts in `crates/review-app/src/app/list_walkthroughs/hosts` and `crates/cv-testkit`): a feature passes against a scripted host that models GitHub wrongly and fails for users ("Reviewed by" missed reviewed pull requests; comments outside GitHub's three-line hunks got 422). Undone only by a new release; the mock is corrected first, so the test fails on the old code.
+- Pull request lists (`crates/cv-runtime/src/lists`, `crates/cv-lists`, `crates/cv-services/src/lists`, `crates/review-core/src/http`): green merges of the 0.1.12 rework still held stale lists, a possible header panic and wrong rows, fixed forward before the tag; one regression ("Reviewed by") shipped in two releases. A layout change in `crates/cv-runtime/src/lists/persist.rs` drops every user's saved lists once; nothing undoes it, the lists load again from the host.
+- Tags and the release pipeline (`.gitlab-ci.yml`, `ci/build-release.sh`, `ci/verify-release.sh`, `.github/workflows/release.yml`): a pushed tag is a public release on GitHub and Creative Downloads at once, and published files are never replaced, so a fault stays until a new version and a user's update. The run by hand before the tag (`docs/release.md`, Cut a release) caught broken Windows builds before v0.1.3.
+- Commit messages, authors and tags (`.agents/hooks/check-publish.sh`, `docs/release.md`, Public mirror): public and permanent once pushed; only a rewrite of the public history takes them back. A log path naming the user folder forced a 438-commit rewrite before the first push.
+
 ## Secrets
 - Never commit a secret. Never print, store or reuse a token.
 - Access tokens belong to the owner and live in the system token store. Never commit `.env`, keys or token files; `.gitignore` and `.agents/hooks/repo-check.sh` catch the common names.
 
 ## Toolkit
-Set up from devtools/ai-toolkit at 8c75f2b. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
+Set up from devtools/ai-toolkit at 0de8445. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
 Without the toolkit skill: read `<toolkit>/START.md`. `<toolkit>` is `$AI_TOOLKIT_HOME`, else `~/ai-toolkit`; neither exists: ask the owner, then clone `https://gitlab.elyse.cc/devtools/ai-toolkit.git`.
