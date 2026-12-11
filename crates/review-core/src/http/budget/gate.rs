@@ -19,7 +19,7 @@
 //! that waits out the pause first, else the next that would fail at once). Only the probe's
 //! success ends the pause; a limit answer to the probe itself keeps or renews the host's time,
 //! since GitHub warns that "Continuing to make requests while you are rate limited may result in
-//! the banning of your integration" \[docs\]. Another request's limit answer leaves the probe be.
+//! the banning of your integration" (documented). Another request's limit answer leaves the probe be.
 //! A limit reported in the body of a success answer ([`Gate::report_limit`]) keeps a reset the
 //! headers of a success answer named for the pause while it lies ahead, and waits our default
 //! otherwise.

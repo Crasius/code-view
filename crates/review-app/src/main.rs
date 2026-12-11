@@ -1,7 +1,7 @@
 // A window program in every non-test build without debug assertions (the shipped binary, the
 // profiling build). Its release test harness stays a console program: as a window program it has
 // no console to hand to the `git` its fixtures start, so Windows gave every such call a console
-// host of its own (697 after one run [observed 2026-11-28]).
+// host of its own (697 after one run (seen 2026-11-28)).
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 //! Code View: a low-footprint pull request review app for Azure DevOps, GitHub and GitLab.
 //! The binary holds the window's top level (`app`) and the title bar; the pages, widgets and

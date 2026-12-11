@@ -14,25 +14,25 @@
 //! names a group by its numeric id counts as one without groups for its `mine` units (below).
 //! Row limits (ours): a group or project unit takes the newest [`PAGE_ROWS`] in every state, one
 //! page and one request per load, so a busy project's or group's first rows show after one round
-//! trip (\[observed\] by the lead on 2026-12-02: a very large public project's overview showed its
+//! trip ( by the lead on 2026-12-02: a very large public project's overview showed its
 //! rows after 21 s while its unit read three pages and the first once more). A `mine` unit lists
 //! at most [`MINE_ROWS`] in state Open, paging on while the host names a further page (the lead's
 //! decision of 2026-12-02: the user's own rows keep paging to their limit); in any other state it
 //! takes the newest [`PAGE_ROWS`], one page. A deeper list of a busy project or group is not
 //! loaded.
 //!
-//! - `group`: \[docs\] "List all merge requests for a group and its subgroups."
+//! - `group`: (documented) "List all merge requests for a group and its subgroups."
 //!   (<https://docs.gitlab.com/api/merge_requests/#list-group-merge-requests>). A public group's
-//!   listing answered without a token \[observed\] (2026-12-02, on the public host).
+//!   listing answered without a token (2026-12-02, on the public host).
 //! - `mine`: what the token's user takes part in (`GET /merge_requests`), with
-//!   `non_archived=true`: \[docs\] "If `true`, returns merge requests from non-archived projects
+//!   `non_archived=true`: (documented) "If `true`, returns merge requests from non-archived projects
 //!   only. Default is `false`." On the group listing the same parameter defaults to `true`
-//!   \[docs\], so a role list and "All" agree. `mine:groups:*` belongs to a connection with
+//!   (documented), so a role list and "All" agree. `mine:groups:*` belongs to a connection with
 //!   chosen groups: it keeps the merge requests whose project lies in a chosen group or one of its
 //!   subgroups, so such a connection lists nothing outside them, and its own id keeps its rows
 //!   apart from an unnarrowed listing's. A group is compared as the wizard saves what was typed:
-//!   without regard to ASCII case and without a `/` at either end (\[untested\]: that the host
-//!   resolves a group typed in another case). A group named by its numeric id (\[docs\] the
+//!   without regard to ASCII case and without a `/` at either end (not tested: that the host
+//!   resolves a group typed in another case). A group named by its numeric id (documented: the
 //!   group listing takes "The ID or URL-encoded path of the group") names no path a row's
 //!   project could be matched with, so a connection that names one keeps its `mine` units whole
 //!   rather than lose that group's rows. The row limit counts the host's rows before narrowing,
@@ -42,37 +42,37 @@
 //!
 //! `what` is the listing's filter: `all`, `created` (`scope=created_by_me`), `assigned`
 //! (`scope=assigned_to_me`) or `review`. On `/merge_requests` "review" is
-//! `scope=reviews_for_me`, \[docs\] "`reviews_for_me` returns merge requests where the current
+//! `scope=reviews_for_me`, (documented) "`reviews_for_me` returns merge requests where the current
 //! user is assigned as a reviewer", which needs no `/user` lookup. The scope is on the 18.4 page
-//! and not on the 18.3 page of the archived docs (\[docs\]
+//! and not on the 18.3 page of the archived docs (documented:
 //! <https://archives.docs.gitlab.com/18.4/api/merge_requests/>,
 //! <https://archives.docs.gitlab.com/18.3/api/merge_requests/>), and a host of version 19.6
-//! answered it with 200 \[observed\] (2026-12-02). A host that answers the scope with 400
-//! (\[untested\]: what an older host answers; none was asked) is asked by `reviewer_id` of
-//! `/user` from then on. A project's or group's "review" is `scope=all&reviewer_id` (\[docs\]
+//! answered it with 200 (2026-12-02). A host that answers the scope with 400
+//! (not tested: what an older host answers; none was asked) is asked by `reviewer_id` of
+//! `/user` from then on. A project's or group's "review" is `scope=all&reviewer_id` (documented:
 //! `reviewer_id` on the current page of the project and group listings,
 //! <https://docs.gitlab.com/api/merge_requests/>).
 //!
-//! Every listing asks `order_by=updated_at&sort=desc&per_page=100`: \[docs\] "Returns merge
+//! Every listing asks `order_by=updated_at&sort=desc&per_page=100`: (documented) "Returns merge
 //! requests ordered by `created_at`, `updated_at`, `merged_at` … Default is `created_at`." on the
 //! current page of the three endpoints, and `per_page` "(default: `20`, max: `100`)"
 //! (<https://docs.gitlab.com/api/rest/>). Newest activity first, so a unit cut at its row limit
-//! keeps an old merge request with new activity. Pages follow the `Link` header, \[docs\] "Be
+//! keeps an old merge request with new activity. Pages follow the `Link` header, (documented) "Be
 //! sure to use these links instead of generating your own URLs."; the public host sends it
-//! \[observed\] (2026-12-02: an anonymous read of a public group's merge requests answered a
+//! (2026-12-02: an anonymous read of a public group's merge requests answered a
 //! `Link` header with `rel="next"`, `x-next-page: 2` and `x-total: 5357`). Every page goes
 //! through the shared answer cache: the public host answered a project's listing with a weak
-//! `ETag` and `If-None-Match` with 304 \[observed\] (2026-12-02, by the lead).
+//! `ETag` and `If-None-Match` with 304 (2026-12-02, by the lead).
 //!
 //! A unit says [`Truncated`] when the host named a further page where its walk stopped (or sent
 //! more than the limit); `total` is the first page's `x-total`, unknown where the host leaves the
-//! header out, as it does above 10,000 rows \[docs\]. Every answer is the whole unit
+//! header out, as it does above 10,000 rows (documented). Every answer is the whole unit
 //! ([`UnitRows::full`]).
 //!
 //! Offset paging moves under a walk of more than one page, which only an open `mine` unit takes:
 //! after it the first page is asked once more, so a merge request updated meanwhile, which moved
 //! to the top, is still listed, and one that came twice is kept once
-//! ([`ApiClient::get_pages_to`]). Not covered \[untested\]: a
+//! ([`ApiClient::get_pages_to`]). Not covered (not tested): a
 //! merge request that leaves the state filter during the walk (merged or closed while the open
 //! list pages) moves every row after it up by one, so one row of a later page can be skipped
 //! until the next load; and more than a page of updates during one walk.

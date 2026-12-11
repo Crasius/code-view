@@ -2,10 +2,10 @@
 //!
 //! The reach of a connection that shows everything: the signed-in user and the organizations
 //! `GET /user/orgs` lists, looked up at most once per [`REACH_TTL`]. That listing needs the
-//! `read:org` or `user` scope of a classic or OAuth token (\[docs\] "this API requires at least user
+//! `read:org` or `user` scope of a classic or OAuth token (documented: "this API requires at least user
 //! or read:org scope for OAuth app tokens and personal access tokens (classic)", "Requests with
 //! insufficient scope will receive a 403 Forbidden response") and lists nothing for a fine-grained
-//! token (\[docs\] "Requests using a fine-grained access token will receive a 200 Success response
+//! token (documented: "Requests using a fine-grained access token will receive a 200 Success response
 //! with an empty list", REST "List organizations for the authenticated user"). Both leave the
 //! organizations unknown, not empty: the reach lists the own account and says why the others are
 //! missing, with the way out ([`Reach::problem`]).
@@ -60,7 +60,7 @@ impl OwnerKind {
 }
 
 /// Looks the owner up once per connection: `GET /users/{owner}` answers for organizations too
-/// (\[untested\] here; the release before the list units looked owners up the same way). Loads
+/// (not tested here; the release before the list units looked owners up the same way). Loads
 /// that ask at the same time share one lookup; a failed one is asked again by the next load.
 pub(crate) async fn owner_kind(client: &GitHubClient, owner: &str) -> Result<OwnerKind> {
     let cell = client.owner_kind_cell(owner);
@@ -139,7 +139,7 @@ impl Reach {
     }
 }
 
-/// A fine-grained personal access token: \[docs\] "About authentication to GitHub", GitHub's token
+/// A fine-grained personal access token: (documented) "About authentication to GitHub", GitHub's token
 /// formats, `github_pat_`.
 fn is_fine_grained(client: &GitHubClient) -> bool {
     client.connection().token().is_some_and(|token| token.starts_with("github_pat_"))

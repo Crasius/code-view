@@ -48,7 +48,7 @@
 //! GitHub and GitLab rows would ask again right after, and a GitHub search row would ask for the
 //! status its full unit brings.
 //!
-//! Status requests per relist of a card with n rows on screen (`[observed]` in `request_budget`,
+//! Status requests per relist of a card with n rows on screen (seen in `request_budget`,
 //! `pr_list_status_walkthrough`): GitHub none for search rows, GitLab one per project, Azure DevOps
 //! one per unsettled row, at most n.
 //!

@@ -26,10 +26,10 @@ After moving or replacing `CodeView.exe`, the row says **Outdated** and **Update
 
 ## Native messaging host
 
-- **Start.** The browser runs the manifest's `path` with the caller's origin as the first argument (`chrome-extension://<id>/`), on Windows followed by `--parent-window=<handle>` [docs: developer.chrome.com native messaging]. `main` recognises that origin before anything else and serves stdin/stdout without a window. `CodeView --native-messaging <origin>` is the same mode by hand, for checks from a shell.
+- **Start.** The browser runs the manifest's `path` with the caller's origin as the first argument (`chrome-extension://<id>/`), on Windows followed by `--parent-window=<handle>` (source: developer.chrome.com native messaging). `main` recognises that origin before anything else and serves stdin/stdout without a window. `CodeView --native-messaging <origin>` is the same mode by hand, for checks from a shell.
 - **Origin.** The host answers only the pinned extension's origin; any other origin gets an `error` answer. The browser already refuses origins that `allowed_origins` lacks; the check keeps the host honest when it is run by hand.
-- **Framing.** Each message is UTF-8 JSON preceded by its length as a 32-bit integer in native byte order (little-endian on every system Code View ships for) [docs]. The browser sends at most 64 MiB and accepts at most 1 MiB [docs]; our own limit is 64 KiB per request, since a request carries one URL. A longer or cut message is answered with `error` and the host exits; one that is not JSON or names an unknown `type` gets `error` and the host reads on. Rust's standard streams are binary on Windows, so no `O_BINARY` switch is needed.
-- **Lifetime.** The extension uses `runtime.sendNativeMessage`, so the browser starts one host process per message and reads only its first answer [docs]. The host still loops until stdin closes, so `connectNative` would work too.
+- **Framing.** Each message is UTF-8 JSON preceded by its length as a 32-bit integer in native byte order (little-endian on every system Code View ships for) (documented). The browser sends at most 64 MiB and accepts at most 1 MiB (documented); our own limit is 64 KiB per request, since a request carries one URL. A longer or cut message is answered with `error` and the host exits; one that is not JSON or names an unknown `type` gets `error` and the host reads on. Rust's standard streams are binary on Windows, so no `O_BINARY` switch is needed.
+- **Lifetime.** The extension uses `runtime.sendNativeMessage`, so the browser starts one host process per message and reads only its first answer (documented). The host still loops until stdin closes, so `connectNative` would work too.
 - **Requests** (field `type`):
 
 | Request | Answer |
@@ -46,23 +46,23 @@ After moving or replacing `CodeView.exe`, the row says **Outdated** and **Update
 ## Single instance
 
 - **Endpoint.** Windows: the named pipe `\\.\pipe\CodeView-<hash>`, where `<hash>` is `stable_hash` of the config folder, so each user (and each data folder) has its own instance. macOS and Linux: the Unix socket `ipc/codeview.sock` in the cache folder; `ipc/` is created with mode 0700.
-- **Same user only.** The pipe is created with the DACL `D:P(A;;GA;;;OW)` (full access for the owner only, nothing for anyone else) and `PIPE_REJECT_REMOTE_CLIENTS`, the first instance also with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so nobody can take the name over while we run. Clients open it at identification level (`SECURITY_IDENTIFICATION`), so a server can never act as them. An elevated Code View owns its pipe as Administrators, so a start that is not elevated cannot reach it and opens a window of its own [untested]. The socket's folder is readable and writable by its owner only.
+- **Same user only.** The pipe is created with the DACL `D:P(A;;GA;;;OW)` (full access for the owner only, nothing for anyone else) and `PIPE_REJECT_REMOTE_CLIENTS`, the first instance also with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so nobody can take the name over while we run. Clients open it at identification level (`SECURITY_IDENTIFICATION`), so a server can never act as them. An elevated Code View owns its pipe as Administrators, so a start that is not elevated cannot reach it and opens a window of its own (not tested). The socket's folder is readable and writable by its owner only.
 - **Protocol.** The server writes its process id and a newline; the client lets that process take the foreground (`AllowSetForegroundWindow` on Windows, since the user just asked for it), writes the URL and a newline (at most 8 KiB), and reads `ok`. The listener runs on its own thread and blocks in accept, so it costs nothing while idle; each connection is read on a short-lived thread of its own, so a client that stalls holds up nobody.
 - **Start.** `main` tries to become the server before the window opens. When a server answers, the link (if any) goes to it and the process exits; without a link the running window comes to the front. A stale socket file (the last instance crashed) is removed when connecting to it is refused.
 - **Delivery.** The listener queues the link in the egui context and asks for a repaint, plus `Minimized(false)` and `Focus`; this start's own command-line link takes the same queue (`single_instance::queue_link`). The app takes the queue in its frame (`single_instance::ForwardedLinks`): a pull request of a saved connection starts the access check of a copied link on the background runtime and opens once its token read it, whose detail its page then reuses; a refused one opens no page and gets the copied link's toast with the page on its platform and the token setup. Any other link opens like a typed one (`ReviewApp::open_link`), whose error offers the connection setup or the browser. Nothing on the UI thread waits on the pipe or the host.
 
 ## Registration
 
-- **Windows.** The host manifest is `browser/de.crasius.codeview.json` in the cache folder. The default value of `HKCU\Software\Google\Chrome\NativeMessagingHosts\de.crasius.codeview` and of `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\de.crasius.codeview` names it [docs]. Edge falls back to Chrome's key only when its own is missing [docs: learn.microsoft.com Edge native messaging], so both are written.
-- **macOS.** `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/de.crasius.codeview.json` and `~/Library/Application Support/Microsoft Edge/NativeMessagingHosts/…` [docs].
-- **Linux.** `~/.config/google-chrome/NativeMessagingHosts/` and `~/.config/microsoft-edge/NativeMessagingHosts/` [docs].
+- **Windows.** The host manifest is `browser/de.crasius.codeview.json` in the cache folder. The default value of `HKCU\Software\Google\Chrome\NativeMessagingHosts\de.crasius.codeview` and of `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\de.crasius.codeview` names it (documented). Edge falls back to Chrome's key only when its own is missing (source: learn.microsoft.com Edge native messaging), so both are written.
+- **macOS.** `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/de.crasius.codeview.json` and `~/Library/Application Support/Microsoft Edge/NativeMessagingHosts/…` (documented).
+- **Linux.** `~/.config/google-chrome/NativeMessagingHosts/` and `~/.config/microsoft-edge/NativeMessagingHosts/` (documented).
 - **Status.** Registered: every browser's registration names a manifest whose `path` is the running executable and whose `allowed_origins` holds the extension. Not registered: none does. Outdated: some do, or one names another executable. The status is read on the background runtime when the row is first shown and after every change.
 - **Unregister** removes the registry keys or manifest files (and the Windows manifest); the unpacked extension stays, since the browser still has it loaded.
 - **Tests** inject the writer: the Windows key store is a fake map, the manifest folders are a scratch folder; no test touches the real registry or the user's browser folders.
 
 ## The extension
 
-- **Permissions:** `nativeMessaging` (talk to Code View) and `storage` (the on/off switch, the modifier-click passes). No host permissions, no `tabs`: closing the tab a content script reports from needs none [docs: chrome.tabs.remove], and the content script runs on every https page through its `matches`. No remote code. The service worker listens only on `runtime.onMessage`, which carries only this extension's own messages, and forwards only a navigation whose URL is the sending tab's own address.
+- **Permissions:** `nativeMessaging` (talk to Code View) and `storage` (the on/off switch, the modifier-click passes). No host permissions, no `tabs`: closing the tab a content script reports from needs none (source: chrome.tabs.remove), and the content script runs on every https page through its `matches`. No remote code. The service worker listens only on `runtime.onMessage`, which carries only this extension's own messages, and forwards only a navigation whose URL is the sending tab's own address.
 - **When it asks.** `content.js` runs at `document_start` in the top frame of every https page. It asks only when the address looks like a pull or merge request on any host (`/pull/<n>`, `/-/merge_requests/<n>`, `/pullrequest/<n>`); the native host decides whether that host is one of the user's connections.
 - **What stays in the browser.**
   - The switch in the popup is off.
@@ -76,7 +76,7 @@ After moving or replacing `CodeView.exe`, the row says **Outdated** and **Update
 
 | Case | What happens |
 |---|---|
-| Host not registered | `sendNativeMessage` fails ("Specified native messaging host not found" [docs]); the page loads in the browser, the popup says Code View does not answer and how to register it. |
+| Host not registered | `sendNativeMessage` fails ("Specified native messaging host not found" (documented)); the page loads in the browser, the popup says Code View does not answer and how to register it. |
 | App not running | `open` starts `CodeView.exe <url>` from the host; the new window opens the link. |
 | Link of no connection | `check` answers `not_connected` or `not_a_pull_request`; the page stays in the browser. |
 | Token cannot read the pull request | `check` answers `no_access` with its `denial`; the page stays in the browser, where the user may well be signed in with more rights. |
@@ -84,4 +84,4 @@ After moving or replacing `CodeView.exe`, the row says **Outdated** and **Update
 | Host moved | The browser cannot start it; the page stays, the Settings row says Outdated with Update. |
 | Pipe busy | The client retries for up to two seconds, then starts a new instance as if none ran. |
 
-NOT-VERIFIED: loading the unpacked extension in a real browser profile and the tab handling there; the macOS and Linux paths beyond compiling them.
+Not checked yet: loading the unpacked extension in a real browser profile and the tab handling there; the macOS and Linux paths beyond compiling them.

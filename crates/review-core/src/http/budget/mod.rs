@@ -271,10 +271,10 @@ pub fn resume(origin: &str) {
 /// An answer to a request to `url` said the host's quota is spent although its status did not
 /// (GitHub GraphQL: a `200` with a `RATE_LIMITED` error): pauses that gate and returns the error
 /// the caller fails with, naming the wait in force. The answer's headers were read before its
-/// body: a reset they named (`x-ratelimit-remaining: 0` with `x-ratelimit-reset`, \[docs\]) already
+/// body: a reset they named (`x-ratelimit-remaining: 0` with `x-ratelimit-reset`, (documented)) already
 /// paused the gate, and that pause stands as the host named it, also when it is shorter than our
 /// default. Only a pause that names no time ahead gets the minute GitHub asks for when no header
-/// names one \[docs\]. The rule for every case, a probe's answer through an older pause included,
+/// names one (documented). The rule for every case, a probe's answer through an older pause included,
 /// is `Gate::report_limit`'s (`gate.rs`). A reader that fails with this error inside
 /// [`super::read_checked`] also spends the probe that got the answer.
 pub fn report_limit(url: &str) -> ProviderError {

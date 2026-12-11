@@ -299,7 +299,7 @@ impl LimitAnswer {
 }
 
 /// GitLab's quota headers on an answer the host gave as usual: `limit` requests, `remaining` of
-/// them left, reset `reset_in` from now (`RateLimit-*`, Unix seconds) [docs].
+/// them left, reset `reset_in` from now (`RateLimit-*`, Unix seconds) (documented).
 #[derive(Clone, Copy, Debug)]
 struct GitLabQuota {
     limit: u64,

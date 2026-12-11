@@ -6,7 +6,7 @@
 //! (`{"httpConnectionFailed": {"httpStatusCode": 401}}`). The names are those of the
 //! `CodexErrorInfo` enum of the app-server protocol, camelCase
 //! (`codex-rs/app-server-protocol/src/protocol/v2/shared.rs`, read on 2026-11-28); which CLI
-//! version first sent each value is NOT-VERIFIED. A name this version does not know keeps the
+//! version first sent each value is not checked. A name this version does not know keeps the
 //! CLI's own words.
 
 use serde_json::Value;

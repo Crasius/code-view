@@ -15,10 +15,10 @@
 //! `availableDecisions` or lists none. Codex's decisions carry no words, so no card takes a reason.
 //! `serverRequest/resolved` ends a request; a stopped turn cancels its open command and file
 //! requests and refuses the others. A skipped question is answered with an empty `answers` map,
-//! which the response type allows; what Codex does with it is NOT-VERIFIED.
+//! which the response type allows; what Codex does with it is not checked.
 //!
 //! All shapes are read from the protocol source (`v2/item.rs`, `v2/permissions.rs`, `v2/mcp.rs`,
-//! `common.rs`) and NOT-VERIFIED live.
+//! `common.rs`) and not checked live.
 
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
 

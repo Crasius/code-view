@@ -2,7 +2,7 @@
 //! window resets. Apart from the pause because it is read on every answer, limited or not, for a
 //! guard that slows optional work down before the host refuses anything.
 //!
-//! Headers \[docs\]: GitHub `x-ratelimit-limit`, `-remaining`, `-reset` (UTC epoch seconds,
+//! Headers (documented): GitHub `x-ratelimit-limit`, `-remaining`, `-reset` (UTC epoch seconds,
 //! <https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api>); GitLab
 //! `RateLimit-Limit`, `-Remaining`, `-Reset`
 //! (<https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/>); Azure DevOps

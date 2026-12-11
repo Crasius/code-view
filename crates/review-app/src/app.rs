@@ -735,7 +735,7 @@ fn save_settings_on_close(ctx: &egui::Context, services: &mut Services) {
 
 impl eframe::App for ReviewApp {
     /// While the window is hidden eframe 0.37 runs this alone, no `ui` (`App::logic`; it also
-    /// runs for the frame of `request_repaint_after`, at least 100 ms apart, \[observed\] in its
+    /// runs for the frame of `request_repaint_after`, at least 100 ms apart, in its
     /// source): the sign-ins due for renewal renew (`SettingsPage::renew_sign_ins`; a visible
     /// window renews them in `ui`), the list pages keep their lists current and the lists tick,
     /// once per pass.

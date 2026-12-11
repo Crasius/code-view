@@ -74,7 +74,7 @@
 //!     for one state of a pull request, which the scripted hosts do and nobody observed on the
 //!     host. GitHub writes the update time to the second, so two changes inside one second share
 //!     it, and a full answer read between them is kept by the REST listing until a full source
-//!     answers again or the time moves \[untested on the host\].
+//!     answers again or the time moves (not tested on the host).
 //!   - A GitHub row without an update time (the field is optional, the host sends it) takes each
 //!     full and each REST answer as it comes.
 //!   - GitHub's searches ask a pull request's first 20 labels, its REST listing names all of them
@@ -94,7 +94,7 @@
 //!   ([`take_shared`] and the commits): state, title, draft flag, update time, target branch, and
 //!   the head and target commits it names. Every other field stays as the listings brought it:
 //!   a host's detail reads some of them otherwise than its listing, so a detail would swap them
-//!   back and forth with every read, and the next listing would mark the row changed. \[observed\]
+//!   back and forth with every read, and the next listing would mark the row changed.
 //!   in GitHub's mappings: the REST detail names the author by login where the search names them
 //!   (`identity::optional_user`), and carries no checks; the page strips its line counts before
 //!   it feeds the row ([`detail_row`]). The labels and reviewers it does carry

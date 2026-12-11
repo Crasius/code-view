@@ -7,7 +7,7 @@
 //!   beside the rows under the unit's ask time. An owner search asks the slim node (no contexts,
 //!   no reviews): its rows name no reviewer and bring no status, and their checks and votes come
 //!   from `row_statuses` for the rows on screen.
-//! - Cost, derived from the documented formula and not measured (\[docs\] GraphQL rate and query
+//! - Cost, derived from the documented formula and not measured (documented: GraphQL rate and query
 //!   limits: "Add up the number of requests needed to fulfill each unique connection in the call.
 //!   Assume every request will reach the first or last argument limits", "Divide the number by
 //!   100 and round the result to get the final aggregate cost", at least 1). The full node asks six
@@ -16,9 +16,9 @@
 //!   point at [`FIRST_REPOSITORY_PAGE`] 20. The slim node asks three (labels, review requests, the
 //!   head commit): 301 or 3 points at 100.
 //! - GitHub ends a GraphQL request that takes longer than ten seconds and answers 502 or 504
-//!   (\[docs\] "If GitHub takes more than 10 seconds to process an API request, GitHub will terminate
+//!   (documented: "If GitHub takes more than 10 seconds to process an API request, GitHub will terminate
 //!   the request", GraphQL rate and query limits, Timeouts). A full page can time out where a
-//!   smaller one passes (\[observed\] with a fine-grained token), so such a page is asked again at
+//!   smaller one passes ( with a fine-grained token), so such a page is asked again at
 //!   half the size it asked, down to [`MIN_SEARCH_PAGE`]; the size that passed goes back with the
 //!   answer and the unit's next load starts there. A smaller learned size is tried at its double
 //!   once [`PAGE_TRIAL_WAIT`] passed since the search first had it in this process, last ran out
@@ -26,7 +26,7 @@
 //!   one timed-out page per search and [`PAGE_TRIAL_WAIT`], none at a start.
 //! - A unit in state Open pages to its limit; in any other state its limit is the newest 100
 //!   (`units.rs`), so the row limit ends the walk there too, whatever the page size.
-//! - A search says how many results matched: `issueCount` (\[docs\] "The total number of issues
+//! - A search says how many results matched: `issueCount` (documented: "The total number of issues
 //!   that matched the search query. Regardless of the total number of matches, a maximum of 1,000
 //!   results will be available across all types", `SearchResultItemConnection`). A null node (a
 //!   result single sign-on hides) counts as a fetched result. A search is cut when the host named a
@@ -54,7 +54,7 @@ use crate::graphql::{self, ACTOR_FRAGMENT, Partial};
 use crate::mapping::search;
 use crate::sso;
 
-/// GitHub search returns at most 1,000 results (\[docs\] "returning a maximum of 1,000 results",
+/// GitHub search returns at most 1,000 results (documented: "returning a maximum of 1,000 results",
 /// GraphQL `search`).
 pub(super) const MAX_SEARCH_RESULTS: usize = 1000;
 
@@ -144,7 +144,7 @@ impl Searched {
 }
 
 /// `is:pr`, the state's qualifiers, `terms`, then the most recently updated first
-/// (`sort:updated`, \[docs\] "Sorting search results": the most recently updated first).
+/// (`sort:updated`, (documented) "Sorting search results": the most recently updated first).
 pub(super) fn query(state: StateFilter, terms: &[&str]) -> String {
     let state = match state {
         StateFilter::Open => "is:open",
@@ -246,7 +246,7 @@ pub(super) async fn pages(client: &GitHubClient, search: Search<'_>) -> Result<S
 
 /// A search refused as a whole for what it names: GitHub's validation error (a GraphQL error
 /// other than not found or forbidden reads as 422, `graphql.rs`), as for a repository or owner
-/// the token cannot see. \[untested\]: the exact error GitHub's GraphQL search answers then.
+/// the token cannot see. (not tested): the exact error GitHub's GraphQL search answers then.
 pub(super) fn is_refused_as_a_whole(error: &ProviderError) -> bool {
     error.status() == Some(422)
 }

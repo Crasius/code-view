@@ -23,7 +23,7 @@ use crate::mapping::pull_request;
 use crate::repo_key::RepoKey;
 
 /// One repository's pull requests in `state` through REST, the most recently updated first
-/// (`sort=updated&direction=desc`, \[docs\] "List pull requests"): the newest
+/// (`sort=updated&direction=desc`, (documented) "List pull requests"): the newest
 /// [`units::REPOSITORY_ROWS`] in every state. Open and All read one page. REST has no merged
 /// filter, so Merged and Closed page `state=closed` and keep their part, scanning at most
 /// [`units::SETTLED_SCAN_PAGES`] pages. `has_more`: the host named a further page when the walk

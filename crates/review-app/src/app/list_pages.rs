@@ -49,7 +49,7 @@ pub(super) fn catch_up(
 /// ticks once. A visible window's lists tick at the end of `App::ui`, after the page set its
 /// leases. On Wayland a covered window says it is visible (`platform::is_window_visible`): when the
 /// compositor withholds its frames eframe runs `App::logic` alone and the lists wait for the next
-/// drawn frame \[untested on a Wayland host\].
+/// drawn frame (not tested on a Wayland host).
 pub(super) fn tick_while_hidden(
     ctx: &egui::Context,
     route: &Route,

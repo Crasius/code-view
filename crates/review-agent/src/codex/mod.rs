@@ -18,7 +18,7 @@
 //!
 //! Neither mode loads the checkout's own AGENTS.md (`project_doc_max_bytes` 0) or `.codex` folder,
 //! and the session stops before it reports itself started when Codex says it loaded either
-//! (`checkout_check.rs`). All of it follows the protocol source; NOT-VERIFIED live.
+//! (`checkout_check.rs`). All of it follows the protocol source; not checked live.
 
 mod asks;
 mod checkout_check;

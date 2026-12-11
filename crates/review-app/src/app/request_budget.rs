@@ -2475,7 +2475,7 @@ struct MockGitLab {
 }
 
 /// GitLab's quota of `QUOTA` requests reported on `answer` with `left` of them left, resetting in
-/// an hour of real time (`RateLimit-*`, epoch seconds \[docs\]).
+/// an hour of real time (`RateLimit-*`, epoch seconds (documented)).
 fn with_quota(answer: ResponseTemplate, left: u64) -> ResponseTemplate {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let reset = now.map_or(0, |now| now.as_secs()) + 3_600;

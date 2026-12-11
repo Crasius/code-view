@@ -364,7 +364,7 @@ async fn one_failing_owner_keeps_the_others() {
 }
 
 /// GitHub's answer to a search that names a repository or owner the token cannot see: a
-/// validation error next to no data (\[untested\] the exact shape).
+/// validation error next to no data (not tested: the exact shape).
 pub(super) fn invalid_search() -> ResponseTemplate {
     ok_json(json!({ "data": null, "errors": [{ "type": "INVALID",
         "message": "The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them." }] }))

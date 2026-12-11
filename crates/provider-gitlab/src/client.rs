@@ -15,7 +15,7 @@ use crate::graphql::{Envelope, SchemaGaps};
 use crate::pipeline_names::KnownLabels;
 
 /// The most items a page holds: `per_page` "(default: `20`, max: `100`)"
-/// (\[docs\] <https://docs.gitlab.com/api/rest/#offset-based-pagination>).
+/// (documented: <https://docs.gitlab.com/api/rest/#offset-based-pagination>).
 const MAX_PER_PAGE: usize = 100;
 
 pub(crate) type Query<'a> = [(&'a str, String)];
@@ -29,10 +29,10 @@ pub(crate) struct ApiClient {
     /// `current_user`.
     me: OnceCell<UserDto>,
     /// The host answered `scope=reviews_for_me` with 400; learned from its answer. The scope is on
-    /// the 18.4 page and not on the 18.3 page of the archived docs (\[docs\]
+    /// the 18.4 page and not on the 18.3 page of the archived docs (documented:
     /// <https://archives.docs.gitlab.com/18.4/api/merge_requests/>,
     /// <https://archives.docs.gitlab.com/18.3/api/merge_requests/>); that an older host answers it
-    /// with 400 is \[untested\].
+    /// with 400 is (not tested).
     lacks_reviews_scope: AtomicBool,
     /// What the host's GraphQL schema lacks, learned from its answers.
     schema_gaps: SchemaGaps,
@@ -104,9 +104,9 @@ impl ApiClient {
     }
 
     /// Sends and maps errors; an anonymous 401 becomes a "needs a token" message: a host may
-    /// answer a read endpoint only with a token (\[docs\] <https://docs.gitlab.com/api/merge_requests/>:
+    /// answer a read endpoint only with a token (documented: <https://docs.gitlab.com/api/merge_requests/>:
     /// "All API calls to non-public information require authentication."; which endpoints the
-    /// public host keeps for tokens is \[untested\]).
+    /// public host keeps for tokens is (not tested)).
     pub(crate) async fn send(&self, request: RequestBuilder) -> Result<Response> {
         self.explain_anonymous(http::send(request).await)
     }
@@ -217,7 +217,7 @@ impl ApiClient {
     /// first page says so in `x-total`. Every page goes through the shared answer cache, which
     /// keeps the total with the answer.
     ///
-    /// GitLab pages these listings by offset (\[docs\] <https://docs.gitlab.com/api/rest/#pagination>:
+    /// GitLab pages these listings by offset (documented: <https://docs.gitlab.com/api/rest/#pagination>:
     /// "Offset-based pagination. The default method and available on all endpoints except the
     /// `users` endpoint."), counted in an order that moves while the walk runs: an item updated
     /// meanwhile moves to the top, onto a page already read, and the pages after it shift by one.

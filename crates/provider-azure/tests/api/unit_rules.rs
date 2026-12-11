@@ -189,7 +189,7 @@ async fn a_short_last_page_without_a_new_row_ends_the_list() {
 }
 
 /// Pages of `rows` pull requests ([`Paged`]); the answer to `$skip={slow_at}` asks the client to
-/// slow down: 200 with `Retry-After`, as Azure DevOps delays (\[docs\] rate limits).
+/// slow down: 200 with `Retry-After`, as Azure DevOps delays (documented: rate limits).
 struct SlowsAt {
     rows: u64,
     slow_at: &'static str,

@@ -8,7 +8,7 @@
 //! lists the newest [`SETTLED_ROWS`] and no more, since a merged or closed list only grows. A repository
 //! unit reads one page in every state ([`REPOSITORY_ROWS`]): a busy repository's first rows show
 //! after one round trip, and one REST page of 100 open pull requests of a public repository
-//! weighs 2.05 to 2.41 MB (\[observed\] by the lead on 2026-12-02). Only its merged or closed list
+//! weighs 2.05 to 2.41 MB ( by the lead on 2026-12-02). Only its merged or closed list
 //! scans further, for its client-side filter. Every number named here is our own.
 //!
 //! | Unit id | Request | Batch | Node | Limit (Open / other states) |
@@ -44,14 +44,14 @@
 //! - The repository page's "Reviewed by" filter (`ListAsk::reviewed_by`): the REST rows name only
 //!   the pending requests, so a pull request whose review is in would match only while some search
 //!   happened to name it at its current update time. The page's plan therefore adds the person's
-//!   search (\[docs\] `reviewed-by:USERNAME` "finds pull requests reviewed by a particular user"),
+//!   search (documented: `reviewed-by:USERNAME` "finds pull requests reviewed by a particular user"),
 //!   whose full node names every reviewer with their vote; the page narrows the rows of both units
 //!   to the person on the client. Its unit names the login, so each person is a unit of its own,
 //!   and the list plans again when the filter changes (`cv_runtime::lists`,
 //!   `ListStore::replan_repository_pages`). "Created by" and "Anyone" add nothing: a REST row names
 //!   its author. Without a token the search is closed and the page keeps its REST unit alone.
 //!
-//! - The roles (\[docs\] searching-issues-and-pull-requests, also on GitHub Enterprise Server: "find
+//! - The roles (documented: searching-issues-and-pull-requests, also on GitHub Enterprise Server: "find
 //!   issues and pull requests you have created or have interacted with by following the desired
 //!   qualifier with @me"; `involves` is "a logical OR between the author, assignee, mentions, and
 //!   commenter qualifiers", `review-requested:USERNAME` "matches pull requests where a specific
@@ -82,13 +82,13 @@
 //! - A restored recipe of an earlier build is replaced in the first frame: the lists plan every
 //!   restored list once per run (`Planned::Not` in `cv-runtime`), and a final plan replaces it.
 //! - "Review requested" inside repositories always searches: the search drops a request once the
-//!   review is in (\[docs\] "Requested reviewers are no longer listed in the search results after
-//!   they review a pull request") and matches a request through a team (\[docs\] only
+//!   review is in (documented: "Requested reviewers are no longer listed in the search results after
+//!   they review a pull request") and matches a request through a team (documented: only
 //!   `user-review-requested:@me` is the one "directly been asked to review"). The REST rows name no
 //!   team member and no reviewer whose review is in, so no keep rule on them can tell it.
 //! - Batches. The engine fills one load with up to [`SEARCH_BATCH`] owner or repository role
 //!   units, and [`load`] asks each role and state of them as one search. Repeated `org:`, `user:`
-//!   and `repo:` qualifiers widen a search to any of them (\[untested\] against github.com: the
+//!   and `repo:` qualifiers widen a search to any of them (not tested against github.com: the
 //!   search page documents each qualifier alone; the release before the list units grouped
 //!   repositories this way). A search refused as a whole with a validation error (a repository or
 //!   owner the token cannot see) asks each unit of the batch alone in the same load, so one bad
@@ -97,7 +97,7 @@
 //!   engine asks a unit that failed in a mixed batch alone once more, then it is asked alone once.
 //!   The load after the first is one grouped search for the batch; the first is one grouped
 //!   search, one per unit, nothing more. A grouped search with a row no unit owns (a repository or
-//!   owner renamed or moved: the host answers with the new name, \[untested\]) asks each unit
+//!   owner renamed or moved: the host answers with the new name, (not tested)) asks each unit
 //!   alone the same way, and the unit whose own rows carry another name is asked alone from then
 //!   on, every row its own, until they carry its name again: one search more per load. A batch
 //!   cut at its limit makes each of its units say `Truncated` with its own rows and no total; a
@@ -116,7 +116,7 @@
 //!   this with 41 owners: searches of ten owners, at most three in flight. An organization blocked by
 //!   single sign-on says so on its own unit (`access`); an organization the search could not name
 //!   says so on every unit of its batch. A token that cannot list its organizations (`GET
-//!   /user/orgs` answers 403, or an empty list to a fine-grained token, \[docs\] "List organizations
+//!   /user/orgs` answers 403, or an empty list to a fine-grained token, (documented) "List organizations
 //!   for the authenticated user") makes the reach say so with the way out (`owners.rs`). Its answer
 //!   is then a delta, so the organizations an earlier answer found stay; otherwise it is full, and
 //!   the list drops an organization the reach no longer names, with its rows.
@@ -161,7 +161,7 @@ use crate::owners;
 pub(crate) const OWNER_ROWS: usize = 300;
 
 /// Rows a repository unit lists in every state, the newest: our own number, one REST page, so a
-/// busy repository's first rows show after one round trip. \[observed\] by the lead on 2026-12-02:
+/// busy repository's first rows show after one round trip. by the lead on 2026-12-02:
 /// one REST page of 100 open pull requests of a public repository is 2.05 to 2.41 MB.
 pub(crate) const REPOSITORY_ROWS: usize = 100;
 
@@ -256,7 +256,7 @@ fn role_qualifier(role: PullRequestScope) -> &'static str {
     }
 }
 
-/// The search qualifier of the pull requests `login` reviewed (\[docs\] `reviewed-by:USERNAME`).
+/// The search qualifier of the pull requests `login` reviewed (documented: `reviewed-by:USERNAME`).
 fn reviewed_by_qualifier(login: &str) -> String {
     format!("reviewed-by:{login}")
 }
