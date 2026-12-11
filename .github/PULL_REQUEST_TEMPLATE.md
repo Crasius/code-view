@@ -6,8 +6,7 @@
 
 <!-- The checks of AGENTS.md (Commands) you ran and their results, and the tests you added. -->
 
-- [ ] `sh scripts/check.sh` (`--list` names its steps)
-- [ ] `sh scripts/check.sh test` (the tests the change affects)
+- [ ] `sh scripts/check-rust.sh --all` (every check and every test; `--list` names the steps)
 
 ## Contributor license agreement
 

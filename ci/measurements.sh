@@ -5,7 +5,7 @@
 # feature, which adds no dependency, so on test's cache only review-app compiles again; `-p
 # review-app` would resolve the features of that package alone and rebuild dependencies. The
 # executable runs as ci/run-tests.sh runs it: in the package's folder. lint checks the group's lints
-# (ci/lint.sh, the clippy step of scripts/check.sh).
+# (ci/lint.sh, the clippy step of scripts/check-rust.sh).
 # nextest's list of the binaries builds them and names the executable under its binary id, in a
 # flat object (as ci/run-tests.sh picks it).
 set -eu
