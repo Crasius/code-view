@@ -27,16 +27,16 @@ The window, data root and instance rules of rule `desktop` apply too. This rule 
 - Long lists build only the rows in view (`ScrollArea::show_rows` or `show_viewport`).
 - Derived data (galleys, thumbnails, layouts) is cached by a content key, with a size limit and an eviction rule
   in the module doc. A cache of galleys drops them when egui rebuilds the font atlas.
-- Nothing in egui temp data holds a strong `Context`; keep a `Weak` or an id.
+- Nothing in egui temp data holds a strong `Context`; it holds a `Weak` or an id.
 
 ## Layout and spacing
 - Colours, sizes, spacing and fonts come from one theme module. Feature code never uses raw values; a missing
   token goes into the theme first. Both palettes get every new colour.
-- Be generous with space: padding at every edge, clear gaps between rows and sections. Layouts fill the window;
+- Space is generous: padding at every edge, clear gaps between rows and sections. Layouts fill the window;
   no fixed page width that leaves an empty band.
 - Never draw into already-allocated space with `Ui::put` or `Ui::scope_builder`: egui moves the cursor back and
-  pulls the next row up into it. Draw into an allocated rect with a helper of your own.
-- Center a multi-line block in a row with a measured height, never with `ui.vertical` inside a centered row.
+  pulls the next row up into it. Drawing goes into an allocated rect through a helper of the project.
+- A multi-line block is centred in a row by a measured height, never with `ui.vertical` inside a centered row.
 - Rows lay out their trailing parts (badges, buttons, durations) first and elide the leading text into the rest,
   with a tooltip that shows the full text. Nothing clips or overlaps at the smallest window size.
 - No shifts: a skeleton has the final geometry, a control that may be inactive stays visible and disabled, a
@@ -54,14 +54,14 @@ The window, data root and instance rules of rule `desktop` apply too. This rule 
   into a field and asserts that nothing else happened.
 
 ## Look proof: screenshots
-- A new screen or redesign starts from a design board the owner accepted. Compare offscreen screenshots of the
-  kittest harness (a renderer feature of `egui_kittest`, written to `tmp/`) with the board at the smallest and a
-  large window size, in both palettes.
-- Any change to layout, alignment or size: render offscreen screenshots of the touched screen to `tmp/` and look at them before you report. They prove the look only; the kittest assertions stay the proof of behaviour.
-- Never capture the owner's screen or windows. The owner judges the shipped build; say what changed and where.
+- A new screen or redesign starts from a design board the owner accepted and matches it in offscreen screenshots of
+  the kittest harness (a renderer feature of `egui_kittest`, written to `tmp/`) at the smallest and a large window
+  size, in both palettes.
+- Any change to layout, alignment or size: offscreen screenshots of the touched screen in `tmp/` were looked at before the report. They prove the look only; the kittest assertions stay the proof of behaviour.
+- Never capture the owner's screen or windows. The owner judges the shipped build; the report says what changed and where.
 
 ## Start in the background
 - A start by an agent or a script never takes the owner's focus: `--background` opens the window with
   `ViewportBuilder::with_active(false)`, behind the foreground window. A test asserts the inactive viewport.
-- Start it detached from the agent's session, so the program outlives the agent, and stop only that process id.
+- It starts detached from the agent's session, so the program outlives the agent, and only that process id is stopped.
 - Never start anything that plays on the real audio device or opens a window on the owner's desktop in a test.

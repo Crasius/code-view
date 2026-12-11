@@ -11,8 +11,8 @@ paths:
 
 # Rust build contract
 
-The project owns its workspace, lint, toolchain, check and pipeline files and the versions in them. Keep every
-outcome below true when you change one of them.
+The project owns its workspace, lint, toolchain, check and pipeline files and the versions in them. Every
+outcome below holds after a change to one of them.
 
 ## Workspace
 - One Cargo workspace at the root. Its members are a glob over one packages folder, so a new package is a member
@@ -27,7 +27,7 @@ outcome below true when you change one of them.
 
 ## Toolchain and format
 - `rust-toolchain.toml` pins one exact stable release with `clippy` and `rustfmt` and the minimal profile. It is the
-  one place that names the Rust version. Bump it in a change of its own that also fixes the new clippy findings.
+  one place that names the Rust version. A bump is a change of its own that also fixes the new clippy findings.
   Why: each release adds and moves lints, so an unpinned toolchain breaks `-D warnings`.
 - `rustfmt.toml` formats with the workspace edition's style and keeps short calls, struct literals and chains on
   one line up to the full width.
@@ -67,13 +67,12 @@ outcome below true when you change one of them.
 - Format takes the edition of each file's package from `cargo metadata`, which inherits it from the workspace
   manifest; never a second copy in the script. Why: a copy keeps the old edition after a bump, and editions parse
   differently (`gen` is a keyword from 2024).
-- The script takes what `ci/scope.sh` prints (`--files <list> --dependents` or `--all`) and the arguments of the
-  stack file. With `CI=true` every cargo call adds `--locked`.
+- The script takes `--all` or `--files <list> [--dependents]` and the arguments of the stack file. With `CI=true`
+  every cargo call adds `--locked`.
 
-## Pipeline (when the project has its own `.gitlab-ci.yml`)
-- One job in `ci/`, shaped per rule `ci`, runs the check script with `$(sh ci/scope.sh)`: the same check as the
-  local one, never a copy of its steps. Its rules take `!reference [.machinery-changed]`, then `changes:` on the
-  Rust inputs.
+## Pipeline (the project's own, rule `ci`)
+- The Rust job runs the check script with the change set's scope: the same check as the local one, never a copy
+  of its steps.
 - The image is the official Rust image pinned by digest; the job installs the pinned toolchain when the image lacks it.
 - `CARGO_HOME` lies in the project folder, so the cache reaches it; `CARGO_INCREMENTAL=0`, since a CI build starts clean.
 - The cache holds only `registry/index`, `registry/cache` and `git/db` of that Cargo home, keyed by `Cargo.lock`.

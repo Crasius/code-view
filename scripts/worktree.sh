@@ -96,7 +96,7 @@ EOF
     mkdir -p "$wt/tmp"
     printf '%s\n' "$warm" | while IFS= read -r c; do
         [ -n "$c" ] || continue
-        clock=$(date +%s); (cd "$wt" && sh -c "${CHECK_WRAPPER:+$CHECK_WRAPPER }sh -c '$c'") >"$wt/tmp/warm.log" 2>&1 </dev/null
+        clock=$(date +%s); (cd "$wt" && sh -c "${CHECK_WRAPPER:-} sh -c \"\$1\"" _ "$c") >"$wt/tmp/warm.log" 2>&1 </dev/null
         say "warm: $c exited $? in $(elapsed "$clock") s (log $wt/tmp/warm.log)"
     done
     open_work "$Task" | while IFS=$US read -r t p c a; do say "open: $t ($c files; areas: $a)"; done

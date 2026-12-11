@@ -5,22 +5,22 @@ description: "Write and maintain rules and skills in .agents/: formats, budgets,
 
 # Rules and skills
 
-Rules and skills carry what an agent cannot derive from the code: owner rulings, facts about the stack, and causes understood once. Every session pays for them in context, so each one must earn its place. This skill says where a fact belongs, which format it takes and when to update it. The exact formats are in [references/formats.md](references/formats.md).
+Rules and skills carry what an agent cannot derive from the code: owner rulings, facts about the stack, and causes understood once. Every session pays for them in context, so each one earns its place or goes. This skill says where a fact belongs, which form it takes and when it changes. The exact formats are in [references/formats.md](references/formats.md).
 
 ## Kinds and budgets
 
-| Kind | Path | Use it for | Budget |
+| Kind | Path | Holds | Budget |
 |---|---|---|---|
-| Rule | `.agents/rules/<name>.md` | A standing rule for some files or for every task | 80 lines, 6,000 B; always-on: 60 lines, 4,600 B |
-| Skill | `.agents/skills/<name>/SKILL.md` | A procedure for one kind of task, loaded on demand | body 150 lines, 9,000 B, description 180 chars (hub 500) |
+| Rule | `.agents/rules/<name>.md` | A standing goal for some files or for every task | 80 lines, 6,000 B; always-on: 60 lines, 4,600 B |
+| Skill | `.agents/skills/<name>/SKILL.md` | The goal and facts for one kind of task, loaded on demand | body 150 lines, 9,000 B, description 180 chars (hub 500) |
 | Skill depth | `.agents/skills/<name>/references/*.md` | Long tables, examples, background | 150 lines each |
 
-- `AGENTS.md` holds the owner rules and the list of rules. Keep it short. Link details.
+- `AGENTS.md` holds the owner rules and the list of rules, short, with links to the details.
 - Neutral sources live in `AGENTS.md` and `.agents/`. Harness copies are generated from them (see "Adapters").
 
 ## Layer prefixes
 
-The first part of a skill name is its layer. A reader can then switch a whole layer on or off with one pattern.
+The first part of a skill name is its layer, so one pattern switches a whole layer on or off.
 
 | Prefix | Layer |
 |---|---|
@@ -35,26 +35,25 @@ The first part of a skill name is its layer. A reader can then switch a whole la
 
 A hub skill has the bare layer name (`work`). It routes to its micro skills with a table.
 
-## Rules for writing
+## What a rule or skill states
 
-- **One home per fact.** Before you add a rule, search `.agents/` and `AGENTS.md` for it. If it exists, link it. Copies drift apart, and a model resolves two versions at random.
-- **The description is the trigger.** Write what the skill does, then when to use it. Keep it to 180 characters. The body is not visible until the skill is selected.
+- **Goals, not guidelines.** Each line states an outcome, the reason where the outcome would be misread without it, and how one tells it is met. No step lists, no "prefer", "should", "consider" or "try to", no how-to recipes; an order appears only where the order itself is the fact (a mechanism a script depends on). Facts no agent could derive (versions, names, paths, flags a contract needs) stay as facts.
+- **Only what changes behaviour.** A line that restates what a capable agent does anyway is deleted. Models improve; yesterday's patch becomes today's detour.
+- **One home per fact.** A fact that exists in `.agents/` or `AGENTS.md` is linked, never copied. Why: copies drift apart, and a model resolves two versions at random.
+- **The description is the trigger.** It says what the skill does, then when to use it, within 180 characters. The body is not visible until the skill is selected.
 - **The name stands alone.** Under listing pressure only the name survives. `work-review`, not `work-rv`.
-- **The reason stands next to the rule.** A model follows a rule it understands in cases the rule does not list.
-- **State the goal and the reason, not the steps.** Prescribe an order only where order or completeness matters. No stories, dates, task IDs or "we once"; the story goes into the commit message.
+- **No stories.** No dates, task IDs or "we once"; the story goes into the commit message.
 - **No owner values in skills.** Names, languages, approvals and IDs live in `AGENTS.md`. Skills name the slot.
-- **No harness names in skills.** Say "a sub-agent of tier mid" or "the harness browser". Tool and model names belong in the adapters.
+- **No harness names in skills.** "A sub-agent of tier mid" or "the harness browser"; tool and model names belong in the adapters.
 - **Simplified English** (`work-writing`). No emojis.
 - **Grow down, not sideways.** A skill near its budget moves depth into `references/`. It never gets a half-overlapping sibling.
 
-## When to update
+## When it changes
 
-- A friction or a fault appears a second time: fix its cause in the same session. Prefer a check or a tool fix over a new rule; a check proves itself, a rule only costs context.
-- Delete a rule or skill section that no longer changes what an agent does. Models improve; yesterday's patch becomes today's detour.
-- A rule changes behaviour: update every place that links it in the same change.
-- Name each changed rule and skill in the report (`work-writing`).
-- A generic fix that is not about this project: mark it Toolkit-Kandidat in the report (`work`).
-- A hook ships only with a measured benefit: calls, milliseconds per call and how often the agent follows its output. Measure again when it runs often; remove a hook whose output agents ignore. Why: a hook runs on every matching call, so its cost grows with use and an ignored hook only costs.
+- A friction or a fault that appears a second time has its cause fixed in the same session. A check or a tool fix beats a new rule: a check proves itself, a rule only costs context.
+- A rule that changes behaviour changes every place that links it in the same change.
+- The report names each changed rule and skill (`work-writing`). A generic fix that is not about this project is marked Toolkit-Kandidat in the report (`work`).
+- A hook ships only with a measured benefit: calls, milliseconds per call and how often the agent follows its output. A hook that runs often is measured again; one whose output agents ignore is removed. Why: a hook runs on every matching call, so its cost grows with use and an ignored hook only costs.
 
 ### Where a learning goes
 
@@ -62,48 +61,37 @@ A hub skill has the bare layer name (`work`). It routes to its micro skills with
 |---|---|
 | Owner preference, approval, language | `AGENTS.md` |
 | A rule for some files or folders | `.agents/rules/<name>.md` with `paths:` |
-| A procedure for a kind of task | `.agents/skills/<name>/` |
+| The goal and facts of a kind of task | `.agents/skills/<name>/` |
 | A decision a veto can undo | `docs/decisions.md` (`work-writing`) |
 | A durable project fact | `docs/` |
 
-## Procedure: a new skill
-
-1. Search for an existing home. Extend it when it fits.
-2. Pick the layer prefix and a name that stands alone.
-3. Write the frontmatter: `name` equals the folder, `description` is the trigger.
-4. Write the body: purpose, rules with their reasons, the facts an agent cannot derive, gotchas, related skills.
-5. Move tables and examples over the budget into `references/`. Link each file and say when to read it.
-6. Add the skill to the hub route table.
-7. Run the checks below. Then regenerate the harness copies (see "Adapters").
+A new skill exists only when no existing home fits; it is listed in its hub's route table.
 
 ## Adapters
 
-- Harness copies (for example pointer stubs under `.claude/`) are generated by the toolkit adapters from `.agents/`.
-- Never edit a generated copy by hand. The next update overwrites it, or it drifts from its source.
-- After you add, rename or delete a rule or skill, run the adapter step of the toolkit update. Until then, list the missing copies in the report as an open requirement.
+- Harness copies (for example pointer stubs under `.claude/`) are generated by the toolkit adapters from `.agents/` and never edited by hand. Why: the next update overwrites a hand edit, or the copy drifts from its source.
+- After a rule or skill is added, renamed or deleted, the harness copies match `.agents/` (the adapter step of the toolkit update), or the report lists the missing copies as an open requirement.
 
 ## Skills copied from upstream
 
-A skill copied from an outside source carries a provenance block. The block format is in [references/formats.md](references/formats.md).
+A skill copied from an outside source carries a provenance block ([references/formats.md](references/formats.md)).
+- The local file is the baseline; the upstream source only supplies improvements. An upstream change is taken only when it fixes or adds content, fits this stack and touches no protected local change.
+- A protected local change is never reverted or weakened.
+- The block records the reviewed upstream version, also when nothing was taken, and lists every deliberate difference from upstream.
 
-1. The local file is the baseline. The upstream source only supplies improvements.
-2. Take an upstream change only when it fixes or adds content, fits this stack and touches no protected local change.
-3. Never revert or weaken a protected local change.
-4. Record the reviewed upstream version in the block, also when you took nothing.
-5. A new deliberate difference from upstream goes into the list of local changes.
-
-## Checks
+## How to tell it is met
 
 - `name` equals the folder. The description fits its budget and starts with what the skill does.
-- The body and each reference file stay within 150 lines. Rules stay within 80 lines.
+- The body and each reference file stay within 150 lines. Rules stay within their budget.
 - Every linked file and skill exists.
 - No owner name, machine path, model name or date in the text.
+- A grep for `prefer|should|consider|try to` and numbered lists finds only facts whose order is the point.
 
-## Gotchas
+## Facts no agent could derive
 
-- **The rule lands where the session happened to be.** The open skill is the fastest place to write, and a second copy appears elsewhere later. Search first; move a stray rule to its home and link it.
-- **Edits are lost between sessions.** Two sessions edit one skill, and the later write rests on an old read. Read the file right before you edit it.
-- **A hand-edited harness copy.** The copy is the file the harness shows, so it gets edited. Move the change to the source in `.agents/` and regenerate.
+- **The rule lands where the session happened to be.** The open skill is the fastest place to write, and a second copy appears elsewhere later. A stray rule moves to its home and is linked.
+- **Edits are lost between sessions.** Two sessions edit one skill, and the later write rests on an old read. Only a read right before the edit is safe.
+- **A hand-edited harness copy.** The copy is the file the harness shows, so it gets edited. The change belongs in the source in `.agents/`.
 
 ## Related
 

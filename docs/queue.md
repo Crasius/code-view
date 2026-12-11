@@ -6,7 +6,7 @@ A long run may keep a short head here, above the table: what runs, since when, w
 | Id | Item | Where | Notes |
 |---|---|---|---|
 
-- Use the next free id: Q-001, Q-002, and so on. Never reuse one.
+- Ids run Q-001, Q-002 and so on; a new row takes the next free one, and no id is reused.
 - Where: the files, projects or pages the item touches. Notes: the next step.
 - An owner action (a setting, a login, an approval) is a row too.
 - Done work leaves the list; its evidence is in the commit body.

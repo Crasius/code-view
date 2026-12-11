@@ -12,22 +12,22 @@ Every change lives in its own worktree. The main checkout stays clean on `main`:
 
 - `land` merges by itself: with a pipeline through a merge request on its green pipeline, else after the scoped gate.
 - Land exits 0 landed, 1 stopped before delivery (fix, run again), 3 lock wait, 4 landed with a leftover (the line names it and its fix, then `sweep`), 5 held or waiting for a human review.
-- `--hold` keeps a task from merging after its green pipeline: use it to check the review environment first, or when the owner asked to accept the feature first. `land.sh <task> --go` merges it then (after the owner's go, when they asked for one).
-- Exercise the change live where it helps most: the running worktree build before land, the review environment of a held task, or the deployed build after the merge. A failure after the merge is fixed forward in a new task.
-- Done means the owner's running copy (deploy or installed build) is the new build. Wait for land's result before you report done; a land that dies with the session never merged.
+- `--hold` keeps a task from merging after its green pipeline, for a check in the review environment or when the owner asked to accept the feature first. `land.sh <task> --go` merges it then (after the owner's go, when they asked for one).
+- Done means the owner's running copy (deploy or installed build) is the new build and the change was exercised live (worktree build, review environment of a held task, or the deployed build). A failure after the merge is fixed forward in a new task.
+- Done is reported only after land's result arrived. Why: a land that dies with the session never merged.
 - A release builds each artifact once: the tag reuses the green artifacts of `main`, and no check a green pipeline proved runs again.
-- Land increments as soon as each one is safe; a long-lived branch collects conflicts with `main`.
+- Each increment lands as soon as it is safe. Why: a long-lived branch collects conflicts with `main`.
 
 ## Facts the scripts rely on
-- Agent shells return to the main checkout. Use absolute paths, or start shell calls with `cd <worktree> &&`; a relative path otherwise writes into the main checkout.
+- Agent shells return to the main checkout: a relative path writes there unless the call starts with `cd <worktree> &&`.
 - `new` refuses while the main checkout has tracked changes and prints how to move them.
 - A slot keeps its build folders between tasks, so the next build is incremental. Never copy or link build folders between slots: build output holds absolute paths.
-- All worktrees share one stash; never use a bare `git stash`.
-- With an open merge request, push each commit (`git push origin HEAD:<task>`) so the review environment shows it.
-- The check keeps its state in `tmp/check/`. An unchanged tree answers at once, and every step runs even after one failed. Read the step log instead of rerunning to see output.
+- All worktrees share one stash; a bare `git stash` mixes tasks and is never used.
+- The review environment of an open merge request shows only pushed commits (`git push origin HEAD:<task>`).
+- The check keeps its state in `tmp/check/`. An unchanged tree answers at once, and every step runs even after one failed. The step log holds the output; a rerun of an unchanged tree shows none.
 - Without a pipeline, `land` runs the scoped gate (changed projects and their dependents) once.
-- A slow check is a defect: scope the step to the changed files, keep its cache or move it to CI.
+- A slow check is a defect: its step is scoped to the changed files, keeps its cache, or runs in CI.
 
 ## Gotchas
-- **Green, but nothing ran.** No file matched a step's `paths`. Read the `files changed` line; `check.sh --only <step> --all` runs it anyway.
-- **Land exits 4.** A running app, compiler server or scanner holds a file in the slot. The change is landed; stop that process by its id, then `worktree.sh sweep`.
+- **Green, but nothing ran.** No file matched a step's `paths`. The `files changed` line shows it; `check.sh --only <step> --all` runs it anyway.
+- **Land exits 4.** A running app, compiler server or scanner holds a file in the slot. The change is landed; the slot is free once that process is stopped by its id and `worktree.sh sweep` ran.

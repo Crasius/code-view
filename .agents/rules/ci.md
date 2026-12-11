@@ -4,53 +4,27 @@ paths:
   - "ci/**"
 ---
 
-# CI jobs: a scoped gate, a trusting main
+# Pipeline: the project's own, and only what the change needs
 
-The merge-request pipeline is the full gate. Each check job runs when its inputs changed, on the changed paths and every project that depends on them. `main` runs only build, publish and deploy jobs.
+The repository builds and owns its pipeline. No toolkit template exists for it; nothing is included from another project.
 
-## Shape
+## Goal
+- The pipeline runs exactly what the change set needs and nothing else. It is split into small, independent jobs that start in parallel unless one reads another's output.
+- The change set is measured against the last successful pipeline or deploy of the target branch, not against the previous commit. Why: after a red or cancelled run, the previous commit was never verified or deployed.
+- A job runs when its inputs changed: the changed paths, every project that depends on them, and the shared build files it reads. A change to the pipeline or to the check scripts runs everything.
+- What the last successful run built or verified is reused (artifacts, images, packages, dependency caches), never rebuilt. A deploy rolls out only the parts whose artifact changed.
+- A check job runs the same command as its local step in `scripts/stacks/*.json`, so a finding that only the pipeline reports is a defect of the local check.
+- `main` gets the tree its merge request verified; a push to `main` repeats no check.
+- Every job is cancellable by a newer push, except production publish and deploy.
 
-- Check jobs run in stage `check` and wait for no other job. Every job is `interruptible`, so a newer push cancels the running pipeline; production publish and deploy jobs stay `interruptible: false`.
-- A check job follows one pattern: first `!reference [.verified-on-main]` (never on a push to `main`); then `!reference [.machinery-changed]` (`.gitlab-ci.yml`, `ci/`, `scripts/`); then, in a merge request, `changes:` on its inputs and lock file; then every other pipeline.
-- A stack script takes its scope from `sh ci/scope.sh`: `--files tmp/changed.txt --dependents` in a merge request, `--all` elsewhere. A git error or a changed machinery path widens it to `--all`. Why: no project owns `ci/dotnet.yml`; scoped, its change built nothing and passed.
-- A docs-only merge request runs only the secret scan. Why: "Pipelines must succeed" needs one job, and a docs change needs no build.
-- A push to `main` runs no check job. Why: the semi-linear merge method merges only a branch that contains `main`'s tip, so `main` gets the verified tree.
-- A build or deploy job that does not read a check job's output sets `needs:` to its own inputs only. Why: a review deploy that waits for every test doubles the time to the first live check.
-- A job that publishes or deploys to production lists every check job in `needs:` with `optional: true`. On a tag the checks run in the same pipeline and gate it; on `main` they ran in the merge request.
-- Run each check once per pipeline: a pack or deploy job never repeats a check job's tests.
+## How to tell it is met
+- A docs-only change runs one short job and nothing else. Why: `land` merges only on a successful pipeline, so the pipeline must exist and pass.
+- A change in one module runs only that module's jobs and those of its dependents; the job list of the pipeline shows it.
+- An unchanged artifact is neither rebuilt nor redeployed: its job is absent or reports a reuse.
+- A pipeline finding reproduces with the local step of `scripts/stacks/*.json` on the same files.
 
-## Local parity
-
-- Every check job has a local step in `scripts/stacks/*.json` that runs the same command on the changed files.
-- A finding class that only CI reports is a defect of the local check. Fix the local step in the same session. Why: each red pipeline round costs 10 to 20 min.
-
-## Change detection
-
-- A job that builds an image or a package runs only when its inputs changed. List its inputs in `rules: changes:`: its project's folder, the folders of every project it references, directly or transitively, and the shared build files (`Directory.*.props`, `Directory.*.targets`, `global.json`, lock files, its Dockerfile).
-- Never list a whole source root as the input of one image. Why: every change then rebuilds every image and restarts unchanged services in the deploy.
-- A changed project reference updates the `changes:` list of every image that reaches it, in the same change.
-- A detection against the image list of the newest green `main` pipeline sees the old list until that pipeline ends; a request pushed meanwhile also builds the merged change's images. Push after it, or rerun the request's pipeline.
-
-## Caches
-
-- Key each dependency cache by its lock file (`cache:key:files`), prefixed with the block name. Every job that restores it writes it: `policy: pull-push`, `when: always`, so the first job of a new key fills it, red or green.
-- Observed on gitlab.elyse.cc (runner 19.5, object storage): a key that has an archive is never written again ("Primary cache already exists remotely, skipping upload"). Why: the runner re-archives only when a cached file is newer than the archive, and package tools keep old file times. Only a new key refreshes it: a lock change or "Clear runner caches".
-- Cache downloaded packages only (NuGet, npm `_cacache`, pnpm store, uv cache, Cargo `registry/index`, `registry/cache`, `git/db`). Never per-run files (logs, pruned uv cache) or build output (`obj/`, `target/`, `node_modules/`).
-- Observed there: "Use separate caches for protected branches" gives a merge-request pipeline started by a Maintainer or Owner the `-protected` key of `main` and protected tags; a Developer's gets `-non_protected`. Keep it on and restore in locked mode, so a request's cache cannot change a protected build.
-
-## Image builds
-
-- Before you change an image build, measure its layer import, each step and the cache export from the job log.
-- A runner that starts an empty Docker daemon per job has no local layer cache. A registry cache helps only an image whose expensive layers come before its source copy, such as an install from a lock file. Turn it off for every other image. Why: a .NET image that copies the source first never hit the cache, and its import and export cost about 140 s per build.
-- A review image skips the steps that only make the output smaller or start faster: native relink, precompression, ahead-of-time compilation. Keep every step that changes behavior, for example trimming. Pass the profile as a build argument that the trust tier sets, never a job variable. Why: with the cache off and the review profile, a frontend publish went from 284 s to 88 s, push to live from about 10 to 4.5 min.
-
-## Git in jobs
-
-- Never hide a git error. No `2>/dev/null`, `|| true` or `-q` on a git call whose result a later step uses. Why: a hidden "dubious ownership" error made change detection report nothing, so every job ran.
-- A runner that checks out as another user makes git refuse the checkout. Trust it per job, not globally: `GIT_CONFIG_COUNT: "1"`, `GIT_CONFIG_KEY_0: safe.directory`, `GIT_CONFIG_VALUE_0: $CI_PROJECT_DIR`. The toolkit's root `.gitlab-ci.yml` sets them for every job.
-- Read the commit from `CI_COMMIT_SHA`, not from `git rev-parse`.
-
-## Problems
-
-- **Every image builds for a one-line change.** Mechanism: the image inputs list a shared root, or change detection fails silently and falls back to "changed". Fix: list the real inputs per image and print the git error.
-- **One image takes minutes for a small change.** Mechanism: a layer cache that never hits, and size-only optimizations. Fix: turn off the cache for that image and add a review profile.
+## Facts no agent could derive
+- A job never hides a git error (`2>/dev/null`, `|| true`, `-q` on a call whose result a later step reads). Why: a hidden "dubious ownership" error made change detection report nothing, so every job ran. A runner that checks out as another user needs `safe.directory` for `$CI_PROJECT_DIR`, set per job.
+- GitLab runner with object storage: a cache key that already has an archive is never uploaded again. Key each dependency cache by its lock file, so a new lock writes a new cache. Cache downloaded packages only, never build output.
+- GitLab "separate caches for protected branches" gives a merge request of a Maintainer the protected cache key; restore in locked mode so a request cannot change a protected build.
+- A runner that starts an empty Docker daemon per job has no layer cache; a registry cache pays only for layers before the source copy.

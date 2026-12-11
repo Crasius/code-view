@@ -1,6 +1,6 @@
 # Formats
 
-Read this when you create a rule or skill, or copy a skill from upstream. Angle brackets mark the values you fill in.
+The formats of a rule, a skill and the provenance block of an upstream skill. Angle brackets mark the values to fill in.
 
 ## Rule
 
@@ -15,13 +15,21 @@ paths:
 
 # <Title of the rule>
 
-- <Rule.> <Reason in one clause.>
+## Goal
+- <Outcome.> <Why: the reason, where the outcome would be misread without it.>
+
+## How to tell it is met
+- <Observable: a command and its exit code, a file state, a screenshot.>
+
+## Facts no agent could derive
+- <Version, name, path, flag or mechanism, with its consequence.>
 ```
 
-- `paths:` is a YAML list of globs. Leave out the frontmatter for a rule that applies to every task.
-- Match compound extensions on purpose. `*.razor` does not cover `*.razor.cs`.
-- Do not cover generated or vendored folders unless the rule is about them.
+- `paths:` is a YAML list of globs. A rule that applies to every task has no frontmatter.
+- `*.razor` does not cover `*.razor.cs`: compound extensions are matched on purpose.
+- Generated or vendored folders are outside `paths:` unless the rule is about them.
 - The first `#` heading is the title. `AGENTS.md` lists it with its paths.
+- A section that would stay empty is left out; a rule of facts alone needs no goal heading.
 
 ## Skill
 
@@ -37,24 +45,22 @@ description: "<What it does.> Use when <trigger>."
 
 <Two to four sentences: what it covers, why it matters, what it leaves to which sibling.>
 
-## Rules
-- **<Rule.>** <Reason.>
+## Goal
+- **<Outcome.>** <Reason.>
 
-## Procedure
-1. <Step.>
+## How to tell it is met
+- <Objective check, a command with an exit code where one exists.>
 
-## Checks
-- <Objective check, preferably a command with an exit code.>
-
-## Gotchas
-- **<Problem.>** <Why it happens and what to do about it.>
+## Facts no agent could derive
+- **<Problem or fact.>** <Mechanism and consequence.>
 
 ## Related
 - Hub: `<hub>`.
 ```
 
 - The frontmatter holds only `name` and `description` at the top level.
-- Description: at most 180 characters, 500 for a hub. Write what it does first, then when to use it.
+- Description: at most 180 characters, 500 for a hub. What it does first, then when to use it.
+- A numbered list appears only where a script or tool depends on the order.
 - A hub adds a `## Route` table with one row per micro skill.
 - Reference files sit one level below: `references/<topic>.md`, each at most 150 lines.
 - Scripts sit in `scripts/`. The body names each script, its input, its output and its exit codes.
@@ -81,7 +87,7 @@ Local changes (protected, never overwrite from upstream):
 - <change and its reason>
 ```
 
-- `merge`: compare with upstream on refresh and take relevant improvements.
-- `local`: written for this repo, no upstream. Update by new research.
+- `merge`: compared with upstream on refresh; relevant improvements are taken.
+- `local`: written for this repo, no upstream. It changes by new research.
 - `detached`: copied once, never refreshed.
-- `vendored`: tied to a package version. On refresh, check only that the version still matches.
+- `vendored`: tied to a package version. A refresh only confirms that the version still matches.

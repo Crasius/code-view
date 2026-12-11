@@ -1,6 +1,6 @@
 # Word replacements
 
-Read this once per session before you write English text. The rules are in `../SKILL.md`. When a word is not in a list, apply the rules: one meaning, active voice, no filler.
+Words that blur one meaning, with their replacements. The rules are in `../SKILL.md`; a word not listed here follows them: one meaning, active voice, no filler.
 
 ## Verbs
 
@@ -47,7 +47,7 @@ Read this once per session before you write English text. The rules are in `../S
 | at this point in time | now |
 | going forward | from now |
 | a number of | some, or the exact number |
-| it is recommended that you | do it |
+| it is recommended that you, you should | the outcome, stated as a fact |
 | there is a need to | must |
 | functionality | function, feature |
 

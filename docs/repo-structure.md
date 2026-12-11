@@ -23,4 +23,4 @@ Each folder has one job. Each fact has one home. There is no handover folder: op
 | `runtime/` | Runtime data, git-ignored |
 | `.build/` | Build tool caches, git-ignored |
 
-Add one line per top-level folder and per project folder that a `project` row of `.agents/budgets.txt` names. The check step `repo` fails for a folder without its line.
+Every top-level folder and every project folder that a `project` row of `.agents/budgets.txt` names has one line here. The check step `repo` fails for a folder without its line.
