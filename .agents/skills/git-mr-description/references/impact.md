@@ -4,11 +4,11 @@
 
 The title already says the SDK changed. Give the developer the detail that affects the next build.
 
-> Local builds now require **SDK 11.0.101**. The build image already has it.
+> Local builds now require **SDK 11.0.101**.
 
 For a bug fix, the narrow condition often tells the whole story.
 
-> Moving the last card out of a filtered list now leaves the filter in place, even when the list is empty.
+> Moving the last card out of a list now preserves its filter.
 
 ## A place to look
 
@@ -20,33 +20,32 @@ When a single rule changes several surfaces, let the paths carry the comparison.
 
 | Where | What changes |
 |---|---|
-| Inbox › Mentions | Muted threads disappear from the unread count. |
-| Search › All messages | The same threads remain searchable. |
-| Email digest | Direct mentions still reach you. |
+| Inbox › Mentions | Muted threads leave the unread count |
+| Search | Still searchable |
+| Email digest | Direct mentions still arrive |
 
 ## A consequence easy to miss
 
 Give a surprising constraint more visual weight than the feature that triggers it. A native quote can carry the point on a small screen.
 
-> **Splitting an old recording can cost you live clips today.**
-> The new clips get today's date to keep them from expiring immediately. They also count against today's limit.
+> **Splitting old recordings uses today's live clip quota.** Dating clips today prevents immediate expiry.
 
 ## The boundary of a removal
 
 Name what survives when a familiar label or an old installation could mislead the reader. Choose the axis that separates the outcomes, such as role, client version or prior state.
 
-| After cloud publishing is removed | Existing installations |
+| After removal | Existing installations |
 |---|---|
-| Export preset | Still writes a local file |
-| Previously published entries | Remain visible with a missing add-on message |
-| Stored credentials | Remain on disk until deleted |
+| Export preset | Local file only |
+| Published entries | Visible, add-on missing |
+| Credentials | Remain on disk |
 
 A short boundary can also stand alone.
 
-> Workspace owners can revoke shared links. Files a guest already downloaded stay on their device.
+> Revoking shared links leaves downloaded copies intact.
 
 ## A change of direction
 
 A branch that started with a new Delete button ends with automatic expiry. The title now names expiry. The button screenshot and its instructions can go. The useful fragment is the new rule and its exception.
 
-> **Drafts expire after 30 days without edits.** Opening a draft leaves the clock running. Published pages still have no expiry.
+> **Drafts expire after 30 days without edits.** Views do not reset the clock.

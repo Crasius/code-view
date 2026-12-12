@@ -4,7 +4,7 @@
 
 Give a reviewer the assumption they could challenge. When a sentence explains the decision, an architecture diagram adds little.
 
-> **One archive per published version.** Published files are immutable, so visitors can share the first build. We pay for one stored archive per downloaded version. Drafts still build on demand.
+> Published files never change. Reusing the first build costs **one stored archive per downloaded version**.
 
 ## A contract at the boundary
 
@@ -20,19 +20,17 @@ Show the smallest exchange that lets a reader judge a client change. Here the di
 
 When order or ownership is the hard part, lead with its visible effect. Give the diagram one job. This one explains the gap after a worker crash.
 
-> **A retry can time out again.** The client stops waiting eight minutes before another worker can take over.
+> **Retries can time out again** until the lease expires.
 
 ```mermaid
 sequenceDiagram
     participant C as Client
     participant S as Service
-    C->>S: 0 min · request archive
-    Note over S: Worker takes lease and crashes
-    Note over C: 2 min · client times out
-    C->>S: 3 min · retry
-    Note over S: Lease still held
-    Note over C: 5 min · second timeout
-    Note over S: 10 min · another worker can take over
+    C->>S: Request archive
+    Note over S: Worker crashes with lease
+    Note over C: 2 min · timeout
+    C->>S: Retry
+    Note over S: 10 min · takeover possible
 ```
 
 The timeout is local, so the client gets a note. A response arrow would imply the service sent an error. Where the host cannot render the diagram, a short timeline often fits.
@@ -41,6 +39,6 @@ The timeout is local, so the client gets a note. A response arrow would imply th
 
 The architectural risk may be a temporary mix of versions. Describe the point at which a rollback changes character.
 
-> **Old readers can coexist with new writers until dual writes stop.** After that, a rollback needs a backfill for records written only in the new format.
+> **After dual writes stop, rollback requires a backfill** for new records.
 
-A boundary that changes the release decision stays visible. Recovery commands and secondary paths can sit behind a disclosure.
+Link the recovery procedure if operators need it.

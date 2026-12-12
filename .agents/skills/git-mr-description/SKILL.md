@@ -1,21 +1,25 @@
 ---
 name: git-mr-description
-description: "Use when opening or updating a PR or merge request, including follow-up pushes. Explain the product impact and engineering choices to senior reviewers."
+description: "Use when opening or updating a PR or merge request, including follow-up pushes. Give senior reviewers the outcome in as few words as possible."
 ---
 
-# Write for a decision
+# Make the decision clear at a glance
 
-Give a product owner and a principal engineer enough context to judge the result and its costs without reconstructing the diff. The title names the outcome. Open the body with what the title leaves out. A routine change can end there.
+Write for a five-second scan by a product owner or principal engineer. Aim for **one line, often 10–25 words in the entire body**, even for a large diff. A compact visual can carry the answer on its own.
 
-## Understand the change
+Give the outcome a short title. Pick the single most useful fact it leaves out. Write that first and stop. Go longer only to preserve a consequence that could change the decision. Keep that risk visible.
+
+For “Cache gallery thumbnails on device”, this can be the whole body.
+
+> Repeat visits **1.8 s → 0.4 s** on the test phone. The cache uses up to 100 MB.
+
+## Understand the whole change
 
 Anchor the story in the complete change from the target branch's merge base to the proposed head. Follow the affected behavior across the boundaries that matter, such as a caller, stored state or a failure path. The surrounding code, running product and tests can reveal consequences invisible in the patch. Commit messages are clues to intent. Resolve discrepancies against the actual result.
 
-## Compose around the reader's questions
+## Pick the shortest useful form
 
-Decide what a quick scan must reveal. Put the consequence that could change the verdict where readers will see it, even with details closed. Spend space on choices they cannot infer. If the change is visible, help them find it in the product without a test script.
-
-Use the links below to read just the fragments that help. Mix, trim, rearrange or skip them. Invent a better form when it makes this change easier to judge. The examples illustrate form only. Ground every claim, number and asset in the actual evidence for this request.
+Use a fragment when it saves reading. Combine, adapt, skip or invent forms freely. The questions below are alternatives. Read only what helps. Ground every claim, number and asset in this change.
 
 | Reader's question | Building blocks |
 |---|---|
@@ -24,12 +28,12 @@ Use the links below to read just the fragments that help. Mix, trim, rearrange o
 | Which engineering choice matters here? | [Constraint and cost, contract, timing, rollout](references/decisions.md) |
 | How much do we know? | [Measurements, charts, uncertainty, expandable proof](references/evidence.md) |
 
-For example, a new control may need a location and two views. If using it consumes a shared quota, that cost belongs above the images. Read the title and body together. Can a reader tell what changed, what still applies and what decision matters? Cut repetition and background that cannot change their assessment.
+Let a number, caption or diagram replace prose. A product path can locate a visible change without test instructions. Explain an engineering choice through its consequence. Leave the investigation, per-fix timings, routine checks and follow-up work in their source. Link a key fact directly if needed. Even collapsed text costs attention.
 
 When appearance or interaction is the point, capture it in the actual application at the relevant revisions. Keep comparable captures aligned and free of private data. Generated diagrams can explain verified behavior. If a capture is unavailable, explain the effect in words and flag any material uncertainty. Use accessible captions and crops that remain legible on a phone.
 
 ## Keep one current account
 
-When the change evolves, reassess the title, scope, evidence and visuals together. Replace obsolete claims and images, including links inside collapsed sections. Preserve useful human edits. A change of direction can warrant a complete rewrite. An internal follow-up may leave the whole description accurate.
+If the title and first line carry the decision, cut the rest. Omit a second title. Distinguish new effects from existing behavior. On follow-up pushes, replace stale claims and images, including links inside collapsed sections. Preserve useful human edits. Rework the title and body if the direction changes. An internal follow-up may leave both accurate.
 
 Use the project's publishing flow. Refresh changed assets in the same project and reuse valid links. On GitLab, `glab api -X POST projects/:id/uploads --form "file=@<path>"` returns a project-relative `.url` for the image. Verify that reviewers can access it. Updating the description does not authorize publishing, merging or changing the review state.

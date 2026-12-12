@@ -4,7 +4,7 @@ Choose the views that resolve the question. Use the actual product labels. The c
 
 ## One detail in context
 
-**Invoices › Overdue · Payment received while the list was open**
+**Invoices › Overdue** · Payment received with the list open
 
 A small crop with the status and the affected row can replace two nearly identical screens. Keep enough of the row to identify the invoice. The value of the caption is the event that the still image cannot show.
 
@@ -27,7 +27,7 @@ For wide screens, stack the shots in reading order with a short caption above ea
 A new action may have no useful “before”. Two moments from the proposed version can show both discovery and outcome.
 
 ```markdown
-**Gallery · third thumbnail in the first row**
+**Gallery**
 
 ![A lighthouse among the gallery thumbnails][entry]
 
@@ -38,12 +38,12 @@ A new action may have no useful “before”. Two moments from the proposed vers
 
 Here the same image anchors both shots. A sentence can add what neither frame proves.
 
-> Back closes the viewer and leaves the reader at the same place in the gallery.
+> **Back** restores the gallery's scroll position.
 
 ## When appearance hides the change
 
 For a keyboard fix, a compact path can say more than a static image.
 
-> **Escape** closes the picker → focus returns to **Add member** → **Tab** reaches **Save**.
+> **Esc** → **Add member** regains focus → **Tab** → **Save**
 
 A capture of a single state cannot establish focus order, latency or a screen reader announcement. Use observed behavior or identify what remains unverified. If a capture is missing, never publish a placeholder, a mock-up or a stale view as evidence.
