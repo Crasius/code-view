@@ -1,4 +1,4 @@
-toolkit: ffe7b7a11b33be8ea57d23e3c04b21cdba0839fd
+toolkit: b40b076f4c9fc9d1089a5054d54d036f362bf37d
 mode: update
 has: [windows, claude, codex, dotnet, node, uv, glab, gitleaks, orca, jq]
 answers:
@@ -60,7 +60,7 @@ files:
   .claude/skills/work/SKILL.md: 34a29efec2d708594b1b1507f11b784547aa1a20
   .codex/hooks.json: acaa6de28ccadc2685c57f0f376b5dd2de7bc88a
   .gitleaks.toml: f8e8f48d263f47c57e484cb633785d68d3a54cb4
-  AGENTS.md: 23baeb0f7f675c1f462928622c454eef24b2590b
+  AGENTS.md: a41ae38b79de414def23fe421e3ff2dbbf0f8b16
   CLAUDE.md: d653f2ec661dd643c468b1426d8a3b09d6a8fd71
   README.md: c7a7fe3e3f535b186bc8b77584ab04f445ee7f52
   docs/decisions.md: 43ef225adc997cb1ef928bdab2c4430550b32319
@@ -68,7 +68,7 @@ files:
   docs/repo-structure.md: e1e51238c79a3d387ec0f38630a9a88a4d857514
   scripts/check.sh: 66bb83f72349165c833a8d8d02d5cfd853373e10
   scripts/flow.json: ffc71cb51ba04bde5ee71f496a39b9e75b16a1d8
-  scripts/flow.sh: 7fa99511a44422e7ed3442c7d1978f6cf92bec35
+  scripts/flow.sh: 87824415fb12b12bd05afdb24f1cb84ccf58b514
   scripts/land.sh: cb693576b8cadb1d4fa105509f8b7caa215f4fd1
   scripts/stacks/core.json: c81e021fca6c549a7c62c27168c78fd68576705b
   scripts/worktree.sh: cd698a7885af30fe3d1d5540780fedd3b42c808a

@@ -231,7 +231,8 @@ park() {
     while IFS= read -r p_e; do [ -z "$p_e" ] || set -- "$@" -e "$p_e"; done <<EOF
 $(printf '%s' "$STACKS" | jq -r '.[].seed[]? | (.names[]?), (.paths[]? | "/" + .)')
 EOF
-    p_out=$(g -C "$p_path" clean -fdxq "$@" 2>&1); p_code=$?
+    # Keep root-anchored exclusions such as /rust/target literal when Git Bash calls native git.
+    p_out=$(cd "$p_path" && MSYS_NO_PATHCONV=1 g clean -fdxq "$@" 2>&1); p_code=$?
     p_held=$(printf '%s\n' "$p_out" | sed -e '/failed to remove/!d' -e 's/^warning: failed to remove \([^:]*\):.*$/\1/' | join ', ')
     if [ "$p_code" -ne 0 ] || [ -n "$p_held" ]; then
         LEFT="slot $p_path: held ${p_held:-$(printf '%s' "$p_out" | tr '\n' ' ')}. Stop the process that holds them, then run worktree.sh sweep"; return
