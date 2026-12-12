@@ -4,9 +4,9 @@ Choose the views that resolve the question. Use the actual product labels. The c
 
 ## One detail in context
 
-Invoices › **Overdue**
+Paid invoices now leave the overdue list without a refresh.
 
-Payment received with the list open
+Invoices › **Overdue**
 
 A small crop with the status and the affected row can replace two nearly identical screens. Keep enough of the row to identify the invoice. The value of the caption is the event that the still image cannot show.
 
@@ -17,11 +17,11 @@ A redesign is easiest to judge with the same data, theme, viewport and crop at t
 Two compact controls can fit side by side. This Markdown fragment uses reference labels. Bind them to the uploaded images in the body.
 
 ```markdown
+The whole card now stops capture.
+
 | Before | After |
 |---|---|
 | ![Timer above a small square Stop button][old] | ![The same timer inside a highlighted Recording card][new] |
-
-The whole card now stops capture.
 ```
 
 For wide screens, stack the shots in reading order with a short caption above each. Keep the originals accessible at full size.
@@ -31,6 +31,8 @@ For wide screens, stack the shots in reading order with a short caption above ea
 A new action may have no useful “before”. Two moments from the proposed version can show both discovery and outcome.
 
 ```markdown
+Photos open full screen without losing your place in the gallery.
+
 **Gallery**
 
 ![A lighthouse among the gallery thumbnails][entry]
@@ -40,15 +42,14 @@ A new action may have no useful “before”. Two moments from the proposed vers
 ![The same lighthouse fills the viewer with its caption below][result]
 ```
 
-Here the same image anchors both shots. A sentence can add what neither frame proves.
-
-> **Back** restores the gallery's scroll position.
+Here the same image anchors both shots. Verify that **Back** restores the gallery's scroll position before claiming it in the opening sentence.
 
 ## When appearance hides the change
 
-For a keyboard fix, a compact path can say more than a static image.
+For a keyboard fix, the sentence gives the benefit. The path shows the exact focus order.
 
-- **Esc** returns focus to Add member.
-- **Tab** moves focus to Save.
+Closing the picker keeps keyboard focus in the form.
+
+> **Esc** → **Add member** regains focus → **Tab** → **Save**
 
 A capture of a single state cannot establish focus order, latency or a screen reader announcement. Use observed behavior or identify what remains unverified. If a capture is missing, never publish a placeholder, a mock-up or a stale view as evidence.

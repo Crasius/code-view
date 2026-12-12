@@ -6,18 +6,24 @@ A single observation can establish feasibility. Include the input, conditions an
 
 > Local export produced **1,200 PDFs in 11 s** before delivery.
 
-When several fixes move one outcome, report the combined effect. Put each measurement on its own row. One shared caption gives the conditions.
+When several fixes move one outcome, report the combined effect. A single comparison fits in the opening sentence.
+
+> With 8 workers, timeouts fell from **18 to 2** per 500 requests.
+
+If batch time also matters, let the opening sentence set the context for both rows.
+
+Eight workers now finish 500 requests faster with fewer timeouts.
 
 | Local run | Before | After |
 |---|---:|---:|
 | Timeouts | 18 | **2** |
 | Batch time | 42 s | **35 s** |
 
-500 requests with 8 workers.
-
 ## When the average hides the cost
 
-Choose the axis where the decision changes. Here the common case improves at the expense of the slowest requests.
+Choose the axis where the decision changes. State the trade-off and let the rows carry the measurements.
+
+Median search time fell, but **P99 rose by 50%**.
 
 | Search | Before | After |
 |---|---:|---:|
@@ -30,14 +36,14 @@ Same 10,000 queries, warm local index.
 
 When the question is whether a limit is crossed, make the limit visible. Label values directly. A small chart can work in plain text.
 
+Excluding packages brings the archive under the upload limit.
+
 ```text
 Local archive size · GiB
                          ↓ 1 GiB cap
 With packages  ████████████  1.2
 Without        ██████        0.6
 ```
-
-> CI time saved remains unmeasured.
 
 Keep measured values and forecasts visually distinct. A generated chart can show a distribution or a trend when the data supports it. Keep the units, conditions and takeaway legible without color or hover.
 
