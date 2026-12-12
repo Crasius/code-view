@@ -4,22 +4,27 @@
 
 A single observation can establish feasibility. Include the input, conditions and useful result. A comparison needs a comparable baseline.
 
-> **1,200 PDFs in 11 s** · local export, delivery excluded.
+> Local export produced **1,200 PDFs in 11 s** before delivery.
 
-When several fixes move one outcome, report the combined effect. Per-fix timings belong with the measurement. Two related numbers can fit on one line.
+When several fixes move one outcome, report the combined effect. Put each measurement on its own row. One shared caption gives the conditions.
 
-> **Timeouts 18 → 2** · batch **42 → 35 s** · 500 requests, 8 workers
+| Local run | Before | After |
+|---|---:|---:|
+| Timeouts | 18 | **2** |
+| Batch time | 42 s | **35 s** |
+
+500 requests with 8 workers.
 
 ## When the average hides the cost
 
 Choose the axis where the decision changes. Here the common case improves at the expense of the slowest requests.
 
-| Search latency | Previous | Proposed |
+| Search | Before | After |
 |---|---:|---:|
 | Median | 240 ms | **85 ms** |
-| 99th percentile | 1.2 s | **1.8 s** |
+| P99 | 1.2 s | **1.8 s** |
 
-> Same 10,000 queries, warm local index.
+Same 10,000 queries, warm local index.
 
 ## A threshold worth seeing
 

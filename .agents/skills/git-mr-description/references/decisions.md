@@ -4,17 +4,20 @@
 
 Give a reviewer the assumption they could challenge. When a sentence explains the decision, an architecture diagram adds little.
 
-> Published files never change. Reusing the first build costs **one stored archive per downloaded version**.
+Published files never change, so downloads can share one build.
+
+**Storage cost** · One archive per downloaded version.
 
 ## A contract at the boundary
 
 Show the smallest exchange that lets a reader judge a client change. Here the difference is what a retry means.
 
-| Request | Response | Client consequence |
-|---|---|---|
-| First submission | `202` and a job URL | Follow that job |
-| Same key and payload | Same job URL | Safe to retry a lost response |
-| Same key, changed payload | `409` | A new submission needs a new key |
+Retries with the same key
+
+| Payload | Result |
+|---|---|
+| Same | Original job URL |
+| Changed | `409` · use a new key |
 
 ## Two clocks, one failure
 
@@ -39,6 +42,6 @@ The timeout is local, so the client gets a note. A response arrow would imply th
 
 The architectural risk may be a temporary mix of versions. Describe the point at which a rollback changes character.
 
-> **After dual writes stop, rollback requires a backfill** for new records.
+> **Rollback requires a backfill** once dual writes stop.
 
 Link the recovery procedure if operators need it.

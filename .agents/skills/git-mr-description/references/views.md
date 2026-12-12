@@ -4,7 +4,9 @@ Choose the views that resolve the question. Use the actual product labels. The c
 
 ## One detail in context
 
-**Invoices › Overdue** · Payment received with the list open
+Invoices › **Overdue**
+
+Payment received with the list open
 
 A small crop with the status and the affected row can replace two nearly identical screens. Keep enough of the row to identify the invoice. The value of the caption is the event that the still image cannot show.
 
@@ -15,9 +17,11 @@ A redesign is easiest to judge with the same data, theme, viewport and crop at t
 Two compact controls can fit side by side. This Markdown fragment uses reference labels. Bind them to the uploaded images in the body.
 
 ```markdown
-| Before · separate Stop button | After · the whole card stops capture |
+| Before | After |
 |---|---|
 | ![Timer above a small square Stop button][old] | ![The same timer inside a highlighted Recording card][new] |
+
+The whole card now stops capture.
 ```
 
 For wide screens, stack the shots in reading order with a short caption above each. Keep the originals accessible at full size.
@@ -44,6 +48,7 @@ Here the same image anchors both shots. A sentence can add what neither frame pr
 
 For a keyboard fix, a compact path can say more than a static image.
 
-> **Esc** → **Add member** regains focus → **Tab** → **Save**
+- **Esc** returns focus to Add member.
+- **Tab** moves focus to Save.
 
 A capture of a single state cannot establish focus order, latency or a screen reader announcement. Use observed behavior or identify what remains unverified. If a capture is missing, never publish a placeholder, a mock-up or a stale view as evidence.

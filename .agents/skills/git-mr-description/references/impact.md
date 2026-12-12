@@ -14,30 +14,32 @@ For a bug fix, the narrow condition often tells the whole story.
 
 Use the labels people see. The path can double as the caption of a screenshot.
 
-> Library › Recording › **Split into clips** · The original stays in the library.
+Library › Recording › **Split into clips**
+
+The original stays in the library.
 
 When a single rule changes several surfaces, let the paths carry the comparison.
 
-| Where | What changes |
-|---|---|
-| Inbox › Mentions | Muted threads leave the unread count |
-| Search | Still searchable |
-| Email digest | Direct mentions still arrive |
+Muted threads
+
+- **Inbox** skips them in unread counts.
+- **Search** still lists them.
+- **Email** still sends direct mentions.
 
 ## A consequence easy to miss
 
 Give a surprising constraint more visual weight than the feature that triggers it. A native quote can carry the point on a small screen.
 
-> **Splitting old recordings uses today's live clip quota.** Dating clips today prevents immediate expiry.
+> Splitting old recordings uses **today's live clip quota**.
 
 ## The boundary of a removal
 
 Name what survives when a familiar label or an old installation could mislead the reader. Choose the axis that separates the outcomes, such as role, client version or prior state.
 
-| After removal | Existing installations |
+| After removal | What stays |
 |---|---|
 | Export preset | Local file only |
-| Published entries | Visible, add-on missing |
+| Published links | Still listed |
 | Credentials | Remain on disk |
 
 A short boundary can also stand alone.
