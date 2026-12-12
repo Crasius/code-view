@@ -8,7 +8,7 @@ description: "Simplified English for agent text, the German report with a tick p
 Every text an agent writes has one goal: the reader gets one meaning on the first pass. The word list is in [references/words.md](references/words.md).
 
 ## Scope
-- Covered: code comments, commit messages, merge request text, docs, rules, skills, agent prompts and reports.
+- Covered: code comments, commit messages, docs, rules, skills, agent prompts and reports. PR and merge request descriptions have their own skill, `git-mr-description`.
 - Exempt: text the product shows to its users (written for its audience in the product language), quoted material and identifiers.
 
 ## Simplified English
