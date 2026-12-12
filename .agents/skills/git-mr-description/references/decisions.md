@@ -12,7 +12,7 @@ Published files never change, so downloads can share one build.
 
 Show the smallest exchange that lets a reader judge a client change. Here the difference is what a retry means.
 
-Retries with the same key
+Reusing a key is safe only for an identical request.
 
 | Payload | Result |
 |---|---|

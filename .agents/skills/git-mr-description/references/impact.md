@@ -14,13 +14,13 @@ For a bug fix, the narrow condition often tells the whole story.
 
 Use the labels people see. The path can double as the caption of a screenshot.
 
-Library › Recording › **Split into clips**
+Splitting a recording keeps the original in your library.
 
-The original stays in the library.
+Library › Recording › **Split into clips**
 
 When a single rule changes several surfaces, let the paths carry the comparison.
 
-Muted threads
+Muting a thread now affects only the unread count.
 
 - **Inbox** skips them in unread counts.
 - **Search** still lists them.
@@ -35,6 +35,8 @@ Give a surprising constraint more visual weight than the feature that triggers i
 ## The boundary of a removal
 
 Name what survives when a familiar label or an old installation could mislead the reader. Choose the axis that separates the outcomes, such as role, client version or prior state.
+
+Removing the add-on leaves shared links and credentials behind.
 
 | After removal | What stays |
 |---|---|
