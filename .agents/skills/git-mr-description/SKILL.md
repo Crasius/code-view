@@ -5,21 +5,28 @@ description: "Use when opening or updating a PR or merge request, including foll
 
 # Write for a decision
 
-Give a product owner and a principal engineer enough context to judge the result and its costs without reconstructing the diff. The title names the outcome. The body earns its space by showing what the title leaves out.
+Give a product owner and a principal engineer enough context to judge the result and its costs without reconstructing the diff. The title names the outcome. Open the body with what the title leaves out. A routine change can end there.
 
 ## Understand the change
 
 Anchor the story in the complete change from the target branch's merge base to the proposed head. Follow the affected behavior across the boundaries that matter, such as a caller, stored state or a failure path. The surrounding code, running product and tests can reveal consequences invisible in the patch. Commit messages are clues to intent. Resolve discrepancies against the actual result.
 
-## Choose what makes it clear
+## Compose around the reader's questions
 
-Make the consequence easy to spot when skimming, including a limit or trade-off that could change the verdict. Give depth to decisions a reader cannot infer. A routine update can be one sentence. Choose the form and order that fit this change. These are possibilities, not sections to fill.
+Decide what a quick scan must reveal. Put the consequence that could change the verdict where readers will see it, even with details closed. Spend space on choices they cannot infer. If the change is visible, help them find it in the product without a test script.
 
-- A short location in the product and matching before/after views can explain a redesign. For a new interaction, the entry point and resulting state may tell more. Let the reader find it without a test script.
-- For a design choice, show what makes it viable and what it costs. A timeline can expose why a client times out while the server still owns the job.
-- A removal can leave existing data or installations behind. A comparison can make that boundary obvious. For performance claims, distinguish measured results from projections and name the conditions.
+Use the links below to read just the fragments that help. Mix, trim, rearrange or skip them. Invent a better form when it makes this change easier to judge. The examples illustrate form only. Ground every claim, number and asset in the actual evidence for this request.
 
-Product images come from the actual application at the relevant revisions. Keep comparable captures aligned and free of private data. Generated diagrams can explain verified behavior. If a capture is unavailable, explain the effect in words and flag any material uncertainty. Use accessible captions and crops that remain legible on a phone.
+| Reader's question | Building blocks |
+|---|---|
+| What changes for whom? | [One-line effect, locations, consequences, scope](references/impact.md) |
+| What will I see or do differently? | [Focused crop, before and after, entry and result](references/views.md) |
+| Which engineering choice matters here? | [Constraint and cost, contract, timing, rollout](references/decisions.md) |
+| How much do we know? | [Measurements, charts, uncertainty, expandable proof](references/evidence.md) |
+
+For example, a new control may need a location and two views. If using it consumes a shared quota, that cost belongs above the images. Read the title and body together. Can a reader tell what changed, what still applies and what decision matters? Cut repetition and background that cannot change their assessment.
+
+When appearance or interaction is the point, capture it in the actual application at the relevant revisions. Keep comparable captures aligned and free of private data. Generated diagrams can explain verified behavior. If a capture is unavailable, explain the effect in words and flag any material uncertainty. Use accessible captions and crops that remain legible on a phone.
 
 ## Keep one current account
 
