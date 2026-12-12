@@ -2,7 +2,7 @@
 # land.sh: the only writer of main. Brings a task in and cleans up in one command: lock, merge the base into the task,
 # check, deliver, fast-forward the main checkout, park the slot (trim and keep only the build folders, detach it at the
 # landed base, delete the branch) for the next task, then run worktree.sh sweep (exit 0 stays: the land counts).
-#   land.sh <task> [--hold] [--go] [--title <text>]   --title: title of a new request; default: the first own commit subject.
+# --mr reads the title and body from stdin. --publish updates an open request without starting a merge.
 # With land "auto" (flow.json) every merge is automatic: land sets auto-merge on the head, and the request merges on
 # its green pipeline. --hold (recorded for the task; an old 'accept' record counts too) waits for the green pipeline and
 # stops with exit 5 instead: for a look at the review environment, or for an owner who accepts the feature first. Every
@@ -11,18 +11,19 @@
 # Mode at run time: local (no origin), direct (origin, no tracked .gitlab-ci.yml), mr (origin and .gitlab-ci.yml); --hold
 # needs mr. A merged request is this task's only when its head is the local tip; the record 'landed' marks it, so
 # worktree.sh also parks a squash-merged task. Pipeline waits: one glab call per 30 s.
-# Exit: 0 landed and clean, 1 stopped before delivery (fix, run again), 2 usage, 3 lock wait over lock_minutes,
+# Exit: 0 landed and clean (or --publish finished), 1 stopped before delivery, 2 usage, 3 lock wait over lock_minutes,
 #       4 landed but cleanup incomplete (names the leftover), 5 the request is held or waits for a human review.
 FLOW_NAME=land
 case $0 in */*) SCRIPTS=${0%/*} ;; *) SCRIPTS=. ;; esac
 SCRIPTS=$(cd "$SCRIPTS" && pwd)
 . "$SCRIPTS/flow.sh"
 flow_init
-usage='usage: land.sh <task> [--hold] [--go] [--title <text>]'
-Task= Hold= Go= Title= Rest=
+usage='usage: land.sh <task> [--hold] [--go] [--title <text>] [--mr | --keep-mr] [--publish]'
+Task= Hold= Go= Title= Rest= WriteMR= KeepMR= Publish=
 while [ $# -gt 0 ]; do
     case $1 in
     --title) [ $# -ge 2 ] || die "$usage" 2; Title=$2; shift ;;
+    --mr) WriteMR=1 ;; --keep-mr) KeepMR=1 ;; --publish) Publish=1 ;;
     --hold) Hold=1 ;; --go) Go=1 ;;
     -*) Rest=1 ;;
     *) if [ -z "$Task" ]; then Task=$1; else Rest=1; fi ;;
@@ -37,6 +38,17 @@ find_slot "$Task" || die "no slot has task '$Task'; start one with worktree.sh n
 wt=$SLOT_PATH; slotName=$SLOT_NAME
 if [ -z "$HasOrigin" ]; then mode=local; elif ok -C "$wt" ls-files --error-unmatch .gitlab-ci.yml; then mode=mr; else mode=direct; fi
 [ -z "$held" ] || [ "$mode" = mr ] || die "--hold needs a merge request pipeline that deploys a review environment; this task lands in $mode mode" 2
+[ -z "$Publish$WriteMR$KeepMR" ] || [ "$mode" = mr ] || die "MR options need a GitLab pipeline" 2
+[ "$mode" != mr ] || [ -z "$Title" ] || die "use --mr to supply the current title and description together" 2
+[ -z "$Publish" ] || [ -z "$Go$Hold" ] || die "$usage" 2
+if [ -n "$WriteMR" ]; then
+    [ -z "$Title$KeepMR" ] || die "$usage" 2
+    IFS= read -r Title || die "--mr needs a title on line one and the description below it" 2
+    Title=${Title%"$(printf '\r')"}
+    Body=$(sed 's/\r$//; 1{/^[[:space:]]*$/d;}') || die "reading MR text failed"
+    case $Title in *[![:space:]]*) ;; *) die "empty merge request title" 2 ;; esac
+    case $Body in *[![:space:]]*) ;; *) die "empty merge request description" 2 ;; esac
+fi
 [ "$mode" != mr ] || command -v glab >/dev/null 2>&1 || die 'mr mode needs glab (https://gitlab.com/gitlab-org/cli#installation); the owner runs glab auth login'
 enter_lock land $((LockMinutes * 60)) "land $Task" || die "land.lock wait over $LockMinutes min; held by: $(lock_owner land)" 3
 into=$(record "$Task" base)
@@ -54,11 +66,12 @@ done
 active='"created","waiting_for_resource","preparing","pending","running"'
 find_request() {
     # REQ: the first request of this branch in state $1; with $2 only one with that head (an older task of the name is not this).
-    # One glab call and one jq; a failed call or a reply that is no list gives none.
     REQ=
-    api "projects/:id/merge_requests?source_branch=$Task&target_branch=$Base&state=$1&per_page=100" || return 0
-    REQ=$(jqa -c --arg s "${2:-}" 'if type == "array" then [.[] | objects | select(has("sha")) | select($s == "" or .sha == $s)][0] // empty else empty end')
+    api "projects/:id/merge_requests?source_branch=$Task&target_branch=$Base&state=$1&per_page=100" &&
+        REQ=$(jqa -c --arg s "${2:-}" 'if type == "array" then [.[] | objects | select(has("sha")) | select($s == "" or .sha == $s)][0] // "" else error("expected list") end') ||
+        die "cannot read $1 requests for $Task: $API_TEXT"
 }
+mr_hash() { printf '%s\n%s\n' "$1" "$2" | git hash-object --stdin; }
 wait_pipeline() {
     # STATUS of pipeline $1 once it ends; reads it every 30 s, at most lock_minutes. A rerun finds the same pipeline.
     w_rounds=$((LockMinutes * 2))
@@ -106,7 +119,9 @@ if [ "$mode" = mr ]; then
     [ "$(jqa .only_allow_merge_if_pipeline_succeeds)" = true ] ||
         die "the project must require a green pipeline for a merge. Owner action:$NL  glab api -X PUT projects/:id -f only_allow_merge_if_pipeline_succeeds=true"
     case "$(jqa '.squash_option // ""')" in always | default_on) Squash=true ;; esac
-    find_request merged "$(g -C "$wt" rev-parse HEAD)"; merged=$REQ
+    tip=$(g -C "$wt" rev-parse HEAD)
+    find_request merged "$tip"; merged=$REQ
+    [ -z "$Publish" ] || [ -z "$merged" ] || die "the request for $tip already merged"
 fi
 [ -n "$merged" ] || [ -n "$(g -C "$Main" rev-list --no-merges "refs/heads/$Base..refs/heads/$Task")" ] || die "'$Task' has no own commit; remove it with worktree.sh drop $Task"
 [ -n "$Title" ] || Title=$(g -C "$Main" log --reverse --no-merges --format=%s "refs/heads/$Base..refs/heads/$Task" | head -n 1)
@@ -136,21 +151,54 @@ while [ -z "$merged" ] && [ -z "$landed" ]; do
         g -C "$Main" merge --ff-only --quiet "$landed" || { [ "$mode" != direct ] || die "pushed $(short "$landed") to origin/$Base, so the change is landed, but git merge --ff-only failed in $Main. Fix: git -C $Main merge --ff-only $landed, then worktree.sh sweep" 4; die "git merge --ff-only $landed failed in $Main"; }
         break
     fi
-    # No ci.skip: the root workflow rules start no pipeline for a branch push, and ci.skip would list a skipped one.
+    # Check before pushing. A failed edit must not turn a retry into permission to merge stale text.
+    find_request opened; request=$REQ
+    previous=$(record "$Task" mr) || previous=
+    if [ -z "$request" ]; then
+        [ -z "$Publish" ] || die "--publish needs an open merge request"
+        [ -n "$WriteMR" ] || die "new merge request: run with --mr and pipe the title and body (skill git-mr-description)"
+    else
+        iid=$(json "$request" .iid); remote=$(json "$request" .sha)
+        oldTitle=$(json "$request" .title); oldBody=$(json "$request" .description)
+        oldHash=$(mr_hash "$oldTitle" "$oldBody")
+        known=${previous:-$remote:$iid:$oldHash}
+        if [ -z "$KeepMR$WriteMR" ] && [ "$attempt" = 1 ] && [ "$known" != "$tip:$iid:$oldHash" ]; then
+            die "changed head: use --mr for the current title and body or --keep-mr if both still fit"
+        fi
+        if [ -n "$WriteMR" ]; then
+            if [ "$(json "$request" .draft)" = true ]; then
+                case $Title in Draft:*|'[Draft]'*|'(Draft)'*) ;; *) Title="Draft: $Title" ;; esac
+            fi
+            if [ "$(mr_hash "$Title" "$Body")" != "$oldHash" ]; then
+                case $previous in ''|*:"$iid:$oldHash") ;; *)
+                    die "!$iid was edited elsewhere. Reconcile its live text first, then use --keep-mr to adopt it." ;;
+                esac
+                set_record "$Task" mr "pending:$iid:$oldHash"
+            fi
+        fi
+    fi
     g -C "$wt" push --quiet origin "HEAD:refs/heads/$Task" ||
         die "push of $Task rejected: origin has $(git -C "$wt" ls-remote origin "refs/heads/$Task" | cut -f1), this worktree $head. Merge origin/$Task in $wt, then run land again"
-    find_request opened; request=$REQ
     if [ -z "$request" ]; then
-        file="$wt/tmp/land-description.md"
-        g -C "$wt" log --no-merges --reverse --format='### %s%n%n%b' "$source..HEAD" >"$file"
         set --; [ "$Squash" = false ] || set -- --squash-before-merge
-        created=$(cd "$wt" && glab mr create --source-branch "$Task" --target-branch "$Base" --title "Merge $Task: $Title" --description-file "$file" --remove-source-branch "$@" --yes 2>&1)
+        created=$(cd "$wt" && printf '%s\n' "$Body" | glab mr create --source-branch "$Task" --target-branch "$Base" --title "$Title" --description-file - --remove-source-branch "$@" --yes 2>&1)
         iid=$(printf '%s\n' "$created" | sed -n 's|.*/merge_requests/\([0-9][0-9]*\).*|\1|p' | head -n 1)
         [ -n "$iid" ] || die "glab mr create gave no merge request: $created"
         api "projects/:id/merge_requests/$iid" && is_object || die "reading merge request !$iid failed: $API_TEXT"
         request=$API_TEXT
+    elif [ -n "$WriteMR" ] && [ "$(mr_hash "$Title" "$Body")" != "$oldHash" ]; then
+        api "projects/:id/merge_requests/$iid" && is_object && [ "$(jqa .state)" = opened ] &&
+            [ "$(mr_hash "$(jqa .title)" "$(jqa '.description // ""')")" = "$oldHash" ] ||
+            die "cannot confirm unchanged text on open !$iid after push; reconcile the live request"
+        payload=$(printf '%s' "$Body" | jq -Rs --arg title "$Title" '{title: $title, description: .}') || die "encoding MR text failed"
+        API_TEXT=$(cd "$Main" && printf '%s' "$payload" | glab api -X PUT "projects/:id/merge_requests/$iid" -H 'Content-Type: application/json' --input - 2>&1) &&
+            is_object || die "updating !$iid failed: $API_TEXT"
+        request=$API_TEXT
     fi
     mrPath="projects/:id/merge_requests/$(json "$request" .iid)"; url=$(json "$request" .web_url)
+    current="$head:$iid:$(mr_hash "$(json "$request" .title)" "$(json "$request" .description)")"
+    [ "$current" = "$previous" ] || set_record "$Task" mr "$current"
+    [ -z "$Publish" ] || { say "published $(short "$head"): $url"; exit 0; }
     [ "$Land" != review ] || { say "merge request waits for review: $url. Run land again after the merge."; exit 5; }
     # GitLab starts a merge request pipeline when the request opens and on each push. Land takes the newest pipeline of
     # the request for the head commit that runs or passed (a new request gets 20 s to start it) and creates one only when

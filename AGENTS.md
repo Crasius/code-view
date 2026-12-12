@@ -102,5 +102,5 @@ One line per part where a wrong change is expensive: what breaks and how it is u
 - Access tokens belong to the owner and live in the system token store. Never commit `.env`, keys or token files; `.gitignore` and `.agents/hooks/repo-check.sh` catch the common names.
 
 ## Toolkit
-Set up from devtools/ai-toolkit at 0de8445. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
+Set up from devtools/ai-toolkit at ffe7b7a. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
 Without the toolkit skill: read `<toolkit>/START.md`. `<toolkit>` is `$AI_TOOLKIT_HOME`, else `~/ai-toolkit`; neither exists: ask the owner, then clone `https://gitlab.elyse.cc/devtools/ai-toolkit.git`.

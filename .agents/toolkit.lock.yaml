@@ -1,6 +1,6 @@
-toolkit: 0de844536c9ad1928d293786fdfd742851a4b9bf
+toolkit: ffe7b7a11b33be8ea57d23e3c04b21cdba0839fd
 mode: update
-has: [windows, gitlab, claude, codex, dotnet, node, uv, glab, gitleaks, orca, jq]
+has: [windows, claude, codex, dotnet, node, uv, glab, gitleaks, orca, jq]
 answers:
   purpose: {value: "Code View is a desktop app for reviewing pull requests on GitHub, GitLab and Azure DevOps.", source: described}
   kind: {value: desktop, source: detected}
@@ -22,7 +22,7 @@ files:
   .agents/hooks/history-guard.sh: bfa8a77045d50f9ed276a4a2dea487c363af07b6
   .agents/hooks/pre-shell.sh: d3c61121daad3d19dc06455d6b50e579a17e13ab
   .agents/hooks/repo-check.sh: e8846b3c57b2d6e1584797e7a94a13ecf7d14819
-  .agents/rules/change-loop.md: c52377f99eb073b407ed75ab30c8ac001295bcb0
+  .agents/rules/change-loop.md: 1241a811c44322e267352c4fd3ed548b0adbe400
   .agents/rules/ci.md: 3afc8bc2408a1be751ad373ab5c5fca98d7ccd47
   .agents/rules/desktop.md: 27e796b1ef61fee0aa2707425e7c4d9e8249ca33
   .agents/rules/egui.md: d08afb029d35c77a6b97ce2eebe9db46a3936f91
@@ -32,12 +32,13 @@ files:
   .agents/rules/rust.md: c6b4e4c05847e296b8666dbd59bb9dbe3ed25854
   .agents/rules/windows-host.md: 0d0543c38712b6e04891a67051b6ee4fa678758c
   .agents/rules/windows-node.md: 5a9ceb59ec38aa04197bb17bcb43cbadacfc1bd1
+  .agents/skills/git-mr-description/SKILL.md: 00f04c532ee74c6e089d2103993a6d29f8fb78f3
   .agents/skills/work-review/SKILL.md: f856ce7ccb86b049d16f1c42635f15b23c9df9b5
   .agents/skills/work-review/references/refactor.md: 65d422e8d2b728f8bdef0c6bfa52f2e1351210f9
   .agents/skills/work-review/references/smells.md: b129adea08ee98b646f25362e7c34f53931d6c04
   .agents/skills/work-skills/SKILL.md: ed519df0699d578a372c7f7182ba3bbbc0a16087
   .agents/skills/work-skills/references/formats.md: 0beec22d7ac22bcec4223edbe19215b3537c83b5
-  .agents/skills/work-writing/SKILL.md: 91c171b6c44050136917cc4e6a344e857e288c0a
+  .agents/skills/work-writing/SKILL.md: 38cdf38afde80d62396f03b7f65a2c44cc8c81cc
   .agents/skills/work-writing/references/words.md: 991565a8c8ea664e1dc8a7eec3193ad410b684da
   .agents/skills/work/SKILL.md: 8629d18718fdf6c303b183b0889e60ed57267604
   .agents/skills/work/references/tests.md: 0b03d278dfec3ad9e75817f4078140b9c44f027a
@@ -52,13 +53,14 @@ files:
   .claude/rules/windows-host.md: c7576ae5ebd4d85efc33990c99fd31e08b3b9063
   .claude/rules/windows-node.md: ab8fadfc1c3616040fd3e036f99f22f23f1c263c
   .claude/settings.json: f0cd6a29f453b9e0779b606c2aba26735a2dfc9d
+  .claude/skills/git-mr-description/SKILL.md: c8c9caeee402f5a326bec3cafa6f523a55e329c2
   .claude/skills/work-review/SKILL.md: 805dce4842288710afa15c04263f1efadb7e9f1e
   .claude/skills/work-skills/SKILL.md: 8a633bcf870abc1051c0b6d84f85634292b8f914
   .claude/skills/work-writing/SKILL.md: 58fd7991b6197129fd530fbd8d0c255922d482c9
   .claude/skills/work/SKILL.md: 34a29efec2d708594b1b1507f11b784547aa1a20
   .codex/hooks.json: acaa6de28ccadc2685c57f0f376b5dd2de7bc88a
   .gitleaks.toml: f8e8f48d263f47c57e484cb633785d68d3a54cb4
-  AGENTS.md: 76dd9d84358dd5b065281010815dd4ca4247391b
+  AGENTS.md: 23baeb0f7f675c1f462928622c454eef24b2590b
   CLAUDE.md: d653f2ec661dd643c468b1426d8a3b09d6a8fd71
   README.md: c7a7fe3e3f535b186bc8b77584ab04f445ee7f52
   docs/decisions.md: 43ef225adc997cb1ef928bdab2c4430550b32319
@@ -67,7 +69,7 @@ files:
   scripts/check.sh: 66bb83f72349165c833a8d8d02d5cfd853373e10
   scripts/flow.json: ffc71cb51ba04bde5ee71f496a39b9e75b16a1d8
   scripts/flow.sh: 7fa99511a44422e7ed3442c7d1978f6cf92bec35
-  scripts/land.sh: 43f37962c28eac61893b47d5aceb5b246ad2f327
+  scripts/land.sh: cb693576b8cadb1d4fa105509f8b7caa215f4fd1
   scripts/stacks/core.json: c81e021fca6c549a7c62c27168c78fd68576705b
   scripts/worktree.sh: cd698a7885af30fe3d1d5540780fedd3b42c808a
-applied: 2026-12-11
+applied: 2026-12-12
