@@ -1,6 +1,8 @@
 # What will I see or do differently?
 
-Use the project's UI rules to locate the screenshots from the change, including ignored output in the task and main checkouts. Match the files to the render or test that produced them. Inspect them for private data and stale controls. If needed, use the project's capture method with sample data. Keep local outputs out of git.
+Look in the project's UI check output, including ignored captures in the task and main checkouts. Match each image to the revision and state that produced it. Open it and check for private data and stale controls. Keep local outputs out of git.
+
+When the live app is unavailable, a component test can supply the view. Render the shipped component with its styles and sample data, then capture that output. Verify behavior separately. A rendered return link alone cannot prove that the selection survives.
 
 Crop to a recognizable landmark and the change. Check labels at phone width and keep the full image accessible. Use product labels in paths and describe the relevant difference in alt text. A generated diagram can explain behavior, but only product captures show the UI.
 
@@ -44,9 +46,23 @@ Photos open full screen without losing your place in the gallery.
 ![The same lighthouse fills the viewer with its caption below][result]
 ```
 
-Here the same image anchors both shots. Verify that **Back** restores the gallery's scroll position before claiming it in the opening sentence.
+Here the same image anchors both shots. Verify that **Back** restores the gallery's scroll position before claiming it in the opening sentence. If the controls already identify each state, let the images stand without captions.
 
-Sometimes one active state answers both questions. Here the editor reveals its save actions after the first edit. Bind `[edit]` to the capture of that state.
+## A second perspective
+
+Suppose the same change also gives photographers a new way to edit captions. Keep the viewer's journey together. Add a crop of the editing controls with the same photo as a landmark.
+
+```markdown
+**Studio** › **Captions** · One caption applies to every album.
+
+![The lighthouse in the caption editor with its two albums listed][editor]
+```
+
+If only the viewer changed, the existing editor adds nothing. If the editor simply opens the same viewer, reuse the first image and name the second entry point.
+
+## One frame with a choice
+
+Sometimes one active state shows both the edit and the choices it unlocks. Bind `[edit]` to the capture of that state.
 
 ```markdown
 Copies keep the original photo's **album and rating**.
