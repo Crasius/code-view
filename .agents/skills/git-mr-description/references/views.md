@@ -48,17 +48,23 @@ Photos open full screen without losing your place in the gallery.
 
 Here the same image anchors both shots. Verify that **Back** restores the gallery's scroll position before claiming it in the opening sentence. If the controls already identify each state, let the images stand without captions.
 
-## A second perspective
+## A workflow with its own decision
 
-Suppose the same change also gives photographers a new way to edit captions. Keep the viewer's journey together. Add a crop of the editing controls with the same photo as a landmark.
+Suppose the gallery change also lets photographers edit a caption across several albums. The viewer shots explain navigation. Photographers need to know who will see an edit, when it takes effect and how the product handles a failed save.
 
 ```markdown
-**Studio** › **Captions** · One caption applies to every album.
+### Studio · Shared captions
+
+A photo now owns its caption. Editing it once updates every album that contains the photo. The editor lists the affected albums before you publish.
 
 ![The lighthouse in the caption editor with its two albums listed][editor]
+
+**Preview** shows the draft in the selected album. Visitors still see the published caption.
+
+**Publish** updates both albums together. If the save fails, both keep the old caption and the draft stays open for another attempt.
 ```
 
-If only the viewer changed, the existing editor adds nothing. If the editor simply opens the same viewer, reuse the first image and name the second entry point.
+The photo ties the views together. The text explains the reach of a change and the cost of sharing a caption. If the editor simply opens the same viewer, naming the second entry point can be enough.
 
 ## One frame with a choice
 
