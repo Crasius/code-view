@@ -1,4 +1,4 @@
-toolkit: 9040f673a61f62e4a97f568d04808165b0a4ab5d
+toolkit: 775f769905762851e421fbf0728f5a2e733efb67
 mode: update
 has: [windows, claude, codex, dotnet, node, uv, glab, gitleaks, orca, jq]
 answers:
@@ -32,9 +32,9 @@ files:
   .agents/rules/rust.md: c6b4e4c05847e296b8666dbd59bb9dbe3ed25854
   .agents/rules/windows-host.md: 0d0543c38712b6e04891a67051b6ee4fa678758c
   .agents/rules/windows-node.md: 5a9ceb59ec38aa04197bb17bcb43cbadacfc1bd1
-  .agents/skills/git-mr-description/SKILL.md: 0c96a06fa2bc5b9f12923fe6fbef6ffd6a9d6d14
+  .agents/skills/git-mr-description/SKILL.md: 5d8ae8e2eb554072f0fd6e84f47d4c7a138d112d
   .agents/skills/git-mr-description/references/decisions.md: 05f439db156801c59afaa9740cae38f13ad7bf9e
-  .agents/skills/git-mr-description/references/evidence.md: 4a4bbfa5fde60a3678ecd378cbb80d963d3ca477
+  .agents/skills/git-mr-description/references/evidence.md: baaac0b00d5a1c6b3bde740bfe25b0b06ba32855
   .agents/skills/git-mr-description/references/impact.md: 6046b5f950eb3e1211c484e4a2adaba89c6e3048
   .agents/skills/git-mr-description/references/views.md: 495c010a9ba9b98b421b0c47984134668f0cfd6a
   .agents/skills/work-review/SKILL.md: f856ce7ccb86b049d16f1c42635f15b23c9df9b5
@@ -64,7 +64,7 @@ files:
   .claude/skills/work/SKILL.md: 34a29efec2d708594b1b1507f11b784547aa1a20
   .codex/hooks.json: acaa6de28ccadc2685c57f0f376b5dd2de7bc88a
   .gitleaks.toml: f8e8f48d263f47c57e484cb633785d68d3a54cb4
-  AGENTS.md: 02c95cff3f77c8c6abd54d002e90466c005cb9e5
+  AGENTS.md: 2da495232f86e6452f4ac67138d1bf0778c63b5d
   CLAUDE.md: d653f2ec661dd643c468b1426d8a3b09d6a8fd71
   README.md: c7a7fe3e3f535b186bc8b77584ab04f445ee7f52
   docs/decisions.md: 43ef225adc997cb1ef928bdab2c4430550b32319
@@ -73,7 +73,7 @@ files:
   scripts/check.sh: 66bb83f72349165c833a8d8d02d5cfd853373e10
   scripts/flow.json: ffc71cb51ba04bde5ee71f496a39b9e75b16a1d8
   scripts/flow.sh: 87824415fb12b12bd05afdb24f1cb84ccf58b514
-  scripts/land.sh: cb693576b8cadb1d4fa105509f8b7caa215f4fd1
+  scripts/land.sh: e3edc6de6da72b46f3e20ca44505e2a51a83b125
   scripts/stacks/core.json: c81e021fca6c549a7c62c27168c78fd68576705b
   scripts/worktree.sh: cd698a7885af30fe3d1d5540780fedd3b42c808a
 applied: 2026-12-13

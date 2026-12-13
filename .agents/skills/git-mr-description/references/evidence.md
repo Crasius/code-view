@@ -2,7 +2,7 @@
 
 ## A number with a boundary
 
-A single observation can establish feasibility. Include the input, conditions and useful result. A comparison needs a comparable baseline.
+A single observation can establish feasibility. Include the input, conditions and useful result. Compare like workloads. Put only conditions shared by both runs in the table header.
 
 > Local export produced **1,200 PDFs in 11 s** before delivery.
 
@@ -10,20 +10,20 @@ When several fixes move one outcome, report the combined effect. A single compar
 
 > With 8 workers, timeouts fell from **18 to 2** per 500 requests.
 
-If batch time also matters, let the opening sentence set the context for both rows.
+If batch time also matters, move both measurements to a table. Use the lead to explain the remaining impact.
 
-Eight workers now finish 500 requests faster with fewer timeouts.
+Only requests to the legacy provider still time out.
 
-| Local run | Before | After |
+| 500 requests · 8 workers | Before | After |
 |---|---:|---:|
 | Timeouts | 18 | **2** |
 | Batch time | 42 s | **35 s** |
 
 ## When the average hides the cost
 
-Choose the axis where the decision changes. State the trade-off and let the rows carry the measurements.
+Choose the axis where the decision changes. Here the team has a latency target for the 99th percentile.
 
-Median search time fell, but **P99 rose by 50%**.
+The typical search is faster, but **P99 now misses the 1.5 s target**.
 
 | Search | Before | After |
 |---|---:|---:|
