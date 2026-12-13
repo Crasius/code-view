@@ -36,6 +36,12 @@ held=; { [ -n "$Hold" ] || is_held "$Task"; } && held=1
 
 find_slot "$Task" || die "no slot has task '$Task'; start one with worktree.sh new $Task"
 wt=$SLOT_PATH; slotName=$SLOT_NAME
+need_mr() {
+    # Show the task's own guidance only when publication already needs the author's input.
+    skill=.agents/skills/git-mr-description/SKILL.md
+    if [ -f "$wt/$skill" ]; then cat "$wt/$skill" >&2; fi
+    die "$1. Follow $skill in $wt" "${2:-1}"
+}
 if [ -z "$HasOrigin" ]; then mode=local; elif ok -C "$wt" ls-files --error-unmatch .gitlab-ci.yml; then mode=mr; else mode=direct; fi
 [ -z "$held" ] || [ "$mode" = mr ] || die "--hold needs a merge request pipeline that deploys a review environment; this task lands in $mode mode" 2
 [ -z "$Publish$WriteMR$KeepMR" ] || [ "$mode" = mr ] || die "MR options need a GitLab pipeline" 2
@@ -43,11 +49,11 @@ if [ -z "$HasOrigin" ]; then mode=local; elif ok -C "$wt" ls-files --error-unmat
 [ -z "$Publish" ] || [ -z "$Go$Hold" ] || die "$usage" 2
 if [ -n "$WriteMR" ]; then
     [ -z "$Title$KeepMR" ] || die "$usage" 2
-    IFS= read -r Title || die "--mr needs a title on line one and the description below it" 2
+    IFS= read -r Title || need_mr "--mr needs a title on line one and the description below it" 2
     Title=${Title%"$(printf '\r')"}
     Body=$(sed 's/\r$//; 1{/^[[:space:]]*$/d;}') || die "reading MR text failed"
-    case $Title in *[![:space:]]*) ;; *) die "empty merge request title" 2 ;; esac
-    case $Body in *[![:space:]]*) ;; *) die "empty merge request description" 2 ;; esac
+    case $Title in *[![:space:]]*) ;; *) need_mr "empty merge request title" 2 ;; esac
+    case $Body in *[![:space:]]*) ;; *) need_mr "empty merge request description" 2 ;; esac
 fi
 [ "$mode" != mr ] || command -v glab >/dev/null 2>&1 || die 'mr mode needs glab (https://gitlab.com/gitlab-org/cli#installation); the owner runs glab auth login'
 enter_lock land $((LockMinutes * 60)) "land $Task" || die "land.lock wait over $LockMinutes min; held by: $(lock_owner land)" 3
@@ -156,14 +162,14 @@ while [ -z "$merged" ] && [ -z "$landed" ]; do
     previous=$(record "$Task" mr) || previous=
     if [ -z "$request" ]; then
         [ -z "$Publish" ] || die "--publish needs an open merge request"
-        [ -n "$WriteMR" ] || die "new merge request: run with --mr and pipe the title and body (skill git-mr-description)"
+        [ -n "$WriteMR" ] || need_mr "new merge request: run with --mr and pipe the title and body"
     else
         iid=$(json "$request" .iid); remote=$(json "$request" .sha)
         oldTitle=$(json "$request" .title); oldBody=$(json "$request" .description)
         oldHash=$(mr_hash "$oldTitle" "$oldBody")
         known=${previous:-$remote:$iid:$oldHash}
         if [ -z "$KeepMR$WriteMR" ] && [ "$attempt" = 1 ] && [ "$known" != "$tip:$iid:$oldHash" ]; then
-            die "changed head: use --mr for the current title and body or --keep-mr if both still fit"
+            need_mr "changed head: use --mr for the current title and body or --keep-mr if both still fit"
         fi
         if [ -n "$WriteMR" ]; then
             if [ "$(json "$request" .draft)" = true ]; then

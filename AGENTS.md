@@ -30,6 +30,7 @@ Done: every requirement works where the owner uses it, the shipped `dist/CodeVie
 
 ## Git
 - `main` stays clean in the main checkout: the owner runs the product there. Each change gets a worktree and lands with `scripts/land.sh`, the only writer of `main` (rule `change-loop`).
+- Before PR/MR creation, edits or follow-up pushes, read `.agents/skills/git-mr-description/SKILL.md`.
 - Stage and commit explicit paths. Why: agents that share a worktree share one index.
 - Never rewrite history (amend, rebase, reset to another commit, force push); the history guard denies it. A sole writer whose HEAD is its own commit may add the shell comment `# history-rewrite-ok: <reason>`.
 - Imperative subject; the body says why and what you checked.
@@ -102,5 +103,5 @@ One line per part where a wrong change is expensive: what breaks and how it is u
 - Access tokens belong to the owner and live in the system token store. Never commit `.env`, keys or token files; `.gitignore` and `.agents/hooks/repo-check.sh` catch the common names.
 
 ## Toolkit
-Set up from devtools/ai-toolkit at 9040f67. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
+Set up from devtools/ai-toolkit at 775f769. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
 Without the toolkit skill: read `<toolkit>/START.md`. `<toolkit>` is `$AI_TOOLKIT_HOME`, else `~/ai-toolkit`; neither exists: ask the owner, then clone `https://gitlab.elyse.cc/devtools/ai-toolkit.git`.
