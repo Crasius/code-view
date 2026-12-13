@@ -1,4 +1,4 @@
-toolkit: 0a09dde0632be81bf5d246b157ac6b51bee3a9cc
+toolkit: 45d4de43750aea81028ba6e9c016aec1a0e8a5b6
 mode: update
 has: [windows, claude, codex, dotnet, node, uv, glab, gitleaks, orca, jq]
 answers:
@@ -32,11 +32,11 @@ files:
   .agents/rules/rust.md: c6b4e4c05847e296b8666dbd59bb9dbe3ed25854
   .agents/rules/windows-host.md: 0d0543c38712b6e04891a67051b6ee4fa678758c
   .agents/rules/windows-node.md: 5a9ceb59ec38aa04197bb17bcb43cbadacfc1bd1
-  .agents/skills/git-mr-description/SKILL.md: 1d75977891282925561c4cb1853fdc61508ba7dc
+  .agents/skills/git-mr-description/SKILL.md: 803091a6a70798feee9905f80f750560187fad99
   .agents/skills/git-mr-description/references/decisions.md: 05f439db156801c59afaa9740cae38f13ad7bf9e
   .agents/skills/git-mr-description/references/evidence.md: baaac0b00d5a1c6b3bde740bfe25b0b06ba32855
   .agents/skills/git-mr-description/references/impact.md: 6046b5f950eb3e1211c484e4a2adaba89c6e3048
-  .agents/skills/git-mr-description/references/views.md: 70964d1a0440a1d78d8cc356c2f08d681e2d8ccc
+  .agents/skills/git-mr-description/references/views.md: 3a3cf336ad32f9c2abf95a8753111c34872eb5f5
   .agents/skills/work-review/SKILL.md: f856ce7ccb86b049d16f1c42635f15b23c9df9b5
   .agents/skills/work-review/references/refactor.md: 65d422e8d2b728f8bdef0c6bfa52f2e1351210f9
   .agents/skills/work-review/references/smells.md: b129adea08ee98b646f25362e7c34f53931d6c04
@@ -64,7 +64,7 @@ files:
   .claude/skills/work/SKILL.md: 34a29efec2d708594b1b1507f11b784547aa1a20
   .codex/hooks.json: acaa6de28ccadc2685c57f0f376b5dd2de7bc88a
   .gitleaks.toml: f8e8f48d263f47c57e484cb633785d68d3a54cb4
-  AGENTS.md: 594be96193749f155bbd478f128edb5d07e9a9ea
+  AGENTS.md: 85bb906f8899827de4152bebbb3c7797db8943eb
   CLAUDE.md: d653f2ec661dd643c468b1426d8a3b09d6a8fd71
   README.md: c7a7fe3e3f535b186bc8b77584ab04f445ee7f52
   docs/decisions.md: 43ef225adc997cb1ef928bdab2c4430550b32319

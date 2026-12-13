@@ -5,13 +5,19 @@ description: "Use when opening or updating a PR or merge request, including foll
 
 # Make the change easy to judge
 
-Give a product owner or principal engineer the outcome and any material trade-off in a five-second scan. Put the key sentence and the first useful evidence on the first phone screen.
+Make the outcome clear at a glance. Give a product owner or principal engineer enough depth to judge each significant change without reconstructing it from code.
 
-## Understand the whole change, then write the short version
+## Decide what deserves space
 
 Read the diff from the target branch's merge base to the proposed head. Trace the behavior through the product, callers, saved state and tests. What can people now do, keep or lose? Verify it against the implementation. Commit messages are clues to intent.
 
-After studying the diff, come back here. **Choose the evidence first.** Then write one short sentence about the consequence it cannot show.
+After studying the diff, ask **which decisions could a reviewer make independently?** Explain the outcome and trade-offs of each. Lead with the part that needs the most judgment, even if it comes last in the user's journey.
+
+- **One narrow effect** can fit in a sentence. For “Read saved articles offline”, the body might be “Images still need a connection.”
+- **One substantial workflow** deserves a coherent explanation. Show the changed experience and explain what still matters after looking at it, such as when an edit takes effect or what happens on failure.
+- **Independent workflows** can have their own short headings. In a publishing tool, two images and a line about returning may cover the reader's experience. The editor may need several paragraphs on authoring, preview and publication.
+
+Choose evidence for each part before you shorten the prose.
 
 ## Did anything change on screen?
 
@@ -22,7 +28,7 @@ For a new control, changed layout or new view, **embed real screenshots in the M
 | A detail moved or appeared | Crop around it with a familiar landmark. |
 | A familiar screen changed shape | Compare the same state before and after. |
 | A new route through the product | Show the entry and the destination. One frame works if both are visible. |
-| Another role gets a changed view | Add a crop of its distinct controls with a short product path. |
+| Another role gets a changed workflow | Show that role's task in context. Explain the consequences the image cannot establish. |
 
 Reuse verified captures from this change or take them in the app. A skipped live check still leaves the option of rendering real components with test data where the project permits it. If a view remains unavailable, show what you have and name the missing view and reason in the MR. Never substitute a mock-up.
 
@@ -34,13 +40,9 @@ For behavior alone, such as a keyboard shortcut with no visible change, use the 
 - **Opening sentence** adds the most important consequence the title leaves out. Say what happens to the user or their data. “Closing the picker keeps your draft” gives the result without a test instruction.
 - **Evidence** carries the details. Let the image show the controls and the table hold the numbers. Say each thing once.
 
-For “Read saved articles offline”, the whole body could be this short.
+## Choose blocks for each part
 
-> **Images still need a connection.**
-
-## Build around the reviewer's question
-
-What question do the opening and the evidence leave unanswered? If none, stop. Otherwise read the matching reference below and start with its smallest useful block. Combine, reshape or invent blocks when they help the reviewer decide.
+Read the references that answer the reviewer's questions. Combine, reshape or invent blocks to suit the change. A screenshot can show the controls while a short explanation makes the design decision open to review.
 
 | What the reader still needs | A useful starting point |
 |---|---|
@@ -49,22 +51,13 @@ What question do the opening and the evidence leave unanswered? If none, stop. O
 | [Which choice could I challenge?](references/decisions.md) | Name the constraint and its cost. Show a request and response for a contract change, or a timeline if event order explains a failure. |
 | [How much changed?](references/evidence.md) | One pair inline (**1.8 s → 0.4 s**), or a table of overall results from the same workload. |
 
-Each extra block needs its own reason. A redesign with a destructive action may need a comparison and a line about recovery. A keyboard fix there might need only the focus path.
+For performance work, start with the takeaway and a comparable result. Explain a cost, regression or limitation when it changes the verdict. Leave out the experiment log.
 
-## Cut the draft before sending it
+## Check the draft at two speeds
 
-**Cut repeated explanations.** Keep the shortest version that supports the same decision. For a new flow, check that the images show where to start and what opens. A list of areas cannot show either. Check the line beginnings on a narrow screen. Keep labels aligned and emphasis sparse.
+**Scan** the opening and line beginnings at phone width. Can you find each significant change? Use product labels, short paragraphs and sparse emphasis.
 
-For performance work, the default is **one takeaway + one comparison, no commentary after the table**. Keep the overall result. Drop the breakdown by fix, timings for individual operations, other workloads and follow-up notes. A regression that changes the verdict belongs in the lead.
-
-An entire body for a change that involved three optimizations and several experiments could be this short.
-
-> Only previews shrink, so downloads keep their original resolution.
->
-> | Same 50 photos | Before | After |
-> |---|---:|---:|
-> | First load | 3.2 s | **0.9 s** |
-> | Transfer | 24 MB | **4 MB** |
+**Read** one part at a time. Can you tell what changed, why a choice matters and who bears the cost? If a whole workflow has shrunk to a caption, restore the missing explanation. Cut repetition and implementation trivia.
 
 ## Keep one current account
 
