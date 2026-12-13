@@ -33,8 +33,10 @@
 
 history_guard() {
 # $1: the hook payload. Status 2 with one line on stderr denies; status 0 allows.
+# Pass one event to pre-shell without a second parser. Standalone use stays silent on success.
+mr_event=
 case $1 in
-  *git*) ;;
+  *git*|*gh*pr*create*|*gh*pr*edit*|*glab*mr*create*|*glab*mr*update*) ;;
   *) return 0 ;;
 esac
 
@@ -299,7 +301,31 @@ function command_start(    k, w) {
   return 0
 }
 
-function segment(    k, i, r, a, w, text) {
+function mr_action(action, start,    a, x, remote, tags, branch) {
+  for (a = start; a <= NT; a++) {
+    x = T[a]
+    if (x == "--") break
+    if (x ~ /^(-h|--help|--dry-run)$/) return
+    if (action == "commit") {
+      if (x ~ /^--(short|porcelain|long)$/) return
+      if (x ~ /^(-m|-F|--message|--file)$/) a++
+    }
+    if (action != "push") continue
+    if (x == "--delete" || x ~ /^-[A-Za-z]*[nd][A-Za-z]*$/) return
+    if (x ~ /^(-o|--push-option|--receive-pack|--exec)$/) { a++; continue }
+    if (x == "--repo" || x ~ /^--repo=/) { remote = 1; if (x == "--repo") a++; continue }
+    if (x == "--tags") { tags = 1; continue }
+    if (x ~ /^-/) continue
+    if (!remote) { remote = 1; continue }
+    if (x == "tag") { tags = 1; a++; continue }
+    if (x ~ /(^|:)refs\/tags\// || x ~ /^:/) { tags = 1; continue }
+    branch = 1
+  }
+  if (tags && !branch) return
+  if (action != "commit" || MR == "") MR = action
+}
+
+function segment(    k, i, r, a, w, text, help) {
   if (NT == 0) return
   k = command_start()
   if (k == 0) return
@@ -319,9 +345,15 @@ function segment(    k, i, r, a, w, text) {
     return
   }
   if (w ~ /^(popd|pop-location)$/) { if (CDN > 0) CDN--; return }
+  if (k + 2 <= NT && ((w == "gh" && T[k+1] == "pr" && T[k+2] ~ /^(create|edit)$/) ||
+      (w == "glab" && T[k+1] == "mr" && T[k+2] ~ /^(create|update)$/))) {
+    mr_action("publish", k + 3)
+    return
+  }
   if (w != "git") return
   i = k + 1; GCN = 0
   while (i <= NT && substr(T[i], 1, 1) == "-") {
+    if (T[i] ~ /^(-h|--help)$/) help = 1
     if (T[i] == "-C") GCV[++GCN] = T[i + 1]
     if (T[i] ~ /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix)$/) i += 2
     else i++
@@ -329,6 +361,7 @@ function segment(    k, i, r, a, w, text) {
   if (i > NT) return
   r = REWRITE_OK ? "" : rule(T[i], i + 1)
   if (r == "") r = main_rule(T[i], i + 1)
+  if (!help && r == "" && T[i] ~ /^(commit|push)$/) mr_action(T[i], i + 1)
   if (r == "" || HIT != "") return
   text = T[k]
   for (a = k + 1; a <= NT; a++) text = text " " T[a]
@@ -433,7 +466,10 @@ END {
   BASE = base_of(ENVIRON["HG_FLOW"])
   QN = 1; Q[1] = cmd
   for (qi = 1; qi <= QN && qi <= 20; qi++) analyze(Q[qi])
-  if (HIT == "") exit 0
+  if (HIT == "") {
+    if (MR != "") print MR
+    exit 0
+  }
   if (HIT ~ /^main: /) {
     printf "history-guard: denied `%s` (rule: %s). The main checkout stays clean and only `scripts/land.sh <task>` writes main. Work in a worktree: `scripts/worktree.sh new <task>`, commit there, then `scripts/land.sh <task>`. Only an owner order allows it, with the shell comment `# main-ok: <reason the owner gave>`.", HITCMD, substr(HIT, 7)
     exit 3
@@ -445,6 +481,7 @@ END {
 # awk exits 3 to deny; any other failure (including an awk error) allows the command.
 hg_status=$?
 case $hg_status:$hg_reason in
+  0:commit|0:push|0:publish) mr_event=$hg_reason ;;
   3:history-guard:*)
     printf '%s\n' "$hg_reason" >&2
     return 2 ;;
