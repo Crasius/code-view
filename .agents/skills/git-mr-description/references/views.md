@@ -1,6 +1,8 @@
 # What will I see or do differently?
 
-Choose the views that resolve the question. Use the actual product labels. The captions below illustrate individual shots. Pair each caption with its real capture when writing the request.
+Use the project's UI rules to locate the screenshots from the change, including ignored output in the task and main checkouts. Match the files to the render or test that produced them. Inspect them for private data and stale controls. If needed, use the project's capture method with sample data. Keep local outputs out of git.
+
+Crop to a recognizable landmark and the change. Check labels at phone width and keep the full image accessible. Use product labels in paths and describe the relevant difference in alt text. A generated diagram can explain behavior, but only product captures show the UI.
 
 ## One detail in context
 
@@ -43,6 +45,19 @@ Photos open full screen without losing your place in the gallery.
 ```
 
 Here the same image anchors both shots. Verify that **Back** restores the gallery's scroll position before claiming it in the opening sentence.
+
+Sometimes one active state answers both questions. Here the editor reveals its save actions after the first edit. Bind `[edit]` to the capture of that state.
+
+```markdown
+Copies keep the original photo's **album and rating**.
+
+![Crop handles above Save a copy and Replace][edit]
+
+- **Save a copy** → New photo
+- **Replace** → Confirmation → Original overwritten
+```
+
+Check the saved copy and the confirmation path separately. Seeing a button proves neither.
 
 ## When appearance hides the change
 
