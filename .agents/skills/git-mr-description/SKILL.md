@@ -5,13 +5,30 @@ description: "Use when opening or updating a PR or merge request, including foll
 
 # Make the change easy to judge
 
-Give a product owner or principal engineer the outcome and any material trade-off in a five-second scan. Aim to fit the answer on one phone screen.
+Give a product owner or principal engineer the outcome and any material trade-off in a five-second scan. Put the key sentence and the first useful evidence on the first phone screen.
 
 ## Understand the whole change, then write the short version
 
 Read the diff from the target branch's merge base to the proposed head. Trace the behavior through the product, callers, saved state and tests. What can people now do, keep or lose? Verify it against the implementation. Commit messages are clues to intent.
 
-After studying the diff, come back to this skill to compose the description. **Write one short sentence, add the strongest evidence and stop.** This default works even for a large change.
+After studying the diff, come back here. **Choose the evidence first.** Then write one short sentence about the consequence it cannot show.
+
+## Did anything change on screen?
+
+For a new control, changed layout or new view, **embed real screenshots in the MR**. Open [the visual blocks](references/views.md) and choose what lets someone judge the result.
+
+| What changed | What to show |
+|---|---|
+| A detail moved or appeared | Crop around it with a familiar landmark. |
+| A familiar screen changed shape | Compare the same state before and after. |
+| A new route through the product | Show the entry and the destination. One frame works if both are visible. |
+| Another role gets a changed view | Add a crop of its distinct controls with a short product path. |
+
+Reuse verified captures from this change or take them in the app. A skipped live check still leaves the option of rendering real components with test data where the project permits it. If a view remains unavailable, show what you have and name the missing view and reason in the MR. Never substitute a mock-up.
+
+For behavior alone, such as a keyboard shortcut with no visible change, use the action and its result.
+
+## Write the opening
 
 - **Title** names the change once, in the title field.
 - **Opening sentence** adds the most important consequence the title leaves out. Say what happens to the user or their data. “Closing the picker keeps your draft” gives the result without a test instruction.
@@ -23,26 +40,20 @@ For “Read saved articles offline”, the whole body could be this short.
 
 ## Build around the reviewer's question
 
-What question does the opening leave unanswered? If none, stop. Otherwise read the matching reference below and start with its smallest useful block. Combine, reshape or invent blocks when they help the reviewer decide.
+What question do the opening and the evidence leave unanswered? If none, stop. Otherwise read the matching reference below and start with its smallest useful block. Combine, reshape or invent blocks when they help the reviewer decide.
 
 | What the reader still needs | A useful starting point |
 |---|---|
 | [Where does this apply?](references/impact.md) | Use the path people see in the app. Give independent effects parallel labels. Name the exception if the title suggests a wider scope. |
-| [What will I see or do?](references/views.md) | A real capture for appearance. For actions, pair the control with its result (**Esc** → Discard draft). Use a short path for order. |
+| [What happens when I act?](references/views.md) | Pair the control with its result (**Esc** → Discard draft). Use a short path for order. |
 | [Which choice could I challenge?](references/decisions.md) | Name the constraint and its cost. Show a request and response for a contract change, or a timeline if event order explains a failure. |
 | [How much changed?](references/evidence.md) | One pair inline (**1.8 s → 0.4 s**), or a table of overall results from the same workload. |
 
 Each extra block needs its own reason. A redesign with a destructive action may need a comparison and a line about recovery. A keyboard fix there might need only the focus path.
 
-## Show the implemented state
-
-If the reader needs to see a change to judge it, **embed the changed UI in the description**. Look for captures from this change's UI checks before making new ones. Use the actual application or its real UI rendered by the project's test harness with safe data. Inspect the result and verify the revision and state. A design study or mock-up cannot stand in for the product.
-
-For a redesign, favor matched base and head captures. For a new interaction, start with the one frame where the new controls appear. Add a path or consequence if the picture leaves the outcome unclear. If a safe capture is unavailable, state the visible effect and flag the specific gap to the author.
-
 ## Cut the draft before sending it
 
-Read just the first sentence and the strongest block. **Would you make the same review decision? Send that shorter version.** If the answer changes, keep the missing risk visible. Check the line beginnings on a narrow screen. Keep labels aligned and emphasis sparse.
+**Cut repeated explanations.** Keep the shortest version that supports the same decision. For a new flow, check that the images show where to start and what opens. A list of areas cannot show either. Check the line beginnings on a narrow screen. Keep labels aligned and emphasis sparse.
 
 For performance work, the default is **one takeaway + one comparison, no commentary after the table**. Keep the overall result. Drop the breakdown by fix, timings for individual operations, other workloads and follow-up notes. A regression that changes the verdict belongs in the lead.
 
