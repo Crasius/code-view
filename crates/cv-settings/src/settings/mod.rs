@@ -99,7 +99,13 @@ fn shortcuts_group(route: &Route, tab: Option<PullRequestTab>) -> ShortcutGroup 
         (Route::PullRequest(_), Some(PullRequestTab::Files)) => ShortcutGroup::Files,
         (Route::PullRequest(_), Some(PullRequestTab::Pipelines)) => ShortcutGroup::Pipelines,
         (Route::PullRequest(_), _) => ShortcutGroup::PullRequest,
-        (Route::Repositories | Route::Connection { .. } | Route::Settings, _) => ShortcutGroup::App,
+        (
+            Route::Repositories
+            | Route::Connection { .. }
+            | Route::NewPullRequest
+            | Route::Settings,
+            _,
+        ) => ShortcutGroup::App,
     }
 }
 

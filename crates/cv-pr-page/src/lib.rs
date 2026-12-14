@@ -41,6 +41,7 @@ use cv_base::theme::{icons, motion, style};
 use cv_editor::markdown_editor::{Person, PullRequestContext};
 use cv_pr_assistant::Assistant;
 use cv_pr_assistant::citations::{self, CitedLines};
+use cv_pr_author::edit::HeaderEdits;
 use cv_pr_files::FilesTab;
 use cv_pr_pipelines::PipelinesTab;
 use cv_pr_session::actions::{ActionRunner, Refresh};
@@ -90,6 +91,8 @@ pub struct PullRequestPage {
     header_reveal: HeaderReveal,
     /// The vote composer under the header and its unsent text.
     vote: VoteComposer,
+    /// The title and target branch while edited in the header.
+    edit: HeaderEdits,
 }
 
 impl PullRequestPage {
@@ -121,6 +124,7 @@ impl PullRequestPage {
             assistant,
             header_reveal: HeaderReveal::default(),
             vote: VoteComposer::default(),
+            edit: HeaderEdits::default(),
         }
     }
 
@@ -206,6 +210,7 @@ impl PullRequestPage {
             header_reveal,
             vote,
             checkout,
+            edit,
         } = self;
         let session = match session {
             Ok(session) => session,
@@ -224,9 +229,7 @@ impl PullRequestPage {
         threads.begin_frame(&ctx, session, services);
         update_merge(&ctx, session, services, merge, overview);
         live.update(&ctx, session, services, &activity(files, threads, actions));
-        checkout::follow(session, services, now);
-        services.linked.poll(now);
-        services.merge_policies.poll(now);
+        follow_shared(session, services, now);
         let here = session.here();
         links.publish(&ctx, services, &here);
         images.publish(&ctx, services, session);
@@ -241,7 +244,7 @@ impl PullRequestPage {
         let item_spacing = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
         let parts =
-            band::Parts { session, services, actions, threads, files, merge, vote, checkout };
+            band::Parts { session, services, actions, threads, files, merge, vote, checkout, edit };
         let clicked = !is_focused && band::show(ui, parts, header_reveal, tab);
         if picked || clicked {
             *tab_entered_at = Some(now);
@@ -274,6 +277,13 @@ impl PullRequestPage {
         }
         files.remember_place(services, *tab);
     }
+}
+
+/// Takes in what the checkout, the linked items and the merge policies loaded meanwhile.
+fn follow_shared(session: &PullRequestSession, services: &mut Services, now: f64) {
+    checkout::follow(session, services, now);
+    services.linked.poll(now);
+    services.merge_policies.poll(now);
 }
 
 /// The connection of `key` has its REST requests, which load the page, held back by a rate-limit

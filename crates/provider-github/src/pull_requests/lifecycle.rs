@@ -1,7 +1,8 @@
-//! Merge, close, reopen, draft toggling and title/description edits.
+//! Opening, editing, merge, close, reopen and draft toggling.
 
 use reqwest::Method;
-use review_core::{MergeOptions, ProviderError, Result, http};
+use review_core::{MergeOptions, NewPullRequest, ProviderError, PullRequestEdit, Result, http};
+use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
@@ -9,6 +10,7 @@ use crate::client::GitHubClient;
 use crate::graphql;
 use crate::mapping::pull_request::{github_method, head_is_in_base_repository};
 use crate::pull_requests;
+use crate::refusal;
 use crate::repo_key::{RepoKey, encode_branch};
 
 const CONVERT_TO_DRAFT: &str = "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { id } } }";
@@ -92,15 +94,66 @@ pub(crate) async fn reopen(client: &GitHubClient, key: &str, number: u64) -> Res
     patch(client, key, number, json!({ "state": "open" })).await
 }
 
-pub(crate) async fn update_title_description(
+/// `POST /pulls` with `title, head, base, body, draft`. `head` is the plain branch name: the
+/// `owner:branch` form is only for a head in another repository of the network. GitHub refuses an
+/// existing pull request of the same branches or a head without commits beyond the base with 422
+/// "Validation Failed", naming why only in `errors` ("A pull request already exists for
+/// acme:feature.", "No commits between main and feature"); the refusal names those reasons.
+pub(crate) async fn create(
+    client: &GitHubClient,
+    key: &str,
+    pull_request: &NewPullRequest,
+) -> Result<u64> {
+    client.require_token("Opening a pull request")?;
+    let repo = RepoKey::parse(key)?;
+    let body = json!({
+        "title": pull_request.title,
+        "head": pull_request.source_branch,
+        "base": pull_request.target_branch,
+        "body": pull_request.description,
+        "draft": pull_request.is_draft,
+    });
+    let request = client.rest(Method::POST, &format!("{}/pulls", repo.api_path())).json(&body);
+    let created: Created = http::json(request)
+        .await
+        .map_err(|error| refusal::with_reasons(error, "GitHub did not open the pull request"))?;
+    Ok(created.number)
+}
+
+#[derive(Deserialize)]
+struct Created {
+    number: u64,
+}
+
+/// `PATCH /pulls/{n}` with only the parts `edit` changes (`title`, `body`, `base`); an empty edit
+/// sends nothing. The base can only be a branch of the same repository.
+pub(crate) async fn edit(
     client: &GitHubClient,
     key: &str,
     number: u64,
-    title: &str,
-    description: &str,
+    edit: &PullRequestEdit,
 ) -> Result<()> {
     client.require_token("Editing the pull request")?;
-    patch(client, key, number, json!({ "title": title, "body": description })).await
+    if edit.is_empty() {
+        return Ok(());
+    }
+    patch(client, key, number, edit_body(edit))
+        .await
+        .map_err(|error| refusal::with_reasons(error, "GitHub did not take the edit"))
+}
+
+fn edit_body(edit: &PullRequestEdit) -> Value {
+    let mut body = json!({});
+    if let Some(title) = &edit.title {
+        body["title"] = Value::from(title.as_str());
+    }
+    if let Some(description) = &edit.description {
+        body["body"] = Value::from(description.as_str());
+    }
+    if let Some(target) = &edit.target_branch {
+        body["base"] = Value::from(target.as_str());
+    }
+    body
 }
 
 async fn patch(client: &GitHubClient, key: &str, number: u64, body: Value) -> Result<()> {

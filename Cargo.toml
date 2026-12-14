@@ -94,6 +94,7 @@ cv-pr-threads = { path = "crates/cv-pr-threads" }
 cv-pr-assistant = { path = "crates/cv-pr-assistant" }
 cv-pr-pipelines = { path = "crates/cv-pr-pipelines" }
 cv-lists = { path = "crates/cv-lists" }
+cv-pr-author = { path = "crates/cv-pr-author" }
 cv-settings = { path = "crates/cv-settings" }
 cv-pr-diff = { path = "crates/cv-pr-diff" }
 cv-pr-rendered = { path = "crates/cv-pr-rendered" }

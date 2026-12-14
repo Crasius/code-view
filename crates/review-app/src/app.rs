@@ -9,6 +9,7 @@ use cv_base::theme::{self, motion};
 use cv_editor::markdown_editor;
 use cv_lists::pull_request_list::{ListSource, PullRequestListPage};
 use cv_lists::repositories::RepositoriesPage;
+use cv_pr_author::create::{Exit, NewPullRequestPage};
 use cv_pr_page::PullRequestPage;
 use cv_runtime::history::swipe::{Swipe, SwipeFrame};
 use cv_runtime::history::{History, Place, Step, Visit};
@@ -60,6 +61,8 @@ mod assistant_script;
 mod assistant_turns_walkthrough;
 #[cfg(test)]
 mod assistant_walkthrough;
+#[cfg(test)]
+mod authoring_walkthrough;
 #[cfg(test)]
 mod background_window_walkthrough;
 #[cfg(test)]
@@ -120,6 +123,7 @@ mod image_copy_walkthrough;
 #[cfg(test)]
 mod keyboard_walkthrough;
 mod list_pages;
+mod new_pull_request;
 // egui's debug options (`show_expand_width`) exist only with debug assertions; release test
 // builds (`cargo test --release`, for the live performance checks) leave the layout audit and its
 // `clip_check` out.
@@ -237,6 +241,8 @@ pub(crate) struct ReviewApp {
     repositories: RepositoriesPage,
     repository_pull_requests: Option<PullRequestListPage>,
     settings: SettingsPage,
+    /// The form that opens a pull request; its draft stays between visits.
+    new_pull_request: NewPullRequestPage,
     pull_requests: Vec<(PullRequestKey, PullRequestPage)>,
     /// The UI scale last handed to egui; `services.settings.ui_scale` is the source of truth.
     applied_scale: Option<f32>,
@@ -297,6 +303,7 @@ impl ReviewApp {
             repositories: RepositoriesPage::default(),
             repository_pull_requests: None,
             settings: SettingsPage::default(),
+            new_pull_request: NewPullRequestPage::default(),
             pull_requests: Vec::new(),
             applied_scale: None,
             smooth_wheel: SmoothWheel::default(),
@@ -368,6 +375,11 @@ impl ReviewApp {
                     page.show(ui, services, navigator);
                 }
             }
+            Route::NewPullRequest => match self.new_pull_request.show(ui, services) {
+                Some(Exit::Created(key)) => navigator.go(Route::PullRequest(key)),
+                Some(Exit::Left) => navigator.back(),
+                None => {}
+            },
             Route::Settings => self.settings.show(ui, services, navigator),
         }
     }
@@ -436,13 +448,16 @@ impl ReviewApp {
                 self.pull_requests.iter().any(|(open, page)| open == key && page.has_unsent_input())
             }
             Route::Settings => self.settings.is_editing(),
+            Route::NewPullRequest => self.new_pull_request.has_unsent_input(),
             _ => false,
         }
     }
 
-    /// After the page: the frame's back and forward input and pasted links, then every request of
-    /// the frame. A swipe reads what the page left of the trackpad's travel, so it runs after it.
+    /// After the page: Ctrl+N and the pages' asks for a new pull request, the frame's back and
+    /// forward input and pasted links, then every request of the frame. A swipe reads what the
+    /// page left of the trackpad's travel, so it runs after it.
     fn apply_navigation(&mut self, ctx: &egui::Context) {
+        new_pull_request::open(ctx, &self.route, &mut self.new_pull_request, &mut self.navigator);
         let swipe = self.swipe.observe(ctx.input(SwipeFrame::read), platform::page_swipe);
         match history_input(ctx).or(swipe) {
             Some(Step::Back) => self.navigator.back(),
@@ -644,7 +659,7 @@ impl ReviewApp {
             }
             Route::PullRequest(key) => self.open_pull_request(key.clone(), landing),
             // The overview's leases load what is due once it shows.
-            Route::MyPullRequests | Route::Settings => {}
+            Route::MyPullRequests | Route::NewPullRequest | Route::Settings => {}
             // Revisits show the known data at once and refresh it in the background.
             Route::Repositories => self.repositories.revisit(&mut self.services),
             Route::Connection { connection_id } => {

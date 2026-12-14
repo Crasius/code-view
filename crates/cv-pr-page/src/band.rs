@@ -11,6 +11,7 @@ use super::header_reveal::{Frame, HeaderReveal};
 use super::merge_button::MergeButton;
 use super::vote_comment::VoteComposer;
 use cv_base::platform::shortcut;
+use cv_pr_author::edit::HeaderEdits;
 use cv_pr_files::FilesTab;
 use cv_pr_session::actions::{ActionRunner, Write};
 use cv_pr_session::session::PullRequestSession;
@@ -50,6 +51,8 @@ pub(super) struct Parts<'a> {
     pub merge: &'a mut Option<MergeButton>,
     pub vote: &'a mut VoteComposer,
     pub checkout: &'a mut CheckoutButton,
+    /// The title and target branch while edited in the header.
+    pub edit: &'a mut HeaderEdits,
 }
 
 /// The header, slid as far as `reveal` says, and the tab bar below it; true when the user
@@ -60,16 +63,18 @@ pub(super) fn show(
     reveal: &mut HeaderReveal,
     tab: &mut Tab,
 ) -> bool {
-    let Parts { session, services, actions, threads, files, merge, vote, checkout } = parts;
+    let Parts { session, services, actions, threads, files, merge, vote, checkout, edit } = parts;
     let frame = Frame {
         tab: *tab,
         mode: header_mode(services.settings.header_modes, *tab),
+        // The header stays while its title is edited, as it does while a menu is open.
         is_in_use: merge.as_ref().is_some_and(MergeButton::is_engaged)
-            || checkout.is_engaged(ui.ctx(), &session.key),
+            || checkout.is_engaged(ui.ctx(), &session.key)
+            || edit.is_editing_title(),
     };
     let file_link = if *tab == Tab::Files { files.shown_link() } else { None };
     reveal.show(ui, &frame, |ui| {
-        let buttons = header::Buttons { merge: merge.as_mut(), vote, checkout };
+        let buttons = header::Buttons { merge: merge.as_mut(), vote, checkout, edits: edit };
         header(ui, session, services, actions, file_link, buttons)
     });
     let is_switched = tab_bar(ui, session, services, tab, threads);

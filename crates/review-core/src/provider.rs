@@ -5,12 +5,16 @@ use crate::error::{ProviderError, Result};
 use crate::http;
 use crate::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use crate::model::{
-    DiffStat, GitRemote, ItemRef, Label, LinkedItem, MergeOptions, MergePolicy, MergeStrategy,
-    NewThread, PipelineJob, PipelineRun, PullRequestDetail, PullRequestRevision, RepositoryInfo,
-    RerunAction, ReviewThread, ReviewVote, RowStatus, RunningLogs, ThreadComment, ThreadStatus,
-    Unreported, UserIdentity,
+    Branch, DiffStat, GitRemote, ItemRef, Label, LinkedItem, MergeOptions, MergePolicy,
+    MergeStrategy, NewPullRequest, NewThread, PipelineJob, PipelineRun, PullRequestDetail,
+    PullRequestEdit, PullRequestRevision, RepositoryInfo, RerunAction, ReviewThread, ReviewVote,
+    RowStatus, RunningLogs, ThreadComment, ThreadStatus, Unreported, UserIdentity,
 };
 use crate::setup::{self, AccessProblem, AccessReport, ScopeCandidate};
+
+/// How many branches [`Provider::branches`] answers at most: our own budget, one page on every
+/// platform, enough for a picker that searches on the platform for the rest.
+pub const BRANCH_LIMIT: usize = 100;
 
 /// What a platform supports beyond the shared minimum, so the UI only offers what works.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +69,13 @@ pub trait Provider: Send + Sync {
 
     async fn git_remote(&self, repo: &str) -> Result<GitRemote>;
 
+    /// Branches of `repo`, the most recently committed first where the platform sorts by commit
+    /// date (else by name), filtered by a name match on the platform when `search` is set. At most
+    /// [`BRANCH_LIMIT`] (our own budget): a picker searches for the rest. The default refuses.
+    async fn branches(&self, _repo: &str, _search: Option<&str>) -> Result<Vec<Branch>> {
+        Err(ProviderError::Unsupported("Branches cannot be listed on this platform.".to_owned()))
+    }
+
     // --- pull requests ------------------------------------------------------------------
 
     /// The units that list `ask` and which of their rows the list keeps, without a request
@@ -79,6 +90,30 @@ pub trait Provider: Send + Sync {
     async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer>;
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail>;
+
+    /// Opens `pull_request` in `repo` and returns its number. Needs a token. The default refuses.
+    async fn create_pull_request(
+        &self,
+        _repo: &str,
+        _pull_request: &NewPullRequest,
+    ) -> Result<u64> {
+        Err(ProviderError::Unsupported(
+            "Pull requests cannot be created on this platform.".to_owned(),
+        ))
+    }
+
+    /// Changes what `edit` names of an open pull request in one request where the platform takes
+    /// one. Needs a token. The default refuses.
+    async fn edit_pull_request(
+        &self,
+        _repo: &str,
+        _number: u64,
+        _edit: &PullRequestEdit,
+    ) -> Result<()> {
+        Err(ProviderError::Unsupported(
+            "Pull requests cannot be edited on this platform.".to_owned(),
+        ))
+    }
 
     /// Lines and files the pull requests `numbers` of `repo` change, for list rows whose listing
     /// left them out, in as few requests as the platform allows: one for all of them where it can
@@ -140,14 +175,6 @@ pub trait Provider: Send + Sync {
     async fn reopen(&self, repo: &str, number: u64) -> Result<()>;
 
     async fn set_draft(&self, repo: &str, number: u64, is_draft: bool) -> Result<()>;
-
-    async fn update_title_description(
-        &self,
-        repo: &str,
-        number: u64,
-        title: &str,
-        description: &str,
-    ) -> Result<()>;
 
     // --- review -------------------------------------------------------------------------
 

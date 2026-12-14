@@ -1,5 +1,6 @@
 //! The provider against a mock GitHub Enterprise host, one module per subject, in one test binary.
 
+mod authoring;
 mod auto_merge;
 mod comment_edits;
 mod images;

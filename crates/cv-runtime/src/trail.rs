@@ -35,6 +35,7 @@ impl Trail {
             Route::MyPullRequests
             | Route::Repositories
             | Route::Connection { .. }
+            | Route::NewPullRequest
             | Route::Settings => Vec::new(),
             Route::RepositoryPullRequests { connection_id, .. } => vec![connection(connection_id)],
             Route::PullRequest(key) => vec![
@@ -100,7 +101,10 @@ fn connection(connection_id: &str) -> Route {
 
 /// The lists the rail leads to: they head a trail of their own.
 fn is_section_root(route: &Route) -> bool {
-    matches!(route, Route::MyPullRequests | Route::Repositories | Route::Settings)
+    matches!(
+        route,
+        Route::MyPullRequests | Route::Repositories | Route::NewPullRequest | Route::Settings
+    )
 }
 
 /// Where `left` stands in `structure`, the levels above the route entered from it. The

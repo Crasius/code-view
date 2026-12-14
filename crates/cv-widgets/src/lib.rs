@@ -27,6 +27,7 @@ pub mod glyph;
 pub mod merge_strategy_icon;
 pub mod mono_text;
 pub mod numbers;
+pub mod picker;
 pub mod progress_log;
 pub mod provider_icon;
 pub mod refresh_status;

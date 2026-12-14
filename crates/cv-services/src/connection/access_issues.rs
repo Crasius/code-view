@@ -12,10 +12,11 @@ use async_trait::async_trait;
 use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
-    AccessProblem, AccessReport, Capabilities, DiffStat, GitRemote, ItemRef, Label, LinkedItem,
-    MergeOptions, MergePolicy, NewThread, PipelineJob, PipelineRun, Provider, ProviderError,
-    PullRequestDetail, PullRequestRevision, RepositoryInfo, RerunAction, Result, ReviewThread,
-    ReviewVote, RowStatus, ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity, http,
+    AccessProblem, AccessReport, Branch, Capabilities, DiffStat, GitRemote, ItemRef, Label,
+    LinkedItem, MergeOptions, MergePolicy, NewPullRequest, NewThread, PipelineJob, PipelineRun,
+    Provider, ProviderError, PullRequestDetail, PullRequestEdit, PullRequestRevision,
+    RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus, ScopeCandidate,
+    ThreadComment, ThreadStatus, UserIdentity, http,
 };
 use tokio::io::AsyncWrite;
 
@@ -123,6 +124,10 @@ impl Provider for WatchedProvider {
         self.watch(self.current().git_remote(repo)).await
     }
 
+    async fn branches(&self, repo: &str, search: Option<&str>) -> Result<Vec<Branch>> {
+        self.watch(self.current().branches(repo, search)).await
+    }
+
     fn list_units(&self, ask: &ListAsk) -> Listed {
         self.current().list_units(ask)
     }
@@ -148,6 +153,19 @@ impl Provider for WatchedProvider {
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
         self.watch(self.current().pull_request(repo, number)).await
+    }
+
+    async fn create_pull_request(&self, repo: &str, pull_request: &NewPullRequest) -> Result<u64> {
+        self.watch(self.current().create_pull_request(repo, pull_request)).await
+    }
+
+    async fn edit_pull_request(
+        &self,
+        repo: &str,
+        number: u64,
+        edit: &PullRequestEdit,
+    ) -> Result<()> {
+        self.watch(self.current().edit_pull_request(repo, number, edit)).await
     }
 
     async fn diff_stats(&self, repo: &str, numbers: &[u64]) -> Result<Vec<(u64, DiffStat)>> {
@@ -191,16 +209,6 @@ impl Provider for WatchedProvider {
 
     async fn set_draft(&self, repo: &str, number: u64, is_draft: bool) -> Result<()> {
         self.watch(self.current().set_draft(repo, number, is_draft)).await
-    }
-
-    async fn update_title_description(
-        &self,
-        repo: &str,
-        number: u64,
-        title: &str,
-        description: &str,
-    ) -> Result<()> {
-        self.watch(self.current().update_title_description(repo, number, title, description)).await
     }
 
     async fn set_vote(

@@ -39,8 +39,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use review_core::{
-    AutoComplete, Label, PullRequestDetail, PullRequestState, ReviewThread, ReviewVote,
-    ThreadStatus, UserIdentity,
+    AutoComplete, Label, PullRequestDetail, PullRequestEdit, PullRequestState, ReviewThread,
+    ReviewVote, ThreadStatus, UserIdentity,
 };
 
 use cv_runtime::cache::page_cache::pull_request_part;
@@ -74,6 +74,8 @@ pub enum Effect {
     /// The auto-complete now set (`None`: cancelled). One without [`AutoComplete::set_by`] was set
     /// by the signed-in user.
     AutoComplete(Option<AutoComplete>),
+    /// The title, description or target branch `PullRequestEdit` names.
+    Edited(PullRequestEdit),
 }
 
 /// Who a reviewer add names.

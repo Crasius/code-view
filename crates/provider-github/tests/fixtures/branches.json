@@ -1,0 +1,14 @@
+{
+  "data": {
+    "repository": {
+      "defaultBranchRef": { "name": "main" },
+      "refs": {
+        "nodes": [
+          { "name": "main", "target": { "committedDate": "2026-12-01T09:00:00Z" } },
+          { "name": "feature/parser", "target": { "committedDate": "2026-12-10T15:30:00Z" } },
+          { "name": "docs", "target": { "committedDate": "2026-11-20T08:00:00Z" } }
+        ]
+      }
+    }
+  }
+}

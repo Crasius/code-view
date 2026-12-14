@@ -6,6 +6,7 @@
 // RS-DONT-03: no FFI in this crate.
 #![forbid(unsafe_code)]
 
+mod branches;
 mod client;
 mod discussions;
 mod dto;
@@ -23,11 +24,11 @@ use async_trait::async_trait;
 use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
-    AccessProblem, AccessReport, Capabilities, Connection, DiffStat, GitRemote, ItemRef, Label,
-    LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewThread, PipelineJob, PipelineRun,
-    Provider, ProviderError, PullRequestDetail, PullRequestRevision, RepositoryInfo, RerunAction,
-    Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ThreadComment,
-    ThreadStatus, UserIdentity,
+    AccessProblem, AccessReport, Branch, Capabilities, Connection, DiffStat, GitRemote, ItemRef,
+    Label, LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewPullRequest, NewThread,
+    PipelineJob, PipelineRun, Provider, ProviderError, PullRequestDetail, PullRequestEdit,
+    PullRequestRevision, RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus,
+    RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -84,6 +85,10 @@ impl Provider for GitLabProvider {
         repositories::git_remote(&self.client, &self.projects, repo).await
     }
 
+    async fn branches(&self, repo: &str, search: Option<&str>) -> Result<Vec<Branch>> {
+        branches::list(&self.client, repo, search).await
+    }
+
     fn list_units(&self, ask: &ListAsk) -> Listed {
         units::list(&self.organizations, self.client.token().is_some(), ask)
     }
@@ -94,6 +99,19 @@ impl Provider for GitLabProvider {
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
         merge_requests::detail(&self.client, repo, number).await
+    }
+
+    async fn create_pull_request(&self, repo: &str, pull_request: &NewPullRequest) -> Result<u64> {
+        lifecycle::create(&self.client, repo, pull_request).await
+    }
+
+    async fn edit_pull_request(
+        &self,
+        repo: &str,
+        number: u64,
+        edit: &PullRequestEdit,
+    ) -> Result<()> {
+        lifecycle::edit(&self.client, repo, number, edit).await
     }
 
     async fn diff_stats(&self, repo: &str, numbers: &[u64]) -> Result<Vec<(u64, DiffStat)>> {
@@ -136,16 +154,6 @@ impl Provider for GitLabProvider {
 
     async fn set_draft(&self, repo: &str, number: u64, is_draft: bool) -> Result<()> {
         lifecycle::set_draft(&self.client, repo, number, is_draft).await
-    }
-
-    async fn update_title_description(
-        &self,
-        repo: &str,
-        number: u64,
-        title: &str,
-        description: &str,
-    ) -> Result<()> {
-        lifecycle::update_title_description(&self.client, repo, number, title, description).await
     }
 
     async fn set_vote(

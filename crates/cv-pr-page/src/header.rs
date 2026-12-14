@@ -1,4 +1,5 @@
 use cv_base::theme::{self, icons};
+use cv_pr_author::edit::{self, HeaderEdits};
 use cv_pr_session::actions::ActionRunner;
 use cv_pr_session::lifecycle::LifecycleAction;
 use cv_pr_session::session::PullRequestSession;
@@ -12,7 +13,9 @@ use cv_widgets::{
     avatar, badges, buttons, copy_chip, elide, focus, glyph, provider_icon, row, skeleton, states,
 };
 use egui::{RichText, Ui};
-use review_core::{MergeOptions, PullRequestDetail, PullRequestState, PullRequestSummary};
+use review_core::{
+    MergeOptions, PullRequestDetail, PullRequestEdit, PullRequestState, PullRequestSummary,
+};
 
 use crate::checkout::{self, CheckoutButton};
 use crate::merge_button::MergeButton;
@@ -86,8 +89,15 @@ fn platform_link(
 
 /// "Ana wants to merge `[feature]` → `[main]`" after the author's avatar, the branches as chips that
 /// copy their name, then the slot of the spinner that turns while an action runs (`is_busy`).
-/// `reserved` is the room the checkout chip after the line needs.
-fn author_line(ui: &mut Ui, summary: &PullRequestSummary, is_busy: bool, reserved: f32) {
+/// `reserved` is the room the checkout chip after the line needs. `target` draws the target's
+/// chip at the width it is given and the tool after it, `target_tool` wide.
+fn author_line(
+    ui: &mut Ui,
+    summary: &PullRequestSummary,
+    (is_busy, reserved): (bool, f32),
+    target_tool: f32,
+    target: impl FnOnce(&mut Ui, f32),
+) {
     let palette = theme::palette(ui.ctx());
     avatar::avatar(ui, &summary.author, 20.0);
     let prefix = format!("{} wants to merge", summary.author.display_name);
@@ -100,7 +110,8 @@ fn author_line(ui: &mut Ui, summary: &PullRequestSummary, is_busy: bool, reserve
         - icons::SIZE
         - elide::text_width(ui, icons::ARROW_RIGHT, &body)
         - 5.0 * spacing
-        - reserved;
+        - reserved
+        - target_tool;
     let least_chip = copy_chip::min_width(ui);
     let prefix_width =
         elide::text_width(ui, &prefix, &body).min((room - 2.0 * least_chip).max(0.0));
@@ -120,7 +131,7 @@ fn author_line(ui: &mut Ui, summary: &PullRequestSummary, is_busy: bool, reserve
     copy_chip::show(ui, icons::GIT_BRANCH, &summary.source_branch, COPY_BRANCH, source_width);
     // "mona wants to merge feature into main": the arrow is the "into".
     glyph::named(ui, RichText::new(icons::ARROW_RIGHT).color(palette.text_secondary), "into");
-    copy_chip::show(ui, icons::GIT_BRANCH, &summary.target_branch, COPY_BRANCH, target_width);
+    target(ui, target_width);
     // The slot is always there; the spinner only shows while an action runs.
     let (slot, _) =
         ui.allocate_exact_size(egui::vec2(icons::SIZE, icons::SIZE), egui::Sense::hover());
@@ -142,12 +153,20 @@ fn branch_widths(room: f32, source: f32, target: f32, least: f32) -> (f32, f32) 
     (source, target.min(room - source).max(least))
 }
 
-/// The header's buttons that keep state across frames: the merge button of an open pull request,
-/// the vote composer and the checkout button.
+/// The header's parts that keep state across frames: the merge button of an open pull request,
+/// the vote composer, the checkout button, and the title and target branch while edited.
 pub(crate) struct Buttons<'a> {
     pub merge: Option<&'a mut MergeButton>,
     pub vote: &'a mut VoteComposer,
     pub checkout: &'a mut CheckoutButton,
+    pub edits: &'a mut HeaderEdits,
+}
+
+/// The command bar's buttons that keep state across frames.
+struct Commands<'a> {
+    merge: Option<&'a mut MergeButton>,
+    vote: &'a mut VoteComposer,
+    checkout: &'a mut CheckoutButton,
 }
 
 /// `file_link` is the file the Files tab shows, if any, for the platform mark's menu.
@@ -160,12 +179,11 @@ pub(crate) fn show(
     services: &mut Services,
 ) -> Option<HeaderAction> {
     let palette = theme::palette(ui.ctx());
-    let mut action = None;
-    // F5 refreshes the pull request, as it refreshes the list; after a failed load it retries.
-    let can_refresh = session.detail.ready().is_some() || session.detail.error().is_some();
-    if ui.input(|input| input.key_pressed(egui::Key::F5)) && can_refresh {
-        action = Some(HeaderAction::Refresh);
-    }
+    let Buttons { merge, vote, checkout, edits } = buttons;
+    let commands = Commands { merge, vote, checkout };
+    let can_edit = edit::can_edit(session, actions);
+    let mut action = shortcut(ui, session);
+    edits.title_key(ui, session, can_edit);
     egui::Frame::new()
         .fill(palette.surface)
         .inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 4 })
@@ -196,15 +214,13 @@ pub(crate) fn show(
                         Some(detail) => {
                             action = action
                                 .take()
-                                .or(command_bar(ui, session, detail, actions, buttons, services));
+                                .or(command_bar(ui, session, detail, actions, commands, services));
                         }
                         None => skeleton::command_bar(ui),
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        row::label(
-                            ui,
-                            egui::Label::new(RichText::new(&summary.title).heading()).truncate(),
-                        );
+                        let edit = edits.title(ui, session, &summary.title, can_edit);
+                        action = edit.map(edited).or(action.take());
                     });
                 });
             });
@@ -229,7 +245,13 @@ pub(crate) fn show(
                     |ui| {
                         let is_finished = summary.state != PullRequestState::Open;
                         let chip = checkout::chip_width(ui, &session.key, services, is_finished);
-                        author_line(ui, summary, actions.is_busy(), chip);
+                        let tool = edit::target_tool_width(ui);
+                        let target = summary.target_branch.as_str();
+                        let mut edited = None;
+                        author_line(ui, summary, (actions.is_busy(), chip), tool, |ui, width| {
+                            edited = edits.target(ui, services, session, (target, width), can_edit);
+                        });
+                        action = edited.map(self::edited).or(action.take());
                         checkout::chip(ui, &session.key, services, is_finished);
                     },
                 );
@@ -327,15 +349,28 @@ fn number_link(ui: &mut Ui, prefix: &str, number: impl std::fmt::Display, web_ur
         .on_hover_text("Copy link to pull request");
 }
 
+/// The edit of the title or target branch, sent as the header's write.
+fn edited(edit: PullRequestEdit) -> HeaderAction {
+    HeaderAction::Run(LifecycleAction::Edit(edit))
+}
+
+/// The header's keys: F5 refreshes the pull request, as it refreshes the list (after a failed load
+/// it retries); `E` (in [`show`]) edits the title while no text field has the keyboard.
+fn shortcut(ui: &Ui, session: &PullRequestSession) -> Option<HeaderAction> {
+    let can_refresh = session.detail.ready().is_some() || session.detail.error().is_some();
+    (ui.input(|input| input.key_pressed(egui::Key::F5)) && can_refresh)
+        .then_some(HeaderAction::Refresh)
+}
+
 fn command_bar(
     ui: &mut Ui,
     session: &PullRequestSession,
     detail: &PullRequestDetail,
     actions: &ActionRunner,
-    buttons: Buttons<'_>,
+    commands: Commands<'_>,
     services: &mut Services,
 ) -> Option<HeaderAction> {
-    let Buttons { merge, vote, checkout } = buttons;
+    let Commands { merge, vote, checkout } = commands;
     let mut action = None;
     let is_open = detail.summary.state == PullRequestState::Open;
     let can_write = session.has_token && !actions.is_busy();
@@ -470,7 +505,13 @@ mod tests {
                 ui,
                 egui::Align::Center,
                 |_| (),
-                |ui| super::author_line(ui, &summary, false, 0.0),
+                |ui| {
+                    super::author_line(ui, &summary, (false, 0.0), 0.0, |ui, width| {
+                        let target = &summary.target_branch;
+                        let icon = cv_base::theme::icons::GIT_BRANCH;
+                        cv_widgets::copy_chip::show(ui, icon, target, super::COPY_BRANCH, width);
+                    });
+                },
             );
         });
     }

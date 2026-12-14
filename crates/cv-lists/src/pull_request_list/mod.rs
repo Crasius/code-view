@@ -63,6 +63,7 @@ use std::collections::BTreeSet;
 
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, icons, style};
+use cv_runtime::intents::{self, RepositoryRef};
 use cv_runtime::lists::ListKey;
 use cv_runtime::route::{Navigator, Route};
 use cv_services::Services;
@@ -112,6 +113,9 @@ impl ListSource {
 }
 
 pub const SEARCH_TOOLTIP: &str = concat!("Search (", shortcut!(command "K"), ")");
+/// The header's button that opens the form for a new pull request, on the list's repository.
+pub(crate) const NEW_PULL_REQUEST: &str =
+    concat!("New pull request (", shortcut!(command "N"), ")");
 
 /// How many repository lists used last a repository page keeps current (D9): our number.
 pub const RECENT_REPOSITORIES: usize = 3;
@@ -362,6 +366,16 @@ impl PullRequestListPage {
         let mut asks = self.header(ui, services, slot.as_ref(), me.as_ref());
         if asks.wants_refresh {
             actions::reload_by_hand(self, services);
+        }
+        if asks.wants_new_pull_request {
+            let repository = match &self.source {
+                ListSource::Repository { connection_id, repository_key } => Some(RepositoryRef {
+                    connection_id: connection_id.clone(),
+                    repository_key: repository_key.clone(),
+                }),
+                ListSource::Overview => None,
+            };
+            intents::request_new_pull_request(ui.ctx(), repository);
         }
         if let Some(origin) = &asks.resume {
             actions::retry_now(self, services, origin);

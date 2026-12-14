@@ -1,10 +1,13 @@
-//! Merge, auto-merge, close, reopen, draft and title/description edits.
+//! Opening, editing, merge, auto-merge, close, reopen and draft.
 
 use reqwest::Method;
-use review_core::{MergeOptions, MergeStrategy, ProviderError, Result};
+use review_core::{
+    MergeOptions, MergeStrategy, NewPullRequest, ProviderError, PullRequestEdit, Result,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::client::{ApiClient, merge_request_path};
+use crate::client::{ApiClient, merge_request_path, project_path};
 use crate::merge_requests::fetch;
 use crate::merge_requests::merge_policy::{ProjectMerge, project_merge};
 
@@ -134,15 +137,106 @@ pub(crate) async fn set_draft(
     update(client, repo, iid, json!({ "title": title })).await
 }
 
-pub(crate) async fn update_title_description(
+/// `POST /merge_requests` with `source_branch, target_branch, title, description`; the create call
+/// takes no draft flag, so a draft goes as a `Draft: ` title. Returns the `iid`. GitLab refuses a
+/// second open merge request of the same source branch with 409 and its reason in a `message`
+/// list ("Another open merge request already exists for this source branch: !7"; the create call
+/// documents no errors, the shape is GitLab's validation answer (not tested)); the refusal names
+/// that reason.
+pub(crate) async fn create(
+    client: &ApiClient,
+    repo: &str,
+    merge_request: &NewPullRequest,
+) -> Result<u64> {
+    client.require_token("Opening a merge request")?;
+    let body = json!({
+        "source_branch": merge_request.source_branch,
+        "target_branch": merge_request.target_branch,
+        "title": draft_title(&merge_request.title, merge_request.is_draft),
+        "description": merge_request.description,
+    });
+    let request =
+        client.request(Method::POST, &format!("{}/merge_requests", project_path(repo))).json(&body);
+    let created: Created = client
+        .json(request)
+        .await
+        .map_err(|error| with_reasons(error, "GitLab did not open the merge request"))?;
+    Ok(created.iid)
+}
+
+#[derive(Deserialize)]
+struct Created {
+    iid: u64,
+}
+
+/// `PUT /merge_requests/:iid` with only the parts `edit` changes (`title`, `description`,
+/// `target_branch`); an empty edit sends nothing. `edit.title` is the title the app shows, and
+/// GitLab keeps the draft state in the title, so a title edit reads the merge request first and
+/// sends the title with its draft marker as it is (`Draft: ` on a draft, none otherwise).
+pub(crate) async fn edit(
     client: &ApiClient,
     repo: &str,
     iid: u64,
-    title: &str,
-    description: &str,
+    edit: &PullRequestEdit,
 ) -> Result<()> {
-    client.require_token("Editing the title and description")?;
-    update(client, repo, iid, json!({ "title": title, "description": description })).await
+    client.require_token("Editing the merge request")?;
+    if edit.is_empty() {
+        return Ok(());
+    }
+    let mut body = json!({});
+    if let Some(title) = &edit.title {
+        let merge_request = fetch(client, repo, iid).await?;
+        let is_draft = merge_request.draft || merge_request.work_in_progress;
+        body["title"] = Value::String(draft_title(title, is_draft));
+    }
+    if let Some(description) = &edit.description {
+        body["description"] = Value::String(description.clone());
+    }
+    if let Some(target) = &edit.target_branch {
+        body["target_branch"] = Value::String(target.clone());
+    }
+    update(client, repo, iid, body)
+        .await
+        .map_err(|error| with_reasons(error, "GitLab did not take the edit"))
+}
+
+/// `error` as a local message that starts with `what` and names GitLab's reasons when it is a
+/// 400, 409 or 422 whose `message` is a text or texts per field (documented:
+/// <https://docs.gitlab.com/api/rest/troubleshooting/>) or a list of texts (the branch checks of
+/// a merge request, (not tested)); else `error` unchanged.
+fn with_reasons(error: ProviderError, what: &str) -> ProviderError {
+    let ProviderError::Status { status: 400 | 409 | 422, body, .. } = &error else {
+        return error;
+    };
+    let message =
+        serde_json::from_str::<Value>(body).ok().and_then(|body| body.get("message").cloned());
+    let mut reasons = Vec::new();
+    match message {
+        Some(Value::String(text)) => reasons.push(text),
+        Some(Value::Array(texts)) => {
+            reasons.extend(texts.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+        Some(Value::Object(fields)) => {
+            for (field, texts) in fields {
+                match texts {
+                    Value::String(text) => reasons.push(text),
+                    Value::Array(texts) => reasons.extend(
+                        texts
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(|text| format!("{field} {text}")),
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    if reasons.is_empty() {
+        return error;
+    }
+    let reasons: Vec<&str> = reasons.iter().map(|reason| reason.trim_end_matches('.')).collect();
+    ProviderError::Local(format!("{what}: {}.", reasons.join("; ")))
 }
 
 async fn update(client: &ApiClient, repo: &str, iid: u64, body: Value) -> Result<()> {

@@ -1,7 +1,7 @@
 //! Mailboxes for asking another page to open something: the connection setup at a token step or
 //! for a new cloud connection ([`request_fix`], `request_add`), Settings at a section or at the
 //! keyboard shortcuts ([`request_settings_section`], [`request_shortcuts`]), and the title bar's
-//! search ([`open_search`]).
+//! search ([`open_search`]), and the form that opens a pull request ([`request_new_pull_request`]).
 //!
 //! Each request is one [`mailbox`] value, left by whoever asks and taken at most once by the page
 //! that answers, after the current frame. They live here, low in the crate graph, so that toasts,
@@ -17,6 +17,32 @@ const ADD_REQUEST_ID: &str = "review.onboarding.add_request";
 const SHORTCUTS_REQUEST_ID: &str = "settings_shortcuts_request";
 const SECTION_REQUEST_ID: &str = "settings_section_request";
 const SEARCH_REQUEST_ID: &str = "title_bar_jump_open_request";
+const NEW_PULL_REQUEST_ID: &str = "new_pull_request_request";
+
+/// The repository a new pull request starts on: the list or page it was asked from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryRef {
+    pub connection_id: String,
+    pub repository_key: String,
+}
+
+/// A request for the form that opens a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPullRequestAsk {
+    /// The repository the asking page shows; `None` keeps the one the form had.
+    pub repository: Option<RepositoryRef>,
+}
+
+/// Asks the app to show the form that opens a pull request, on `repository` when the asking page
+/// names one. Takes effect after the current frame.
+pub fn request_new_pull_request(ctx: &egui::Context, repository: Option<RepositoryRef>) {
+    mailbox::post(ctx, Id::unique(NEW_PULL_REQUEST_ID), NewPullRequestAsk { repository });
+}
+
+/// The pending [`request_new_pull_request`], at most once.
+pub fn take_new_pull_request(ctx: &egui::Context) -> Option<NewPullRequestAsk> {
+    mailbox::take(ctx, Id::unique(NEW_PULL_REQUEST_ID))
+}
 
 /// Asks the app to open the setup wizard for `connection_id` at the token step. Takes effect
 /// after the current frame; the app switches to Settings.

@@ -3,8 +3,8 @@
 
 use cv_runtime::lists::WrittenPart;
 use review_core::{
-    AutoComplete, Label, PullRequestDetail, PullRequestState, PullRequestSummary, ReviewThread,
-    ReviewVote, Reviewer, ThreadStatus, UserIdentity,
+    AutoComplete, Label, PullRequestDetail, PullRequestEdit, PullRequestState, PullRequestSummary,
+    ReviewThread, ReviewVote, Reviewer, ThreadStatus, UserIdentity,
 };
 
 use super::{Added, Effect};
@@ -31,6 +31,7 @@ pub(super) enum Change {
     Labels(Vec<Label>),
     ThreadStatus { thread_id: String, status: ThreadStatus },
     AutoComplete(Option<AutoComplete>),
+    Edited(PullRequestEdit),
 }
 
 impl Change {
@@ -60,6 +61,7 @@ impl Change {
                     ..auto_complete
                 }))
             }
+            Effect::Edited(edit) => Change::Edited(edit),
         };
         Some(change)
     }
@@ -73,6 +75,13 @@ impl Change {
             | (Change::Vote { .. }, Change::Vote { .. })
             | (Change::Labels(_), Change::Labels(_))
             | (Change::AutoComplete(_), Change::AutoComplete(_)) => true,
+            // A later edit takes the place of an earlier one only where it sets every part the
+            // earlier one set; otherwise both stay, each settling its own parts.
+            (Change::Edited(older), Change::Edited(newer)) => {
+                (older.title.is_none() || newer.title.is_some())
+                    && (older.description.is_none() || newer.description.is_some())
+                    && (older.target_branch.is_none() || newer.target_branch.is_some())
+            }
             (Change::ReviewerAdded { who, .. }, Change::ReviewerRemoved(id))
             | (Change::ReviewerRemoved(id), Change::ReviewerAdded { who, .. }) => who.id == *id,
             (Change::ReviewerAdded { who, .. }, Change::ReviewerAdded { who: newer, .. }) => {
@@ -98,7 +107,8 @@ impl Change {
             | Change::Draft(_)
             | Change::Labels(_)
             | Change::ThreadStatus { .. }
-            | Change::AutoComplete(_) => WrittenPart::Row,
+            | Change::AutoComplete(_)
+            | Change::Edited(_) => WrittenPart::Row,
         }
     }
 
@@ -116,6 +126,14 @@ impl Change {
             Change::Vote { .. } | Change::ReviewerAdded { .. } | Change::ReviewerRemoved(_) => {
                 self.apply_reviewers(&mut summary.reviewers)
             }
+            Change::Edited(edit) => {
+                let title = edit.title.as_ref().map(|title| set(&mut summary.title, title.clone()));
+                let target = edit
+                    .target_branch
+                    .as_ref()
+                    .map(|target| set(&mut summary.target_branch, target.clone()));
+                combine([title, target])
+            }
             Change::ThreadStatus { .. } | Change::AutoComplete(_) => Outcome::Unrelated,
         }
     }
@@ -123,6 +141,14 @@ impl Change {
     /// [`Self::apply_summary`] for a detail, which also shows the auto-complete. An auto-complete
     /// the host shows counts as shown whoever it names: the host knows who set it.
     pub(super) fn apply_detail(&self, detail: &mut PullRequestDetail) -> Outcome {
+        if let Change::Edited(edit) = self {
+            let summary = self.apply_summary(&mut detail.summary);
+            let description = edit
+                .description
+                .as_ref()
+                .map(|description| set(&mut detail.description, description.clone()));
+            return combine([Some(summary), description]);
+        }
         let Change::AutoComplete(auto_complete) = self else {
             return self.apply_summary(&mut detail.summary);
         };
@@ -169,7 +195,8 @@ impl Change {
             | Change::Draft(_)
             | Change::Labels(_)
             | Change::ThreadStatus { .. }
-            | Change::AutoComplete(_) => Outcome::Unrelated,
+            | Change::AutoComplete(_)
+            | Change::Edited(_) => Outcome::Unrelated,
         }
     }
 
@@ -190,6 +217,16 @@ fn set<T: PartialEq>(field: &mut T, value: T) -> Outcome {
     }
     *field = value;
     Outcome::Changed
+}
+
+/// One outcome for the parts of an answer a change set: changed when one part changed, shown when
+/// every part it touches showed already, unrelated when it touched none.
+fn combine<const N: usize>(parts: [Option<Outcome>; N]) -> Outcome {
+    let parts = parts.into_iter().flatten().filter(|part| *part != Outcome::Unrelated);
+    parts.fold(Outcome::Unrelated, |all, part| match (all, part) {
+        (Outcome::Changed, _) | (_, Outcome::Changed) => Outcome::Changed,
+        _ => Outcome::Shown,
+    })
 }
 
 /// The names of `labels`, sorted: the platforms keep labels in an order of their own.

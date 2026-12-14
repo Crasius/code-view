@@ -2,8 +2,8 @@
 //! project id), auth header and the body/query fields docs.gitlab.com requires.
 
 use review_core::{
-    DiffSide, FilePositions, LineRange, MergeOptions, MergeStrategy, NewThread, Provider,
-    ProviderError, RangeDetail, ReviewVote, ThreadAnchor, ThreadStatus,
+    DiffSide, FilePositions, LineRange, MergeOptions, MergeStrategy, NewPullRequest, NewThread,
+    Provider, ProviderError, PullRequestEdit, RangeDetail, ReviewVote, ThreadAnchor, ThreadStatus,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_json, body_partial_json, header, method, path, query_param};
@@ -435,29 +435,28 @@ async fn sets_draft_by_title_prefix_and_skips_a_title_that_is_right() {
 }
 
 #[tokio::test]
-async fn updates_title_and_description() {
-    let server = MockServer::start().await;
-    expect_write(
-        &server,
-        "PUT",
-        MR,
-        json!({ "title": "New title", "description": "New *body*" }),
-        200,
-    )
-    .await;
-    support::provider(&server, Some(TOKEN))
-        .update_title_description(REPO, 7, "New title", "New *body*")
-        .await
-        .expect("update");
-}
-
-#[tokio::test]
 async fn refuses_writes_without_token() {
     let server = MockServer::start().await;
     let provider = support::provider(&server, None);
     assert!(matches!(provider.close(REPO, 7).await, Err(ProviderError::Unsupported(_))));
     assert!(matches!(
         provider.set_vote(REPO, 7, ReviewVote::Approved, None).await,
+        Err(ProviderError::Unsupported(_))
+    ));
+    let edit = PullRequestEdit { title: Some("t".to_owned()), ..PullRequestEdit::default() };
+    assert!(matches!(
+        provider.edit_pull_request(REPO, 7, &edit).await,
+        Err(ProviderError::Unsupported(_))
+    ));
+    let new = NewPullRequest {
+        source_branch: "feature".to_owned(),
+        target_branch: "main".to_owned(),
+        title: "t".to_owned(),
+        description: String::new(),
+        is_draft: false,
+    };
+    assert!(matches!(
+        provider.create_pull_request(REPO, &new).await,
         Err(ProviderError::Unsupported(_))
     ));
     assert!(

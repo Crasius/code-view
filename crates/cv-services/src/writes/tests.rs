@@ -3,8 +3,8 @@ use cv_runtime::lists::WrittenPart;
 use cv_runtime::route::PullRequestKey;
 use cv_testkit::{ScratchDir, samples};
 use review_core::{
-    AutoComplete, Label, MergeStrategy, PullRequestDetail, PullRequestState, PullRequestSummary,
-    ReviewThread, ReviewVote, Reviewer, ThreadStatus, UserIdentity,
+    AutoComplete, Label, MergeStrategy, PullRequestDetail, PullRequestEdit, PullRequestState,
+    PullRequestSummary, ReviewThread, ReviewVote, Reviewer, ThreadStatus, UserIdentity,
 };
 
 use super::change::Outcome;
@@ -124,6 +124,50 @@ fn a_later_write_of_the_same_thing_replaces_the_earlier_one() {
     writes.settle_detail(&key(7), &mut answer, host(13.0), 13.0);
     assert_eq!(answer.summary.state, PullRequestState::Open, "reopened after the close");
     assert!(answer.summary.is_draft, "a draft is no state: both apply");
+}
+
+#[test]
+fn an_edit_shows_until_the_host_confirms_every_part_it_changed() {
+    let mut writes = Writes::default();
+    let edit = PullRequestEdit {
+        title: Some("New title".into()),
+        description: Some("New body".into()),
+        target_branch: Some("release".into()),
+    };
+    logged(&mut writes, 7, Effect::Edited(edit), 10.0);
+
+    let mut stale = detail(7);
+    assert!(writes.settle_detail(&key(7), &mut stale, host(11.0), 11.0));
+    assert_eq!(
+        (stale.summary.title.as_str(), stale.description.as_str()),
+        ("New title", "New body"),
+        "the host has not caught up"
+    );
+    assert_eq!(stale.summary.target_branch, "release");
+
+    let mut partly = detail(7);
+    partly.summary.title = "New title".into();
+    assert!(writes.settle_detail(&key(7), &mut partly, host(12.0), 12.0), "target still lags");
+    assert_eq!(partly.summary.target_branch, "release");
+
+    let mut confirmed = detail(7);
+    confirmed.summary.title = "New title".into();
+    confirmed.description = "New body".into();
+    confirmed.summary.target_branch = "release".into();
+    assert!(!writes.settle_detail(&key(7), &mut confirmed, host(13.0), 13.0));
+}
+
+#[test]
+fn a_later_edit_keeps_the_parts_an_earlier_one_set_alone() {
+    let mut writes = Writes::default();
+    let target = PullRequestEdit { target_branch: Some("release".into()), ..Default::default() };
+    let title = PullRequestEdit { title: Some("Second".into()), ..Default::default() };
+    logged(&mut writes, 7, Effect::Edited(target), 10.0);
+    logged(&mut writes, 7, Effect::Edited(title), 11.0);
+    let mut answer = detail(7);
+    writes.settle_detail(&key(7), &mut answer, host(12.0), 12.0);
+    assert_eq!(answer.summary.title, "Second");
+    assert_eq!(answer.summary.target_branch, "release", "the first edit still applies");
 }
 
 #[test]

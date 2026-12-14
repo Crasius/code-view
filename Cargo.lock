@@ -1093,6 +1093,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cv-pr-author"
+version = "0.1.15"
+dependencies = [
+ "cv-base",
+ "cv-editor",
+ "cv-pr-session",
+ "cv-runtime",
+ "cv-services",
+ "cv-widgets",
+ "egui",
+ "review-core",
+ "time",
+]
+
+[[package]]
 name = "cv-pr-diff"
 version = "0.1.15"
 dependencies = [
@@ -1153,6 +1168,7 @@ dependencies = [
  "cv-editor",
  "cv-markdown",
  "cv-pr-assistant",
+ "cv-pr-author",
  "cv-pr-files",
  "cv-pr-pipelines",
  "cv-pr-session",
@@ -4300,6 +4316,7 @@ dependencies = [
  "cv-markdown",
  "cv-media",
  "cv-pr-assistant",
+ "cv-pr-author",
  "cv-pr-diff",
  "cv-pr-page",
  "cv-pr-rendered",

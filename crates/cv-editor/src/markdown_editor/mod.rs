@@ -88,6 +88,9 @@ pub struct Options<'a> {
     pub footer_hint: Option<&'a str>,
     /// Buttons on the left, the hint on the right (thread composers), instead of the reverse.
     pub leading_buttons: bool,
+    /// A blank text may be submitted: the text is one part of a larger form (a pull request's
+    /// description), not the whole post.
+    pub allows_empty: bool,
 }
 
 impl Default for Options<'_> {
@@ -105,8 +108,20 @@ impl Default for Options<'_> {
             secondary_label: None,
             footer_hint: None,
             leading_buttons: false,
+            allows_empty: false,
         }
     }
+}
+
+/// The most rows of text a composer `height` tall holds, its toolbar, frame and footer counted;
+/// `None` when not even `fewest` fit. For a form that sizes its editor to the window.
+pub fn rows_within(height: f32, fewest: u16, most: u16) -> Option<usize> {
+    let toolbar = toolbar_layout::BUTTON_SIZE + 12.0;
+    let chrome = toolbar + TEXT_MARGIN.sum().y + style::SPACE_S + style::CONTROL_HEIGHT;
+    (fewest..=most)
+        .rev()
+        .find(|&rows| chrome + f32::from(rows) * ROW_HEIGHT <= height)
+        .map(usize::from)
 }
 
 /// Per-editor UI state kept between frames.
@@ -167,7 +182,8 @@ pub fn show(ui: &mut Ui, id: Id, text: &mut String, options: &Options<'_>) -> Op
 
     let content = footer::Content::of(text, options.initial);
     ui.add_space(style::SPACE_S);
-    let action = footer::show(ui, options, state.is_confirming_discard, content.has_text());
+    let can_submit = content.has_text() || options.allows_empty;
+    let action = footer::show(ui, options, state.is_confirming_discard, can_submit);
     let keys = footer::Keys { submit: requests.submit, cancel: requests.cancel };
     let draft = footer::Draft { content, was_confirming: state.is_confirming_discard, is_changed };
     let resolution = footer::resolve(action, keys, draft, options);

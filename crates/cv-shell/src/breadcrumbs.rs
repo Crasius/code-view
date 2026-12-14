@@ -629,6 +629,7 @@ fn hint(route: &Route) -> &'static str {
         Route::Connection { .. } => "This connection's repositories",
         Route::RepositoryPullRequests { .. } => "This repository's pull requests",
         Route::PullRequest(_) => "Back to this pull request",
+        Route::NewPullRequest => "Open a new pull request",
         Route::Settings => "Settings",
     }
 }
@@ -684,6 +685,7 @@ pub fn crumb_text(route: &Route, services: &Services) -> String {
                 .map_or("#", |connection| number_prefix(connection.kind));
             format!("Pull request {prefix}{}", key.number)
         }
+        Route::NewPullRequest => "New pull request".to_owned(),
         Route::Settings => "Settings".to_owned(),
     }
 }

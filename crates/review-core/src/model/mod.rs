@@ -22,11 +22,11 @@ pub use pipeline::{
     RunningLogs, as_earlier_attempt, chain_sequentially, infer_dependencies_from_timing,
 };
 pub use pull_request::{
-    AutoComplete, DiffStat, LineCounts, MergeOptions, MergeStatus, MergeStrategy,
-    PullRequestDetail, PullRequestScope, PullRequestState, PullRequestSummary, SHORT_SHA_LEN,
-    StateFilter, short_sha,
+    AutoComplete, DiffStat, LineCounts, MergeOptions, MergeStatus, MergeStrategy, NewPullRequest,
+    PullRequestDetail, PullRequestEdit, PullRequestScope, PullRequestState, PullRequestSummary,
+    SHORT_SHA_LEN, StateFilter, short_sha,
 };
-pub use repository::{GitRemote, RepositoryInfo};
+pub use repository::{Branch, GitRemote, RepositoryInfo};
 pub use review::{Label, ReviewVote, Reviewer, is_approved};
 pub use revision::{Fingerprint, PullRequestRevision};
 pub use thread::{

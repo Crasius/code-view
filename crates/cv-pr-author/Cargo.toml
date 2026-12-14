@@ -1,0 +1,45 @@
+[package]
+name = "cv-pr-author"
+description = "Code View's pull request authoring: the form that opens a pull request and the editor of an open one's title, description and target branch."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[features]
+# Forwards to the cv crates below for other crates' tests. Enabled only from [dev-dependencies] and
+# from the test-support features above.
+test-support = [
+    "cv-base/test-support",
+    "cv-editor/test-support",
+    "cv-pr-session/test-support",
+    "cv-runtime/test-support",
+    "cv-services/test-support",
+    "cv-widgets/test-support",
+]
+
+[dependencies]
+cv-base.workspace = true
+cv-editor.workspace = true
+cv-pr-session.workspace = true
+cv-runtime.workspace = true
+cv-services.workspace = true
+cv-widgets.workspace = true
+review-core.workspace = true
+egui.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+cv-base = { workspace = true, features = ["test-support"] }
+cv-editor = { workspace = true, features = ["test-support"] }
+cv-pr-session = { workspace = true, features = ["test-support"] }
+cv-runtime = { workspace = true, features = ["test-support"] }
+cv-services = { workspace = true, features = ["test-support"] }
+cv-widgets = { workspace = true, features = ["test-support"] }

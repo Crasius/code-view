@@ -3,8 +3,9 @@
 //! The base URL is the mock server root with the collection in the path, the Azure DevOps Server layout.
 
 use review_core::{
-    DiffSide, FilePositions, LineRange, MergeOptions, MergeStrategy, NewThread, Provider,
-    ProviderError, RangeDetail, RerunAction, RerunKind, ReviewVote, ThreadAnchor, ThreadStatus,
+    DiffSide, FilePositions, LineRange, MergeOptions, MergeStrategy, NewPullRequest, NewThread,
+    Provider, ProviderError, PullRequestEdit, RangeDetail, RerunAction, RerunKind, ReviewVote,
+    ThreadAnchor, ThreadStatus,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_json, body_partial_json, header, method, path, query_param};
@@ -534,7 +535,6 @@ async fn lifecycle_and_metadata_updates_patch_the_pull_request() {
         json!({ "status": "active" }),
         json!({ "isDraft": true }),
         json!({ "isDraft": false }),
-        json!({ "title": "New title", "description": "New body" }),
     ];
     for body in bodies {
         api("PATCH", &pr_path(""))
@@ -549,7 +549,6 @@ async fn lifecycle_and_metadata_updates_patch_the_pull_request() {
     provider.reopen(REPO, PR).await.unwrap();
     provider.set_draft(REPO, PR, true).await.unwrap();
     provider.set_draft(REPO, PR, false).await.unwrap();
-    provider.update_title_description(REPO, PR, "New title", "New body").await.unwrap();
 }
 
 /// Stages - Update: `PATCH build/builds/{buildId}/stages/{stageRefName}`, body exactly
@@ -590,6 +589,14 @@ async fn writes_without_token_send_nothing() {
         head_sha: "head-sha".to_owned(),
     };
     let thread = NewThread { body: "x".to_owned(), anchor: None };
+    let edit = PullRequestEdit { title: Some("t".to_owned()), ..PullRequestEdit::default() };
+    let new = NewPullRequest {
+        source_branch: "feature".to_owned(),
+        target_branch: "main".to_owned(),
+        title: "t".to_owned(),
+        description: String::new(),
+        is_draft: false,
+    };
     let results = [
         provider.set_vote(REPO, PR, ReviewVote::Approved, None).await.err(),
         provider.create_thread(REPO, PR, &thread).await.err(),
@@ -606,7 +613,8 @@ async fn writes_without_token_send_nothing() {
         provider.close(REPO, PR).await.err(),
         provider.reopen(REPO, PR).await.err(),
         provider.set_draft(REPO, PR, true).await.err(),
-        provider.update_title_description(REPO, PR, "t", "d").await.err(),
+        provider.edit_pull_request(REPO, PR, &edit).await.err(),
+        provider.create_pull_request(REPO, &new).await.err(),
         provider
             .rerun(REPO, PR, "build:42", &RerunAction::new(RerunKind::StageAll, "42:Build"))
             .await

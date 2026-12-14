@@ -28,6 +28,9 @@ pub enum Route {
         repository_key: String,
     },
     PullRequest(PullRequestKey),
+    /// The form that opens a pull request; the repository it starts on comes with the request
+    /// ([`crate::intents::request_new_pull_request`]).
+    NewPullRequest,
     Settings,
 }
 
@@ -38,13 +41,18 @@ impl Route {
             Route::Connection { connection_id }
             | Route::RepositoryPullRequests { connection_id, .. } => Some(connection_id),
             Route::PullRequest(key) => Some(&key.connection_id),
-            Route::MyPullRequests | Route::Repositories | Route::Settings => None,
+            Route::MyPullRequests
+            | Route::Repositories
+            | Route::NewPullRequest
+            | Route::Settings => None,
         }
     }
 
     pub fn section(&self) -> Section {
         match self {
-            Route::MyPullRequests | Route::PullRequest(_) => Section::PullRequests,
+            Route::MyPullRequests | Route::PullRequest(_) | Route::NewPullRequest => {
+                Section::PullRequests
+            }
             Route::Repositories
             | Route::Connection { .. }
             | Route::RepositoryPullRequests { .. } => Section::Repositories,

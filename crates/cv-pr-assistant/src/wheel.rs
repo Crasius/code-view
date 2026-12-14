@@ -43,9 +43,15 @@ impl CardWheel {
 
     /// After the card was drawn in `card`: the keyboard focus moving into the card arms it, moving
     /// to a widget outside disarms it; a press arms it inside and disarms it outside.
+    ///
+    /// The focused widget's place is read only in a pass without a click: egui's `read_response`
+    /// carries out the "clicked elsewhere" rule for the widget it reads, so in the pass of the click
+    /// that gave a field the keyboard (a search field opened by a button) the read took it away
+    /// again. The click itself arms or disarms the card below.
     pub(crate) fn end(&mut self, ctx: &Context, card: Rect) {
         let focus = ctx.memory(egui::Memory::focused);
-        if focus != self.focus {
+        let has_clicked = ctx.input(|input| input.pointer.any_click());
+        if focus != self.focus && !has_clicked {
             self.focus = focus;
             if let Some(id) = focus {
                 self.is_armed =
