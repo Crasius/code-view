@@ -2,6 +2,18 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.16 (2026-12-14)
+
+### New
+
+- You can open pull requests from the app on GitHub, GitLab and Azure DevOps. Ctrl+N, or the plus in a repository's list header, opens a form that is already filled in: the repository you are looking at, the most recently updated branch as source, the default branch as target and a title made from the branch name. You can search both branches, write the description in the Markdown editor, create the pull request as a draft, and Ctrl+Enter opens it and shows it.
+- You can edit a pull request's title, target branch and description where they show. Double-click the title or press E to edit it in place, use the pencil after the target branch to pick another one, and the pencil on the description card to edit the description. Each save sends only the part you changed.
+
+### Improved
+
+- The overview's header bar looks like a repository's: Active, Merged and Abandoned are tabs, and the role and the repository are pickers beside them.
+- The overview, the Repositories page and a repository's list no longer repeat their name as a large heading below the breadcrumb, so the list starts higher.
+
 ## 0.1.15 (2026-12-10)
 
 ### Fixed
