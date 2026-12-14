@@ -411,14 +411,8 @@ const HEADER_CONTROLS: [&str; 6] = [
 ];
 
 fn header_rects(harness: &Harness<'_, ReviewApp>) -> Vec<egui::Rect> {
-    let roles = [
-        Role::Label,
-        Role::RadioButton,
-        Role::ComboBox,
-        Role::ComboBox,
-        Role::Button,
-        Role::Button,
-    ];
+    let roles =
+        [Role::Label, Role::Tab, Role::ComboBox, Role::ComboBox, Role::Button, Role::Button];
     roles
         .iter()
         .zip(HEADER_CONTROLS)
