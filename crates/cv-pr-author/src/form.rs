@@ -1,7 +1,6 @@
-//! The parts the new-pull-request form and the edit form share: a labelled field, the title
-//! field, a branch picker fed by [`Branches`], the inline note under a field, and the keys both
-//! forms answer (Ctrl+Enter submits from anywhere in the form, Esc leaves it while no list is
-//! open).
+//! The new-pull-request form's parts: a labelled field, the title field, a branch picker fed by
+//! [`Branches`], the inline note under a field, and the keys the form answers (Ctrl+Enter submits
+//! from anywhere in the form, Esc leaves it while no list is open).
 
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, icons, style};
@@ -68,7 +67,7 @@ pub(crate) struct BranchPicker<'a> {
 /// [`Branches::searched`], so a branch beyond the first page can be found by name.
 pub(crate) fn branch_picker(
     ui: &mut Ui,
-    services: &Services,
+    services: &mut Services,
     branches: &mut Branches,
     picker: &BranchPicker<'_>,
 ) -> Option<String> {
@@ -77,6 +76,7 @@ pub(crate) fn branch_picker(
     let items = branches::items(&listed, now);
     let placeholder =
         if branches.is_listed() { "Choose a branch" } else { "Loading branches\u{2026}" };
+    let problem = branches.problem();
     let shown = picker::show(
         ui,
         &Picker {
@@ -88,11 +88,15 @@ pub(crate) fn branch_picker(
             search_hint: "Search branches",
             width: picker.width,
             is_loading: branches.is_loading(),
+            problem: problem.as_deref(),
             is_enabled: picker.is_enabled,
         },
         &items,
     );
     let picked = shown.picked.map(|index| items[index].label.clone());
+    if shown.retry {
+        branches.retry(services);
+    }
     branches.searched(ui, services, shown.search.as_deref());
     picked
 }

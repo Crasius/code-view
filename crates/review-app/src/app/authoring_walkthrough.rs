@@ -3,11 +3,12 @@
 //!
 //! Follows the keyboard path the form is built for: Ctrl+N on a repository's list opens the form
 //! with the repository, the latest branch, the default branch and a title from the branch filled
-//! in; Ctrl+Enter creates and the new pull request opens. On a pull request `E` opens the editor on
-//! what the page shows; a new target picked by typing in the branch list and Ctrl+Enter save only
-//! the changed parts, which the header shows. Esc leaves without a request.
+//! in; Ctrl+Enter creates and the new pull request opens. On a pull request the title, the target
+//! branch and the description are each edited where they show, without moving the page, and each
+//! save sends only its own part; Esc leaves without a request.
 //! `cargo test -p review-app --bin CodeView authoring`
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -15,7 +16,8 @@ use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::{
-    Branch, Connection, NewPullRequest, ProviderKind, PullRequestDetail, PullRequestEdit, Result,
+    Branch, Connection, NewPullRequest, ProviderError, ProviderKind, PullRequestDetail,
+    PullRequestEdit, Result,
 };
 use time::macros::datetime;
 
@@ -23,7 +25,7 @@ use super::ReviewApp;
 use super::walkthrough::{app_with, has, press_role, saved_paths, wait_until};
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{ScratchDir, samples};
+use cv_testkit::{Clicks, ScratchDir, samples};
 
 const CONNECTION: &str = "authoring";
 const REPOSITORY: &str = "acme/app";
@@ -31,6 +33,10 @@ const REPOSITORY: &str = "acme/app";
 const CREATED: u64 = 42;
 /// The open pull request the edit tests start on.
 const OPEN: u64 = 7;
+/// Its description as the platform holds it; the card leaves out the leading heading.
+const DESCRIPTION: &str = "## Description\n\nCaches each widget once.";
+/// What the card shows of it.
+const BODY: &str = "Caches each widget once.";
 
 /// What the scripted platform holds and was asked to do.
 #[derive(Default)]
@@ -38,6 +44,10 @@ struct Host {
     created: Mutex<Vec<NewPullRequest>>,
     edits: Mutex<Vec<PullRequestEdit>>,
     details: Mutex<Vec<PullRequestDetail>>,
+    /// The branch list fails while set.
+    branches_fail: AtomicBool,
+    /// How often the branches were asked for.
+    branch_lists: AtomicUsize,
 }
 
 struct AuthoringScript(Arc<Host>);
@@ -47,9 +57,18 @@ fn branch(name: &str, day: u8, is_default: bool) -> Branch {
     Branch { name: name.to_owned(), committed_at, is_default }
 }
 
+/// A pull request the platform holds before any edit, with [`DESCRIPTION`].
+fn shown(repo: &str, number: u64) -> PullRequestDetail {
+    PullRequestDetail { description: DESCRIPTION.to_owned(), ..samples::detail(repo, number) }
+}
+
 #[async_trait]
 impl Script for AuthoringScript {
     async fn branches(&self, _repo: &str, search: Option<&str>) -> Result<Vec<Branch>> {
+        self.0.branch_lists.fetch_add(1, Ordering::SeqCst);
+        if self.0.branches_fail.load(Ordering::SeqCst) {
+            return Err(ProviderError::Network("connection reset".to_owned()));
+        }
         let all = vec![
             branch("main", 9, true),
             branch("feature/add-login-page", 12, false),
@@ -68,7 +87,7 @@ impl Script for AuthoringScript {
             .iter()
             .find(|detail| detail.summary.number == number)
             .cloned()
-            .unwrap_or_else(|| samples::detail(repo, number)))
+            .unwrap_or_else(|| shown(repo, number)))
     }
 
     async fn create_pull_request(&self, repo: &str, pull_request: &NewPullRequest) -> Result<u64> {
@@ -89,7 +108,7 @@ impl Script for AuthoringScript {
     ) -> Result<()> {
         let mut details = self.0.details.lock().unwrap();
         if !details.iter().any(|detail| detail.summary.number == number) {
-            details.push(samples::detail(repo, number));
+            details.push(shown(repo, number));
         }
         let detail = details.iter_mut().find(|detail| detail.summary.number == number).unwrap();
         if let Some(title) = &edit.title {
@@ -175,6 +194,8 @@ fn authoring_ctrl_n_fills_in_everything_and_ctrl_enter_opens_the_new_pull_reques
         row("Target branch: main"),
         "source and target on one row"
     );
+    let create = harness.get_by_role_and_label(Role::Button, "Create pull request").rect();
+    assert!(create.bottom() <= 600.0, "Create is in view without scrolling: {create:?}");
 
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
     wait_until(&mut harness, "the new pull request", |harness| {
@@ -221,71 +242,238 @@ fn authoring_names_a_missing_title_and_sends_nothing() {
 }
 
 #[test]
-fn authoring_e_edits_title_and_target_and_saves_only_what_changed() {
-    let scratch = ScratchDir::new("authoring-edit");
+fn authoring_cancel_leaves_the_form_without_asking_and_keeps_the_draft() {
+    let scratch = ScratchDir::new("authoring-cancel");
     let (mut harness, host) = start(&scratch);
-    harness.state_mut().navigator.go(Route::PullRequest(key(OPEN)));
+    harness.state_mut().navigator.go(Route::RepositoryPullRequests {
+        connection_id: CONNECTION.to_owned(),
+        repository_key: REPOSITORY.to_owned(),
+    });
     harness.step();
-    wait_until(&mut harness, "the pull request's title", |harness| has(harness, "Change 7"));
-
-    harness.key_press(Key::E);
-    wait_until(&mut harness, "the editor on the shown title", |harness| {
-        title(harness).as_deref() == Some("Change 7")
-    });
-    harness.get_by_role_and_label(Role::TextInput, "Title").type_text(" v2");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    wait_until(&mut harness, "the form", |harness| title(harness).is_some_and(|t| !t.is_empty()));
+    let editor = harness.get_by_role(Role::MultilineTextInput).rect();
+    harness.click_at(editor);
     harness.run_steps(2);
-    assert!(
-        !harness.get_by_role_and_label(Role::Button, "Save").accesskit_node().is_disabled(),
-        "an empty description does not block saving"
-    );
-
-    // The target by keyboard: open the list, type, Enter.
-    press_role(&mut harness, Role::ComboBox, "Target branch: main");
-    wait_until(&mut harness, "the branch search", |harness| {
-        harness.query_by_role_and_label(Role::SearchInput, "Search branches").is_some()
-    });
-    harness.get_by_role_and_label(Role::SearchInput, "Search branches").type_text("rel");
+    harness.get_by_role(Role::MultilineTextInput).type_text("Adds the login page.");
     harness.run_steps(2);
-    harness.key_press(Key::Enter);
-    wait_until(&mut harness, "the new target", |harness| {
-        picked(harness, "Target branch", "release")
-    });
 
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
-    wait_until(&mut harness, "the editor closed after saving", |harness| {
-        harness.query_by_role_and_label(Role::TextInput, "Title").is_none()
+    press_role(&mut harness, Role::Button, "Cancel");
+    wait_until(&mut harness, "back on the list", |harness| {
+        matches!(harness.state().route, Route::RepositoryPullRequests { .. })
     });
-    let edits = host.edits.lock().unwrap().clone();
-    assert_eq!(edits.len(), 1, "one request");
-    assert_eq!(edits[0].title.as_deref(), Some("Change 7 v2"));
-    assert_eq!(edits[0].target_branch.as_deref(), Some("release"));
-    assert_eq!(edits[0].description, None, "the untouched description is not sent");
-    wait_until(&mut harness, "the header shows the new title", |harness| {
-        has(harness, "Change 7 v2")
+    assert!(!has(&harness, "Discard draft?"), "leaving keeps the draft, so nothing to ask");
+    assert!(host.created.lock().unwrap().is_empty(), "nothing was sent");
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    wait_until(&mut harness, "the draft again", |harness| {
+        harness
+            .query_by(|node| {
+                node.role() == Role::MultilineTextInput
+                    && node.value().is_some_and(|value| value.contains("Adds the login page."))
+            })
+            .is_some()
     });
 }
 
-#[test]
-fn authoring_esc_leaves_the_editor_without_a_request() {
-    let scratch = ScratchDir::new("authoring-esc");
-    let (mut harness, host) = start(&scratch);
+/// The header's title field while it holds `text`.
+fn title_field<'h>(
+    harness: &'h Harness<'_, ReviewApp>,
+    text: &'h str,
+) -> Option<egui_kittest::Node<'h>> {
+    harness.query_by(|node| node.role() == Role::TextInput && node.value().as_deref() == Some(text))
+}
+
+/// The pull request the edit tests start on, its title and description shown.
+fn open_pull_request(harness: &mut Harness<'_, ReviewApp>) {
     harness.state_mut().navigator.go(Route::PullRequest(key(OPEN)));
     harness.step();
-    wait_until(&mut harness, "the pull request's title", |harness| has(harness, "Change 7"));
+    wait_until(harness, "the pull request", |harness| {
+        has(harness, "Change 7") && has(harness, BODY)
+    });
+}
+
+/// Where the header ends: the top of the tab bar under it.
+fn header_bottom(harness: &Harness<'_, ReviewApp>) -> f32 {
+    harness.get_by_role_and_label(Role::Tab, "Overview").rect().top()
+}
+
+#[test]
+fn authoring_e_edits_the_title_where_it_shows() {
+    let scratch = ScratchDir::new("authoring-title");
+    let (mut harness, host) = start(&scratch);
+    open_pull_request(&mut harness);
+    let label = harness.get_by_role_and_label(Role::Label, "Change 7").rect();
+    let bottom = header_bottom(&harness);
+
     harness.key_press(Key::E);
-    wait_until(&mut harness, "the editor", |harness| title(harness).is_some());
-    harness.get_by_role_and_label(Role::TextInput, "Title").type_text(" draft");
+    wait_until(&mut harness, "the title's field", |harness| {
+        title_field(harness, "Change 7").is_some()
+    });
+    let field = title_field(&harness, "Change 7").unwrap().rect();
+    // The field's text starts where the label's did, on the same line; the header keeps its height.
+    assert!((field.left() + 8.0 - label.left()).abs() < 1.0, "{field:?} against {label:?}");
+    assert!((field.center().y - label.center().y).abs() < 1.0, "{field:?} against {label:?}");
+    assert_eq!(header_bottom(&harness), bottom, "the header keeps its height");
+
+    title_field(&harness, "Change 7").unwrap().type_text(" v2");
+    harness.run_steps(2);
+    harness.key_press(Key::Enter);
+    wait_until(&mut harness, "the new title shown", |harness| {
+        has(harness, "Change 7 v2") && title_field(harness, "Change 7 v2").is_none()
+    });
+    let edits = host.edits.lock().unwrap().clone();
+    assert_eq!(
+        edits,
+        [PullRequestEdit { title: Some("Change 7 v2".to_owned()), ..PullRequestEdit::default() }],
+        "only the title is sent"
+    );
+}
+
+#[test]
+fn authoring_a_double_click_edits_the_title_and_esc_leaves_it() {
+    let scratch = ScratchDir::new("authoring-title-esc");
+    let (mut harness, host) = start(&scratch);
+    open_pull_request(&mut harness);
+    let label = harness.get_by_role_and_label(Role::Label, "Change 7").rect();
+    harness.click_at(label);
+    harness.run_steps(2);
+    harness.click_at(label);
+    wait_until(&mut harness, "the title's field", |harness| {
+        title_field(harness, "Change 7").is_some()
+    });
+    title_field(&harness, "Change 7").unwrap().type_text(" draft");
     harness.run_steps(2);
 
     harness.key_press(Key::Escape);
-    wait_until(&mut harness, "the editor closed", |harness| title(harness).is_none());
+    wait_until(&mut harness, "the label again", |harness| {
+        title_field(harness, "Change 7 draft").is_none()
+    });
     assert!(host.edits.lock().unwrap().is_empty(), "nothing was sent");
     assert!(!has(&harness, "Change 7 draft"), "the typed title is dropped");
+    assert_eq!(harness.state().route, Route::PullRequest(key(OPEN)), "Esc left only the field");
 
-    // `E` typed into a text field is text, not the shortcut (rule egui): the editor's own field.
+    // `E` typed into the field is text, not the shortcut (rule egui).
     harness.key_press(Key::E);
-    wait_until(&mut harness, "the editor again", |harness| title(harness).is_some());
-    harness.get_by_role_and_label(Role::TextInput, "Title").type_text("E");
+    wait_until(&mut harness, "the field again", |harness| {
+        title_field(harness, "Change 7").is_some()
+    });
+    title_field(&harness, "Change 7").unwrap().type_text("E");
     harness.run_steps(2);
-    assert_eq!(title(&harness).as_deref(), Some("Change 7E"), "typed, not a shortcut");
+    assert!(title_field(&harness, "Change 7E").is_some(), "typed, not a shortcut");
+}
+
+#[test]
+fn authoring_the_pencil_by_the_target_branch_retargets_in_place() {
+    let scratch = ScratchDir::new("authoring-target");
+    let (mut harness, host) = start(&scratch);
+    open_pull_request(&mut harness);
+    let bottom = header_bottom(&harness);
+
+    press_role(&mut harness, Role::Button, "Change target branch");
+    wait_until(&mut harness, "the branch search", |harness| {
+        harness.query_by_role_and_label(Role::SearchInput, "Search branches").is_some()
+    });
+    assert_eq!(header_bottom(&harness), bottom, "the list opens over the page");
+    let search = harness.get_by_role_and_label(Role::SearchInput, "Search branches");
+    assert!(search.accesskit_node().is_focused(), "the search has the keyboard");
+    // The list opens on "Loading…" and must grow once the branches arrive (it kept the
+    // loading height and cut the rows off).
+    wait_until(&mut harness, "the branches", |harness| {
+        harness.query_all_by_role(Role::ListBoxOption).count() > 1
+    });
+    harness.run_steps(2);
+    let search = harness.get_by_role_and_label(Role::SearchInput, "Search branches").rect();
+    let list = harness.ctx.memory(|memory| {
+        let areas = memory.areas();
+        areas
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|layer| layer.order == egui::Order::Foreground)
+            .filter_map(|layer| memory.area_rect(layer.id))
+            .find(|rect| rect.contains_rect(search))
+            .expect("the list's area")
+    });
+    for option in harness.query_all_by_role(Role::ListBoxOption) {
+        let label = option.accesskit_node().label();
+        assert!(option.rect().max.y <= list.max.y, "{label:?} is cut off");
+    }
+    harness.get_by_role_and_label(Role::SearchInput, "Search branches").type_text("rel");
+    harness.run_steps(2);
+    harness.key_press(Key::Enter);
+    wait_until(&mut harness, "the request", |harness| {
+        harness.state().route == Route::PullRequest(key(OPEN)) && has(harness, "release")
+    });
+    let edits = host.edits.lock().unwrap().clone();
+    assert_eq!(
+        edits,
+        [PullRequestEdit {
+            target_branch: Some("release".to_owned()),
+            ..PullRequestEdit::default()
+        }],
+        "only the target is sent"
+    );
+}
+
+#[test]
+fn authoring_a_failed_branch_list_says_so_in_the_list_and_lists_again_on_retry() {
+    let scratch = ScratchDir::new("authoring-branch-failure");
+    let (mut harness, host) = start(&scratch);
+    host.branches_fail.store(true, Ordering::SeqCst);
+    open_pull_request(&mut harness);
+
+    press_role(&mut harness, Role::Button, "Change target branch");
+    wait_until(&mut harness, "the failure in the list", |harness| {
+        harness.query_by_label_contains("Branches could not be listed").is_some()
+            || harness.query_by_label_contains("connection reset").is_some()
+    });
+    harness.run_steps(10);
+    assert_eq!(host.branch_lists.load(Ordering::SeqCst), 1, "a failed list is not asked again");
+
+    host.branches_fail.store(false, Ordering::SeqCst);
+    press_role(&mut harness, Role::Button, "Retry");
+    wait_until(&mut harness, "the branches", |harness| {
+        harness.query_all_by_role(Role::ListBoxOption).count() > 1
+    });
+    assert_eq!(host.branch_lists.load(Ordering::SeqCst), 2, "Retry asked once more");
+}
+
+#[test]
+fn authoring_the_description_is_edited_in_its_card_and_keeps_the_heading_it_hides() {
+    let scratch = ScratchDir::new("authoring-description");
+    let (mut harness, host) = start(&scratch);
+    open_pull_request(&mut harness);
+    let card_title = harness.get_by_role_and_label(Role::Label, "Description").rect();
+    let body = harness.get_by_role_and_label(Role::Label, BODY).rect();
+
+    press_role(&mut harness, Role::Button, "Edit description");
+    // The editor holds what the card showed: the heading that repeats the card's title stays out.
+    let source = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+        node.role() == Role::MultilineTextInput
+            && node.value().is_some_and(|value| value.starts_with(BODY))
+    };
+    wait_until(&mut harness, "the editor on the whole description", |harness| {
+        harness.query_by(source).is_some()
+    });
+    let editor = harness.get_by(source).rect();
+    assert_eq!(
+        harness.get_by_role_and_label(Role::Label, "Description").rect(),
+        card_title,
+        "the card stays"
+    );
+    assert!(editor.top() > card_title.bottom(), "the editor sits in the card");
+    // The text moves down by the editor's toolbar row only, and not sideways.
+    assert!(editor.top() - body.top() < 48.0, "{body:?} against {editor:?}");
+    assert!((editor.left() - body.left()).abs() < 1.0, "{body:?} against {editor:?}");
+
+    harness.get_by(source).type_text(" Twice.");
+    harness.run_steps(2);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    wait_until(&mut harness, "the editor closed", |harness| harness.query_by(source).is_none());
+    let edits = host.edits.lock().unwrap().clone();
+    assert_eq!(edits.len(), 1, "one request");
+    let sent = edits[0].description.as_deref().expect("the description");
+    assert!(sent.starts_with("## Description\n\n"), "the hidden heading is put back: {sent:?}");
+    assert!(sent.contains(BODY) && sent.trim_end().ends_with("Twice."), "{sent:?}");
+    assert_eq!((&edits[0].title, &edits[0].target_branch), (&None, &None), "only the description");
 }

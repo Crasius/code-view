@@ -142,9 +142,9 @@ impl HeaderLayout {
         status_width: f32,
     ) -> Self {
         let title_width = title.min(TITLE_MAX);
-        let own = if is_overview { OVERVIEW_TOOLS } else { 0.0 };
-        // New pull request, Refresh and search, then the overview's own tools.
-        let icons = (buttons::icon_width() + style::SPACE_XS) * (3.0 + own);
+        // Refresh and search, then the overview's own tools or a repository's New pull request.
+        let own = if is_overview { OVERVIEW_TOOLS } else { 1.0 };
+        let icons = (buttons::icon_width() + style::SPACE_XS) * (2.0 + own);
         let tools = |compact: bool| {
             style::SPACE_M + icons + if compact { freshness::ICON_WIDTH } else { status_width }
         };
@@ -225,9 +225,10 @@ pub(crate) enum HeaderStar {
     Lane,
 }
 
-/// New pull request (Ctrl+N), Refresh (F5), search, the overview's Favorites lane and sections tools and the page's
-/// freshness chip (`slot`, named after the page's `title`), laid out from the right edge; fills in
-/// what they asked for.
+/// A repository's New pull request (Ctrl+N), Refresh (F5), search, the overview's Favorites lane
+/// and sections tools and the page's freshness chip (`slot`, named after the page's `title`), laid
+/// out from the right edge; fills in what they asked for. The overview has no repository to open
+/// a pull request on, and Ctrl+N works there too.
 pub(crate) fn header_tools(
     ui: &mut egui::Ui,
     layout: HeaderLayout,
@@ -235,8 +236,10 @@ pub(crate) fn header_tools(
     overview: Option<OverviewTools>,
     asks: &mut HeaderAsks,
 ) {
-    asks.wants_new_pull_request = buttons::icon(ui, icons::PLUS, NEW_PULL_REQUEST).clicked();
-    ui.add_space(style::SPACE_XS);
+    if overview.is_none() {
+        asks.wants_new_pull_request = buttons::icon(ui, icons::PLUS, NEW_PULL_REQUEST).clicked();
+        ui.add_space(style::SPACE_XS);
+    }
     asks.wants_refresh = buttons::icon(ui, icons::ARROW_CLOCKWISE, "Refresh (F5)").clicked()
         || ui.input(|input| input.key_pressed(egui::Key::F5));
     ui.add_space(style::SPACE_XS);

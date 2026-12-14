@@ -16,7 +16,7 @@
 use cv_base::theme::{self, Palette, icons, style};
 use egui::{
     Align2, Color32, FontId, Frame, Key, Margin, Modifiers, Popup, PopupCloseBehavior, Rect,
-    RectAlign, Response, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    RectAlign, Response, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 
 use crate::{elide, focus, row};
@@ -66,6 +66,9 @@ pub struct Picker<'a> {
     pub width: f32,
     /// Items are still on their way: the list says so instead of "nothing matches".
     pub is_loading: bool,
+    /// Why the items could not be listed; the list says so, with Retry, instead of "nothing to
+    /// choose from".
+    pub problem: Option<&'a str>,
     pub is_enabled: bool,
 }
 
@@ -78,6 +81,8 @@ pub struct Shown {
     pub picked: Option<usize>,
     /// The search, trimmed, while the list is open; `None` while closed.
     pub search: Option<String>,
+    /// Retry under [`Picker::problem`] was clicked: the caller asks for the items again.
+    pub retry: bool,
 }
 
 /// The open list's search and the label the keyboard is on.
@@ -111,10 +116,27 @@ pub fn show(ui: &mut Ui, picker: &Picker<'_>, items: &[Item]) -> Shown {
         response
     };
 
+    attached(ui, response, rect, picker, items)
+}
+
+/// The list alone, opened and closed by `toggle` and placed under `anchor`: an element that is
+/// already on screen (a branch chip) becomes the picker without a button of its own. `toggle` is
+/// handed back as [`Shown::response`] and gets the keyboard back when the list closes.
+pub fn attached(
+    ui: &mut Ui,
+    toggle: Response,
+    anchor: Rect,
+    picker: &Picker<'_>,
+    items: &[Item],
+) -> Shown {
+    let palette = theme::palette(ui.ctx());
+    let response = toggle;
+    let popup_id = Popup::default_response_id(&response);
     let state_id = response.id.with("open_list");
     let room = ui.ctx().content_rect().width() - 2.0 * style::SPACE_S;
-    let width = rect.width().max(MIN_POPUP_WIDTH).min(room);
+    let width = anchor.width().max(MIN_POPUP_WIDTH).min(room);
     let listed = Popup::from_toggle_button_response(&response)
+        .anchor(anchor)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .align(RectAlign::BOTTOM_START)
         .width(width)
@@ -137,7 +159,7 @@ pub fn show(ui: &mut Ui, picker: &Picker<'_>, items: &[Item]) -> Shown {
         });
     let Some(listed) = listed else {
         ui.data_mut(|data| data.remove::<OpenList>(state_id));
-        return Shown { response, picked: None, search: None };
+        return Shown { response, picked: None, search: None, retry: false };
     };
     let (asks, search) = listed.inner;
     if asks.closes {
@@ -147,7 +169,7 @@ pub fn show(ui: &mut Ui, picker: &Picker<'_>, items: &[Item]) -> Shown {
         response.request_focus();
     }
     let search = (!asks.closes).then_some(search);
-    Shown { response, picked: asks.picked, search }
+    Shown { response, picked: asks.picked, search, retry: asks.retry }
 }
 
 /// Outlined like a text field; the accent outline while open. True when the label was cut.
@@ -207,6 +229,8 @@ struct ListAsks {
     picked: Option<usize>,
     /// An item was picked or Esc pressed.
     closes: bool,
+    /// Retry under the problem was clicked.
+    retry: bool,
 }
 
 /// The search field, then the items it keeps; the keys move the highlight before the field reads
@@ -252,37 +276,62 @@ fn list(
     }
     state.highlighted = at.map(|index| items[index].label.clone());
     let mut picked = at.filter(|_| enter);
+    let mut retry = false;
 
-    egui::ScrollArea::vertical().id_salt("picker_items").max_height(LIST_HEIGHT).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        if kept.is_empty() {
+    // The popup's area keeps the height of the frame it opened on ("Loading…"); without the
+    // minimum the list would stay that short once the items arrive and scroll inside it.
+    egui::ScrollArea::vertical()
+        .id_salt("picker_items")
+        .max_height(LIST_HEIGHT)
+        .min_scrolled_height(LIST_HEIGHT)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if kept.is_empty() {
+                retry = empty_note(ui, palette, picker, &state.search);
+            }
+            for &index in &kept {
+                let item = &items[index];
+                let is_current = picker.current == Some(item.label.as_str());
+                let response =
+                    item_row(ui, palette, picker.icon, item, at == Some(index), is_current);
+                if at == Some(index) && moved {
+                    response.scroll_to_me(None);
+                }
+                if response.clicked() {
+                    picked = Some(index);
+                }
+            }
+        });
+    ListAsks { picked, closes: picked.is_some() || escape, retry }
+}
+
+/// Why the list holds no item: loading, nothing listed, nothing matching `search`, or the
+/// problem in the error colour with its icon and Retry. True when Retry was clicked.
+fn empty_note(ui: &mut Ui, palette: &Palette, picker: &Picker<'_>, search: &str) -> bool {
+    let margin = Margin::symmetric(INSET as i8, style::SPACE_S as i8);
+    Frame::new()
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = style::SPACE_S;
+            if let Some(problem) = picker.problem.filter(|_| !picker.is_loading) {
+                let text = format!("{} {problem}", icons::WARNING_CIRCLE);
+                let note =
+                    ui.add(egui::Label::new(RichText::new(text).color(palette.error)).wrap());
+                crate::glyph::speak_as(&note, problem);
+                return crate::buttons::secondary_icon(ui, icons::ARROW_CLOCKWISE, "Retry")
+                    .clicked();
+            }
             let note = if picker.is_loading {
                 "Loading\u{2026}".to_owned()
-            } else if state.search.trim().is_empty() {
+            } else if search.trim().is_empty() {
                 "Nothing to choose from.".to_owned()
             } else {
-                format!("Nothing matches \u{201C}{}\u{201D}.", state.search.trim())
+                format!("Nothing matches \u{201C}{}\u{201D}.", search.trim())
             };
-            Frame::new().inner_margin(Margin::symmetric(INSET as i8, style::SPACE_S as i8)).show(
-                ui,
-                |ui| {
-                    ui.label(egui::RichText::new(note).color(palette.text_secondary));
-                },
-            );
-        }
-        for &index in &kept {
-            let item = &items[index];
-            let is_current = picker.current == Some(item.label.as_str());
-            let response = item_row(ui, palette, picker.icon, item, at == Some(index), is_current);
-            if at == Some(index) && moved {
-                response.scroll_to_me(None);
-            }
-            if response.clicked() {
-                picked = Some(index);
-            }
-        }
-    });
-    ListAsks { picked, closes: picked.is_some() || escape }
+            ui.label(RichText::new(note).color(palette.text_secondary));
+            false
+        })
+        .inner
 }
 
 /// The search field across the list, the magnifier in the leading slot.

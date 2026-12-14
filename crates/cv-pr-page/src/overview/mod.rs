@@ -20,7 +20,9 @@ use cv_base::platform;
 use cv_base::theme::{self, icons, motion, style};
 use cv_markdown::{self as markdown, RenderOptions};
 use cv_pr_assistant::Assistant;
+use cv_pr_author::edit::{self, DescriptionEdit};
 use cv_pr_session::actions::ActionRunner;
+use cv_pr_session::lifecycle::LifecycleAction;
 use cv_pr_session::links::{self, LinkedEntry, Sources};
 use cv_pr_session::session::PullRequestSession;
 use cv_pr_threads::ThreadsUi;
@@ -58,6 +60,8 @@ fn side_splitter(range: std::ops::RangeInclusive<f32>) -> Splitter {
 pub(crate) struct OverviewTab {
     reviewers: reviewers::ReviewerEditor,
     labels: labels::LabelEditor,
+    /// The description while edited in its card.
+    description: DescriptionEdit,
     linked: LinkedRows,
     linked_action: Option<LinkedAction>,
     merge_action: Option<merge_status::MergeStatusAction>,
@@ -102,7 +106,7 @@ impl OverviewTab {
     /// Something the user is writing or editing here that a reload must not pull away.
     pub(crate) fn has_unsent_input(&self) -> bool {
         // Thread replies and the general comment are drafts of [`ThreadsUi`], which answers for them.
-        self.reviewers.has_unsent_input() || self.labels.is_editing()
+        self.reviewers.has_unsent_input() || self.labels.is_editing() || self.description.is_open()
     }
 
     /// Returns where a thread card asked the Files tab to go.
@@ -294,38 +298,57 @@ impl OverviewTab {
             Id::unique(("description", &session.key)),
             session.detail.ready().is_some(),
         );
-        let body = session
-            .detail
-            .ready()
-            .map(|detail| without_leading_heading(&detail.description, TITLE));
-        section_card(ui, TITLE, |ui| match body {
-            Some(body) if body.trim().is_empty() => {
-                ui.multiply_opacity(opacity);
-                ui.label(
-                    RichText::new("No description provided.")
-                        .color(theme::palette(ui.ctx()).text_secondary),
-                );
-            }
-            Some(body) => {
-                ui.multiply_opacity(opacity);
-                markdown::render(
-                    ui,
-                    "description",
-                    body,
-                    RenderOptions::for_platform(session.kind),
-                );
-            }
-            None => {
-                for width in [0.9, 0.75, 0.82, 0.4] {
-                    let full = ui.available_width();
-                    skeleton::bar(ui, full * width, 12.0);
-                    ui.add_space(6.0);
+        let raw = session.detail.ready().map(|detail| detail.description.clone());
+        let body = raw.as_deref().map(|raw| without_leading_heading(raw, TITLE));
+        let can_edit = edit::can_edit(session, actions);
+        let description = &mut self.description;
+        let is_editing = description.is_open();
+        let mut edited = None;
+        section_card_with_action(
+            ui,
+            TITLE,
+            |ui| raw.is_some() && !is_editing && edit::description_tool(ui, can_edit),
+            |ui, clicked| match body {
+                // Edited in its place: the editor's Preview tab shows the result.
+                Some(body) if clicked || description.is_open() => {
+                    let raw = raw.as_deref().unwrap_or_default();
+                    if clicked {
+                        description.open(raw, body);
+                    }
+                    edited = description.show(ui, session, raw, actions.is_busy());
                 }
-            }
-        });
+                Some(body) if body.trim().is_empty() => {
+                    ui.multiply_opacity(opacity);
+                    ui.label(
+                        RichText::new("No description provided.")
+                            .color(theme::palette(ui.ctx()).text_secondary),
+                    );
+                }
+                Some(body) => {
+                    ui.multiply_opacity(opacity);
+                    markdown::render(
+                        ui,
+                        "description",
+                        body,
+                        RenderOptions::for_platform(session.kind),
+                    );
+                }
+                None => {
+                    for width in [0.9, 0.75, 0.82, 0.4] {
+                        let full = ui.available_width();
+                        skeleton::bar(ui, full * width, 12.0);
+                        ui.add_space(6.0);
+                    }
+                }
+            },
+        );
+        if let Some(edit) = edited {
+            LifecycleAction::Edit(edit).start(session, services, actions);
+        }
         ui.add_space(style::SPACE_L);
         if session.has_token {
             comment_composer::show(ui, session, services, threads);
+
             ui.add_space(style::SPACE_L);
         }
         timeline::show(ui, session, services, actions, threads)

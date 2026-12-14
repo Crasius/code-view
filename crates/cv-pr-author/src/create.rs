@@ -6,8 +6,8 @@
 //!   (`branches::likely_source`);
 //! - the title from the source branch's name (`title::from_branch`) until the user types their own.
 //!
-//! Focus starts in the title; Ctrl+Enter creates from any field, Esc leaves (the draft stays for
-//! the next visit). A missing part is named under its field, the keyboard put there. A failure
+//! Focus starts in the title; Ctrl+Enter creates from any field, Esc and Cancel leave (the draft
+//! stays for the next visit). A missing part is named under its field, the keyboard put there. A failure
 //! stays above the description with Retry, and "Fix token" when the platform refused the token.
 //! On success the app opens the new pull request.
 //!
@@ -38,6 +38,11 @@ const REPOSITORY_WIDTH: f32 = 340.0;
 const INTO_WIDTH: f32 = 72.0;
 /// The share of their widths the pickers give up before the row wraps, at the narrowest windows.
 const NARROWEST_SHARE: f32 = 0.6;
+/// The description's rows at the least and at the most; between them it fills the window, so
+/// Create stays in view without scrolling (our own numbers).
+const DESCRIPTION_ROWS: (u16, u16) = (4, 12);
+/// The editor's toolbar and frame and the footer with Create, around its rows (our own measure).
+const EDITOR_CHROME: f32 = 3.0 * style::CONTROL_HEIGHT + 2.0 * style::SPACE_M;
 
 /// How the page ended this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,7 +228,7 @@ impl NewPullRequestPage {
 
         form::label(ui, "Repository and branches");
         self.branch_row(ui, services, is_creating);
-        self.branch_notes(ui);
+        self.branch_notes(ui, services);
         ui.add_space(style::SPACE_M);
 
         form::label(ui, "Title");
@@ -244,6 +249,9 @@ impl NewPullRequestPage {
         form::label(ui, "Description");
         let retry = self.failure_note(ui);
         let platform = self.platform(services);
+        let rows = description_rows(ui);
+        // Leaving keeps the draft for the next visit, so Cancel has nothing to ask about.
+        let kept = self.description.clone();
         let outcome = markdown_editor::show(
             ui,
             Id::unique("new_pull_request_description"),
@@ -253,7 +261,8 @@ impl NewPullRequestPage {
                 submit_label: "Create pull request",
                 can_cancel: true,
                 is_busy: is_creating,
-                min_rows: 12,
+                min_rows: rows,
+                initial: Some(&kept),
                 platform,
                 footer_hint: Some(SUBMIT_KEYS),
                 allows_empty: true,
@@ -339,12 +348,15 @@ impl NewPullRequestPage {
         }
     }
 
-    /// Under the branch row: what is missing, or why the branches are not there.
-    fn branch_notes(&self, ui: &mut Ui) {
+    /// Under the branch row: what is missing, or why the branches are not there, with Retry.
+    fn branch_notes(&mut self, ui: &mut Ui, services: &mut Services) {
         if let Some(problem) = self.missing.branches {
             form::problem(ui, problem.text());
-        } else if let Some(error) = self.branches.error() {
-            form::problem(ui, &format!("Branches could not be listed: {error}"));
+        } else if let Some(text) = self.branches.problem() {
+            let retry = [states::Action::secondary(icons::ARROW_CLOCKWISE, "Retry")];
+            if states::error_with_actions(ui, &text, &retry).is_some() {
+                self.branches.retry(services);
+            }
         }
     }
 
@@ -385,6 +397,7 @@ impl NewPullRequestPage {
                 search_hint: "Search repositories",
                 width,
                 is_loading: self.found_repositories.is_loading(),
+                problem: self.found_repositories.error(),
                 is_enabled,
             },
             &items,
@@ -531,4 +544,17 @@ impl NewPullRequestPage {
             }
         }
     }
+}
+
+/// The description's rows: as many as the window holds under the fields above it, measured from
+/// the top of the page so scrolling does not change them, within [`DESCRIPTION_ROWS`].
+fn description_rows(ui: &Ui) -> usize {
+    let above = ui.cursor().top() - ui.min_rect().top() + f32::from(style::PAGE_MARGIN_X) * 2.0;
+    let room = ui.clip_rect().height() - above - EDITOR_CHROME;
+    let row = ui.text_style_height(&egui::TextStyle::Body);
+    let (fewest, most) = DESCRIPTION_ROWS;
+    (fewest..=most)
+        .rev()
+        .find(|&rows| f32::from(rows) * row <= room)
+        .map_or(usize::from(fewest), usize::from)
 }

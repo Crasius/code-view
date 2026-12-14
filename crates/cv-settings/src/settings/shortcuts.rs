@@ -155,8 +155,8 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     entry(ShortcutGroup::PullRequest, "Refresh", "Loads the pull request again.", &["F5"]),
     entry(
         ShortcutGroup::PullRequest,
-        "Edit",
-        "Edits the title, description and target branch; Ctrl+Enter saves, Esc leaves.",
+        "Edit title",
+        "Edits the title where it is shown, as a double-click on it does; Enter saves, Esc leaves.",
         &["E"],
     ),
     entry(

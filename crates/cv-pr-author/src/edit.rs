@@ -1,264 +1,300 @@
-//! The editor of an open pull request's title, description and target branch, shown on its page
-//! in place of the tab content. It opens on what the page shows, focus in the title; Ctrl+Enter
-//! saves from any field, Esc or Cancel leaves (the description asks first when it was changed).
-//! Saving sends only the parts that changed, in one request (`LifecycleAction::Edit`), and the
-//! page shows them at once; the editor stays open, busy, until the platform answered, and keeps
-//! the text with the failure when it refused.
+//! Editing an open pull request where the page shows it: the title, the target branch and the
+//! description each turn into their editor in their own place, and nothing else on the page moves.
 //!
-//! Holds the draft while open and the target branch lists (`branches::Branches`); nothing once
-//! closed.
+//! - The title in the header: a double-click or `E` swaps the label for a field in the same font,
+//!   its text where the label's was. Enter saves, Esc leaves; leaving the field another way saves a
+//!   changed title and drops an unchanged one.
+//! - The target branch in the author line: the pencil after its chip opens the branch search under
+//!   the chip; picking another branch saves at once. The chip still copies the name.
+//! - The description card: its pencil turns the rendered text into the Markdown editor in the
+//!   card, whose Rich text, Markdown and Preview tabs switch between writing and the result. It
+//!   holds what the card shows: a leading heading the card leaves out (a template's
+//!   "## Description") stays out of the editor and is put back in front on save, so the card's
+//!   title is not repeated and the heading is never lost. Ctrl+Enter saves, Esc leaves (asking
+//!   first when the text was changed).
+//!
+//! Every save sends only its own part (`LifecycleAction::Edit`), and the page shows it at once
+//! while the platform answers. A refused save keeps what was sent in the failure's Retry.
+//!
+//! [`HeaderEdits`] holds the title's draft and the target branch lists (`branches::Branches`),
+//! which stay at rest for the last repository whose target was changed; [`DescriptionEdit`]
+//! holds the description's draft while its editor is open.
 
-use cv_base::theme::{self, icons, style};
+use cv_base::platform::consume_plain;
+use cv_base::theme::{icons, style};
 use cv_editor::markdown_editor::{self, Outcome};
-use cv_pr_session::actions::{ActionRunner, Ticket};
-use cv_pr_session::lifecycle::LifecycleAction;
+use cv_pr_session::actions::ActionRunner;
 use cv_pr_session::session::PullRequestSession;
 use cv_services::Services;
-use cv_widgets::{copy_chip, glyph, states};
-use egui::{Id, RichText, Ui};
-use review_core::{PullRequestDetail, PullRequestEdit};
+use cv_widgets::picker::{self, Picker};
+use cv_widgets::{buttons, copy_chip, row};
+use egui::{Id, Key, Modifiers, RichText, Sense, TextEdit, Ui};
+use review_core::{PullRequestEdit, PullRequestState};
 
-use crate::branches::Branches;
-use crate::form::{self, BranchPicker, SUBMIT_KEYS};
+use crate::branches::{self, Branches};
+use crate::form::SUBMIT_KEYS;
 
-/// The parts as the page showed them when the editor opened, and as edited.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Parts {
-    title: String,
-    description: String,
-    target: String,
+/// What the title's hover and the pencils say; `E` is the page's key for the title.
+pub const EDIT_TITLE: &str = "Double-click to edit the title (E)";
+const CHANGE_TARGET: &str = "Change target branch";
+const EDIT_DESCRIPTION: &str = "Edit description";
+/// The title field's inner margin left and right, the room of `style::SPACE_S`.
+const FIELD_PAD: i8 = 8;
+
+/// The title as typed, and whether the field still has to take the keyboard.
+struct TitleDraft {
+    text: String,
+    grab: bool,
 }
 
-struct Draft {
-    was: Parts,
-    now: Parts,
-    grab_title: bool,
-    /// The title was emptied when Save was asked.
-    is_title_missing: bool,
+/// The title and the target branch, edited in the header.
+#[derive(Default)]
+pub struct HeaderEdits {
+    title: Option<TitleDraft>,
+    branches: Branches,
 }
 
-/// What changed between `was` and `now`, the title trimmed; `None` for the parts that did not.
-fn edit_of(was: &Parts, now: &Parts) -> PullRequestEdit {
-    let changed = |was: &str, now: &str| (was != now).then(|| now.to_owned());
-    PullRequestEdit {
-        title: changed(was.title.trim(), now.title.trim()),
-        description: changed(&was.description, &now.description),
-        target_branch: changed(&was.target, &now.target),
+/// The description, edited in its card.
+#[derive(Default)]
+pub struct DescriptionEdit {
+    draft: Option<DescriptionDraft>,
+}
+
+/// The description while its editor is open: the text the card shows, as typed, and what the
+/// card leaves out in front of it.
+struct DescriptionDraft {
+    hidden: String,
+    text: String,
+}
+
+/// The title, target branch and description can be changed: an open pull request, a token, no
+/// write in flight.
+pub fn can_edit(session: &PullRequestSession, actions: &ActionRunner) -> bool {
+    session.has_token
+        && !actions.is_busy()
+        && session
+            .detail
+            .ready()
+            .is_some_and(|detail| detail.summary.state == PullRequestState::Open)
+}
+
+/// The room the pencil after the target branch takes, with its gap, for a line planned before it
+/// is drawn.
+pub fn target_tool_width(ui: &Ui) -> f32 {
+    buttons::icon_width() + ui.spacing().item_spacing.x
+}
+
+impl HeaderEdits {
+    /// Opens the title's field on `title` (the page's `E`).
+    pub fn edit_title(&mut self, title: &str) {
+        self.title = Some(TitleDraft { text: title.to_owned(), grab: true });
+    }
+
+    /// `E` opens the title's field when `can_edit` and no text field has the keyboard.
+    pub fn title_key(&mut self, ui: &Ui, session: &PullRequestSession, can_edit: bool) {
+        if can_edit
+            && !ui.ctx().text_edit_focused()
+            && let Some(detail) = session.detail.ready()
+            && ui.input_mut(|input| consume_plain(input, Key::E))
+        {
+            self.edit_title(&detail.summary.title);
+        }
+    }
+
+    pub fn is_editing_title(&self) -> bool {
+        self.title.is_some()
+    }
+
+    /// The title in the header's line: the label, or while editing the field in its place. A
+    /// double-click on the label opens the field when `can_edit`. The edit to send, once.
+    pub fn title(
+        &mut self,
+        ui: &mut Ui,
+        session: &PullRequestSession,
+        title: &str,
+        can_edit: bool,
+    ) -> Option<PullRequestEdit> {
+        let Some(draft) = self.title.as_mut() else {
+            let sense = if can_edit { Sense::click() } else { Sense::hover() };
+            let label = row::label(
+                ui,
+                egui::Label::new(RichText::new(title).heading()).truncate().sense(sense),
+            );
+            if can_edit && label.double_clicked() {
+                self.edit_title(title);
+            } else if can_edit {
+                label.on_hover_text(EDIT_TITLE);
+            }
+            return None;
+        };
+        let id = Id::unique(("pull_request_title", &session.key));
+        let has_focus = ui.memory(|memory| memory.has_focus(id));
+        let (enter, escape) = if has_focus {
+            ui.input_mut(|input| {
+                (
+                    input.consume_key(Modifiers::NONE, Key::Enter),
+                    input.consume_key(Modifiers::NONE, Key::Escape),
+                )
+            })
+        } else {
+            (false, false)
+        };
+        // The field's text starts where the label's did: the margin reaches back over the gap.
+        ui.add_space(-f32::from(FIELD_PAD));
+        let field = ui.add(
+            TextEdit::singleline(&mut draft.text)
+                .id(id)
+                .font(egui::TextStyle::Heading)
+                .margin(egui::Margin::symmetric(FIELD_PAD, 0))
+                .min_size(egui::vec2(0.0, style::CONTROL_HEIGHT))
+                .align(egui::Align2::LEFT_CENTER)
+                .hint_text("A pull request needs a title")
+                .desired_width(ui.available_width()),
+        );
+        if std::mem::take(&mut draft.grab) {
+            field.request_focus();
+        }
+        // egui takes the keyboard from a field at the start of the pass that has Esc, so the key
+        // is seen here, as the field reports that it lost it.
+        let escape =
+            escape || (field.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)));
+        let typed = draft.text.trim().to_owned();
+        let is_unchanged = typed == title.trim();
+        if escape || (field.lost_focus() && !enter && (is_unchanged || typed.is_empty())) {
+            self.title = None;
+            return None;
+        }
+        if !(enter || field.lost_focus()) {
+            return None;
+        }
+        if typed.is_empty() {
+            // Enter on an emptied title: the field keeps the keyboard and says what it needs.
+            field.request_focus();
+            return None;
+        }
+        self.title = None;
+        (!is_unchanged)
+            .then(|| PullRequestEdit { title: Some(typed), ..PullRequestEdit::default() })
+    }
+
+    /// The target branch's chip in the author line, `width` wide, and after it the pencil that
+    /// opens the branch search under the chip when `can_edit`. The edit to send, once.
+    pub fn target(
+        &mut self,
+        ui: &mut Ui,
+        services: &mut Services,
+        session: &PullRequestSession,
+        (target, width): (&str, f32),
+        can_edit: bool,
+    ) -> Option<PullRequestEdit> {
+        let chip = copy_chip::show(ui, icons::GIT_BRANCH, target, "Copy branch name", width);
+        let pencil = ui
+            .add_enabled_ui(can_edit, |ui| buttons::icon(ui, icons::PENCIL_SIMPLE, CHANGE_TARGET));
+        let pencil = pencil.inner;
+        if pencil.clicked() {
+            self.branches.load(services, &session.key.connection_id, &session.key.repository_key);
+            self.branches.retry(services);
+        }
+        if self.branches.poll() {
+            ui.ctx().request_repaint();
+        }
+        let listed = self.branches.all();
+        let now = services.clock.wall().to_date_time();
+        let items = branches::items(&listed, now);
+        let problem = self.branches.problem();
+        let shown = picker::attached(
+            ui,
+            pencil,
+            chip.rect,
+            &Picker {
+                id_salt: "target_branch",
+                name: "Target branch",
+                icon: icons::GIT_BRANCH,
+                current: Some(target),
+                placeholder: "Choose a branch",
+                search_hint: "Search branches",
+                width,
+                is_loading: self.branches.is_loading(),
+                problem: problem.as_deref(),
+                is_enabled: can_edit,
+            },
+            &items,
+        );
+        if shown.retry {
+            self.branches.retry(services);
+        }
+        self.branches.searched(ui, services, shown.search.as_deref());
+        let picked = shown.picked.map(|index| items[index].label.clone())?;
+        (picked != target)
+            .then(|| PullRequestEdit { target_branch: Some(picked), ..PullRequestEdit::default() })
     }
 }
 
-#[derive(Default)]
-pub struct PullRequestEditor {
-    draft: Option<Draft>,
-    branches: Branches,
-    saving: Option<Ticket>,
-}
-
-impl PullRequestEditor {
+impl DescriptionEdit {
+    /// The editor is open: nothing should take the page away underneath it.
     pub fn is_open(&self) -> bool {
         self.draft.is_some()
     }
 
-    /// Opens on what `detail` shows and lists the repository's branches for the target picker.
-    pub fn open(
-        &mut self,
-        detail: &PullRequestDetail,
-        session: &PullRequestSession,
-        services: &mut Services,
-    ) {
-        let parts = Parts {
-            title: detail.summary.title.clone(),
-            description: detail.description.clone(),
-            target: detail.summary.target_branch.clone(),
-        };
-        self.draft = Some(Draft {
-            was: parts.clone(),
-            now: parts,
-            grab_title: true,
-            is_title_missing: false,
-        });
-        self.saving = None;
-        self.branches.load(services, &session.key.connection_id, &session.key.repository_key);
+    /// Opens the editor on `shown`, the end of `description` (as the platform holds it) that the
+    /// card shows.
+    pub fn open(&mut self, description: &str, shown: &str) {
+        let text = shown.trim_start_matches(['\r', '\n']);
+        let hidden = description.strip_suffix(text).unwrap_or_default();
+        self.draft = Some(DescriptionDraft { hidden: hidden.to_owned(), text: text.to_owned() });
     }
 
-    fn close(&mut self) {
-        self.draft = None;
-        self.saving = None;
-        self.branches = Branches::default();
-    }
-
-    /// The form, while open; closes itself on Cancel, Esc and a saved edit.
+    /// The editor in the description card while it is open, `description` what the platform
+    /// holds. The edit to send, once.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         session: &PullRequestSession,
-        services: &mut Services,
-        actions: &mut ActionRunner,
-    ) {
-        if self.branches.poll() {
-            ui.ctx().request_repaint();
-        }
-        if let Some(ticket) = self.saving
-            && actions.outcome(ticket) == Some(true)
-        {
-            self.close();
-            return;
-        }
-        let is_saving = self.saving.is_some_and(|ticket| actions.is_running(ticket));
-        let failure = self.saving.and_then(|ticket| actions.failure(ticket)).map(str::to_owned);
-        let Some(draft) = self.draft.as_mut() else {
-            return;
-        };
-        let title_id = Id::unique(("pull_request_editor_title", &session.key));
-        let keys = form::keys(ui, title_id);
-        if keys.leave {
-            self.close();
-            return;
-        }
-        let mut wants_save = keys.submit;
-
-        ui.spacing_mut().item_spacing.y = style::SPACE_S;
-        ui.label(RichText::new("Edit pull request").size(style::SECTION_SIZE).strong());
-        ui.add_space(style::SPACE_S);
-
-        target_row(ui, services, &mut self.branches, session, draft, is_saving);
-        ui.add_space(style::SPACE_M);
-
-        form::label(ui, "Title");
-        let grab = std::mem::take(&mut draft.grab_title);
-        let title = form::title_field(ui, title_id, &mut draft.now.title, grab);
-        if title.changed() && !draft.now.title.trim().is_empty() {
-            draft.is_title_missing = false;
-        }
-        if draft.is_title_missing {
-            form::problem(ui, "A pull request needs a title.");
-        }
-        ui.add_space(style::SPACE_M);
-
-        form::label(ui, "Description");
-        if let Some(failure) = &failure {
-            let retry = [states::Action::primary(icons::ARROW_CLOCKWISE, "Retry")];
-            if states::error_with_actions(ui, &format!("Saving failed: {failure}"), &retry)
-                .is_some()
-            {
-                wants_save = true;
-            }
-        }
+        description: &str,
+        is_busy: bool,
+    ) -> Option<PullRequestEdit> {
+        let draft = self.draft.as_mut()?;
+        let initial = description.strip_prefix(draft.hidden.as_str()).unwrap_or(description);
         let outcome = markdown_editor::show(
             ui,
-            Id::unique(("pull_request_editor_description", &session.key)),
-            &mut draft.now.description,
+            Id::unique(("pull_request_description", &session.key)),
+            &mut draft.text,
             &markdown_editor::Options {
                 hint: "Describe the change",
                 submit_label: "Save",
                 can_cancel: true,
-                is_busy: is_saving,
-                min_rows: 12,
-                initial: Some(&draft.was.description),
+                is_busy,
+                grab_focus: true,
+                min_rows: 8,
+                initial: Some(initial),
                 platform: Some(session.kind),
                 footer_hint: Some(SUBMIT_KEYS),
                 allows_empty: true,
                 ..markdown_editor::Options::default()
             },
         );
-        match outcome {
-            Some(Outcome::Submitted { .. }) => wants_save = true,
-            Some(Outcome::Cancelled) => {
-                self.close();
-                return;
+        match outcome? {
+            Outcome::Submitted { .. } => {
+                let draft = self.draft.take()?;
+                let text = draft.hidden + &draft.text;
+                (text != description).then(|| PullRequestEdit {
+                    description: Some(text),
+                    ..PullRequestEdit::default()
+                })
             }
-            Some(Outcome::Dismissed) | None => {}
-        }
-        if wants_save && !is_saving {
-            self.save(session, services, actions);
-        }
-    }
-
-    /// Sends what changed; names an emptied title instead, and closes when nothing changed.
-    fn save(
-        &mut self,
-        session: &PullRequestSession,
-        services: &Services,
-        actions: &mut ActionRunner,
-    ) {
-        let Some(draft) = self.draft.as_mut() else {
-            return;
-        };
-        if draft.now.title.trim().is_empty() {
-            draft.is_title_missing = true;
-            draft.grab_title = true;
-            return;
-        }
-        let edit = edit_of(&draft.was, &draft.now);
-        if edit.is_empty() {
-            self.close();
-            return;
-        }
-        if let Some(ticket) = LifecycleAction::Edit(edit).start(session, services, actions) {
-            self.saving = Some(ticket);
+            Outcome::Cancelled => {
+                self.draft = None;
+                None
+            }
+            Outcome::Dismissed => None,
         }
     }
 }
 
-/// The fixed source branch, then the target picker, and what changing the target does.
-fn target_row(
-    ui: &mut Ui,
-    services: &Services,
-    branches: &mut Branches,
-    session: &PullRequestSession,
-    draft: &mut Draft,
-    is_saving: bool,
-) {
-    let palette = theme::palette(ui.ctx());
-    form::label(ui, "Branches");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = style::SPACE_S;
-        let source =
-            session.detail.ready().map_or("", |detail| detail.summary.source_branch.as_str());
-        let width = copy_chip::width(ui, source).min(form::BRANCH_WIDTH);
-        copy_chip::show(ui, icons::GIT_BRANCH, source, "Copy branch name", width);
-        let into = ui.label(
-            RichText::new(format!("{} into", icons::ARROW_RIGHT)).color(palette.text_secondary),
-        );
-        glyph::speak_as(&into, "into");
-        let picker = BranchPicker {
-            id_salt: "edit_target",
-            name: "Target branch",
-            current: Some(&draft.now.target),
-            is_enabled: !is_saving,
-            width: form::BRANCH_WIDTH,
-        };
-        if let Some(picked) = form::branch_picker(ui, services, branches, &picker) {
-            draft.now.target = picked;
-        }
-        if draft.now.target != draft.was.target {
-            let note = format!("was {} \u{00B7} the diff reloads after saving", draft.was.target);
-            ui.label(RichText::new(note).size(style::SMALL_SIZE).color(palette.text_secondary));
-        }
-    });
-    if let Some(error) = branches.error() {
-        form::problem(ui, &format!("Branches could not be listed: {error}"));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Parts, edit_of};
-
-    fn parts(title: &str, description: &str, target: &str) -> Parts {
-        Parts { title: title.into(), description: description.into(), target: target.into() }
-    }
-
-    #[test]
-    fn an_edit_names_only_the_parts_that_changed() {
-        let was = parts("Title", "Body", "main");
-        assert!(
-            edit_of(&was, &parts("Title ", "Body", "main")).is_empty(),
-            "spaces around a title"
-        );
-        let edit = edit_of(&was, &parts(" New ", "Body", "release"));
-        assert_eq!(edit.title.as_deref(), Some("New"));
-        assert_eq!(edit.description, None);
-        assert_eq!(edit.target_branch.as_deref(), Some("release"));
-    }
+/// The description card's pencil, for the card's title line while the editor is closed; true when
+/// it was clicked.
+pub fn description_tool(ui: &mut Ui, can_edit: bool) -> bool {
+    let pencil =
+        ui.add_enabled_ui(can_edit, |ui| buttons::icon(ui, icons::PENCIL_SIMPLE, EDIT_DESCRIPTION));
+    pencil.inner.clicked()
 }

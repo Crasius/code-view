@@ -75,8 +75,9 @@ pub(crate) struct Branches {
 }
 
 impl Branches {
-    /// Lists the branches of `repository_key` on `connection_id`, unless they are listed or on
-    /// their way; a failed list is asked again.
+    /// Lists the branches of `repository_key` on `connection_id`, unless they are listed, on their
+    /// way or failed: a failed list is asked again only by [`Branches::retry`], so a form that
+    /// calls this every frame does not ask a failing platform every frame.
     pub(crate) fn load(
         &mut self,
         services: &mut Services,
@@ -86,7 +87,7 @@ impl Branches {
         let is_same = self.of.as_ref().is_some_and(|(connection, repository)| {
             connection == connection_id && repository == repository_key
         });
-        if is_same && self.first.error().is_none() {
+        if is_same {
             return;
         }
         *self = Self::default();
@@ -99,6 +100,15 @@ impl Branches {
         self.first
             .start(&services.background, async move { listing.branches(&repository, None).await });
         self.provider = Some(provider);
+    }
+
+    /// Asks again for a first page that failed.
+    pub(crate) fn retry(&mut self, services: &mut Services) {
+        if self.first.error().is_some()
+            && let Some((connection_id, repository_key)) = self.of.take()
+        {
+            self.load(services, &connection_id, &repository_key);
+        }
     }
 
     /// Takes in finished lists; true when one arrived this frame.
@@ -141,8 +151,9 @@ impl Branches {
         self.first.is_loading() || self.found.is_loading()
     }
 
-    pub(crate) fn error(&self) -> Option<&str> {
-        self.first.error()
+    /// Why the first page is not there, for the user.
+    pub(crate) fn problem(&self) -> Option<String> {
+        self.first.error().map(|error| format!("Branches could not be listed: {error}"))
     }
 
     /// The repository's default branch, once listed.
