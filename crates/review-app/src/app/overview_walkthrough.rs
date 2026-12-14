@@ -398,19 +398,13 @@ fn list_files_button_opens_the_files_tab_and_not_the_row() {
     assert_eq!(selected_tab(&harness), "Files");
 }
 
-/// The header's controls, left to right, as the accessibility tree names them.
-const HEADER_CONTROLS: [&str; 6] = [
-    "Pull requests",
-    "Active",
-    "Role: All",
-    "Repository: All repositories",
-    SEARCH_TOOLTIP,
-    "Refresh (F5)",
-];
+/// The header's controls, left to right, as the accessibility tree names them. No title: the
+/// breadcrumb names the page.
+const HEADER_CONTROLS: [&str; 5] =
+    ["Active", "Role: All", "Repository: All repositories", SEARCH_TOOLTIP, "Refresh (F5)"];
 
 fn header_rects(harness: &Harness<'_, ReviewApp>) -> Vec<egui::Rect> {
-    let roles =
-        [Role::Label, Role::Tab, Role::ComboBox, Role::ComboBox, Role::Button, Role::Button];
+    let roles = [Role::Tab, Role::ComboBox, Role::ComboBox, Role::Button, Role::Button];
     roles
         .iter()
         .zip(HEADER_CONTROLS)
@@ -436,7 +430,7 @@ fn assert_apart(rects: &[egui::Rect], width: f32) {
     }
 }
 
-/// Title, state tabs, role and repository pickers, search and refresh share one row from wide windows
+/// State tabs, role and repository pickers, search and refresh share one row from wide windows
 /// down to the narrowest the app allows; only far narrower (a large UI scale) moves the filters
 /// to a second row. Nothing overlaps, and the list below stays put while the header's note changes.
 #[test]
@@ -470,10 +464,10 @@ fn list_header_is_one_row_at_wide_and_narrow_widths() {
     harness.set_size(egui::vec2(700.0, 900.0));
     pump(&mut harness, 0.5);
     let rects = header_rects(&harness);
-    assert!(rects[1].top() > rects[0].bottom(), "the filters wrap below the title: {rects:?}");
+    assert!(rects[0].top() > rects[3].bottom(), "the filters wrap below the tools: {rects:?}");
     assert!(
-        (rects[4].center().y - rects[0].center().y).abs() < 1.0,
-        "search and refresh stay beside the title"
+        (rects[3].center().y - rects[4].center().y).abs() < 1.0,
+        "search and refresh stay on the first row"
     );
     assert_apart(&rects, 700.0);
 
