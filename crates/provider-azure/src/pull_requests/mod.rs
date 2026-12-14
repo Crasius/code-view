@@ -1,5 +1,5 @@
-//! Pull request detail, diff stats and the lifecycle writes (complete, auto-complete,
-//! abandon, reactivate, draft, title and description). The submodules act on one pull request: reviews,
+//! Pull request detail, diff stats, opening and editing, and the lifecycle writes (complete,
+//! auto-complete, abandon, reactivate, draft). The submodules act on one pull request: reviews,
 //! tags, the branch's merge-strategy policy and change detection.
 
 pub(crate) mod labels;
@@ -10,7 +10,11 @@ pub(crate) mod revision;
 pub(crate) mod units;
 
 use reqwest::Method;
-use review_core::{DiffStat, MergeOptions, ProviderError, PullRequestDetail, Result};
+use review_core::{
+    DiffStat, MergeOptions, NewPullRequest, ProviderError, PullRequestDetail, PullRequestEdit,
+    Result,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::client::{Client, RepoKey};
@@ -193,15 +197,83 @@ pub(crate) async fn set_draft(
     update(client, repo, number, "Changing the draft state", json!({ "isDraft": is_draft })).await
 }
 
-pub(crate) async fn update_title_description(
+/// `Pull Requests - Create` with `sourceRefName`, `targetRefName` (`refs/heads/…`), `title`,
+/// `description` and `isDraft`; returns the `pullRequestId`. The call documents no errors; Azure
+/// DevOps refuses a second active pull request of the same branches with 409 and a clear message
+/// ("TF401179: An active pull request for the source and target branch already exists.", not
+/// tested), which the refusal keeps.
+pub(crate) async fn create(
+    client: &Client,
+    repo: &str,
+    pull_request: &NewPullRequest,
+) -> Result<u64> {
+    client.require_token("Opening a pull request")?;
+    let key = RepoKey::parse(repo)?;
+    let body = json!({
+        "sourceRefName": format!("refs/heads/{}", pull_request.source_branch),
+        "targetRefName": format!("refs/heads/{}", pull_request.target_branch),
+        "title": pull_request.title,
+        "description": pull_request.description,
+        "isDraft": pull_request.is_draft,
+    });
+    let created: Created = client
+        .send_json(Method::POST, &client.repository_api(key, "pullrequests"), &body)
+        .await
+        .map_err(|error| with_message(error, "Azure DevOps did not open the pull request"))?;
+    Ok(created.pull_request_id)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Created {
+    pull_request_id: u64,
+}
+
+/// `Pull Requests - Update` with only the parts `edit` changes (`title`, `description`,
+/// `targetRefName`); an empty edit sends nothing. The docs cap the description at 4000 characters
+/// and take `targetRefName` only "when the PR retargeting feature is enabled"
+/// (<https://learn.microsoft.com/rest/api/azure/devops/git/pull-requests/update>).
+pub(crate) async fn edit(
     client: &Client,
     repo: &str,
     number: u64,
-    title: &str,
-    description: &str,
+    edit: &PullRequestEdit,
 ) -> Result<()> {
-    let body = json!({ "title": title, "description": description });
-    update(client, repo, number, "Editing the title and description", body).await
+    let action = "Editing the pull request";
+    client.require_token(action)?;
+    if edit.is_empty() {
+        return Ok(());
+    }
+    let mut body = json!({});
+    if let Some(title) = &edit.title {
+        body["title"] = json!(title);
+    }
+    if let Some(description) = &edit.description {
+        body["description"] = json!(description);
+    }
+    if let Some(target) = &edit.target_branch {
+        body["targetRefName"] = json!(format!("refs/heads/{target}"));
+    }
+    update(client, repo, number, action, body)
+        .await
+        .map_err(|error| with_message(error, "Azure DevOps did not take the edit"))
+}
+
+/// `error` as a local message that starts with `what` and keeps the platform's message when it
+/// is a 400 or 409 refusal with one; else `error` unchanged.
+fn with_message(error: ProviderError, what: &str) -> ProviderError {
+    match &error {
+        ProviderError::Status { status: 400 | 409, body, .. } => {
+            let message = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|body| body.get("message").and_then(Value::as_str).map(str::to_owned));
+            match message {
+                Some(message) => ProviderError::Local(format!("{what}: {message}")),
+                None => error,
+            }
+        }
+        _ => error,
+    }
 }
 
 #[cfg(test)]

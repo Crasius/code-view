@@ -1,0 +1,36 @@
+[
+  {
+    "name": "feature/parser",
+    "merged": false,
+    "protected": false,
+    "default": false,
+    "developers_can_push": false,
+    "developers_can_merge": false,
+    "can_push": true,
+    "web_url": "https://gitlab.example.com/group/sub/project/-/tree/feature/parser",
+    "commit": {
+      "id": "7b5c3cc8be40ee161ae89a06bba6229da1032a0c",
+      "short_id": "7b5c3cc",
+      "created_at": "2026-12-10T15:30:00.000+01:00",
+      "title": "Add the parser",
+      "committed_date": "2026-12-10T15:30:00.000+01:00"
+    }
+  },
+  {
+    "name": "main",
+    "merged": false,
+    "protected": true,
+    "default": true,
+    "developers_can_push": false,
+    "developers_can_merge": false,
+    "can_push": true,
+    "web_url": "https://gitlab.example.com/group/sub/project/-/tree/main",
+    "commit": {
+      "id": "e2b1e7c2a3c1f6d1c9f0a2b3c4d5e6f7a8b9c0d1",
+      "short_id": "e2b1e7c",
+      "created_at": "2026-12-01T09:00:00.000Z",
+      "title": "Release 1.2",
+      "committed_date": "2026-12-01T09:00:00.000Z"
+    }
+  }
+]

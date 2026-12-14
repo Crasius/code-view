@@ -176,14 +176,6 @@ pub trait Provider: Send + Sync {
 
     async fn set_draft(&self, repo: &str, number: u64, is_draft: bool) -> Result<()>;
 
-    async fn update_title_description(
-        &self,
-        repo: &str,
-        number: u64,
-        title: &str,
-        description: &str,
-    ) -> Result<()>;
-
     // --- review -------------------------------------------------------------------------
 
     /// Casts the current user's vote. `comment` becomes the review body where the platform has one

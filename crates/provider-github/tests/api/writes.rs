@@ -592,19 +592,6 @@ async fn close_and_reopen_patch_state() {
 }
 
 #[tokio::test]
-async fn update_title_description_patches_title_and_body() {
-    let (server, provider) = support::start().await;
-    rest("PATCH", &format!("/pulls/{NUMBER}"))
-        .and(body_json(json!({ "title": "New title", "body": "New body" })))
-        .respond_with(ok_json(fixture("pull_request")))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    provider.update_title_description(REPO, NUMBER, "New title", "New body").await.expect("edit");
-}
-
-#[tokio::test]
 async fn set_draft_false_marks_ready_for_review() {
     let (server, provider) = support::start().await;
     mount_pull(&server, fixture("pull_request")).await;

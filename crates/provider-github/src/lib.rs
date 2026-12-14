@@ -4,6 +4,7 @@
 // RS-DONT-03: no FFI in this crate.
 #![forbid(unsafe_code)]
 
+mod branches;
 mod client;
 mod dto;
 mod graphql;
@@ -24,11 +25,11 @@ use async_trait::async_trait;
 use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
-    AccessProblem, AccessReport, Capabilities, Connection, DiffStat, GitRemote, ItemRef, Label,
-    LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewThread, PipelineJob, PipelineRun,
-    Provider, ProviderError, PullRequestDetail, PullRequestRevision, RepositoryInfo, RerunAction,
-    Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ThreadComment,
-    ThreadStatus, UserIdentity,
+    AccessProblem, AccessReport, Branch, Capabilities, Connection, DiffStat, GitRemote, ItemRef,
+    Label, LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewPullRequest, NewThread,
+    PipelineJob, PipelineRun, Provider, ProviderError, PullRequestDetail, PullRequestEdit,
+    PullRequestRevision, RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus,
+    RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -83,6 +84,10 @@ impl Provider for GitHubProvider {
         repositories::git_remote(self.client.connection(), repo)
     }
 
+    async fn branches(&self, repo: &str, search: Option<&str>) -> Result<Vec<Branch>> {
+        branches::list(&self.client, repo, search).await
+    }
+
     /// Role, reach, owner and repository units (`pull_requests/units.rs`); without a token only
     /// repository units list anything.
     fn list_units(&self, ask: &ListAsk) -> Listed {
@@ -95,6 +100,19 @@ impl Provider for GitHubProvider {
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
         pull_requests::detail(&self.client, repo, number).await
+    }
+
+    async fn create_pull_request(&self, repo: &str, pull_request: &NewPullRequest) -> Result<u64> {
+        lifecycle::create(&self.client, repo, pull_request).await
+    }
+
+    async fn edit_pull_request(
+        &self,
+        repo: &str,
+        number: u64,
+        edit: &PullRequestEdit,
+    ) -> Result<()> {
+        lifecycle::edit(&self.client, repo, number, edit).await
     }
 
     async fn diff_stats(&self, repo: &str, numbers: &[u64]) -> Result<Vec<(u64, DiffStat)>> {
@@ -137,16 +155,6 @@ impl Provider for GitHubProvider {
 
     async fn set_draft(&self, repo: &str, number: u64, is_draft: bool) -> Result<()> {
         lifecycle::set_draft(&self.client, repo, number, is_draft).await
-    }
-
-    async fn update_title_description(
-        &self,
-        repo: &str,
-        number: u64,
-        title: &str,
-        description: &str,
-    ) -> Result<()> {
-        lifecycle::update_title_description(&self.client, repo, number, title, description).await
     }
 
     async fn set_vote(
@@ -305,7 +313,7 @@ impl Provider for GitHubProvider {
 mod tests {
     use super::GitHubProvider;
     use crate::client::test_connection;
-    use review_core::{Provider, ProviderError, ReviewVote};
+    use review_core::{NewPullRequest, Provider, ProviderError, PullRequestEdit, ReviewVote};
     use wiremock::MockServer;
 
     #[tokio::test]
@@ -313,11 +321,22 @@ mod tests {
         let server = MockServer::start().await;
         let provider =
             GitHubProvider::new(test_connection(&server.uri(), None), reqwest::Client::new());
+        let edit = PullRequestEdit { title: Some("t".to_owned()), ..PullRequestEdit::default() };
+        let new = NewPullRequest {
+            source_branch: "feature".to_owned(),
+            target_branch: "main".to_owned(),
+            title: "t".to_owned(),
+            description: String::new(),
+            is_draft: false,
+        };
         let results = [
             provider.close("acme/app", 1).await,
             provider.set_labels("acme/app", 1, &[]).await,
             provider.set_vote("acme/app", 1, ReviewVote::Approved, None).await,
             provider.set_draft("acme/app", 1, true).await,
+            provider.edit_pull_request("acme/app", 1, &edit).await,
+            provider.create_pull_request("acme/app", &new).await.map(drop),
+            provider.branches("acme/app", None).await.map(drop),
         ];
         for result in results {
             assert!(matches!(result, Err(ProviderError::Unsupported(_))), "{result:?}");

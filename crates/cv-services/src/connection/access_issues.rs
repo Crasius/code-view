@@ -211,16 +211,6 @@ impl Provider for WatchedProvider {
         self.watch(self.current().set_draft(repo, number, is_draft)).await
     }
 
-    async fn update_title_description(
-        &self,
-        repo: &str,
-        number: u64,
-        title: &str,
-        description: &str,
-    ) -> Result<()> {
-        self.watch(self.current().update_title_description(repo, number, title, description)).await
-    }
-
     async fn set_vote(
         &self,
         repo: &str,

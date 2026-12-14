@@ -1,0 +1,48 @@
+{
+  "count": 3,
+  "value": [
+    {
+      "commit": {
+        "commitId": "67cae2b029dff7eb3dc062b49403aaedca5bad8d",
+        "author": { "name": "Chuck Reinhart", "email": "chuck@example.com", "date": "2026-11-29T23:52:56Z" },
+        "committer": { "name": "Chuck Reinhart", "email": "chuck@example.com", "date": "2026-11-29T23:52:56Z" },
+        "comment": "home page",
+        "url": "https://dev.azure.com/fabrikam/_apis/git/repositories/278d5cd2/commits/67cae2b0"
+      },
+      "name": "develop",
+      "aheadCount": 1,
+      "behindCount": 17,
+      "isBaseVersion": false
+    },
+    {
+      "commit": {
+        "parents": ["fe17a84cc2dfe0ea3a2202ab4dbac0706058e41f"],
+        "treeId": "8263e7232a2331c563d737e4fc4e9c66a8286c63",
+        "commitId": "23d0bc5b128a10056dc68afece360d8a0fabb014",
+        "author": { "name": "Norman Paulk", "email": "norman@example.com", "date": "2026-12-01T18:10:55Z" },
+        "committer": { "name": "Norman Paulk", "email": "norman@example.com", "date": "2026-12-01T18:10:55Z" },
+        "comment": "Better description for hello world\n",
+        "url": "https://dev.azure.com/fabrikam/_apis/git/repositories/278d5cd2/commits/23d0bc5b"
+      },
+      "name": "main",
+      "aheadCount": 0,
+      "behindCount": 0,
+      "isBaseVersion": true
+    },
+    {
+      "commit": {
+        "parents": ["23d0bc5b128a10056dc68afece360d8a0fabb014"],
+        "treeId": "9263e7232a2331c563d737e4fc4e9c66a8286c64",
+        "commitId": "33d0bc5b128a10056dc68afece360d8a0fabb015",
+        "author": { "name": "Norman Paulk", "email": "norman@example.com", "date": "2026-12-10T15:30:00.1234567Z" },
+        "committer": { "name": "Norman Paulk", "email": "norman@example.com", "date": "2026-12-10T15:30:00.1234567Z" },
+        "comment": "Add the parser\n",
+        "url": "https://dev.azure.com/fabrikam/_apis/git/repositories/278d5cd2/commits/33d0bc5b"
+      },
+      "name": "npaulk/parser",
+      "aheadCount": 1,
+      "behindCount": 0,
+      "isBaseVersion": false
+    }
+  ]
+}

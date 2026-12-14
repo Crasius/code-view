@@ -5,6 +5,7 @@
 mod support;
 
 mod attempts;
+mod authoring;
 mod auto_complete;
 mod comment_edits;
 mod images;
