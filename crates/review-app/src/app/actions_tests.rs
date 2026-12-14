@@ -333,16 +333,6 @@ impl Script for LaggingHost {
         Ok(())
     }
 
-    async fn update_title_description(
-        &self,
-        _repo: &str,
-        _number: u64,
-        _title: &str,
-        _description: &str,
-    ) -> Result<()> {
-        Ok(())
-    }
-
     async fn set_vote(
         &self,
         _repo: &str,

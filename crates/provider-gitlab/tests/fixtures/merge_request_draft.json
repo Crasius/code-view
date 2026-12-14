@@ -1,0 +1,10 @@
+{
+  "id": 1, "iid": 7, "project_id": 42, "title": "Draft: Old title", "description": "",
+  "state": "opened", "draft": true, "work_in_progress": true,
+  "author": { "id": 1, "username": "ann", "name": "ann" },
+  "source_branch": "feature", "target_branch": "main",
+  "created_at": "2026-01-01T10:00:00Z",
+  "web_url": "https://gitlab.example.com/group/sub/project/-/merge_requests/7",
+  "reviewers": [], "sha": "head1",
+  "diff_refs": { "base_sha": "base1", "start_sha": "start1", "head_sha": "head1" }
+}

@@ -155,16 +155,6 @@ pub trait Script: Send + Sync {
         refused("set_draft")
     }
 
-    async fn update_title_description(
-        &self,
-        _repo: &str,
-        _number: u64,
-        _title: &str,
-        _description: &str,
-    ) -> Result<()> {
-        refused("update_title_description")
-    }
-
     async fn set_vote(
         &self,
         _repo: &str,
@@ -385,16 +375,6 @@ impl<S: Script> Provider for Scripted<S> {
 
     async fn set_draft(&self, repo: &str, number: u64, is_draft: bool) -> Result<()> {
         self.0.set_draft(repo, number, is_draft).await
-    }
-
-    async fn update_title_description(
-        &self,
-        repo: &str,
-        number: u64,
-        title: &str,
-        description: &str,
-    ) -> Result<()> {
-        self.0.update_title_description(repo, number, title, description).await
     }
 
     async fn set_vote(

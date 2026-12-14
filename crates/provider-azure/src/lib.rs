@@ -33,6 +33,7 @@
 // RS-DONT-03: no FFI in this crate.
 #![forbid(unsafe_code)]
 
+mod branches;
 mod client;
 mod dto;
 mod identity;
@@ -49,11 +50,11 @@ use async_trait::async_trait;
 use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
-    AccessProblem, AccessReport, Capabilities, Connection, DiffStat, GitRemote, ItemRef, Label,
-    LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewThread, PipelineJob, PipelineRun,
-    Provider, ProviderError, PullRequestDetail, PullRequestRevision, RepositoryInfo, RerunAction,
-    Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ThreadComment,
-    ThreadStatus, UserIdentity,
+    AccessProblem, AccessReport, Branch, Capabilities, Connection, DiffStat, GitRemote, ItemRef,
+    Label, LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewPullRequest, NewThread,
+    PipelineJob, PipelineRun, Provider, ProviderError, PullRequestDetail, PullRequestEdit,
+    PullRequestRevision, RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus,
+    RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -120,6 +121,10 @@ impl Provider for AzureDevOpsProvider {
         repositories::git_remote(&self.client, repo)
     }
 
+    async fn branches(&self, repo: &str, search: Option<&str>) -> Result<Vec<Branch>> {
+        branches::list(&self.client, repo, search).await
+    }
+
     /// A connection without an organization lists through no unit: it has nothing to list.
     fn list_units(&self, ask: &ListAsk) -> Listed {
         units::list(&self.client, ask)
@@ -131,6 +136,19 @@ impl Provider for AzureDevOpsProvider {
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
         pull_requests::detail(&self.client, repo, number).await
+    }
+
+    async fn create_pull_request(&self, repo: &str, pull_request: &NewPullRequest) -> Result<u64> {
+        pull_requests::create(&self.client, repo, pull_request).await
+    }
+
+    async fn edit_pull_request(
+        &self,
+        repo: &str,
+        number: u64,
+        edit: &PullRequestEdit,
+    ) -> Result<()> {
+        pull_requests::edit(&self.client, repo, number, edit).await
     }
 
     async fn diff_stats(&self, repo: &str, numbers: &[u64]) -> Result<Vec<(u64, DiffStat)>> {
@@ -172,17 +190,6 @@ impl Provider for AzureDevOpsProvider {
 
     async fn set_draft(&self, repo: &str, number: u64, is_draft: bool) -> Result<()> {
         pull_requests::set_draft(&self.client, repo, number, is_draft).await
-    }
-
-    async fn update_title_description(
-        &self,
-        repo: &str,
-        number: u64,
-        title: &str,
-        description: &str,
-    ) -> Result<()> {
-        pull_requests::update_title_description(&self.client, repo, number, title, description)
-            .await
     }
 
     async fn set_vote(
