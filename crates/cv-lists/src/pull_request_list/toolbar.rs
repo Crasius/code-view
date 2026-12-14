@@ -354,12 +354,19 @@ mod tests {
             })
             .build_ui(move |ui| {
                 let mut current = choices[0];
-                picker(ui, "test_picker", (cv_base::theme::icons::STACK, current), "Test", 120.0, |ui| {
-                    for label in choices {
-                        choice(ui, &mut current, *label, label);
-                    }
-                    false
-                });
+                picker(
+                    ui,
+                    "test_picker",
+                    (cv_base::theme::icons::STACK, current),
+                    "Test",
+                    120.0,
+                    |ui| {
+                        for label in choices {
+                            choice(ui, &mut current, *label, label);
+                        }
+                        false
+                    },
+                );
             });
         harness.run();
         harness.click_at(harness.get_by_role(Role::ComboBox).rect());
