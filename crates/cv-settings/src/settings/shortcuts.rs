@@ -85,6 +85,12 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     entry(ShortcutGroup::App, "Forward", "Returns after Back; a new step clears it.", FORWARD_KEYS),
     entry(
         ShortcutGroup::App,
+        "New pull request",
+        "Opens the form for a new pull request, on the repository the page shows.",
+        &[shortcut!(command "N")],
+    ),
+    entry(
+        ShortcutGroup::App,
         "Find a pull request",
         "Any pull request of your connections by title or number.",
         &[shortcut!(command "K")],
@@ -147,6 +153,12 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         &[shortcut!(shift Enter)],
     ),
     entry(ShortcutGroup::PullRequest, "Refresh", "Loads the pull request again.", &["F5"]),
+    entry(
+        ShortcutGroup::PullRequest,
+        "Edit",
+        "Edits the title, description and target branch; Ctrl+Enter saves, Esc leaves.",
+        &["E"],
+    ),
     entry(
         ShortcutGroup::PullRequest,
         "Switch tabs",

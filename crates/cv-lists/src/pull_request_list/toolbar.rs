@@ -7,9 +7,9 @@ use cv_widgets::{buttons, elide};
 
 use cv_widgets::freshness::{self, ChipAction};
 
-use super::SEARCH_TOOLTIP;
 use super::queries::CardFreshness;
 use super::queries::sources::WayOut;
+use super::{NEW_PULL_REQUEST, SEARCH_TOOLTIP};
 
 /// The overview's star tool: on while the Favorites lane is shown. The Settings row (`cv-settings`,
 /// `settings/rows.rs`) repeats this text.
@@ -143,7 +143,8 @@ impl HeaderLayout {
     ) -> Self {
         let title_width = title.min(TITLE_MAX);
         let own = if is_overview { OVERVIEW_TOOLS } else { 0.0 };
-        let icons = (buttons::icon_width() + style::SPACE_XS) * (2.0 + own);
+        // New pull request, Refresh and search, then the overview's own tools.
+        let icons = (buttons::icon_width() + style::SPACE_XS) * (3.0 + own);
         let tools = |compact: bool| {
             style::SPACE_M + icons + if compact { freshness::ICON_WIDTH } else { status_width }
         };
@@ -185,8 +186,14 @@ impl HeaderLayout {
 
 /// What the header asked for, carried out once it is drawn.
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent asks of one frame, each read once by the page"
+)]
 pub(crate) struct HeaderAsks {
     pub wants_refresh: bool,
+    /// "New pull request" was clicked.
+    pub wants_new_pull_request: bool,
     pub filters_changed: bool,
     /// The repository the owner picked in the overview's repository picker, (connection id,
     /// repository key); `filters_changed` is set too.
@@ -218,7 +225,7 @@ pub(crate) enum HeaderStar {
     Lane,
 }
 
-/// Refresh (F5), search, the overview's Favorites lane and sections tools and the page's
+/// New pull request (Ctrl+N), Refresh (F5), search, the overview's Favorites lane and sections tools and the page's
 /// freshness chip (`slot`, named after the page's `title`), laid out from the right edge; fills in
 /// what they asked for.
 pub(crate) fn header_tools(
@@ -228,6 +235,8 @@ pub(crate) fn header_tools(
     overview: Option<OverviewTools>,
     asks: &mut HeaderAsks,
 ) {
+    asks.wants_new_pull_request = buttons::icon(ui, icons::PLUS, NEW_PULL_REQUEST).clicked();
+    ui.add_space(style::SPACE_XS);
     asks.wants_refresh = buttons::icon(ui, icons::ARROW_CLOCKWISE, "Refresh (F5)").clicked()
         || ui.input(|input| input.key_pressed(egui::Key::F5));
     ui.add_space(style::SPACE_XS);

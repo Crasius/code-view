@@ -59,6 +59,7 @@ const DIRECTION: &[(&str, Option<u8>, &[&str])] = &[
     ("cv-pr-assistant", Some(7), &["review-core", "review-git", "review-store", "review-agent"]),
     ("cv-pr-pipelines", Some(7), &["review-core", "review-store"]),
     ("cv-lists", Some(7), &["review-core", "review-git", "review-store"]),
+    ("cv-pr-author", Some(7), &["review-core", "review-store"]),
     (
         "cv-settings",
         Some(7),

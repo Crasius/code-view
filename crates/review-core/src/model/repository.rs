@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+
+use super::Timestamp;
 /// `key` is the provider's repository key used in every [`crate::Provider`] call:
 /// GitHub `owner/repo`, GitLab `group/sub/project`, Azure DevOps `organization/project/repository`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,4 +29,15 @@ impl std::fmt::Debug for GitRemote {
             )
             .finish()
     }
+}
+
+/// A branch of a repository as [`crate::Provider::branches`] lists it. `name` is the plain name
+/// (`feature/x`), never a ref (`refs/heads/feature/x`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Branch {
+    pub name: String,
+    /// When the branch's head commit was made, where the platform reports it with the listing.
+    pub committed_at: Option<Timestamp>,
+    /// The repository's default branch.
+    pub is_default: bool,
 }

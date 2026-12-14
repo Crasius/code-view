@@ -20,6 +20,7 @@ test-support = [
     "cv-editor/test-support",
     "cv-markdown/test-support",
     "cv-pr-assistant/test-support",
+    "cv-pr-author/test-support",
     "cv-pr-files/test-support",
     "cv-pr-pipelines/test-support",
     "cv-pr-session/test-support",
@@ -35,6 +36,7 @@ cv-base.workspace = true
 cv-editor.workspace = true
 cv-markdown.workspace = true
 cv-pr-assistant.workspace = true
+cv-pr-author.workspace = true
 cv-pr-files.workspace = true
 cv-pr-pipelines.workspace = true
 cv-pr-session.workspace = true
@@ -56,6 +58,7 @@ cv-base = { workspace = true, features = ["test-support"] }
 cv-editor = { workspace = true, features = ["test-support"] }
 cv-markdown = { workspace = true, features = ["test-support"] }
 cv-pr-assistant = { workspace = true, features = ["test-support"] }
+cv-pr-author = { workspace = true, features = ["test-support"] }
 cv-pr-files = { workspace = true, features = ["test-support"] }
 cv-pr-pipelines = { workspace = true, features = ["test-support"] }
 cv-pr-session = { workspace = true, features = ["test-support"] }

@@ -1,3 +1,4 @@
+use cv_base::platform::consume_plain;
 use cv_base::theme::{self, icons};
 use cv_pr_session::actions::ActionRunner;
 use cv_pr_session::lifecycle::LifecycleAction;
@@ -35,7 +36,12 @@ pub(crate) enum HeaderAction {
     Refresh,
     /// The connection needs a token before the user can review.
     OpenSettings,
+    /// Open the editor of the title, description and target branch.
+    Edit,
 }
+
+/// The edit button's name; `E` opens the editor from anywhere on the page.
+const EDIT: &str = "Edit title, description and target branch (E)";
 
 /// The platform mark before the state pill links to the pull request on its platform. Its menu
 /// also offers the file shown in the Files tab (`file_link`) there, and copying the link.
@@ -160,12 +166,7 @@ pub(crate) fn show(
     services: &mut Services,
 ) -> Option<HeaderAction> {
     let palette = theme::palette(ui.ctx());
-    let mut action = None;
-    // F5 refreshes the pull request, as it refreshes the list; after a failed load it retries.
-    let can_refresh = session.detail.ready().is_some() || session.detail.error().is_some();
-    if ui.input(|input| input.key_pressed(egui::Key::F5)) && can_refresh {
-        action = Some(HeaderAction::Refresh);
-    }
+    let mut action = shortcut(ui, session, actions);
     egui::Frame::new()
         .fill(palette.surface)
         .inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 4 })
@@ -327,6 +328,30 @@ fn number_link(ui: &mut Ui, prefix: &str, number: impl std::fmt::Display, web_ur
         .on_hover_text("Copy link to pull request");
 }
 
+/// The header's keys: F5 refreshes the pull request, as it refreshes the list (after a failed load
+/// it retries); `E` opens the editor while no text field has the keyboard.
+fn shortcut(ui: &Ui, session: &PullRequestSession, actions: &ActionRunner) -> Option<HeaderAction> {
+    let can_refresh = session.detail.ready().is_some() || session.detail.error().is_some();
+    if ui.input(|input| input.key_pressed(egui::Key::F5)) && can_refresh {
+        return Some(HeaderAction::Refresh);
+    }
+    let wants_edit = can_edit(session, actions)
+        && !ui.ctx().text_edit_focused()
+        && ui.input_mut(|input| consume_plain(input, egui::Key::E));
+    wants_edit.then_some(HeaderAction::Edit)
+}
+
+/// The title, description and target branch can be edited: an open pull request, a token, no
+/// write in flight.
+fn can_edit(session: &PullRequestSession, actions: &ActionRunner) -> bool {
+    session.has_token
+        && !actions.is_busy()
+        && session
+            .detail
+            .ready()
+            .is_some_and(|detail| detail.summary.state == PullRequestState::Open)
+}
+
 fn command_bar(
     ui: &mut Ui,
     session: &PullRequestSession,
@@ -341,6 +366,12 @@ fn command_bar(
     let can_write = session.has_token && !actions.is_busy();
 
     let more = buttons::icon(ui, icons::DOTS_THREE, "More actions");
+    let edit = ui.add_enabled_ui(can_edit(session, actions), |ui| {
+        buttons::icon(ui, icons::PENCIL_SIMPLE, EDIT)
+    });
+    if edit.inner.clicked() {
+        action = Some(HeaderAction::Edit);
+    }
     egui::Popup::menu(&more).show(|ui| {
         ui.set_min_width(220.0);
         let open_icon = provider_icon::glyph(session.kind);

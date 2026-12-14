@@ -9,7 +9,7 @@
 use cv_services::Services;
 use cv_services::self_review::{self, Standing};
 use cv_services::writes::{Added, Effect};
-use review_core::{ProviderKind, PullRequestState, ReviewVote};
+use review_core::{ProviderKind, PullRequestEdit, PullRequestState, ReviewVote};
 
 use crate::actions::{ActionRunner, Refresh, Ticket, Write};
 use crate::session::PullRequestSession;
@@ -35,6 +35,8 @@ pub enum LifecycleAction {
     Close,
     Reopen,
     AddReviewer(NewReviewer),
+    /// Changes the title, description or target branch the edit names.
+    Edit(PullRequestEdit),
 }
 
 /// Who a reviewer add names.
@@ -57,6 +59,7 @@ impl LifecycleAction {
             LifecycleAction::Close => "Close",
             LifecycleAction::Reopen => "Reopen",
             LifecycleAction::AddReviewer(_) => "Adding the reviewer",
+            LifecycleAction::Edit(_) => "Saving the pull request",
         }
     }
 
@@ -119,6 +122,12 @@ impl LifecycleAction {
                 let effect = (key, Effect::ReviewerAdded(Added::Named(user.clone())));
                 actions.run(services, "Reviewer added.", refresh, effect, async move {
                     provider.add_reviewer(&repository, number, &user).await
+                })
+            }
+            LifecycleAction::Edit(edit) => {
+                let effect = (key, Effect::Edited(edit.clone()));
+                actions.run(services, "Pull request saved.", refresh, effect, async move {
+                    provider.edit_pull_request(&repository, number, &edit).await
                 })
             }
             LifecycleAction::AddReviewer(NewReviewer::Me) => {

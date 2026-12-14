@@ -142,6 +142,7 @@ fn doing(effect: &Effect) -> &'static str {
         Effect::ThreadStatus { .. } => "Saving thread…",
         Effect::AutoComplete(Some(_)) => "Setting auto-complete…",
         Effect::AutoComplete(None) => "Cancelling auto-complete…",
+        Effect::Edited(_) => "Saving…",
     }
 }
 

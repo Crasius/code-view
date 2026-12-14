@@ -11,6 +11,7 @@ use super::header_reveal::{Frame, HeaderReveal};
 use super::merge_button::MergeButton;
 use super::vote_comment::VoteComposer;
 use cv_base::platform::shortcut;
+use cv_pr_author::edit::PullRequestEditor;
 use cv_pr_files::FilesTab;
 use cv_pr_session::actions::{ActionRunner, Write};
 use cv_pr_session::session::PullRequestSession;
@@ -53,10 +54,11 @@ pub(super) struct Parts<'a> {
 }
 
 /// The header, slid as far as `reveal` says, and the tab bar below it; true when the user
-/// switched tabs.
+/// switched tabs. The header's edit button and `E` open `editor`.
 pub(super) fn show(
     ui: &mut egui::Ui,
     parts: Parts<'_>,
+    editor: &mut PullRequestEditor,
     reveal: &mut HeaderReveal,
     tab: &mut Tab,
 ) -> bool {
@@ -70,7 +72,7 @@ pub(super) fn show(
     let file_link = if *tab == Tab::Files { files.shown_link() } else { None };
     reveal.show(ui, &frame, |ui| {
         let buttons = header::Buttons { merge: merge.as_mut(), vote, checkout };
-        header(ui, session, services, actions, file_link, buttons)
+        header(ui, session, services, actions, editor, file_link, buttons)
     });
     let is_switched = tab_bar(ui, session, services, tab, threads);
     reveal.mark_content(ui);
@@ -95,6 +97,7 @@ fn header(
     session: &mut PullRequestSession,
     services: &mut Services,
     actions: &mut ActionRunner,
+    editor: &mut PullRequestEditor,
     file_link: Option<&WebLink>,
     mut buttons: header::Buttons<'_>,
 ) -> bool {
@@ -118,6 +121,11 @@ fn header(
         Some(header::HeaderAction::Refresh) => session.refresh(services),
         Some(header::HeaderAction::OpenSettings) => {
             intents::request_fix(ui.ctx(), &session.key.connection_id);
+        }
+        Some(header::HeaderAction::Edit) => {
+            if let Some(detail) = session.detail.ready().cloned() {
+                editor.open(&detail, session, services);
+            }
         }
         None => {}
     }

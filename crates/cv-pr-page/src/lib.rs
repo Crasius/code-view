@@ -41,6 +41,7 @@ use cv_base::theme::{icons, motion, style};
 use cv_editor::markdown_editor::{Person, PullRequestContext};
 use cv_pr_assistant::Assistant;
 use cv_pr_assistant::citations::{self, CitedLines};
+use cv_pr_author::edit::PullRequestEditor;
 use cv_pr_files::FilesTab;
 use cv_pr_pipelines::PipelinesTab;
 use cv_pr_session::actions::{ActionRunner, Refresh};
@@ -90,6 +91,8 @@ pub struct PullRequestPage {
     header_reveal: HeaderReveal,
     /// The vote composer under the header and its unsent text.
     vote: VoteComposer,
+    /// The editor of the title, description and target branch, over the tab content while open.
+    editor: PullRequestEditor,
 }
 
 impl PullRequestPage {
@@ -121,6 +124,7 @@ impl PullRequestPage {
             assistant,
             header_reveal: HeaderReveal::default(),
             vote: VoteComposer::default(),
+            editor: PullRequestEditor::default(),
         }
     }
 
@@ -206,6 +210,7 @@ impl PullRequestPage {
             header_reveal,
             vote,
             checkout,
+            editor,
         } = self;
         let session = match session {
             Ok(session) => session,
@@ -224,9 +229,7 @@ impl PullRequestPage {
         threads.begin_frame(&ctx, session, services);
         update_merge(&ctx, session, services, merge, overview);
         live.update(&ctx, session, services, &activity(files, threads, actions));
-        checkout::follow(session, services, now);
-        services.linked.poll(now);
-        services.merge_policies.poll(now);
+        follow_shared(session, services, now);
         let here = session.here();
         links.publish(&ctx, services, &here);
         images.publish(&ctx, services, session);
@@ -242,7 +245,7 @@ impl PullRequestPage {
         ui.spacing_mut().item_spacing.y = 0.0;
         let parts =
             band::Parts { session, services, actions, threads, files, merge, vote, checkout };
-        let clicked = !is_focused && band::show(ui, parts, header_reveal, tab);
+        let clicked = !is_focused && band::show(ui, parts, editor, header_reveal, tab);
         if picked || clicked {
             *tab_entered_at = Some(now);
         }
@@ -254,7 +257,8 @@ impl PullRequestPage {
         ui.multiply_opacity(opacity);
 
         let previous_tab = *tab;
-        let mut parts = TabParts { overview, files, pipelines, actions, threads, assistant };
+        let mut parts =
+            TabParts { overview, files, pipelines, actions, threads, assistant, editor };
         parts.follow_trail_click(&ctx, tab);
         header_reveal.show_content(ui, !is_focused, |ui| {
             parts.show(ui, session, services, tab, is_focused);
@@ -274,6 +278,33 @@ impl PullRequestPage {
         }
         files.remember_place(services, *tab);
     }
+}
+
+/// Takes in what the checkout, the linked items and the merge policies loaded meanwhile.
+fn follow_shared(session: &PullRequestSession, services: &mut Services, now: f64) {
+    checkout::follow(session, services, now);
+    services.linked.poll(now);
+    services.merge_policies.poll(now);
+}
+
+/// The editor of the title, description and target branch in place of the tab content, with the
+/// page's margins, scrolling as a tab's content does.
+fn edit_form(
+    ui: &mut egui::Ui,
+    editor: &mut PullRequestEditor,
+    session: &PullRequestSession,
+    services: &mut Services,
+    actions: &mut ActionRunner,
+) {
+    let margin = egui::Margin::same(style::PAGE_MARGIN_X);
+    egui::ScrollArea::vertical().id_salt("pull_request_editor").auto_shrink([false, false]).show(
+        ui,
+        |ui| {
+            egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                editor.show(ui, session, services, actions);
+            });
+        },
+    );
 }
 
 /// The connection of `key` has its REST requests, which load the page, held back by a rate-limit
@@ -319,6 +350,8 @@ struct TabParts<'a> {
     actions: &'a mut ActionRunner,
     threads: &'a mut ThreadsUi,
     assistant: &'a mut Assistant,
+    /// While open, it stands in for the content of every tab.
+    editor: &'a mut PullRequestEditor,
 }
 
 impl TabParts<'_> {
@@ -375,6 +408,10 @@ impl TabParts<'_> {
         tab: &mut Tab,
         is_focused: bool,
     ) {
+        if self.editor.is_open() {
+            edit_form(ui, self.editor, session, services, self.actions);
+            return;
+        }
         match tab {
             Tab::Overview => {
                 if let Some(jump) = self.overview.show(
