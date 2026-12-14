@@ -113,6 +113,17 @@ impl Default for Options<'_> {
     }
 }
 
+/// The most rows of text a composer `height` tall holds, its toolbar, frame and footer counted;
+/// `None` when not even `fewest` fit. For a form that sizes its editor to the window.
+pub fn rows_within(height: f32, fewest: u16, most: u16) -> Option<usize> {
+    let toolbar = toolbar_layout::BUTTON_SIZE + 12.0;
+    let chrome = toolbar + TEXT_MARGIN.sum().y + style::SPACE_S + style::CONTROL_HEIGHT;
+    (fewest..=most)
+        .rev()
+        .find(|&rows| chrome + f32::from(rows) * ROW_HEIGHT <= height)
+        .map(usize::from)
+}
+
 /// Per-editor UI state kept between frames.
 #[derive(Clone)]
 struct EditorState {

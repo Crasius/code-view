@@ -41,8 +41,6 @@ const NARROWEST_SHARE: f32 = 0.6;
 /// The description's rows at the least and at the most; between them it fills the window, so
 /// Create stays in view without scrolling (our own numbers).
 const DESCRIPTION_ROWS: (u16, u16) = (4, 12);
-/// The editor's toolbar and frame and the footer with Create, around its rows (our own measure).
-const EDITOR_CHROME: f32 = 3.0 * style::CONTROL_HEIGHT + 2.0 * style::SPACE_M;
 
 /// How the page ended this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -550,11 +548,7 @@ impl NewPullRequestPage {
 /// the top of the page so scrolling does not change them, within [`DESCRIPTION_ROWS`].
 fn description_rows(ui: &Ui) -> usize {
     let above = ui.cursor().top() - ui.min_rect().top() + f32::from(style::PAGE_MARGIN_X) * 2.0;
-    let room = ui.clip_rect().height() - above - EDITOR_CHROME;
-    let row = ui.text_style_height(&egui::TextStyle::Body);
+    let room = ui.clip_rect().height() - above;
     let (fewest, most) = DESCRIPTION_ROWS;
-    (fewest..=most)
-        .rev()
-        .find(|&rows| f32::from(rows) * row <= room)
-        .map_or(usize::from(fewest), usize::from)
+    markdown_editor::rows_within(room, fewest, most).unwrap_or(usize::from(fewest))
 }
