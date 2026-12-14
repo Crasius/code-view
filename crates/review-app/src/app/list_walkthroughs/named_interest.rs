@@ -13,8 +13,8 @@ use review_store::AppSettings;
 
 use super::super::ReviewApp;
 use super::super::walkthrough::{
-    app_with, has, press, press_role, pump, saved_paths, settle_background, step, wait_until,
-    wait_until_unsettled,
+    app_with, has, pick_role, press, press_role, pump, saved_paths, settle_background, step,
+    wait_until, wait_until_unsettled,
 };
 use super::frames::{journal, label, rows, slot};
 use super::hosts::{GitHubListHost, GitLabListHost, START, World};
@@ -193,12 +193,12 @@ fn switching_role_shows_current_rows_without_a_load() {
     });
 
     log.enter("switch");
-    press(&mut harness, "Created by me");
+    pick_role(&mut harness, "Created by me");
     wait_until_unsettled(&mut harness, "the owner's own rows", |harness| {
         has(harness, &mine) && !has(harness, &other) && !has(harness, &asked)
     });
     assert!(slot(&harness).contains("Checked"), "still checked: {}", slot(&harness));
-    press(&mut harness, "Assigned to me");
+    pick_role(&mut harness, "Assigned to me");
     wait_until_unsettled(&mut harness, "the review requests", |harness| {
         has(harness, &asked) && !has(harness, &mine) && !has(harness, &other)
     });
@@ -245,13 +245,13 @@ fn a_list_planned_before_the_login_takes_the_shared_search_on_github() {
     let is_shared = searches.iter().all(|entry| entry.query.contains("involves:@me"));
     assert!(!searches.is_empty() && is_shared, "the shared search alone: {log}");
 
-    press(&mut harness, "Assigned to me");
+    pick_role(&mut harness, "Assigned to me");
     wait_until_unsettled(&mut harness, "the review requests", |harness| {
         has(harness, &asked) && !has(harness, &mine) && slot(harness).contains("Checked")
     });
     settle_background(&mut harness);
     log.enter("back");
-    press(&mut harness, "Created by me");
+    pick_role(&mut harness, "Created by me");
     // A list whose lease comes back later than this after its last answer loads by the lease rule
     // (`Cause::Appeared`), not by a new plan: the way back must be inside it.
     let window = cv_runtime::lists::policy::Schedule::unseen().on_lease.as_secs_f64();

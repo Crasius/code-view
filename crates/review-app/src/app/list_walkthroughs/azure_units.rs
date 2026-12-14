@@ -17,7 +17,7 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 
 use super::super::walkthrough::{
-    app_with, has, hover_until, press, pump, saved_paths, set_minimized, wait_idle, wait_until,
+    app_with, has, hover_until, pick_role, pump, saved_paths, set_minimized, wait_idle, wait_until,
     wait_until_unsettled,
 };
 use super::super::{ReviewApp, startup};
@@ -326,7 +326,7 @@ fn a_role_switch_after_all_sends_nothing() {
     });
     let before = answered_units(&harness).expect("every unit of All answered");
     log.enter("switch");
-    press(&mut harness, "Created by me");
+    pick_role(&mut harness, "Created by me");
     wait_until_unsettled(&mut harness, "the user's own rows", |harness| {
         row_count(harness, PullRequestScope::CreatedByMe) > 0 && has(harness, &mine)
     });
@@ -356,7 +356,7 @@ fn a_removed_reviewer_leaves_review_requested() {
     let scratch = ScratchDir::new("azure-units-reviewer");
     let mut harness = host.harness(&scratch);
     wait_idle(&mut harness);
-    press(&mut harness, "Assigned to me");
+    pick_role(&mut harness, "Assigned to me");
     wait_until(&mut harness, "the review request", |harness| has(harness, &asked));
 
     host.script().change(|world| {
@@ -384,7 +384,7 @@ fn first_run(host: &AzureListHost, scratch: &ScratchDir) -> AppPaths {
     wait_until(&mut harness, "the lists on the disk", |_| files("list-unit") >= 3);
     wait_idle(&mut harness);
     let entries = files("list-entry");
-    press(&mut harness, "Created by me");
+    pick_role(&mut harness, "Created by me");
     wait_until(&mut harness, "the role's list on the disk", |harness| {
         row_count(harness, PullRequestScope::CreatedByMe) > 0 && files("list-entry") > entries
     });
@@ -457,7 +457,7 @@ fn favorites_under_a_role_ask_once_per_repository() {
     wait_until(&mut harness, "every starred repository listed", |_| asked_in(START));
     wait_idle(&mut harness);
     log.enter("role");
-    press(&mut harness, "Created by me");
+    pick_role(&mut harness, "Created by me");
     wait_until(&mut harness, "every starred repository asked by role", |_| asked_in("role"));
     // Every role request went out before the wait returned; the background hides none of them.
     to_background(&mut harness);
