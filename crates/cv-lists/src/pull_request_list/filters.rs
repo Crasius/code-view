@@ -1,4 +1,4 @@
-//! The list page's filters: the overview's role, state and repository pickers, and a repository
+//! The list page's filters: the overview's role tabs and its state and repository pickers, and a repository
 //! list's state tabs and person filter (`person`). They live in the settings (`ListFilters`), the
 //! same on every visit.
 //!
@@ -9,12 +9,12 @@
 
 use cv_base::theme::{icons, style};
 use cv_widgets::buttons;
-use cv_widgets::tabs::{self, Segment};
+use cv_widgets::tabs;
 use review_core::{PullRequestScope, StateFilter, UserIdentity};
 use review_store::ListFilters;
 
 use super::queries::sources::WayOut;
-use super::toolbar::{HeaderAsks, choice, picker};
+use super::toolbar::{HEADER_ROW, HeaderAsks, choice, picker};
 use super::{ListSource, person};
 
 /// The repository picker's last entry: it opens the Repositories page, whose search reaches the
@@ -35,11 +35,12 @@ const REPOSITORY_TABS: [(StateFilter, &str); 4] = [
     (StateFilter::All, "All"),
 ];
 
-/// The overview's role filter: everything visible by default, or narrowed to the user's part.
-const ROLE_SCOPES: [Segment<'static, PullRequestScope>; 3] = [
-    Segment::new(PullRequestScope::Visible, "All"),
-    Segment::new(PullRequestScope::CreatedByMe, "Created by me"),
-    Segment::new(PullRequestScope::ReviewRequested, "Assigned to me"),
+/// The overview's role tabs: everything visible by default, or narrowed to the user's part. Pivot
+/// tabs like a repository's state tabs, so both headers share one look.
+const ROLE_TABS: [(PullRequestScope, &str); 3] = [
+    (PullRequestScope::Visible, "All"),
+    (PullRequestScope::CreatedByMe, "Created by me"),
+    (PullRequestScope::ReviewRequested, "Assigned to me"),
 ];
 
 const STATES: [(StateFilter, &str); 3] = [
@@ -55,6 +56,24 @@ fn repository_tab_labels() -> Vec<String> {
     REPOSITORY_TABS.iter().map(|(_, label)| (*label).to_owned()).collect()
 }
 
+fn role_tab_labels() -> Vec<String> {
+    ROLE_TABS.iter().map(|(_, label)| (*label).to_owned()).collect()
+}
+
+/// Pivot tabs in a slot of the header row's height, so they share the row's middle with the title
+/// and the pickers and their underline sits on the row's bottom edge. The tabs' own horizontal row
+/// starts at the interact height and egui centres that start in the row, so taller tabs grew
+/// downwards: 4 px below the title, the row and the bar 4 px taller.
+fn header_pivot(ui: &mut egui::Ui, labels: &[String], selected: usize) -> Option<usize> {
+    let size = egui::vec2(tabs::pivot_width(ui, labels), HEADER_ROW);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let slot = ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.spacing_mut().interact_size.y = HEADER_ROW;
+        tabs::pivot(ui, labels, selected)
+    });
+    slot.inner
+}
+
 /// True when the overview's filters show less than their defaults (every role, active, all repositories).
 pub(crate) fn narrows(filters: &ListFilters) -> bool {
     let defaults = ListFilters::default();
@@ -65,7 +84,7 @@ pub(crate) fn narrows(filters: &ListFilters) -> bool {
 
 /// The saved role, or "All" where it is none of the overview's roles.
 pub(crate) fn overview_scope(saved: PullRequestScope) -> PullRequestScope {
-    if ROLE_SCOPES.iter().any(|segment| segment.value == saved) {
+    if ROLE_TABS.iter().any(|(scope, _)| *scope == saved) {
         saved
     } else {
         PullRequestScope::Visible
@@ -83,7 +102,10 @@ pub(crate) fn fixed_width(ui: &egui::Ui, source: &ListSource) -> f32 {
                 + person::WIDTH
         }
         ListSource::Overview => {
-            tabs::segments_width(ui, &ROLE_SCOPES) + style::SPACE_M + STATE_WIDTH + style::SPACE_S
+            tabs::pivot_width(ui, &role_tab_labels())
+                + style::SPACE_M
+                + STATE_WIDTH
+                + style::SPACE_S
         }
     }
 }
@@ -122,7 +144,7 @@ pub(crate) fn show<R, P>(
                 .iter()
                 .position(|(state, _)| *state == filters.repository_state)
                 .unwrap_or(0);
-            let picked = tabs::pivot(ui, &repository_tab_labels(), selected)
+            let picked = header_pivot(ui, &repository_tab_labels(), selected)
                 .filter(|index| *index != selected);
             if let Some(index) = picked {
                 filters.repository_state = REPOSITORY_TABS[index].0;
@@ -131,10 +153,15 @@ pub(crate) fn show<R, P>(
                 person::show(ui, filters, known.me, known.people) || picked.is_some();
         }
         ListSource::Overview => {
-            let mut scope = overview_scope(filters.scope);
-            let mut changed =
-                tabs::segments(ui, &mut scope, &ROLE_SCOPES) && scope != filters.scope;
-            filters.scope = scope;
+            filters.scope = overview_scope(filters.scope);
+            let selected =
+                ROLE_TABS.iter().position(|(scope, _)| *scope == filters.scope).unwrap_or(0);
+            let picked =
+                header_pivot(ui, &role_tab_labels(), selected).filter(|index| *index != selected);
+            if let Some(index) = picked {
+                filters.scope = ROLE_TABS[index].0;
+            }
+            let mut changed = picked.is_some();
             ui.add_space(style::SPACE_M);
             let state_label = STATES
                 .iter()

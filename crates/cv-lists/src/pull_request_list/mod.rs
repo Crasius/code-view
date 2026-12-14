@@ -62,7 +62,7 @@ mod warm;
 use std::collections::BTreeSet;
 
 use cv_base::platform::shortcut;
-use cv_base::theme::{self, icons, style};
+use cv_base::theme::{self, icons};
 use cv_runtime::intents::{self, RepositoryRef};
 use cv_runtime::lists::ListKey;
 use cv_runtime::route::{Navigator, Route};
@@ -478,9 +478,6 @@ impl PullRequestListPage {
                         );
                     });
                 }
-                if self.source.is_overview() {
-                    ui.add_space(style::SPACE_S);
-                }
             });
         ui.painter().hline(
             ui.max_rect().x_range(),
@@ -699,3 +696,7 @@ impl PullRequestListPage {
 #[cfg(test)]
 #[path = "page_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "header_tests.rs"]
+mod header_tests;
