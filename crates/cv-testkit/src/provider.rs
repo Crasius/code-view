@@ -15,10 +15,11 @@ use async_trait::async_trait;
 use review_core::listing::{Keep, ListAsk, Listed, UnitAnswer, UnitRequest, UnitRows};
 use review_core::setup::{self, AccessProblem, AccessReport, ScopeCandidate};
 use review_core::{
-    Capabilities, GitRemote, ItemRef, Label, LinkedItem, MergeOptions, MergePolicy, MergeStrategy,
-    NewThread, PipelineJob, PipelineRun, Provider, ProviderError, PullRequestDetail,
-    PullRequestRevision, PullRequestSummary, RepositoryInfo, RerunAction, Result, ReviewThread,
-    ReviewVote, RowStatus, RunningLogs, ThreadComment, ThreadStatus, Unreported, UserIdentity,
+    Branch, Capabilities, GitRemote, ItemRef, Label, LinkedItem, MergeOptions, MergePolicy,
+    MergeStrategy, NewPullRequest, NewThread, PipelineJob, PipelineRun, Provider, ProviderError,
+    PullRequestDetail, PullRequestEdit, PullRequestRevision, PullRequestSummary, RepositoryInfo,
+    RerunAction, Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ThreadComment,
+    ThreadStatus, Unreported, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -67,6 +68,10 @@ pub trait Script: Send + Sync {
         refused("git_remote")
     }
 
+    async fn branches(&self, _repo: &str, _search: Option<&str>) -> Result<Vec<Branch>> {
+        refused("branches")
+    }
+
     /// The rows of `ask`, for the default units: [`Self::list_units`] makes one unit of each ask,
     /// and [`Self::load_unit`] answers it with these rows.
     async fn rows(&self, _ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
@@ -89,6 +94,23 @@ pub trait Script: Send + Sync {
 
     async fn pull_request(&self, _repo: &str, _number: u64) -> Result<PullRequestDetail> {
         refused("pull_request")
+    }
+
+    async fn create_pull_request(
+        &self,
+        _repo: &str,
+        _pull_request: &NewPullRequest,
+    ) -> Result<u64> {
+        refused("create_pull_request")
+    }
+
+    async fn edit_pull_request(
+        &self,
+        _repo: &str,
+        _number: u64,
+        _edit: &PullRequestEdit,
+    ) -> Result<()> {
+        refused("edit_pull_request")
     }
 
     /// The checks and votes of the rows `numbers` of `repo`; the default answers none, as
@@ -294,6 +316,10 @@ impl<S: Script> Provider for Scripted<S> {
         self.0.git_remote(repo).await
     }
 
+    async fn branches(&self, repo: &str, search: Option<&str>) -> Result<Vec<Branch>> {
+        self.0.branches(repo, search).await
+    }
+
     fn list_units(&self, ask: &ListAsk) -> Listed {
         self.0.list_units(ask)
     }
@@ -309,6 +335,19 @@ impl<S: Script> Provider for Scripted<S> {
 
     async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
         self.0.pull_request(repo, number).await
+    }
+
+    async fn create_pull_request(&self, repo: &str, pull_request: &NewPullRequest) -> Result<u64> {
+        self.0.create_pull_request(repo, pull_request).await
+    }
+
+    async fn edit_pull_request(
+        &self,
+        repo: &str,
+        number: u64,
+        edit: &PullRequestEdit,
+    ) -> Result<()> {
+        self.0.edit_pull_request(repo, number, edit).await
     }
 
     async fn row_statuses(&self, repo: &str, numbers: &[u64]) -> Result<Vec<(u64, RowStatus)>> {

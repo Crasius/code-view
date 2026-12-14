@@ -1,3 +1,4 @@
+mod authoring;
 mod change_group;
 mod checks;
 mod file_category;
@@ -11,6 +12,7 @@ mod review;
 mod revision;
 mod thread;
 
+pub use authoring::{Branch, NewPullRequest, PullRequestEdit};
 pub use change_group::{ChangeBreakdown, ChangeGroup, GroupChanges};
 pub use checks::{Check, CheckState, RowStatus};
 pub use file_category::FileCategory;
