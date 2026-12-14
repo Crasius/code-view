@@ -196,7 +196,7 @@ pub(super) fn resolve(
 ) -> Resolution {
     let wants_submit = (matches!(action, Some(FooterAction::Submit | FooterAction::Secondary))
         || keys.submit)
-        && draft.content.has_text()
+        && (draft.content.has_text() || options.allows_empty)
         && !options.is_busy;
     let keeps_editing =
         action == Some(FooterAction::KeepEditing) || (draft.was_confirming && keys.cancel);
@@ -264,6 +264,22 @@ mod tests {
             Some(Outcome::Cancelled),
             "an edit that changed nothing closes at once"
         );
+    }
+
+    #[test]
+    fn a_blank_text_submits_only_where_the_form_allows_it() {
+        let empty = Draft::default();
+        let submit = Some(FooterAction::Submit);
+        assert_eq!(outcome(submit, Keys::default(), empty), None, "a blank comment posts nothing");
+        assert_eq!(outcome(None, CTRL_ENTER, empty), None);
+        let form = Options { allows_empty: true, ..Options::default() };
+        for (action, keys) in [(submit, Keys::default()), (None, CTRL_ENTER)] {
+            assert_eq!(
+                resolve(action, keys, empty, &form).outcome,
+                Some(Outcome::Submitted { with_secondary: false }),
+                "a pull request without a description"
+            );
+        }
     }
 
     #[test]

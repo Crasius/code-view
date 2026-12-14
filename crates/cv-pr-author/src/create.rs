@@ -24,7 +24,7 @@ use cv_runtime::route::PullRequestKey;
 use cv_runtime::toasts::ProviderFailure;
 use cv_services::Services;
 use cv_widgets::picker::{self, Item, Picker};
-use cv_widgets::{checkbox, states};
+use cv_widgets::{checkbox, glyph, states};
 use egui::{Id, RichText, ScrollArea, Ui};
 use review_core::{NewPullRequest, ProviderError, ProviderKind};
 
@@ -34,6 +34,10 @@ use crate::title;
 
 /// The repository picker's width: room for `group/sub/project` beside the connection's name.
 const REPOSITORY_WIDTH: f32 = 340.0;
+/// Room the "→ into" between the branch pickers takes, with its gaps (our own measure).
+const INTO_WIDTH: f32 = 72.0;
+/// The share of their widths the pickers give up before the row wraps, at the narrowest windows.
+const NARROWEST_SHARE: f32 = 0.6;
 
 /// How the page ended this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,6 +256,7 @@ impl NewPullRequestPage {
                 min_rows: 12,
                 platform,
                 footer_hint: Some(SUBMIT_KEYS),
+                allows_empty: true,
                 ..markdown_editor::Options::default()
             },
         );
@@ -268,20 +273,36 @@ impl NewPullRequestPage {
         let is_enabled = self.repository.is_some() && !is_creating;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(style::SPACE_S, style::SPACE_S);
-            self.repository_picker(ui, services, !is_creating);
+            // One row while it fits: the pickers shrink together before the row wraps.
+            let full = REPOSITORY_WIDTH + 2.0 * form::BRANCH_WIDTH;
+            let share = ((ui.available_width() - INTO_WIDTH - 2.0 * style::SPACE_S) / full)
+                .clamp(NARROWEST_SHARE, 1.0);
+            let width = form::BRANCH_WIDTH * share;
+            self.repository_picker(ui, services, !is_creating, REPOSITORY_WIDTH * share);
             let current = self.source.branch.as_deref();
-            let picker =
-                BranchPicker { id_salt: "new_source", name: "Source branch", current, is_enabled };
+            let picker = BranchPicker {
+                id_salt: "new_source",
+                name: "Source branch",
+                current,
+                is_enabled,
+                width,
+            };
             if let Some(source) = form::branch_picker(ui, services, &mut self.branches, &picker) {
                 self.source = Pick::picked(source);
                 self.branch_changed();
             }
-            ui.label(
+            let into = ui.label(
                 RichText::new(format!("{} into", icons::ARROW_RIGHT)).color(palette.text_secondary),
             );
+            glyph::speak_as(&into, "into");
             let current = self.target.branch.as_deref();
-            let picker =
-                BranchPicker { id_salt: "new_target", name: "Target branch", current, is_enabled };
+            let picker = BranchPicker {
+                id_salt: "new_target",
+                name: "Target branch",
+                current,
+                is_enabled,
+                width,
+            };
             if let Some(target) = form::branch_picker(ui, services, &mut self.branches, &picker) {
                 self.target = Pick::picked(target);
                 self.branch_changed();
@@ -329,7 +350,13 @@ impl NewPullRequestPage {
 
     /// The repository picker: starred repositories and the one chosen, plus what a search finds on
     /// every connection.
-    fn repository_picker(&mut self, ui: &mut Ui, services: &mut Services, is_enabled: bool) {
+    fn repository_picker(
+        &mut self,
+        ui: &mut Ui,
+        services: &mut Services,
+        is_enabled: bool,
+        width: f32,
+    ) {
         let mut choices = self.known_repositories(services);
         for found in self.found_repositories.ready().into_iter().flatten() {
             if !choices.iter().any(|choice| choice.repository == found.repository) {
@@ -356,7 +383,7 @@ impl NewPullRequestPage {
                     .map(|repository| repository.repository_key.as_str()),
                 placeholder: "Choose a repository",
                 search_hint: "Search repositories",
-                width: REPOSITORY_WIDTH,
+                width,
                 is_loading: self.found_repositories.is_loading(),
                 is_enabled,
             },

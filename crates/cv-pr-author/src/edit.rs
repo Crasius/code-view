@@ -14,7 +14,7 @@ use cv_pr_session::actions::{ActionRunner, Ticket};
 use cv_pr_session::lifecycle::LifecycleAction;
 use cv_pr_session::session::PullRequestSession;
 use cv_services::Services;
-use cv_widgets::{copy_chip, states};
+use cv_widgets::{copy_chip, glyph, states};
 use egui::{Id, RichText, Ui};
 use review_core::{PullRequestDetail, PullRequestEdit};
 
@@ -157,6 +157,7 @@ impl PullRequestEditor {
                 initial: Some(&draft.was.description),
                 platform: Some(session.kind),
                 footer_hint: Some(SUBMIT_KEYS),
+                allows_empty: true,
                 ..markdown_editor::Options::default()
             },
         );
@@ -216,14 +217,16 @@ fn target_row(
             session.detail.ready().map_or("", |detail| detail.summary.source_branch.as_str());
         let width = copy_chip::width(ui, source).min(form::BRANCH_WIDTH);
         copy_chip::show(ui, icons::GIT_BRANCH, source, "Copy branch name", width);
-        ui.label(
+        let into = ui.label(
             RichText::new(format!("{} into", icons::ARROW_RIGHT)).color(palette.text_secondary),
         );
+        glyph::speak_as(&into, "into");
         let picker = BranchPicker {
             id_salt: "edit_target",
             name: "Target branch",
             current: Some(&draft.now.target),
             is_enabled: !is_saving,
+            width: form::BRANCH_WIDTH,
         };
         if let Some(picked) = form::branch_picker(ui, services, branches, &picker) {
             draft.now.target = picked;

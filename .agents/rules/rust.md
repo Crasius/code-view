@@ -46,7 +46,7 @@ The layer table. A crate depends only on its domain crates and on `cv-*` crates 
 | 7 | `cv-pr-assistant` | The assistant panel | core, git, store, agent |
 | 7 | `cv-pr-pipelines` | Pipelines, logs, reruns | core, store |
 | 7 | `cv-lists` | Pull request list, repositories | core, git, store |
-| 7 | `cv-pr-author` | Opening a pull request, editing an open one's title, description and target | core, store |
+| 7 | `cv-pr-author` | Opening a pull request, editing an open one's title, description and target | core |
 | 7 | `cv-settings` | Settings, onboarding | core, git, store, agent, the providers |
 | 8 | `cv-pr-diff` | Diff view, find, overview strip, patch colors | core, git, store |
 | 9 | `cv-pr-rendered` | Markdown diff, preview, file header | core, git, store |

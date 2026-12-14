@@ -457,7 +457,7 @@ impl ReviewApp {
     /// forward input and pasted links, then every request of the frame. A swipe reads what the
     /// page left of the trackpad's travel, so it runs after it.
     fn apply_navigation(&mut self, ctx: &egui::Context) {
-        self.open_new_pull_request(ctx);
+        new_pull_request::open(ctx, &self.route, &mut self.new_pull_request, &mut self.navigator);
         let swipe = self.swipe.observe(ctx.input(SwipeFrame::read), platform::page_swipe);
         match history_input(ctx).or(swipe) {
             Some(Step::Back) => self.navigator.back(),

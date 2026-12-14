@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::{
     Branch, Connection, NewPullRequest, ProviderKind, PullRequestDetail, PullRequestEdit, Result,
 };
@@ -157,6 +157,24 @@ fn authoring_ctrl_n_fills_in_everything_and_ctrl_enter_opens_the_new_pull_reques
     assert!(picked(&harness, "Repository", REPOSITORY), "the list's repository");
     assert!(picked(&harness, "Source branch", "feature/add-login-page"), "the latest branch");
     assert!(picked(&harness, "Target branch", "main"), "the default branch");
+    assert!(
+        !harness
+            .get_by_role_and_label(Role::Button, "Create pull request")
+            .accesskit_node()
+            .is_disabled(),
+        "a pull request needs no description"
+    );
+
+    // At the narrowest window the app allows (`main.rs`) the pickers shrink and keep one row.
+    harness.set_size(egui::vec2(960.0, 600.0));
+    harness.run_steps(3);
+    let row =
+        |name: &str| harness.get_by_role_and_label(Role::ComboBox, name).rect().center().y.round();
+    assert_eq!(
+        row("Source branch: feature/add-login-page"),
+        row("Target branch: main"),
+        "source and target on one row"
+    );
 
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
     wait_until(&mut harness, "the new pull request", |harness| {
@@ -216,6 +234,10 @@ fn authoring_e_edits_title_and_target_and_saves_only_what_changed() {
     });
     harness.get_by_role_and_label(Role::TextInput, "Title").type_text(" v2");
     harness.run_steps(2);
+    assert!(
+        !harness.get_by_role_and_label(Role::Button, "Save").accesskit_node().is_disabled(),
+        "an empty description does not block saving"
+    );
 
     // The target by keyboard: open the list, type, Enter.
     press_role(&mut harness, Role::ComboBox, "Target branch: main");

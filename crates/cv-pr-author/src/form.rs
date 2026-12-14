@@ -6,6 +6,7 @@
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, icons, style};
 use cv_services::Services;
+use cv_widgets::glyph;
 use cv_widgets::picker::{self, Picker};
 use egui::{Align2, Id, Key, Modifiers, Response, RichText, TextEdit, Ui, WidgetInfo, vec2};
 
@@ -28,11 +29,12 @@ pub(crate) fn label(ui: &mut Ui, text: &str) {
 pub(crate) fn problem(ui: &mut Ui, text: &str) {
     let palette = theme::palette(ui.ctx());
     ui.add_space(style::SPACE_XS);
-    ui.label(
+    let note = ui.label(
         RichText::new(format!("{} {text}", icons::WARNING_CIRCLE))
             .size(style::SMALL_SIZE)
             .color(palette.error),
     );
+    glyph::speak_as(&note, text);
 }
 
 /// The title field across the form, a control tall; takes the keyboard when `grab` is set.
@@ -58,6 +60,8 @@ pub(crate) struct BranchPicker<'a> {
     pub(crate) name: &'a str,
     pub(crate) current: Option<&'a str>,
     pub(crate) is_enabled: bool,
+    /// At most [`BRANCH_WIDTH`]; less where the row would wrap otherwise.
+    pub(crate) width: f32,
 }
 
 /// A searchable picker over `branches`; the branch picked this frame. Its open search goes to
@@ -82,7 +86,7 @@ pub(crate) fn branch_picker(
             current: picker.current,
             placeholder,
             search_hint: "Search branches",
-            width: BRANCH_WIDTH,
+            width: picker.width,
             is_loading: branches.is_loading(),
             is_enabled: picker.is_enabled,
         },

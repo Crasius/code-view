@@ -33,7 +33,6 @@ cv-runtime.workspace = true
 cv-services.workspace = true
 cv-widgets.workspace = true
 review-core.workspace = true
-review-store.workspace = true
 egui.workspace = true
 time.workspace = true
 

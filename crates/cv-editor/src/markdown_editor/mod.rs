@@ -88,6 +88,9 @@ pub struct Options<'a> {
     pub footer_hint: Option<&'a str>,
     /// Buttons on the left, the hint on the right (thread composers), instead of the reverse.
     pub leading_buttons: bool,
+    /// A blank text may be submitted: the text is one part of a larger form (a pull request's
+    /// description), not the whole post.
+    pub allows_empty: bool,
 }
 
 impl Default for Options<'_> {
@@ -105,6 +108,7 @@ impl Default for Options<'_> {
             secondary_label: None,
             footer_hint: None,
             leading_buttons: false,
+            allows_empty: false,
         }
     }
 }
@@ -167,7 +171,8 @@ pub fn show(ui: &mut Ui, id: Id, text: &mut String, options: &Options<'_>) -> Op
 
     let content = footer::Content::of(text, options.initial);
     ui.add_space(style::SPACE_S);
-    let action = footer::show(ui, options, state.is_confirming_discard, content.has_text());
+    let can_submit = content.has_text() || options.allows_empty;
+    let action = footer::show(ui, options, state.is_confirming_discard, can_submit);
     let keys = footer::Keys { submit: requests.submit, cancel: requests.cancel };
     let draft = footer::Draft { content, was_confirming: state.is_confirming_discard, is_changed };
     let resolution = footer::resolve(action, keys, draft, options);
