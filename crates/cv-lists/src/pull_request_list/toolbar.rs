@@ -117,10 +117,6 @@ pub(crate) fn choice<T: PartialEq>(
 
 /// The header's single row: tall enough for the pivot tabs, so the list below never moves.
 pub(crate) const HEADER_ROW: f32 = 40.0;
-/// Gap after the title.
-pub(crate) const TITLE_GAP: f32 = style::SPACE_L;
-/// A longer title (a repository's key) is cut here, its full text in the tooltip.
-const TITLE_MAX: f32 = 320.0;
 /// A picker's list: room for a long repository key and its connection.
 const MENU_MAX_WIDTH: f32 = 480.0;
 /// The repository picker gives way first as the window narrows, down to its minimum: at the
@@ -129,9 +125,9 @@ const MENU_MAX_WIDTH: f32 = 480.0;
 const REPOSITORY_MAX: f32 = 240.0;
 const REPOSITORY_MIN: f32 = 108.0;
 /// How the header's row fits the width, decided before anything is drawn so it never flickers.
+/// The row has no title: the breadcrumb above names the page.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct HeaderLayout {
-    pub title_width: f32,
     /// The overview's repository picker.
     pub repository_width: f32,
     /// The freshness chip shrinks to its mark before the filters leave the row.
@@ -148,27 +144,23 @@ impl HeaderLayout {
     /// `status_width` the freshness chip's full width ([`freshness::width`]).
     pub(crate) fn plan(
         available: f32,
-        title: f32,
         fixed_filters: f32,
         is_overview: bool,
         status_width: f32,
     ) -> Self {
-        let title_width = title.min(TITLE_MAX);
         // Refresh and search, then the overview's own tools or a repository's New pull request.
         let own = if is_overview { OVERVIEW_TOOLS } else { 1.0 };
         let icons = (buttons::icon_width() + style::SPACE_XS) * (2.0 + own);
         let tools = |compact: bool| {
             style::SPACE_M + icons + if compact { freshness::ICON_WIDTH } else { status_width }
         };
-        let room =
-            |compact: bool| available - title_width - TITLE_GAP - tools(compact) - fixed_filters;
+        let room = |compact: bool| available - tools(compact) - fixed_filters;
         let fits = |room: f32| if is_overview { room >= REPOSITORY_MIN } else { room >= 0.0 };
         let repository = |room: f32| {
             if is_overview { room.clamp(REPOSITORY_MIN, REPOSITORY_MAX) } else { 0.0 }
         };
         if fits(room(false)) {
             return Self {
-                title_width,
                 repository_width: repository(room(false)),
                 compact_status: false,
                 status_width,
@@ -177,17 +169,14 @@ impl HeaderLayout {
         }
         if fits(room(true)) {
             return Self {
-                title_width,
                 repository_width: repository(room(true)),
                 compact_status: true,
                 status_width,
                 filters_wrap: false,
             };
         }
-        // On a row of their own the filters have the full width; the title keeps what the tools leave.
-        let title_width = title_width.min((available - tools(false) - TITLE_GAP).max(0.0));
+        // On a row of their own the filters have the full width.
         Self {
-            title_width,
             repository_width: repository(available - fixed_filters),
             compact_status: false,
             status_width,
@@ -310,11 +299,11 @@ mod tests {
     }
 
     fn the_header_compacts_with(status: f32) {
-        let (title, filters) = (180.0, 360.0);
+        let filters = 540.0;
         let mut phases: Vec<&str> = Vec::new();
         let mut available = 1600.0;
         while available >= 300.0 {
-            let layout = HeaderLayout::plan(available, title, filters, true, status);
+            let layout = HeaderLayout::plan(available, filters, true, status);
             assert_eq!(layout.status_width, status, "the plan keeps the slot it budgeted");
             assert!(
                 (REPOSITORY_MIN..=REPOSITORY_MAX).contains(&layout.repository_width),
@@ -337,7 +326,7 @@ mod tests {
             "as the window narrows, with a slot of {status}"
         );
 
-        let repository = HeaderLayout::plan(300.0, title, filters, false, status);
+        let repository = HeaderLayout::plan(300.0, filters, false, status);
         assert!(repository.filters_wrap, "{repository:?}");
         assert_eq!(repository.repository_width, 0.0, "a repository's list has no picker");
     }

@@ -58,15 +58,19 @@ fn the_overview_header_matches_a_repository_header() {
     );
     let bottom = repository.state().bottom;
     assert_eq!(overview.state().bottom, bottom, "both bars end at one height");
-    for (harness, tab, title) in
-        [(&overview, "Active", "Pull requests"), (&repository, "Active", "acme/app")]
-    {
-        let tab = harness.get_by_role_and_label(Role::Tab, tab).rect();
-        let title = harness.get_by_role_and_label(Role::Label, title).rect();
+    for harness in [&overview, &repository] {
+        let tab = harness.get_by_role_and_label(Role::Tab, "Active").rect();
+        let refresh = harness.get_by_role_and_label(Role::Button, "Refresh (F5)").rect();
         assert!((tab.bottom() - bottom).abs() <= 1.0, "{tab:?} sits on the border at {bottom}");
         assert!(
-            (tab.center().y - title.center().y).abs() < 1.0,
-            "the tabs share the title's middle: {tab:?} {title:?}"
+            (tab.center().y - refresh.center().y).abs() < 1.0,
+            "the tabs share the tools' middle: {tab:?} {refresh:?}"
         );
     }
+    // The breadcrumb names the page; the bar does not repeat it.
+    assert!(overview.query_by_label("Pull requests").is_none(), "no title in the overview's bar");
+    assert!(
+        repository.query_by_role_and_label(Role::Label, "acme/app").is_none(),
+        "no title in a repository's bar"
+    );
 }

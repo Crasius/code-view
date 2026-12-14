@@ -206,8 +206,7 @@ fn page_slot(
                     compact_status: state.compact,
                     ..HeaderLayout::plan(
                         ui.available_width(),
-                        120.0,
-                        300.0,
+                        420.0,
                         false,
                         cv_widgets::freshness::width(ui.ctx()),
                     )

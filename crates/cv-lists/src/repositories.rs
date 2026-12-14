@@ -11,7 +11,7 @@ use cv_widgets::freshness::action;
 use cv_widgets::refresh_status::{self, RefreshStatus};
 use cv_widgets::states::{self, Action};
 use cv_widgets::{buttons, elide, glyph, provider_icon, row, skeleton, star};
-use egui::{Align2, Id, Pos2, Rect, RichText, Sense, Stroke, TextEdit, pos2, vec2};
+use egui::{Align2, Id, Pos2, Rect, Sense, Stroke, TextEdit, pos2, vec2};
 use review_core::{Connection, RepositoryInfo};
 use review_store::Favorites;
 
@@ -168,8 +168,8 @@ impl RepositoriesPage {
         });
     }
 
-    /// The title, the connection picker, the search box and the refresh note; true when a search
-    /// (or a retry) was asked for.
+    /// The connection picker, the search box and the refresh note; true when a search (or a retry)
+    /// was asked for. No title: the breadcrumb above already names the page.
     fn header(
         &mut self,
         ui: &mut egui::Ui,
@@ -184,8 +184,6 @@ impl RepositoriesPage {
             .inner_margin(egui::Margin::symmetric(style::PAGE_MARGIN_X, 16))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Repositories").heading());
-                ui.add_space(style::SPACE_M);
                 ui.horizontal(|ui| {
                     // A picked connection is a place of its own: its breadcrumb and Alt+Left lead back.
                     if let Some(picked) = connection_picker(ui, connections, connection_id) {

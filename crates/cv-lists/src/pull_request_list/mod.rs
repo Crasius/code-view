@@ -71,8 +71,7 @@ use cv_services::diff_stats;
 use cv_services::self_review::{Identities, RowRequests};
 use cv_services::writes::{self, Added, Effect};
 use cv_widgets::states::{self, Action};
-use cv_widgets::{elide, scroll, star};
-use egui::RichText;
+use cv_widgets::{scroll, star};
 use review_core::{PullRequestScope, StateFilter, UserIdentity};
 use review_store::{AppSettings, Favorites, ListFilters};
 
@@ -91,7 +90,7 @@ use self::queries::{Asked, CardFreshness, ConnectionQueries, Moment, card_freshn
 use self::statuses::RowStatuses;
 pub use self::toolbar::{FAVORITES_LANE, GROUP_BY_REPOSITORY};
 use self::toolbar::{
-    HEADER_ROW, HeaderAsks, HeaderLayout, HeaderStar, OverviewTools, TITLE_GAP, header_tools,
+    HEADER_ROW, HeaderAsks, HeaderLayout, HeaderStar, OverviewTools, header_tools,
 };
 use self::warm::Warming;
 
@@ -424,8 +423,9 @@ impl PullRequestListPage {
         self.lease(services, cards);
     }
 
-    /// The header: title (with the repository's star), filters and tools, on one row or with the
-    /// filters on a second one; returns what it asked for.
+    /// The header: the repository's star, filters and tools, on one row or with the filters on a
+    /// second one; returns what it asked for. No title: the breadcrumb above already names the
+    /// page, and a heading here only repeated it.
     fn header(
         &self,
         ui: &mut egui::Ui,
@@ -448,21 +448,19 @@ impl PullRequestListPage {
             }))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                // The page's name, which the breadcrumb shows: the freshness chip is named after it.
                 let title = match &self.source {
                     ListSource::Overview => "Pull requests".to_owned(),
                     ListSource::Repository { repository_key, .. } => repository_key.clone(),
                 };
-                let heading = egui::TextStyle::Heading.resolve(ui.style());
-                let title_width = elide::text_width(ui, &title, &heading);
                 let layout = HeaderLayout::plan(
                     ui.available_width(),
-                    title_width,
                     filters::fixed_width(ui, &self.source),
                     self.source.is_overview(),
                     cv_widgets::freshness::width(ui.ctx()),
                 );
-                // One row: title, filters, then the tools from the right edge. Every width is planned
-                // above, so nothing moves while the window keeps its size.
+                // One row: the repository's star, filters, then the tools from the right edge. Every
+                // width is planned above, so nothing moves while the window keeps its size.
                 asks = self.header_row(ui, (settings, &mut cached), (&title, me), layout, slot);
                 if layout.filters_wrap {
                     ui.horizontal(|ui| {
@@ -487,7 +485,7 @@ impl PullRequestListPage {
         asks
     }
 
-    /// The header's first row: the title, the repository's star, the filters (unless they wrap)
+    /// The header's first row: the repository's star, the filters (unless they wrap)
     /// and, from the right edge, refresh, search and the refresh note.
     fn header_row(
         &self,
@@ -501,23 +499,14 @@ impl PullRequestListPage {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.set_min_height(HEADER_ROW);
-            let size = egui::vec2(layout.title_width, HEADER_ROW);
-            ui.allocate_ui_with_layout(
-                size,
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add(egui::Label::new(RichText::new(title).heading()).truncate());
-                },
-            );
             if let ListSource::Repository { connection_id, repository_key } = &self.source {
-                ui.add_space(STAR_GAP);
                 let is_favorite = settings.favorites.contains(connection_id, repository_key);
                 if star::toggle(ui, is_favorite, repository_key).clicked() {
                     asks.star = Some(HeaderStar::Repository);
                 }
+                ui.add_space(STAR_GAP);
             }
             if !layout.filters_wrap {
-                ui.add_space(TITLE_GAP);
                 filters::show(
                     ui,
                     &self.source,
