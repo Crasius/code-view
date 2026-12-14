@@ -170,8 +170,9 @@ step_commands() {
           echo "cargo clippy $locked --keep-going $packages --all-targets --features review-app/measurements -- -D warnings" ;;
       esac ;;
     deps)
-      { [ "$mode" = all ] || grep -Eq '(^|/)Cargo\.toml$' "$work/files.txt"; } &&
-        echo "cargo deny $locked check --hide-inclusion-graph bans sources" ;;
+      if [ "$mode" = all ] || grep -Eq '(^|/)Cargo\.toml$' "$work/files.txt"; then
+        echo "cargo deny $locked check --hide-inclusion-graph bans sources"
+      fi ;;
     doc) echo "RUSTDOCFLAGS='-D warnings' cargo doc $locked --no-deps --document-private-items $packages" ;;
     shear) echo 'cargo shear' ;;
     test-build) echo "cargo build $locked --keep-going --workspace --tests" ;;
