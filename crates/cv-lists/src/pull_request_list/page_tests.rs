@@ -3552,9 +3552,7 @@ fn a_restored_filter_leaves_a_collapsed_card_collapsed() {
     };
     assert!(collapsed(&harness), "a restored filter");
 
-    harness.click_at(harness.get_by_label("State: Active").rect());
-    harness.run_steps(2);
-    harness.click_at(harness.get_by_label("Merged").rect());
+    harness.click_at(harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Merged").rect());
     step_until(&mut harness, "the state switch", |harness| {
         let services = harness.state().services.as_ref().expect("made");
         services.settings.list_filters.state == StateFilter::Merged

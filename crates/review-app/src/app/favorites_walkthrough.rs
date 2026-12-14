@@ -15,8 +15,9 @@ use super::ReviewApp;
 use super::github_mock::GitHubHost;
 use super::mock_host::MockHost;
 use super::walkthrough::{
-    app_with, has, paint_until, paint_while_hidden, press, pump, saved_paths, saved_settings,
-    secondary_press, set_minimized, settle_background, wait_until, wait_until_unsettled,
+    app_with, has, paint_until, paint_while_hidden, pick_role, press, press_role, pump,
+    saved_paths, saved_settings, secondary_press, set_minimized, settle_background, wait_until,
+    wait_until_unsettled,
 };
 use cv_lists::pull_request_list::FAVORITES_LANE;
 use cv_runtime::route::Route;
@@ -148,8 +149,7 @@ fn card_mixes_two_platforms_newest_updated_first() {
 
     // The overview's state filter applies: merged pull requests are asked for, not filtered here.
     set_minimized(&mut harness, false);
-    press(&mut harness, "State: Active");
-    press(&mut harness, "Merged");
+    press_role(&mut harness, Role::Tab, "Merged");
     wait_until_unsettled(&mut harness, "the merged listing", |_| gitlab.count(APP_LISTING) == 2);
     let merged = gitlab.queries(APP_LISTING);
     assert!(merged.last().is_some_and(|query| query.contains("state=merged")), "{merged:?}");
@@ -178,7 +178,7 @@ fn card_follows_the_role_filter() {
     let listed_before: Vec<usize> =
         STARRED.iter().map(|repository| github.count("GET", &pulls_path(repository))).collect();
     let searched_before = github_searches(&github).len();
-    press(&mut harness, "Created by me");
+    pick_role(&mut harness, "Created by me");
     // Grace wrote both merge requests of team/app; the mock lists none of them as the user's.
     wait_until_unsettled(&mut harness, "the user's own favorites", |harness| {
         has(harness, "Favorites (3 repositories), 2 pull requests, expanded")
@@ -227,7 +227,7 @@ fn card_emptied_by_a_filter_offers_to_clear_it() {
     wait_until_unsettled(&mut harness, "the Favorites card's rows", |harness| {
         has(harness, "Favorites (1 repository), 2 pull requests, expanded")
     });
-    press(&mut harness, "Assigned to me");
+    pick_role(&mut harness, "Assigned to me");
     wait_until_unsettled(&mut harness, "the emptied card", |harness| {
         has(harness, "Favorites (1 repository), 0 pull requests, expanded")
     });
@@ -263,7 +263,7 @@ fn hidden_by_a_role_are_named_with_the_way_to_a_token() {
         has(harness, "Favorites (2 repositories), 2 pull requests, expanded")
     });
     assert!(!has(&harness, "hidden"), "everything is listed while no role is chosen");
-    press(&mut harness, "Created by me");
+    pick_role(&mut harness, "Created by me");
     let note = "1 repository hidden: Public GitLab has no token to know who you are.";
     let placed = harness.get_by_label_contains(note).rect();
     wait_until_unsettled(&mut harness, "the user's own favorites", |harness| {

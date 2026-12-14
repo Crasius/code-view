@@ -356,6 +356,16 @@ pub(super) fn press(harness: &mut Harness<'_, ReviewApp>, label: &str) {
     settle(harness);
 }
 
+/// Opens the overview's role picker ("Role: All") and picks `role` in its list.
+pub(super) fn pick_role(harness: &mut Harness<'_, ReviewApp>, role: &str) {
+    let picker = harness
+        .query_all_by_role(Role::ComboBox)
+        .find_map(|node| node.accesskit_node().label().filter(|name| name.starts_with("Role: ")))
+        .expect("the overview's role picker");
+    press_role(harness, Role::ComboBox, &picker);
+    press(harness, role);
+}
+
 /// [`press`] for the button labelled `label`: for a submit button that is enabled only with text,
 /// and where another widget carries the same label (a composer's text area is named after its
 /// submit button).

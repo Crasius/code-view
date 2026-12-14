@@ -18,8 +18,8 @@ use super::ReviewApp;
 use super::gitlab_mock::{merge_request, merge_request_route};
 use super::mock_host::MockHost;
 use super::walkthrough::{
-    app_with, frame_and_land, has, press, pump, saved_paths, saved_settings, set_minimized,
-    settle_background, wait_until, wait_until_unsettled,
+    app_with, frame_and_land, has, pick_role, press, pump, saved_paths, saved_settings,
+    set_minimized, settle_background, wait_until, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::{GROUP_BY_REPOSITORY, LIST_INTERVAL, SEARCH_TOOLTIP};
 use cv_runtime::cache::page_cache::REVISIT_FRESH;
@@ -44,9 +44,7 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
     assert_eq!(host.count(LISTING), 1, "one listing on the first visit");
     // The first listing went out at this egui time or before: the host's count trails the ask.
     let first_seen = harness.ctx.input(|input| input.time);
-    assert!(
-        has(&harness, "All") && has(&harness, "Created by me") && has(&harness, "Assigned to me")
-    );
+    assert!(has(&harness, "Active") && has(&harness, "Merged") && has(&harness, "Role: All"));
 
     // A revisit within the freshness window shows the rows and asks nothing. A revisit's refresh
     // would leave on its first frame, in front; the window is minimized before the settle, so the
@@ -128,7 +126,7 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
 
     // A role list is the user's own listing in the group, not the group's: "All" asked it and the
     // review list beside the group with each of its four loads, so the fresh answer shows.
-    press(&mut harness, "Created by me");
+    pick_role(&mut harness, "Created by me");
     wait_until_unsettled(&mut harness, "the user's own rows", |harness| {
         host.count(MINE) == 8 && has(harness, "Change 2")
     });
@@ -403,8 +401,8 @@ fn list_files_button_opens_the_files_tab_and_not_the_row() {
 /// The header's controls, left to right, as the accessibility tree names them.
 const HEADER_CONTROLS: [&str; 6] = [
     "Pull requests",
-    "All",
-    "State: Active",
+    "Active",
+    "Role: All",
     "Repository: All repositories",
     SEARCH_TOOLTIP,
     "Refresh (F5)",
@@ -438,7 +436,7 @@ fn assert_apart(rects: &[egui::Rect], width: f32) {
     }
 }
 
-/// Title, role, state and repository pickers, search and refresh share one row from wide windows
+/// Title, state tabs, role and repository pickers, search and refresh share one row from wide windows
 /// down to the narrowest the app allows; only far narrower (a large UI scale) moves the filters
 /// to a second row. Nothing overlaps, and the list below stays put while the header's note changes.
 #[test]

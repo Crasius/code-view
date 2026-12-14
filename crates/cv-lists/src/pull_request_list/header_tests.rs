@@ -59,7 +59,7 @@ fn the_overview_header_matches_a_repository_header() {
     let bottom = repository.state().bottom;
     assert_eq!(overview.state().bottom, bottom, "both bars end at one height");
     for (harness, tab, title) in
-        [(&overview, "All", "Pull requests"), (&repository, "Active", "acme/app")]
+        [(&overview, "Active", "Pull requests"), (&repository, "Active", "acme/app")]
     {
         let tab = harness.get_by_role_and_label(Role::Tab, tab).rect();
         let title = harness.get_by_role_and_label(Role::Label, title).rect();

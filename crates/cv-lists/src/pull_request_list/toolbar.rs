@@ -1,9 +1,10 @@
 //! The list page's header pieces: how its row fits the width, the drop-down pickers, and the
 //! refresh, search, Favorites lane, repository sections and refresh-note tools.
 
-use cv_base::theme::{icons, style};
+use cv_base::theme::{self, icons, style};
 use cv_runtime::intents;
 use cv_widgets::{buttons, elide};
+use egui::{AtomExt as _, RichText};
 
 use cv_widgets::freshness::{self, ChipAction};
 
@@ -29,13 +30,14 @@ pub(crate) fn open_picker(ctx: &egui::Context, id: &str) {
 }
 
 /// A drop-down exactly `width` wide whose choice is cut with an ellipsis; `name` is its
-/// accessible name. Its list is as wide as its longest choice, at least `width` and at most
+/// accessible name. It wears the person filter's face (`person::picker`): `icon` leads, a caret
+/// ends it. Its list is as wide as its longest choice, at least `width` and at most
 /// [`MENU_MAX_WIDTH`] (and never wider than the window): longer choices are cut, see [`choice`].
 /// True when `menu` reports a change.
 pub(crate) fn picker(
     ui: &mut egui::Ui,
     id: &str,
-    selected: &str,
+    (icon, selected): (&str, &str),
     name: &str,
     width: f32,
     menu: impl FnOnce(&mut egui::Ui) -> bool,
@@ -43,9 +45,19 @@ pub(crate) fn picker(
     let size = egui::vec2(width, HEADER_ROW);
     let menu_width =
         MENU_MAX_WIDTH.max(width).min(ui.ctx().content_rect().width() - 2.0 * style::SPACE_M);
+    let palette = theme::palette(ui.ctx());
+    let lead = RichText::new(icon).font(icons::rest_font(&palette, icons::SIZE));
+    let lead = lead.color(palette.text_secondary);
+    let caret_font = icons::rest_font(&palette, icons::SIZE_SMALL);
+    let caret_color = palette.text_secondary;
     ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
         let combo = egui::ComboBox::from_id_salt(id)
-            .selected_text(selected)
+            .selected_text((lead, selected.atom_shrink(true)))
+            .icon(move |ui, rect, _, is_open| {
+                let caret = if is_open { icons::CARET_UP } else { icons::CARET_DOWN };
+                let at = rect.center();
+                ui.painter().text(at, egui::Align2::CENTER_CENTER, caret, caret_font, caret_color);
+            })
             .width(width)
             .truncate()
             .show_ui(ui, |ui| {
@@ -342,12 +354,19 @@ mod tests {
             })
             .build_ui(move |ui| {
                 let mut current = choices[0];
-                picker(ui, "test_picker", current, "Test", 120.0, |ui| {
-                    for label in choices {
-                        choice(ui, &mut current, *label, label);
-                    }
-                    false
-                });
+                picker(
+                    ui,
+                    "test_picker",
+                    (cv_base::theme::icons::STACK, current),
+                    "Test",
+                    120.0,
+                    |ui| {
+                        for label in choices {
+                            choice(ui, &mut current, *label, label);
+                        }
+                        false
+                    },
+                );
             });
         harness.run();
         harness.click_at(harness.get_by_role(Role::ComboBox).rect());

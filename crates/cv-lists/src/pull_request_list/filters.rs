@@ -1,6 +1,7 @@
-//! The list page's filters: the overview's role tabs and its state and repository pickers, and a repository
-//! list's state tabs and person filter (`person`). They live in the settings (`ListFilters`), the
-//! same on every visit.
+//! The list page's filters: the overview's state tabs and its role and repository pickers, and a
+//! repository list's state tabs and person filter (`person`). Both headers read alike: title,
+//! state tabs, then the pickers. They live in the settings (`ListFilters`), the same on every
+//! visit.
 //!
 //! The repository picker offers the repositories of the loaded rows and those the Repositories page
 //! cached per connection (`loaded`), and ends with "Browse repositories", which opens that page:
@@ -35,29 +36,30 @@ const REPOSITORY_TABS: [(StateFilter, &str); 4] = [
     (StateFilter::All, "All"),
 ];
 
-/// The overview's role tabs: everything visible by default, or narrowed to the user's part. Pivot
-/// tabs like a repository's state tabs, so both headers share one look.
-const ROLE_TABS: [(PullRequestScope, &str); 3] = [
+/// The overview's role picker: everything visible by default, or narrowed to the user's part. It
+/// sits where a repository's person filter sits, after the state tabs, so both headers read alike.
+const ROLES: [(PullRequestScope, &str); 3] = [
     (PullRequestScope::Visible, "All"),
     (PullRequestScope::CreatedByMe, "Created by me"),
     (PullRequestScope::ReviewRequested, "Assigned to me"),
 ];
 
-const STATES: [(StateFilter, &str); 3] = [
+/// The overview's state tabs: a repository's without "All", which the overview's lists do not ask.
+const STATE_TABS: [(StateFilter, &str); 3] = [
     (StateFilter::Open, "Active"),
     (StateFilter::Merged, "Merged"),
     (StateFilter::Closed, "Abandoned"),
 ];
 
-/// The overview's state picker.
-const STATE_WIDTH: f32 = 120.0;
+/// The overview's role picker: room for "Assigned to me" beside its icon and caret.
+const ROLE_WIDTH: f32 = 200.0;
 
 fn repository_tab_labels() -> Vec<String> {
     REPOSITORY_TABS.iter().map(|(_, label)| (*label).to_owned()).collect()
 }
 
-fn role_tab_labels() -> Vec<String> {
-    ROLE_TABS.iter().map(|(_, label)| (*label).to_owned()).collect()
+fn state_tab_labels() -> Vec<String> {
+    STATE_TABS.iter().map(|(_, label)| (*label).to_owned()).collect()
 }
 
 /// Pivot tabs in a slot of the header row's height, so they share the row's middle with the title
@@ -84,11 +86,7 @@ pub(crate) fn narrows(filters: &ListFilters) -> bool {
 
 /// The saved role, or "All" where it is none of the overview's roles.
 pub(crate) fn overview_scope(saved: PullRequestScope) -> PullRequestScope {
-    if ROLE_TABS.iter().any(|(scope, _)| *scope == saved) {
-        saved
-    } else {
-        PullRequestScope::Visible
-    }
+    if ROLES.iter().any(|(scope, _)| *scope == saved) { saved } else { PullRequestScope::Visible }
 }
 
 /// The filters' width without the overview's repository picker: what [`show`] lays out besides it.
@@ -101,11 +99,9 @@ pub(crate) fn fixed_width(ui: &egui::Ui, source: &ListSource) -> f32 {
                 + tabs::pivot_width(ui, &repository_tab_labels())
                 + person::WIDTH
         }
+        // The role picker follows the tabs as a repository's person filter does.
         ListSource::Overview => {
-            tabs::pivot_width(ui, &role_tab_labels())
-                + style::SPACE_M
-                + STATE_WIDTH
-                + style::SPACE_S
+            tabs::pivot_width(ui, &state_tab_labels()) + ROLE_WIDTH + style::SPACE_S
         }
     }
 }
@@ -123,7 +119,7 @@ pub(crate) struct Known<'a, R, P> {
     pub people: P,
 }
 
-/// The overview's role, state and repository pickers, the repository one `repository_width` wide,
+/// The overview's state tabs and role and repository pickers, the repository one `repository_width` wide,
 /// or a repository list's state tabs and person filter; notes in `asks` whether the user changed
 /// one, and the Repositories page "Browse repositories" asked for. The pickers cut a long choice
 /// with an ellipsis instead of growing.
@@ -153,27 +149,26 @@ pub(crate) fn show<R, P>(
                 person::show(ui, filters, known.me, known.people) || picked.is_some();
         }
         ListSource::Overview => {
-            filters.scope = overview_scope(filters.scope);
             let selected =
-                ROLE_TABS.iter().position(|(scope, _)| *scope == filters.scope).unwrap_or(0);
+                STATE_TABS.iter().position(|(state, _)| *state == filters.state).unwrap_or(0);
             let picked =
-                header_pivot(ui, &role_tab_labels(), selected).filter(|index| *index != selected);
+                header_pivot(ui, &state_tab_labels(), selected).filter(|index| *index != selected);
             if let Some(index) = picked {
-                filters.scope = ROLE_TABS[index].0;
+                filters.state = STATE_TABS[index].0;
             }
             let mut changed = picked.is_some();
-            ui.add_space(style::SPACE_M);
-            let state_label = STATES
+            filters.scope = overview_scope(filters.scope);
+            let role_label = ROLES
                 .iter()
-                .find(|(state, _)| *state == filters.state)
-                .map_or("Active", |(_, label)| label);
-            let state_name = format!("State: {state_label}");
-            changed |=
-                picker(ui, "pull_request_state", state_label, &state_name, STATE_WIDTH, |ui| {
-                    STATES.iter().fold(false, |changed, (state, label)| {
-                        choice(ui, &mut filters.state, *state, label).changed() || changed
-                    })
-                });
+                .find(|(scope, _)| *scope == filters.scope)
+                .map_or("All", |(_, label)| label);
+            let role_name = format!("Role: {role_label}");
+            let role_face = (icons::USERS, role_label);
+            changed |= picker(ui, "pull_request_role", role_face, &role_name, ROLE_WIDTH, |ui| {
+                ROLES.iter().fold(false, |changed, (scope, label)| {
+                    choice(ui, &mut filters.scope, *scope, label).changed() || changed
+                })
+            });
             ui.add_space(style::SPACE_S);
             let selected = filters
                 .repository
@@ -183,7 +178,7 @@ pub(crate) fn show<R, P>(
             let picks = picker(
                 ui,
                 REPOSITORY_PICKER,
-                &selected,
+                (icons::BOOKS, &selected),
                 &repository_name,
                 repository_width,
                 |ui| {
