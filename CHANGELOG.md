@@ -2,6 +2,17 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.17 (2026-12-16)
+
+### New
+
+- You can filter the pull request lists by label: click a label on a row and the list shows only pull requests with that label. Click more labels to narrow further, since a pull request must carry all of them. The bar under the header shows the labels in use, with an x on each and "Clear label filter". The filter holds on the overview, the Favorites lane and every repository's list, also after a restart.
+- A label in the Labels card of a pull request's Overview opens its repository's list filtered by that label.
+
+### Improved
+
+- Button labels sit level with their icons; before, the words sat about a point lower.
+
 ## 0.1.16 (2026-12-14)
 
 ### New
