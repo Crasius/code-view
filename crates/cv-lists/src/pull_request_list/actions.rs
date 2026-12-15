@@ -159,10 +159,19 @@ pub(super) fn apply(page: &mut PullRequestListPage, services: &mut Services, act
             filters.scope = defaults.scope;
             filters.state = defaults.state;
             filters.repository = None;
+            filters.labels.clear();
             services.save_settings();
         }
         ListAction::ClearPerson => {
             services.settings.list_filters.repository_person = None;
+            services.save_settings();
+        }
+        ListAction::ToggleLabel(label) => {
+            services.settings.list_filters.toggle_label(&label);
+            services.save_settings();
+        }
+        ListAction::ClearLabels => {
+            services.settings.list_filters.labels.clear();
             services.save_settings();
         }
         ListAction::ShowAll => {

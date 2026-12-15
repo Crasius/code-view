@@ -41,7 +41,7 @@ pub use settings::{
     FrameRateLimit, ImageCompare, ListFilters, ListPerson, PaneSizes, PersonRole, PullRequestStart,
     RenderedWidth, ThemePreference, ThreadFilters, TreeSide, WindowPlacement,
 };
-pub use settings::{HeaderMode, HeaderModes};
+pub use settings::{HeaderMode, HeaderModes, carries_labels};
 pub use threads::{Draft, DraftAnchor, DraftRange, ThreadStore};
 pub use token_vault::{LINUX_HELP_URL, TokenVault, VaultProblem};
 pub use viewed::{LastPlace, PullRequestTab, ViewedFiles};

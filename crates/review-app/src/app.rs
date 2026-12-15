@@ -128,6 +128,8 @@ mod new_pull_request;
 // builds (`cargo test --release`, for the live performance checks) leave the layout audit and its
 // `clip_check` out.
 #[cfg(test)]
+mod label_filter_walkthrough;
+#[cfg(test)]
 #[cfg(debug_assertions)]
 mod layout_audit_walkthrough;
 #[cfg(test)]

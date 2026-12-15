@@ -263,6 +263,7 @@ impl PullRequestPage {
             parts.show(ui, session, services, tab, is_focused);
         });
         parts.publish_trail(&ctx, key, *tab, session);
+        list_by_label(services, navigator, key, parts.overview.take_label_pick());
         let cited = follow_links(&ctx, links, parts.overview, services, navigator, &here);
         parts.follow_assistant(&ctx, tab, cited, is_assistant_on);
         if *tab != previous_tab {
@@ -277,6 +278,26 @@ impl PullRequestPage {
         }
         files.remember_place(services, *tab);
     }
+}
+
+/// A label chip of the Overview's Labels card (`picked`): the repository's list, filtered by that
+/// label alone. The label filter is every list's (`ListFilters::labels`), so the lists' header
+/// shows it with the way to clear it.
+fn list_by_label(
+    services: &mut Services,
+    navigator: &mut Navigator,
+    key: &PullRequestKey,
+    picked: Option<review_core::Label>,
+) {
+    let Some(label) = picked else {
+        return;
+    };
+    services.settings.list_filters.labels = vec![label];
+    services.save_settings();
+    navigator.go(Route::RepositoryPullRequests {
+        connection_id: key.connection_id.clone(),
+        repository_key: key.repository_key.clone(),
+    });
 }
 
 /// Takes in what the checkout, the linked items and the merge policies loaded meanwhile.

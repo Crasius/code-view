@@ -13,10 +13,14 @@ use cv_widgets::{badges, buttons, skeleton};
 
 /// Label chips plus an editor: a catalog picker (GitHub, GitLab) or free-text tags (Azure DevOps).
 /// Editing works on a draft: Apply sends it once (only when it differs), Cancel or Esc drops it.
+/// Outside the editor a chip opens the repository's list filtered by its label (the page carries
+/// out the [`LabelEditor::take_picked`]); in it a chip leaves the draft.
 #[derive(Default)]
 pub(crate) struct LabelEditor {
     /// The labels being edited; `None` while not editing.
     draft: Option<Vec<Label>>,
+    /// The label whose chip was clicked outside the editor, until the page takes it.
+    picked: Option<Label>,
     catalog: Load<Vec<Label>>,
     search: String,
 }
@@ -52,6 +56,11 @@ pub(crate) fn card_actions(ui: &mut Ui, is_editing: bool, is_busy: bool) -> Card
 }
 
 impl LabelEditor {
+    /// The label a chip asked to list the repository's pull requests by, once.
+    pub(crate) fn take_picked(&mut self) -> Option<Label> {
+        self.picked.take()
+    }
+
     /// The editor is open: the user is changing the labels.
     pub(crate) fn is_editing(&self) -> bool {
         self.draft.is_some()
@@ -109,7 +118,15 @@ impl LabelEditor {
                     ui.label(RichText::new("No labels.").color(palette.text_secondary));
                 }
                 for label in &detail.summary.labels {
-                    badges::label_chip(ui, label, room);
+                    let words = format!("Pull requests with label {}", label.name);
+                    let chip = badges::label_chip(ui, label, room).interact(egui::Sense::click());
+                    chip.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &words)
+                    });
+                    let chip = chip.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if chip.on_hover_text(&words).clicked() {
+                        self.picked = Some(label.clone());
+                    }
                 }
             });
             return;
