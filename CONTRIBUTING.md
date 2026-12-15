@@ -4,7 +4,7 @@ Thank you for helping. This page says how to set up, what to check before a pull
 
 ## Before you start
 
-- Code View is licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (`FSL-1.1-ALv2`). Every contribution needs the contributor license agreement in [CLA.md](CLA.md): you keep your copyright and give Northbyte a license that lets it ship, relicense and sell your contribution. The pull request template holds the statement you leave in the pull request to agree.
+- Code View is licensed under the [MIT License](LICENSE). Every contribution needs the contributor license agreement in [CLA.md](CLA.md): you keep your copyright and give Northbyte a license that lets it ship, relicense and sell your contribution. The pull request template holds the statement you leave in the pull request to agree.
 - Issues and pull requests go to the public repository, <https://github.com/Crasius/code-view>.
 - For anything larger than a fix, open an issue first and describe the change, so that nobody builds something that will not be merged.
 - Security problems go through [SECURITY.md](SECURITY.md), never into a public issue or pull request.

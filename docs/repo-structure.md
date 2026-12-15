@@ -4,7 +4,7 @@ Each folder has one job. Each fact has one home. There is no handover folder: op
 
 | Folder | Holds |
 |---|---|
-| Root | `README.md` for readers and users, `CHANGELOG.md`, the release notes for users (`docs/release.md`, Release notes), `CONTRIBUTING.md` for contributors, `LICENSE` (Functional Source License, Version 1.1, ALv2 Future License, FSL-1.1-ALv2), `CLA.md`, `SECURITY.md` |
+| Root | `README.md` for readers and users, `CHANGELOG.md`, the release notes for users (`docs/release.md`, Release notes), `CONTRIBUTING.md` for contributors, `LICENSE` (MIT License), `CLA.md`, `SECURITY.md` |
 | `crates/` | The workspace crates: domain crates, the `cv-*` UI crates in layers, the `review-app` bin (rule `rust`, Workspace) |
 | `crates/review-grammars/grammars/` | Our syntax grammars and the license text of the one we took (`docs/release.md`, Third-party notices) |
 | `tools/` | `repo-lint`, the repository rules clippy cannot check (`tools/repo-lint/README.md`) |

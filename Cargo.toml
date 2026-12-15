@@ -6,9 +6,8 @@ members = ["crates/*", "tools/repo-lint"]
 version = "0.1.16"
 edition = "2024"
 rust-version = "1.99"
-# Source-available, not open source: the Functional Source License 1.1 with the Apache 2.0 future
-# license (LICENSE), SPDX identifier FSL-1.1-ALv2.
-license = "FSL-1.1-ALv2"
+# The MIT License (LICENSE).
+license = "MIT"
 repository = "https://github.com/Crasius/code-view"
 # Nothing here goes to a registry. A crate takes it with `publish.workspace = true`, which also
 # keeps it out of the release's third-party notices (ci/about.toml).

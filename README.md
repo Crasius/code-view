@@ -88,4 +88,4 @@ Issues and pull requests are welcome on [GitHub](https://github.com/Crasius/code
 
 ## License
 
-Code View is licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE) (`FSL-1.1-ALv2`). You may use, change and share it for any purpose except offering a competing product or service, and each version becomes available under the Apache License 2.0 two years after its release. Copyright 2026 Northbyte.
+Code View is licensed under the [MIT License](LICENSE). Copyright 2026 Northbyte.
