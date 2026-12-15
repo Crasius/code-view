@@ -72,7 +72,9 @@ pub(super) fn paint_title<'a>(
     );
     let is_cut = title.elided;
     let mut x = left + title.size().x + style::SPACE_S;
-    painter.galley(pos2(left, line.y - title.size().y / 2.0), title, palette.text);
+    // The title's words and the chips share one axis: the words' optical centre, not their box's.
+    let top = theme::fonts::optical_top(painter, &title, line.y);
+    painter.galley(pos2(left, top), title, palette.text);
     let mut painted = Vec::new();
     for (label, galley, fill) in chips {
         let size = vec2(chip_width(&galley), CHIP_HEIGHT);

@@ -196,8 +196,10 @@ fn paint_content(
         x += icon_width + gap;
     }
     if let Some(galley) = content.label {
-        let text_pos = pos2(x, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(text_pos, galley, palette.text);
+        // The words' optical centre on the icon's axis: their box keeps room under the baseline,
+        // and centring it set them low beside the icon.
+        let top = theme::fonts::optical_top(ui.painter(), &galley, rect.center().y);
+        ui.painter().galley(pos2(x, top), galley, palette.text);
     }
 }
 
