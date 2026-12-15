@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use review_core::{FileCategory, MergeStrategy, ProviderKind, PullRequestScope, StateFilter};
+use review_core::{
+    FileCategory, Label, MergeStrategy, ProviderKind, PullRequestScope, StateFilter,
+};
 
 use crate::assistant::settings::MiniChatCorner;
 use crate::checkouts::{
@@ -18,7 +20,7 @@ use crate::{
     Favorites, FileFilters, FilesStart, FrameRateLimit, HeaderMode, HeaderModes, ImageCompare,
     ListFilters, ListPerson, MergePreferences, PaneSizes, PersonRole, PullRequestStart,
     RenderedWidth, RepositorySections, SectionCard, SectionKey, ThemePreference, ThreadFilters,
-    TreeSide, WindowPlacement,
+    TreeSide, WindowPlacement, carries_labels,
 };
 use crate::{DEFAULT_INSTRUCTIONS, InstructionsKind, MAX_INSTRUCTIONS_CHARS};
 use review_core::{AccessMode, AgentKind, ModelChoice};
@@ -216,7 +218,33 @@ fn customized_list_filters() -> ListFilters {
             login: Some("ada".to_owned()),
             display_name: "Ada Lovelace".to_owned(),
         }),
+        labels: vec![label("bug", Some("d73a4a"))],
     }
+}
+
+fn label(name: &str, color: Option<&str>) -> Label {
+    Label { name: name.to_owned(), color: color.map(str::to_owned), description: None }
+}
+
+/// A click on a label chip adds it to the filter, a second click on any case of it takes it out;
+/// a pull request passes only with every label of the filter.
+#[test]
+fn the_label_filter_wants_every_label_and_toggles_without_case() {
+    let mut filters = ListFilters::default();
+    filters.toggle_label(&label("bug", Some("d73a4a")));
+    filters.toggle_label(&label("UI", None));
+    assert!(filters.has_label("Bug") && filters.has_label("ui"));
+    let cases = [
+        (vec![], false, "no labels"),
+        (vec![label("bug", None)], false, "one of two"),
+        (vec![label("BUG", None), label("ui", None), label("docs", None)], true, "both, any case"),
+    ];
+    for (labels, expected, case) in cases {
+        assert_eq!(carries_labels(&labels, &filters.labels), expected, "{case}");
+    }
+    assert!(carries_labels(&[], &[]), "an empty filter passes every pull request");
+    filters.toggle_label(&label("Bug", None));
+    assert_eq!(filters.labels, [label("UI", None)], "the second click takes it out");
 }
 
 /// List filters saved before a repository's list had its person filter load with anyone's rows,
@@ -230,6 +258,7 @@ fn list_filters_without_the_person_filter_show_anyone() {
     );
     let filters = older.list_filters;
     assert_eq!(filters.repository_person, None);
+    assert_eq!(filters.labels, Vec::<Label>::new(), "nor a label filter");
     assert_eq!(filters.repository_role, PersonRole::CreatedBy);
     assert_eq!(
         (filters.scope, filters.repository_state),

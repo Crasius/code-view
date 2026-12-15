@@ -8,6 +8,7 @@ use egui::{AtomExt as _, RichText};
 
 use cv_widgets::freshness::{self, ChipAction};
 
+use super::list_rows::ListAction;
 use super::queries::CardFreshness;
 use super::queries::sources::WayOut;
 use super::{NEW_PULL_REQUEST, SEARCH_TOOLTIP};
@@ -208,6 +209,8 @@ pub(crate) struct HeaderAsks {
     /// The chip's way out of a failure: Fix, Authorize, Remove star, Open repositories, a
     /// source's own action or Retry all.
     pub way_out: Option<WayOut>,
+    /// The label bar's x on a label or its "Clear label filter" (`label_bar`).
+    pub labels: Option<ListAction>,
 }
 
 /// The overview's tools and whether each is on.

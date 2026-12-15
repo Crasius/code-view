@@ -3,36 +3,33 @@
 //! the repository's list, "Copy source branch", "Add me as reviewer"). Under a repository's section
 //! header ([`super::cards::sections`]) the repository's column and the meta line show only the branches.
 
-use std::sync::Arc;
-
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, Palette, icons, motion, style};
-use cv_runtime::route::Landing;
-use cv_services::diff_stats::Shown;
+use cv_runtime::route::{Landing, Route};
+use cv_services::diff_stats::{Shown, StatRow};
 use cv_services::self_review::{self, RowAsk};
 use cv_widgets::numbers::{compact_count, number_prefix};
-use cv_widgets::{avatar, badges, buttons, elide, provider_icon, row, star, states, time_text};
+use cv_widgets::{avatar, buttons, elide, provider_icon, row, star, states, time_text};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Galley, Id, Painter, Rect, Sense, Stroke, StrokeKind,
-    Ui, pos2, vec2,
+    Align2, Color32, CornerRadius, FontId, Id, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
+    vec2,
 };
 use review_core::{
-    Check, LineCounts, ProviderKind, PullRequestState, PullRequestSummary, Reviewer,
+    Check, Label, LineCounts, ProviderKind, PullRequestState, PullRequestSummary, Reviewer,
 };
 
-use super::super::queries::ConnectionResult;
+use super::super::queries::{ConnectionResult, key_of};
 use super::super::statuses::ChecksShown;
 use super::indicators::{self, Indicators, MAX_AVATARS, Votes};
 use super::pending::{self, Marker};
 use super::size::{self, count_color};
+use super::title::{TitleLine, label_chips, paint_title};
 use super::{
-    AVATAR_SIZE, CHIP_HEIGHT, Columns, FILES_BUTTON, FILES_GAP, LINE_OFFSET, META_MARK_GAP,
-    ROW_PADDING, chip_width, paint_chip,
+    AVATAR_SIZE, Columns, Drawn, FILES_BUTTON, FILES_GAP, LINE_OFFSET, ListAction, META_MARK_GAP,
+    ROW_PADDING,
 };
 
-const MAX_LABELS: usize = 3;
-const MIN_TITLE_WIDTH: f32 = 160.0;
 /// Height of the hairline between the checks column and the Files button.
 const FILES_DIVIDER: f32 = 24.0;
 const FILES_TOOLTIP: &str =
@@ -56,6 +53,8 @@ pub(crate) enum RowPick {
     ToggleFavorite,
     /// The size column's "Count lines".
     CountLines,
+    /// A label chip: filter by its label, or stop.
+    Label(Label),
     /// The context menu: add the signed-in user as a reviewer.
     AddMe,
 }
@@ -92,6 +91,8 @@ pub(crate) struct ItemRow<'a> {
     pub required_approvals: Option<&'a Check>,
     /// A write of the user's on its way to this pull request, in words ("Merging…").
     pub pending: Option<&'a str>,
+    /// The label filter in force.
+    pub labels: &'a [Label],
 }
 
 impl<'a> ItemRow<'a> {
@@ -101,13 +102,13 @@ impl<'a> ItemRow<'a> {
 }
 
 /// What the parts of one row paint with.
-struct RowPaint<'a> {
-    rect: Rect,
-    painter: &'a Painter,
-    palette: &'a Palette,
+pub(super) struct RowPaint<'a> {
+    pub rect: Rect,
+    pub painter: &'a Painter,
+    pub palette: &'a Palette,
     /// The row's own response, for its hover and press.
-    response: &'a egui::Response,
-    id: Id,
+    pub response: &'a egui::Response,
+    pub id: Id,
 }
 
 impl RowPaint<'_> {
@@ -154,8 +155,8 @@ pub(crate) fn paint(
         AVATAR_SIZE,
         &pull_request.author,
     );
-    let is_title_cut =
-        paint_title(&painter, &palette, columns.text, center - LINE_OFFSET, pull_request);
+    let title = TitleLine { span: columns.text, y: center - LINE_OFFSET, picked: item.labels };
+    let (is_title_cut, chips) = paint_title(&row, &title, pull_request);
     let number = format!("{}{}", number_prefix(result.kind), pull_request.number);
     let marker = item.pending.map(|doing| Marker { doing, number: &number, card_opacity: opacity });
     let marks = (item.is_starred, marker.as_ref());
@@ -175,8 +176,9 @@ pub(crate) fn paint(
     }
     let opens_approvals =
         paint_indicators(ui, &row, &columns, item, result.kind, &number, pull_request);
-    // Interacted after the row, so it sits on top: its click never reaches the row.
+    // Interacted after the row, so they sit on top: their clicks never reach the row.
     let opens_files = paint_files_button(ui, &row, columns.files, &number);
+    let picked_label = label_chips(ui, &row, &chips, item.labels);
     let opens_files_by_key = response.has_focus()
         && ui.input(|input| {
             input.modifiers.matches_exact(egui::Modifiers::SHIFT)
@@ -194,6 +196,9 @@ pub(crate) fn paint(
     }
     if counts_lines {
         return Some(RowPick::CountLines);
+    }
+    if let Some(label) = picked_label {
+        return Some(RowPick::Label(label.clone()));
     }
     if opens_files || opens_files_by_key {
         Some(RowPick::Open(Landing::Files))
@@ -502,53 +507,6 @@ fn paint_files_button(
     response.on_hover_text(FILES_TOOLTIP).clicked()
 }
 
-/// Title, elided to leave room for up to [`MAX_LABELS`] label chips after it. True when it was cut.
-fn paint_title(
-    painter: &Painter,
-    palette: &Palette,
-    (left, right): (f32, f32),
-    y: f32,
-    pull_request: &PullRequestSummary,
-) -> bool {
-    let width = right - left;
-    let chip_font = FontId::proportional(style::SMALL_SIZE - 1.0);
-    let chips: Vec<(Arc<Galley>, Color32)> = pull_request
-        .labels
-        .iter()
-        .take(MAX_LABELS)
-        .map(|label| {
-            (
-                painter.layout_no_wrap(label.name.clone(), chip_font.clone(), palette.text),
-                badges::label_fill(label, palette),
-            )
-        })
-        .collect();
-    let chips_width: f32 =
-        chips.iter().map(|(galley, _)| chip_width(galley) + style::SPACE_XS).sum();
-    let title_room =
-        if width - chips_width >= MIN_TITLE_WIDTH { width - chips_width } else { width };
-    let title = elide::line(
-        painter,
-        &pull_request.title,
-        theme::fonts::semibold_font(style::BODY_SIZE),
-        palette.text,
-        title_room,
-    );
-    let is_cut = title.elided;
-    let mut x = left + title.size().x + style::SPACE_S;
-    painter.galley(pos2(left, y - title.size().y / 2.0), title, palette.text);
-    for (galley, fill) in chips {
-        let size = vec2(chip_width(&galley), CHIP_HEIGHT);
-        let rect = Rect::from_min_size(pos2(x, y - CHIP_HEIGHT / 2.0), size);
-        if rect.right() > right {
-            break;
-        }
-        paint_chip(painter, rect, galley, (fill, palette.text), None);
-        x = rect.right() + style::SPACE_XS;
-    }
-    is_cut
-}
-
 /// A tinted pill with the state in words, centered in its column. An open pull request that counts
 /// as approved reads "Approved" with a check mark, so it stands apart from "Merged" by shape, not
 /// only by its word. Its tooltip and accessible name say the state and, for an open one, the
@@ -626,6 +584,43 @@ fn branches(pull_request: &PullRequestSummary) -> String {
 /// reads as nothing.
 fn branches_in_words(pull_request: &PullRequestSummary) -> String {
     format!("{} into {}", pull_request.source_branch, pull_request.target_branch)
+}
+
+/// What a row was asked for: a page opens here, the rest goes to the page as its action.
+pub(super) fn follow_pick(
+    pick: RowPick,
+    result: &ConnectionResult,
+    pull_request: &PullRequestSummary,
+    stat_row: &StatRow,
+    drawn: &mut Drawn<'_>,
+) -> Option<ListAction> {
+    let connection_id = &result.connection_id;
+    let repository_key = &pull_request.repository_key;
+    match pick {
+        RowPick::Open(landing) => {
+            let key = key_of(connection_id, pull_request);
+            drawn.painted.opened = Some(key.clone());
+            match landing {
+                Landing::Files => drawn.navigator.open_files(key),
+                Landing::Default => drawn.navigator.go(Route::PullRequest(key)),
+            }
+            None
+        }
+        RowPick::Repository => {
+            drawn.navigator.go(Route::RepositoryPullRequests {
+                connection_id: connection_id.clone(),
+                repository_key: repository_key.clone(),
+            });
+            None
+        }
+        RowPick::ToggleFavorite => Some(ListAction::ToggleStar {
+            connection_id: connection_id.clone(),
+            repository_key: repository_key.clone(),
+        }),
+        RowPick::CountLines => Some(ListAction::CountLines(stat_row.clone())),
+        RowPick::Label(label) => Some(ListAction::ToggleLabel(label)),
+        RowPick::AddMe => Some(ListAction::AddMe(key_of(connection_id, pull_request))),
+    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,10 @@
 //! card's rows by repository under a header per repository (`list_rows::cards::sections`); the
 //! page header's books tool switches it, as does Settings.
 //!
+//! A row's label chip filters every list by its label; more labels narrow further, each must
+//! match. The filter narrows the loaded rows (`list_rows::filter`) and shows in a bar under the
+//! header (`label_bar`) while it names a label.
+//!
 //! Each row shows its checks and approvals (`statuses`): what the listing brought at once, the
 //! rest asked for the rows on screen only and asked again when a relist leaves them unsettled.
 //!
@@ -50,6 +54,7 @@ mod changes;
 mod favorites;
 mod filters;
 mod interest;
+mod label_bar;
 mod list_rows;
 mod loaded;
 mod pauses;
@@ -384,6 +389,9 @@ impl PullRequestListPage {
         {
             actions::apply(self, services, action);
         }
+        if let Some(action) = asks.labels.take() {
+            actions::apply(self, services, action);
+        }
         if asks.toggles_sections {
             let sections = &mut services.settings.repository_sections;
             sections.is_grouped = !sections.is_grouped;
@@ -476,6 +484,10 @@ impl PullRequestListPage {
                         );
                     });
                 }
+                let labels = &settings.list_filters.labels;
+                if !labels.is_empty() {
+                    asks.labels = label_bar::show(ui, labels);
+                }
             });
         ui.painter().hline(
             ui.max_rect().x_range(),
@@ -547,7 +559,7 @@ impl PullRequestListPage {
         // Repository lists show one repository already; the overview's repository filter is not theirs.
         let repository = filters.repository.as_ref().filter(|_| self.source.is_overview());
         let person = PersonMatch::of(filters, me).filter(|_| !self.source.is_overview());
-        let filter = RowFilter::new(repository, person);
+        let filter = RowFilter::new(repository, person, &filters.labels);
         let is_overview = self.source.is_overview();
         let hosts = list_rows::Hosts {
             collapsed: &services.settings.collapsed_connections,
@@ -562,6 +574,7 @@ impl PullRequestListPage {
             statuses: &self.statuses,
             flights: &services.writes.flights,
             identities: &services.identities,
+            labels: &filters.labels,
         };
         let lane = (is_overview && services.settings.favorites.is_lane_shown).then(|| {
             let (listed, hidden) = favorites::split(services, scope);

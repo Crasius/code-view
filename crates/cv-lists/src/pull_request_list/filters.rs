@@ -7,6 +7,9 @@
 //! cached per connection (`loaded`), and ends with "Browse repositories", which opens that page:
 //! the cache holds a host's first page of repositories only, so the picker never claims to list
 //! them all. A repository the rows do not name loads its own list once picked (`queries::listing`).
+//!
+//! The label filter belongs to every list: a row's label chip sets it, and the bar under the
+//! header (`label_bar`) shows and lifts it. It counts in [`narrows`], so "Clear filters" lifts it too.
 
 use cv_base::theme::{icons, style};
 use cv_widgets::buttons;
@@ -76,12 +79,14 @@ fn header_pivot(ui: &mut egui::Ui, labels: &[String], selected: usize) -> Option
     slot.inner
 }
 
-/// True when the overview's filters show less than their defaults (every role, active, all repositories).
+/// True when the overview's filters show less than their defaults (every role, active, all
+/// repositories, any labels).
 pub(crate) fn narrows(filters: &ListFilters) -> bool {
     let defaults = ListFilters::default();
     overview_scope(filters.scope) != defaults.scope
         || filters.state != defaults.state
         || filters.repository.is_some()
+        || !filters.labels.is_empty()
 }
 
 /// The saved role, or "All" where it is none of the overview's roles.

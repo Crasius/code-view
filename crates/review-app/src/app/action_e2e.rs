@@ -192,7 +192,7 @@ fn add_a_label_from_the_catalog() {
     open_pull_request(&mut harness);
 
     wait_until(&mut harness, "the current label", |harness| {
-        harness.query_by_label("bug").is_some()
+        harness.query_by_label("Pull requests with label bug").is_some()
     });
     press(&mut harness, "Edit labels");
     wait_until(&mut harness, "the label catalog", |harness| {

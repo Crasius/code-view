@@ -103,6 +103,12 @@ struct LinkedRows {
 }
 
 impl OverviewTab {
+    /// The label whose chip in the Labels card was clicked, once: the page lists its repository's
+    /// pull requests with it.
+    pub(crate) fn take_label_pick(&mut self) -> Option<review_core::Label> {
+        self.labels.take_picked()
+    }
+
     /// Something the user is writing or editing here that a reload must not pull away.
     pub(crate) fn has_unsent_input(&self) -> bool {
         // Thread replies and the general comment are drafts of [`ThreadsUi`], which answers for them.

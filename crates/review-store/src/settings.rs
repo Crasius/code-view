@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use review_core::{FileCategory, ProviderKind, PullRequestScope, StateFilter};
+use review_core::{FileCategory, Label, ProviderKind, PullRequestScope, StateFilter};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -289,6 +289,9 @@ pub struct ListFilters {
     pub repository_role: PersonRole,
     /// A repository's list: the person whose rows it shows; `None` shows anyone's.
     pub repository_person: Option<ListPerson>,
+    /// The labels a listed pull request must carry, every one of them; empty shows all. One set
+    /// for the overview and every repository's list. Each keeps its color for its chip.
+    pub labels: Vec<Label>,
 }
 
 impl Default for ListFilters {
@@ -300,8 +303,34 @@ impl Default for ListFilters {
             repository_state: StateFilter::Open,
             repository_role: PersonRole::CreatedBy,
             repository_person: None,
+            labels: Vec::new(),
         }
     }
+}
+
+impl ListFilters {
+    /// The label filter names `name`. Labels compare without case: GitHub, GitLab and Azure DevOps
+    /// each refuse two labels that differ only in case.
+    pub fn has_label(&self, name: &str) -> bool {
+        self.labels.iter().any(|label| label.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Adds `label` to the label filter, or takes it out when the filter names it already.
+    pub fn toggle_label(&mut self, label: &Label) {
+        let before = self.labels.len();
+        self.labels.retain(|kept| !kept.name.eq_ignore_ascii_case(&label.name));
+        if self.labels.len() == before {
+            self.labels.push(label.clone());
+        }
+    }
+}
+
+/// `labels` carries every label of `wanted` (a label filter, [`ListFilters::labels`]), by name
+/// without case.
+pub fn carries_labels(labels: &[Label], wanted: &[Label]) -> bool {
+    wanted
+        .iter()
+        .all(|wanted| labels.iter().any(|label| label.name.eq_ignore_ascii_case(&wanted.name)))
 }
 
 /// The part a person plays in a pull request, for a repository list's person filter.

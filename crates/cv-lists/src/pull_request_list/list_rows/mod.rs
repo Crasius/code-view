@@ -32,6 +32,7 @@ mod notes;
 mod pending;
 mod scroll;
 mod size;
+mod title;
 
 use std::collections::BTreeSet;
 use std::iter::Sum;
@@ -39,24 +40,24 @@ use std::ops::{Add, Mul};
 
 use cv_base::theme::{self, icons, style};
 use cv_runtime::lists::UnitKey;
-use cv_runtime::route::{Landing, Navigator, PullRequestKey, Route};
+use cv_runtime::route::{Navigator, PullRequestKey, Route};
 use cv_services::diff_stats::{DiffStats, StatRow};
 use cv_services::self_review::{Identities, RowAsk, RowRequests};
 use cv_services::writes::flights::Flights;
 use cv_widgets::numbers::number_prefix;
 use cv_widgets::states::{self, Action};
 use egui::{Rect, Stroke, StrokeKind, Ui, pos2, vec2};
-use review_core::{ProviderKind, PullRequestSummary};
+use review_core::{Label, ProviderKind, PullRequestSummary};
 use review_store::{Favorites, RepositorySections, SectionKey};
 
 use self::cards::footer::Footer;
 use self::cards::sections::{self, Section};
 use self::chip::{chip_width, paint_chip};
 use self::column::{Column, Columns};
-pub(crate) use self::filter::RowFilter;
+pub(crate) use self::filter::{CLEAR_LABELS, RowFilter};
 use self::freshness::edge;
 use self::freshness::refresh_bar::{self, CardRefresh};
-use self::item::{ItemRow, RepositoryName, RowPick};
+use self::item::{ItemRow, RepositoryName, follow_pick};
 use self::scroll::anchor::{self, Anchor};
 use self::scroll::keys::RowKeys;
 use super::favorites::{FavoriteQueries, HiddenFavorites};
@@ -118,12 +119,16 @@ pub(crate) enum ListAction {
     RetryNow(String),
     /// A failed source's Retry, or "Retry all": these units alone, by the owner.
     RetrySources(Vec<UnitKey>),
-    /// Back to the overview's default filters: every role, active, all repositories.
+    /// Back to the overview's default filters: every role, active, all repositories, any labels.
     ClearFilters,
     /// Switch to the tab that lists pull requests in every state.
     ShowAll,
     /// A repository's list shows anyone's pull requests again.
     ClearPerson,
+    /// A row's label chip: filter by the label too, or stop when the filter has it.
+    ToggleLabel(Label),
+    /// Every list shows pull requests with any labels again.
+    ClearLabels,
     /// Collapse or expand the overview group of this connection.
     ToggleConnectionCard(String),
     /// Collapse or expand the Favorites card.
@@ -273,6 +278,8 @@ pub(crate) struct Hosts<'a> {
     /// Who the user is per connection, once a rest asked ([`super::warm`]): how likely they open a
     /// row depends on it.
     pub identities: &'a Identities,
+    /// The label filter: the rows mark these chips as picked and paint them first.
+    pub labels: &'a [Label],
 }
 
 impl Hosts<'_> {
@@ -606,6 +613,7 @@ fn paint_pull_request(
         checks,
         reviewers,
         required_approvals,
+        labels: hosts.labels,
     };
     let picked = item::paint(ui, &item, result, pull_request);
     let number = format!("{}{}", number_prefix(result.kind), pull_request.number);
@@ -613,30 +621,8 @@ fn paint_pull_request(
     let place_of_edge = edge::Place { rect, id, is_last, opacity, number: &number };
     let mut action = edge::paint(ui, &place_of_edge, edge).then_some(ListAction::Retry);
     drawn.keys.drawn(ui, place, id);
-    match picked {
-        Some(RowPick::Open(landing)) => {
-            let key = key_of(connection_id, pull_request);
-            drawn.painted.opened = Some(key.clone());
-            match landing {
-                Landing::Files => drawn.navigator.open_files(key),
-                Landing::Default => drawn.navigator.go(Route::PullRequest(key)),
-            }
-        }
-        Some(RowPick::Repository) => drawn.navigator.go(Route::RepositoryPullRequests {
-            connection_id: connection_id.clone(),
-            repository_key: pull_request.repository_key.clone(),
-        }),
-        Some(RowPick::ToggleFavorite) => {
-            action = Some(ListAction::ToggleStar {
-                connection_id: connection_id.clone(),
-                repository_key: pull_request.repository_key.clone(),
-            });
-        }
-        Some(RowPick::CountLines) => action = Some(ListAction::CountLines(stat_row.clone())),
-        Some(RowPick::AddMe) => {
-            action = Some(ListAction::AddMe(key_of(connection_id, pull_request)));
-        }
-        None => {}
+    if let Some(pick) = picked {
+        action = follow_pick(pick, result, pull_request, &stat_row, drawn).or(action);
     }
     let (repository, number) = (&pull_request.repository_key, pull_request.number);
     // The page unmarks a rested row after this paint: one more frame shows it unmarked.
@@ -697,7 +683,7 @@ pub(super) mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use review_core::http::Api;
-    use review_core::{DiffStat, ProviderKind, PullRequestSummary, UserIdentity};
+    use review_core::{DiffStat, Label, ProviderKind, PullRequestSummary, UserIdentity};
     use review_store::{Favorites, RepositorySections, SectionCard, SectionKey};
 
     use super::scroll::anchor::{self, Anchor};
@@ -750,6 +736,10 @@ pub(super) mod tests {
         chip_asks: Vec<String>,
         /// The list's scroll offset after the last frame.
         offset: f32,
+        /// The label filter in force.
+        labels: Vec<Label>,
+        /// The labels the rows' chips asked to filter by or to drop.
+        labels_asked: Vec<Label>,
     }
 
     fn scene(has_token: bool) -> Scene {
@@ -776,6 +766,8 @@ pub(super) mod tests {
             moment: Moment::at(review_core::WallTime::from_unix_millis(1_700_000_000_000)),
             chip_asks: Vec::new(),
             offset: 0.0,
+            labels: Vec::new(),
+            labels_asked: Vec::new(),
         }
     }
 
@@ -797,13 +789,14 @@ pub(super) mod tests {
                         statuses: &scene.statuses,
                         flights: &scene.flights,
                         identities: &Identities::default(),
+                        labels: &scene.labels,
                     };
                     scene.painted = Painted::default();
                     let input = ListInput {
                         queries: &scene.queries,
                         lane: None,
                         hosts: &hosts,
-                        filter: &RowFilter::new(None, None),
+                        filter: &RowFilter::new(None, None, &scene.labels),
                         offer: EmptyOffer::Nothing,
                     };
                     let action = show(ui, &input, &mut scene.navigator, &mut scene.painted);
@@ -812,6 +805,7 @@ pub(super) mod tests {
                     scene.retries += usize::from(matches!(action, Some(ListAction::Retry)));
                     match action {
                         Some(ListAction::ToggleSection(key)) => scene.toggled = Some(key),
+                        Some(ListAction::ToggleLabel(label)) => scene.labels_asked.push(label),
                         Some(ListAction::RefreshCard(key)) => {
                             scene.chip_asks.push(format!("refresh {key}"));
                         }
@@ -1070,6 +1064,36 @@ Click to try again";
         harness.run();
         assert!(harness.query_by_label_contains(HELD).is_some(), "held, the bar waits still");
         assert!(harness.query_by_label(UPDATING).is_none());
+    }
+
+    /// A click on a row's label chip asks to filter by it and opens nothing; a label of the filter
+    /// leads the row's chips, even past the three a row shows, and its click asks to stop.
+    #[test]
+    fn a_label_chip_filters_by_its_label_and_opens_nothing() {
+        let label = |name: &str| Label { name: name.into(), color: None, description: None };
+        let mut first = row(1);
+        first.labels = ["a", "b", "c", "bug"].map(label).to_vec();
+        let mut scene = scene(true);
+        scene.queries =
+            ConnectionQueries::loaded_for_test("gl", ProviderKind::GitLab, vec![first, row(2)]);
+        let mut harness = harness(1300.0, scene);
+        harness.run();
+        assert!(harness.query_by_label("Filter by label bug").is_none(), "the fourth label waits");
+        harness.click_at(harness.get_by_label("Filter by label a").rect());
+        harness.run();
+        assert_eq!(harness.state().labels_asked, [label("a")]);
+        let (opened, _) = harness.state_mut().navigator.take();
+        assert!(opened.is_none(), "the chip's click never reaches the row");
+
+        harness.state_mut().labels = vec![label("BUG")];
+        harness.run();
+        let stop = harness.get_by_label("Stop filtering by label bug").rect();
+        let a = harness.get_by_label("Filter by label a").rect();
+        assert!(stop.right() <= a.left(), "the filter's label leads: {stop:?} {a:?}");
+        assert!(harness.query_by_label("2 Change 2").is_none(), "a row without it is hidden");
+        harness.click_at(stop);
+        harness.run();
+        assert_eq!(harness.state().labels_asked, [label("a"), label("bug")]);
     }
 
     /// A request a rate-limit pause holds back waits for up to an hour: its row says so with the
