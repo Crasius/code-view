@@ -1,6 +1,6 @@
 # Code View Individual Contributor License Agreement
 
-Thank you for your interest in contributing to Code View, a product of Northbyte ("We" or "Us").
+Thank you for your interest in contributing to Code View, a product of Northbyte, the sole proprietorship of Timon Holzhäuser ("We" or "Us").
 
 This contributor agreement ("Agreement") documents the rights granted by contributors to Us. You accept it by leaving the statement of the pull request template in the description of your pull request:
 

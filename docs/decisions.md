@@ -20,6 +20,6 @@ Why: the scoped mode of `scripts/check-rust.sh` needs jq, which the digest-pinne
 Status: open to veto
 
 ## D-0003 Code View is licensed under MIT
-Decision: From 2026-12-15 on, the code is licensed under the MIT License (`LICENSE`, `license = "MIT"`); public text names it. Releases up to 0.1.16 keep the FSL-1.1-ALv2 they shipped with. The contributor license agreement (`CLA.md`) stays.
-Why: Owner decision of 2026-12-15: a typical, fully open source license instead of the Functional Source License. All commits so far are the owner's; `CLA.md` section 2.3 would cover outside contributions.
+Decision: From 2026-12-15 on, the code is licensed under the MIT License (`LICENSE`, `license = "MIT"`); public text names it. Releases up to 0.1.16 keep the FSL-1.1-ALv2 they shipped with. The contributor license agreement (`CLA.md`) stays. The copyright holder is Timon Holzhäuser, and `LICENSE`, `README.md` and `CLA.md` name Northbyte as the sole proprietorship of Timon Holzhäuser.
+Why: Owner decision of 2026-12-15: a typical, fully open source license instead of the Functional Source License. All commits so far are the owner's; `CLA.md` section 2.3 would cover outside contributions. Readers twice took Northbyte for a company that does not belong to the owner (owner, same day); the spelling follows the website's imprint.
 Status: owner-approved

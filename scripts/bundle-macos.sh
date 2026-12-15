@@ -42,7 +42,7 @@ cat > "$contents/Info.plist" << EOF
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>$deployment_target</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSHumanReadableCopyright</key><string>Copyright 2026 Northbyte. MIT License.</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright 2026 Timon Holzhäuser (Northbyte). MIT License.</string>
 </dict>
 </plist>
 EOF

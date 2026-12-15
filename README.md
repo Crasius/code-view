@@ -88,4 +88,4 @@ Issues and pull requests are welcome on [GitHub](https://github.com/Crasius/code
 
 ## License
 
-Code View is licensed under the [MIT License](LICENSE). Copyright 2026 Northbyte.
+Code View is licensed under the [MIT License](LICENSE). Copyright 2026 Timon Holzhäuser. Code View is published by Northbyte, the sole proprietorship of Timon Holzhäuser.
