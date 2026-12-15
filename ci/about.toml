@@ -23,8 +23,8 @@ ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
 # The app's own crates are not third party. cargo-about skips a workspace crate only when it is
-# not published (`publish = false`, from [workspace.package] in Cargo.toml); its license,
-# FSL-1.1-ALv2, is not in `accepted` and would stop the build. The vendored
-# syntect declares MIT itself and is publishable, so it is listed.
+# not published (`publish = false`, from [workspace.package] in Cargo.toml); otherwise every one
+# would be listed as a third-party crate under the app's own license. The vendored syntect
+# declares MIT itself and is publishable, so it is listed.
 [private]
 ignore = true

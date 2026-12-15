@@ -18,3 +18,8 @@ Status: owner-approved
 Decision: `.gitlab-ci.yml` and `ci/checks.yml` stay the project's own: lint runs `ci/lint.sh` over the whole workspace, test runs the tests `scripts/affected-tests.sh` selects, and the `secret-scan` job runs `ci/secret-scan.sh`. The toolkit's `ci/scope.sh` and `ci/gitleaks.yml` are not taken (lock `skip`).
 Why: the scoped mode of `scripts/check-rust.sh` needs jq, which the digest-pinned Rust image lacks and the runner, which drops every capability, cannot install system-wide (`ci/install-build-deps.sh`); the pipeline also serves the GitHub mirror and the release builds (`docs/release.md`, Pipelines), which the toolkit frame does not cover.
 Status: open to veto
+
+## D-0003 Code View is licensed under MIT
+Decision: From 2026-12-15 on, the code is licensed under the MIT License (`LICENSE`, `license = "MIT"`); public text names it. Releases up to 0.1.16 keep the FSL-1.1-ALv2 they shipped with. The contributor license agreement (`CLA.md`) stays.
+Why: Owner decision of 2026-12-15: a typical, fully open source license instead of the Functional Source License. All commits so far are the owner's; `CLA.md` section 2.3 would cover outside contributions.
+Status: owner-approved
