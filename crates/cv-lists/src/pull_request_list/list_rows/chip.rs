@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use cv_base::theme::style;
+use cv_base::theme::{fonts, style};
 use egui::{Color32, Galley, Painter, Rect, Stroke, StrokeKind};
 
 use super::{CHIP_HEIGHT, CHIP_PADDING_X};
@@ -12,8 +12,9 @@ pub(super) fn chip_width(galley: &Galley) -> f32 {
     (galley.size().x + CHIP_PADDING_X).max(CHIP_HEIGHT)
 }
 
-/// Paints the chip `rect` filled with `fill`, inside `stroke` when given, with `galley` centered
-/// in `text`.
+/// Paints the chip `rect` filled with `fill`, inside `stroke` when given, with `galley` in `text`,
+/// its words' optical centre on the chip's middle: centring the text's box would set it low, as
+/// the box keeps room under the baseline.
 pub(super) fn paint_chip(
     painter: &Painter,
     rect: Rect,
@@ -25,5 +26,7 @@ pub(super) fn paint_chip(
     if let Some(stroke) = stroke {
         painter.rect_stroke(rect, style::RADIUS_CHIP, stroke, StrokeKind::Inside);
     }
-    painter.galley(rect.center() - galley.size() / 2.0, galley, text);
+    let top = fonts::optical_top(painter, &galley, rect.center().y);
+    let left = rect.center().x - galley.size().x / 2.0;
+    painter.galley(egui::pos2(left, top), galley, text);
 }
