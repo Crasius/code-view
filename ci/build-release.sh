@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cross-builds the release binary of one platform on the Linux runner into dist/<platform>/, the
 # folder ci/package-release.sh packs into the release archive. docs/release.md says why each
-# platform is built this way. Needs the image of its job (.gitlab-ci.yml) and
+# platform is built this way. ci/release-job.sh runs it in the image ci/checks.yml pins, with
 # ci/install-build-deps.sh.
 # Usage: build-release.sh <linux-x64|linux-arm64|macos|windows-x64|windows-arm64> [<tag>]
 # A tag vX.Y.Z must match the version of Cargo.toml, and CHANGELOG.md must have that version's section.
