@@ -10,7 +10,7 @@ Every change lives in its own worktree. The main checkout stays clean on `main`:
 | Land | `land.sh <task>`, as a background job: merges `main` in, delivers (with a pipeline: a merge request that merges on its green pipeline, the one gate), parks the slot, runs `sweep` |
 | Tidy | `worktree.sh status`, `path <task>`, `list`, `drop <task>`, `sweep [--dry-run]` |
 
-- `land` merges by itself: with a pipeline through a merge request on its green pipeline, the one gate, and runs `check.sh` without its `rust` step; else after the scoped gate. The builder runs `check.sh` while working.
+- `land` merges by itself: with a pipeline through a merge request on its green pipeline, the one gate, and runs `check.sh --skip rust`; else after the scoped gate. When `main` moved, `land` merges it in again before the pipeline (semi-linear merge method). The builder runs `check.sh` while working.
 - Keep open PRs/MRs current on every push, including drafts. Use `git-mr-description` with any client.
 - For `land.sh <task> --mr`, pipe the title then the Markdown body. Use `--keep-mr` if the live request still fits. Same head and text on retry need neither.
 - Exit 0 means landed (`--publish`: published only), 1 stopped before delivery, 3 lock wait, 4 landed with a leftover (fix it, then `sweep`), 5 held or waiting for review.
