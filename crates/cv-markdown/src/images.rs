@@ -551,36 +551,7 @@ fn failure_card(
         {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         }
-        match failure.remedy {
-            Remedy::InstallFfmpeg => {
-                let command = cv_media::video::install_command();
-                if buttons::subtle(ui, icons::COPY, "Copy install command")
-                    .on_hover_text(format!("Copies `{command}`; run it, then Retry"))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(command.to_owned());
-                }
-            }
-            Remedy::SignIn => {
-                if let Some(source) = source
-                    && buttons::subtle(ui, icons::KEY, "Fix token")
-                        .on_hover_text("Open the connection setup to give the token access")
-                        .clicked()
-                {
-                    source.fix_access(ui.ctx(), failure.remedy);
-                }
-            }
-            Remedy::Password => {
-                if let Some(source) = source
-                    && buttons::subtle(ui, icons::KEY, "Add password")
-                        .on_hover_text("Open the connection's sign-in step to save your password")
-                        .clicked()
-                {
-                    source.fix_access(ui.ctx(), failure.remedy);
-                }
-            }
-            Remedy::None => {}
-        }
+        remedy_button(ui, failure.remedy, source);
         if failure.can_retry
             && let Some(source) = source
             && buttons::subtle(ui, icons::ARROW_CLOCKWISE, "Retry").clicked()
@@ -605,6 +576,41 @@ fn failure_card(
         .font(CardLayout::detail_font())
         .color(palette.text_secondary);
     detail_ui.add(egui::Label::new(detail).wrap());
+}
+
+/// The one fix a failure card offers beside Retry: the install command, or the connection's
+/// sign-in step at the token or the password.
+fn remedy_button(ui: &mut Ui, remedy: Remedy, source: Option<&dyn ImageSource>) {
+    match remedy {
+        Remedy::InstallFfmpeg => {
+            let command = cv_media::video::install_command();
+            if buttons::subtle(ui, icons::COPY, "Copy install command")
+                .on_hover_text(format!("Copies `{command}`; run it, then Retry"))
+                .clicked()
+            {
+                ui.ctx().copy_text(command.to_owned());
+            }
+        }
+        Remedy::SignIn => {
+            if let Some(source) = source
+                && buttons::subtle(ui, icons::KEY, "Fix token")
+                    .on_hover_text("Open the connection setup to give the token access")
+                    .clicked()
+            {
+                source.fix_access(ui.ctx(), remedy);
+            }
+        }
+        Remedy::Password => {
+            if let Some(source) = source
+                && buttons::subtle(ui, icons::KEY, "Add password")
+                    .on_hover_text("Open the connection's sign-in step to save your password")
+                    .clicked()
+            {
+                source.fix_access(ui.ctx(), remedy);
+            }
+        }
+        Remedy::None => {}
+    }
 }
 
 /// What an image is called: its alt text, else its file name.
