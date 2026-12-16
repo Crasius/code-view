@@ -3,7 +3,8 @@
 # pipeline runs only what verifies something not yet verified.
 # Merge requests are the one gate: lint, every test and the heap measurements side by side on Linux
 # when a cargo input changed (.rust-inputs, ci/checks.yml), supply-chain when the dependency set
-# changed, and a secret scan always. They write the build caches the next merge requests read.
+# changed, the release notes when Cargo.toml or CHANGELOG.md changed, and a secret scan always,
+# with repo-check when lint does not run. They write the build caches the next merge requests read.
 # A push to main compiles nothing: main-gate checks that the pushed tree is the tree a green merge
 # request pipeline tested (ci/main-gate.sh); a push it cannot match to one gets the full checks in a
 # child pipeline.
@@ -131,8 +132,9 @@ build-windows-arm64:
 # checks each against GitHub's attestation (ci/verify-release.sh writes dist/publish/<platform>/ and
 # provenance.json) and publishes them (docs/release.md, Cut a release). It needs no job: the tag's
 # commit was tested in its merge request. The zigbuild image brings curl, tar, unzip, sha256sum,
-# git and python3, which the installers, the checks and the release notes need. The timeout (ours)
-# holds the wait for GitHub (wait_minutes in ci/verify-release.sh) and the upload.
+# git and python3, which the installers, the checks and the release notes need. The timeout of
+# 60 minutes is our own budget: the wait for GitHub's release (wait_minutes, 30, in
+# ci/verify-release.sh), the downloads, the checks and the upload.
 creative-downloads:
   stage: release
   extends: [.cdl, .release-tag]
@@ -140,7 +142,7 @@ creative-downloads:
   needs: []
   interruptible: false
   resource_group: creative-downloads
-  timeout: 45 minutes
+  timeout: 60 minutes
   variables:
     GIT_DEPTH: "0"
   script:

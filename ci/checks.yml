@@ -239,6 +239,41 @@ supply-chain:
     - sh ci/install-build-deps.sh cargo-deny cargo-about
     - sh scripts/check-rust.sh --all --steps advisories,licenses
 
+# The repository hygiene check (.agents/hooks/repo-check.sh, the step lint runs first in
+# ci/lint.sh) for a merge request that runs no lint, a docs-only one: every merge request runs it
+# once. The zigbuild image brings git and awk; nothing compiles. main's fallback runs lint.
+repo-check:
+  stage: test
+  image: $ZIGBUILD_IMAGE
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths: !reference [.rust-inputs]
+        compare_to: refs/heads/main
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - sh .agents/hooks/repo-check.sh
+
+# The release notes of the version in Cargo.toml's [workspace.package] (ci/release-notes.sh), in a
+# merge request that changes Cargo.toml or CHANGELOG.md: a version without its CHANGELOG.md section
+# fails here, before a tag exists, and not first in GitHub's release build after the tag. The job
+# prints the notes; nothing compiles.
+release-notes:
+  stage: test
+  image: $ZIGBUILD_IMAGE
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths: [Cargo.toml, CHANGELOG.md]
+        compare_to: refs/heads/main
+  script:
+    - version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)"
+    - sh ci/release-notes.sh "v$version"
+
 # Secret scan (ci/secret-scan.sh): a merge request's own commits, main's fallback child pipeline
 # the full history; gitleaks reads .gitleaks.toml and .gitleaksignore from the root. Findings are
 # redacted in the job log.
