@@ -121,11 +121,13 @@ pub(crate) enum Mark {
     Chevron,
 }
 
-/// A full-width list row: icon, title, detail, and its `mark`.
+/// A full-width list row: icon, title (with `badge` beside it, e.g. "Experimental"), detail, and
+/// its `mark`.
 pub(crate) fn choice_row(
     ui: &mut Ui,
     icon: &str,
     title: &str,
+    badge: Option<&str>,
     detail: &str,
     is_selected: bool,
     mark: Mark,
@@ -159,13 +161,22 @@ pub(crate) fn choice_row(
         palette.accent,
         true,
     );
-    painter.text(
+    let title_rect = painter.text(
         egui::pos2(rect.left() + 52.0, rect.center().y - 9.0),
         egui::Align2::LEFT_CENTER,
         title,
         theme::fonts::semibold_font(theme::style::BODY_SIZE),
         palette.text,
     );
+    if let Some(badge) = badge {
+        cv_widgets::badges::paint_pill_at(
+            painter,
+            egui::pos2(title_rect.right() + theme::style::SPACE_S, title_rect.center().y),
+            badge,
+            palette.warning_surface,
+            palette.warning_text,
+        );
+    }
     painter.text(
         egui::pos2(rect.left() + 52.0, rect.center().y + 10.0),
         egui::Align2::LEFT_CENTER,
@@ -192,7 +203,10 @@ pub(crate) fn choice_row(
             painter.circle_filled(mark_center, 4.5, palette.accent);
         }
     }
-    let label = format!("{title}. {detail}");
+    let label = match badge {
+        Some(badge) => format!("{title} ({badge}). {detail}"),
+        None => format!("{title}. {detail}"),
+    };
     response.widget_info(|| match mark {
         Mark::Radio => {
             egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_selected, &label)
