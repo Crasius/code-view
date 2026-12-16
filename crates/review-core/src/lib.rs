@@ -23,7 +23,7 @@ pub use connection::{Connection, ProviderKind};
 pub use error::{ProviderError, Result};
 // The model is the crate's surface: re-exported whole, like a prelude (RS-READ-08 exempts it).
 pub use model::*;
-pub use provider::{BRANCH_LIMIT, Capabilities, Provider};
+pub use provider::{BRANCH_LIMIT, Capabilities, DraftToggle, Provider};
 pub use setup::{
     AccessProblem, AccessReport, Credential, ProblemAction, ScopeCandidate, SignInFailure,
     TokenGuide,

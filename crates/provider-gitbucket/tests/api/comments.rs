@@ -9,8 +9,8 @@ use review_core::{NewThread, Provider, ProviderError, ThreadAnchor};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use wiremock::ResponseTemplate;
-use wiremock::matchers::body_json;
+use wiremock::matchers::{body_json, method, path};
+use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{self, REPO, TOKEN, fixture, ok_json, rest};
 
@@ -32,6 +32,14 @@ async fn each_comment_is_a_thread_that_links_to_its_anchor() {
         .respond_with(ok_json(json!([later_created, comment(2, "First", "2026-12-16T08:13:16Z")])))
         .mount(&server)
         .await;
+    // The page with the line comments is private, and the connection keeps no password.
+    support::user(&server).await;
+    rest("GET", "/pulls/1").respond_with(ok_json(support::pull(1, "abc"))).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/gitbucket/{REPO}/pull/1")))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
 
     let threads = provider.threads(REPO, 1).await.expect("threads");
     let ids: Vec<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
@@ -45,7 +53,8 @@ async fn each_comment_is_a_thread_that_links_to_its_anchor() {
     assert_eq!(provider.comment_actions(first), CommentActions::EDIT_AND_DELETE);
 }
 
-/// GitBucket has no comments on diff lines: an anchored thread is refused before any request.
+/// Comments on diff lines need GitBucket's pages, and so the password: without one an anchored
+/// thread is refused before any request.
 #[tokio::test]
 async fn an_anchored_comment_is_refused_without_a_request() {
     let (server, provider) = support::start().await;

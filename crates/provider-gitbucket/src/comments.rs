@@ -1,8 +1,10 @@
-//! The conversation of a pull request: GitBucket's general comments, the only kind its API has
-//! (no comments on diff lines, no replies, no resolving).
+//! The conversation of a pull request: GitBucket's general comments, the only kind its API has,
+//! and the comments on its commits and diff lines, which only its web pages show and take
+//! ([`crate::line_comments`]). GitBucket resolves nothing.
 //!
-//! Each comment is a thread of its own, as GitHub's issue comments are in `provider-github`: id
-//! `comment:{id}`, no anchor, no reply, no resolve, and its page link `#comment-{id}`.
+//! Each general comment is a thread of its own, as GitHub's issue comments are in
+//! `provider-github`: id `comment:{id}`, no anchor, no reply, no resolve, and its page link
+//! `#comment-{id}`. The threads of both kinds come oldest first.
 //! `GET /issues/{n}/comments` lists the user comments only (close, reopen and merge notes are left
 //! out) and takes no paging. The user's own comments can be edited (`PATCH`) and deleted.
 //!
@@ -32,6 +34,7 @@ use serde_json::json;
 
 use crate::client::GitBucketClient;
 use crate::dto::CommentDto;
+use crate::line_comments::{self, COMMIT_PREFIX, LINE_PREFIX};
 use crate::mapping;
 use crate::repo_key::RepoKey;
 
@@ -51,24 +54,25 @@ pub(crate) async fn threads(
     number: u64,
 ) -> Result<Vec<ReviewThread>> {
     let repo = RepoKey::parse(key)?;
-    let comments: Vec<CommentDto> =
-        client.get_json(&format!("{}/comments", repo.issue_path(number))).await?;
-    let mut threads: Vec<ReviewThread> = comments.into_iter().map(thread).collect();
+    let path = format!("{}/comments", repo.issue_path(number));
+    let (comments, lines) = tokio::try_join!(
+        client.get_json::<Vec<CommentDto>>(&path),
+        line_comments::threads(client, key, number),
+    )?;
+    let mut threads: Vec<ReviewThread> = comments.into_iter().map(thread).chain(lines).collect();
     threads.sort_by_key(|thread| thread.comments.first().map(|comment| comment.created_at));
     Ok(threads)
 }
 
-/// A general comment; an anchored one is refused before any request.
+/// A general comment, or one on a diff line through the web form.
 pub(crate) async fn create(
     client: &GitBucketClient,
     key: &str,
     number: u64,
     new: &NewThread,
 ) -> Result<ReviewThread> {
-    if new.anchor.is_some() {
-        return Err(ProviderError::Unsupported(
-            "GitBucket takes general comments only; it has no comments on diff lines.".to_owned(),
-        ));
+    if let Some(anchor) = &new.anchor {
+        return line_comments::create(client, key, number, anchor, &new.body).await;
     }
     client.require_token("Commenting")?;
     let repo = RepoKey::parse(key)?;
@@ -79,19 +83,33 @@ pub(crate) async fn create(
     Ok(thread(created))
 }
 
-pub(crate) fn refuse_reply() -> ProviderError {
-    ProviderError::Unsupported(
-        "GitBucket comments take no replies; add a new comment instead.".to_owned(),
-    )
+/// A reply on a line comment's thread; general comments take none.
+pub(crate) async fn reply(
+    client: &GitBucketClient,
+    key: &str,
+    number: u64,
+    thread_id: &str,
+    body: &str,
+) -> Result<ThreadComment> {
+    if thread_id.starts_with(LINE_PREFIX) {
+        return line_comments::reply(client, key, number, thread_id, body).await;
+    }
+    Err(ProviderError::Unsupported(
+        "GitBucket's general comments take no replies; add a new comment instead.".to_owned(),
+    ))
 }
 
 pub(crate) async fn edit(
     client: &GitBucketClient,
     key: &str,
+    number: u64,
     thread_id: &str,
     comment_id: &str,
     body: &str,
 ) -> Result<ThreadComment> {
+    if is_web_thread(thread_id) {
+        return line_comments::edit(client, key, number, thread_id, comment_id, body).await;
+    }
     client.require_token("Editing comments")?;
     let path = comment_path(key, thread_id, comment_id)?;
     let request = client.rest(Method::PATCH, &path).json(&json!({ "body": body }));
@@ -106,6 +124,9 @@ pub(crate) async fn delete(
     thread_id: &str,
     comment_id: &str,
 ) -> Result<()> {
+    if is_web_thread(thread_id) {
+        return line_comments::delete(client, key, thread_id, comment_id).await;
+    }
     client.require_token("Deleting comments")?;
     let path = comment_path(key, thread_id, comment_id)?;
     let sent = http::send_bare(client.rest(Method::DELETE, &path).timeout(DELETE_WAIT));
@@ -149,20 +170,29 @@ fn comment_path(key: &str, thread_id: &str, comment_id: &str) -> Result<String> 
     Ok(format!("{}/issues/comments/{id}", repo.api_path()))
 }
 
+/// Whether `thread_id` is a thread of comments on commits or lines, which the web pages change.
+fn is_web_thread(thread_id: &str) -> bool {
+    thread_id.starts_with(LINE_PREFIX) || thread_id.starts_with(COMMIT_PREFIX)
+}
+
 /// Edit and delete for the comments this provider listed; nothing for threads the app made up
 /// while a post is on its way.
 pub(crate) fn actions(thread: &ReviewThread) -> CommentActions {
-    if thread.id.starts_with(THREAD_PREFIX) {
+    if thread.id.starts_with(THREAD_PREFIX) || is_web_thread(&thread.id) {
         CommentActions::EDIT_AND_DELETE
     } else {
         CommentActions::NONE
     }
 }
 
-/// `#comment-{id}`, the anchor GitBucket's pull request page gives each comment.
+/// The anchor GitBucket's pull request page gives a comment: `#comment-{id}` for a general one,
+/// `#discussion_r{id}` for a line comment's group; a comment on a whole commit has none.
 pub(crate) fn page_suffix(thread: &ReviewThread) -> Option<String> {
-    let id = thread.id.strip_prefix(THREAD_PREFIX)?;
-    Some(format!("#comment-{id}"))
+    if let Some(id) = thread.id.strip_prefix(THREAD_PREFIX) {
+        return Some(format!("#comment-{id}"));
+    }
+    let id = thread.id.strip_prefix(LINE_PREFIX)?;
+    Some(format!("#discussion_r{id}"))
 }
 
 fn thread(dto: CommentDto) -> ReviewThread {

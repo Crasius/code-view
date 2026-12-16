@@ -179,10 +179,16 @@ impl PullRequestSession {
         }
     }
 
-    /// The user can start a comment on diff lines: signed in, on a platform whose API anchors
-    /// comments to lines (GitBucket takes only general comments).
+    /// The user can start a comment on diff lines: signed in, on a connection that anchors
+    /// comments to lines (GitBucket only with the connection's password).
     pub fn can_comment_on_lines(&self) -> bool {
         self.has_token && self.capabilities.line_comments
+    }
+
+    /// Comments on diff lines would work with the connection's password, which it lacks
+    /// (GitBucket's web pages): the diff points to it.
+    pub fn lines_need_password(&self) -> bool {
+        self.has_token && !self.capabilities.line_comments && self.capabilities.needs_password
     }
 
     /// The repository's clone URL, once the platform named it.

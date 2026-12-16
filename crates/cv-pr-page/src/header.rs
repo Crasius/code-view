@@ -391,16 +391,18 @@ fn command_bar(
             action = Some(HeaderAction::Refresh);
         }
         ui.separator();
-        // GitBucket sets a draft only when the pull request is opened.
-        let can_toggle_draft = is_open && session.capabilities.draft_toggle;
+        // GitBucket marks a draft ready, but sets a draft only when the pull request is opened.
+        let toggle = session.capabilities.draft_toggle;
         ui.add_enabled_ui(can_write, |ui| {
-            if can_toggle_draft
+            if is_open
+                && toggle.can_mark_draft()
                 && !detail.summary.is_draft
                 && buttons::menu_item(ui, icons::FILE_DASHED, "Mark as draft", None, None).clicked()
             {
                 action = Some(HeaderAction::Run(LifecycleAction::SetDraft(true)));
             }
-            if can_toggle_draft
+            if is_open
+                && toggle.can_publish()
                 && detail.summary.is_draft
                 && buttons::menu_item(ui, icons::PAPER_PLANE_TILT, "Publish", None, None).clicked()
             {

@@ -1,6 +1,9 @@
 //! GitBucket's own web pages and forms, visited as a browser visits them: the sign-in that opens
-//! the session images need ([`session`]) and the Applications page where the one-step
-//! sign-in makes a token ([`crate::setup::create_token`]).
+//! the session ([`session`]) for images and for what GitBucket's API cannot do (line comments in
+//! [`crate::line_comments`], the draft toggle and the merge guide in
+//! [`crate::pull_requests::web`]), and the Applications page where the one-step sign-in makes a
+//! token ([`crate::setup::create_token`]). The pages are read as a tree ([`html`]), a comment's
+//! rendered body as Markdown ([`markdown`]).
 //!
 //! - A visit keeps its cookies like a browser: by name, a later `Set-Cookie` replacing an earlier
 //!   one, all sent back to the web root (GitBucket sets every cookie on its context path, `/` or
@@ -21,6 +24,9 @@
 //! - Every sign-in is a new visit: GitBucket fills a refused password into the next sign-in page of
 //!   the same session, and a new visit asks for that page without cookies.
 
+pub(crate) mod conversation;
+pub(crate) mod html;
+pub(crate) mod markdown;
 pub(crate) mod session;
 
 use reqwest::Url;
@@ -60,11 +66,7 @@ impl Visit {
 
     async fn send(&mut self, path: &str, form: Option<&[(&str, &str)]>) -> Result<WebAnswer> {
         let cookie = self.cookie_header();
-        let csrf = self.cookie(CSRF_COOKIE).map(str::to_owned);
-        let headers: Vec<(&'static str, &str)> =
-            csrf.as_deref().map(|token| (CSRF_HEADER, token)).into_iter().collect();
-        let ask = WebAsk { cookie: cookie.as_deref(), headers: &headers, form };
-        let answer = image::web_page(&format!("{}{path}", self.web_root), &ask).await?;
+        let answer = ask(&self.web_root, path, cookie.as_deref(), form).await?;
         self.keep(&answer.set_cookies);
         Ok(answer)
     }
@@ -80,6 +82,7 @@ impl Visit {
         })
     }
 
+    #[cfg(test)]
     fn cookie(&self, name: &str) -> Option<&str> {
         self.cookies.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
     }
@@ -115,6 +118,26 @@ impl Visit {
         let is_signed_in = opened_session(&answer, &self.web_root);
         Ok(SignIn { is_signed_in, offers_single_sign_on })
     }
+}
+
+/// `GET` (or, with `form`, `POST`) `{web_root}{path}` with the `Cookie` header `cookie` and, when
+/// it carries GitBucket's CSRF token, that token as its header too.
+pub(crate) async fn ask(
+    web_root: &str,
+    path: &str,
+    cookie: Option<&str>,
+    form: Option<&[(&str, &str)]>,
+) -> Result<WebAnswer> {
+    let csrf = cookie.and_then(|cookie| {
+        cookie.split(';').find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name.trim() == CSRF_COOKIE).then(|| value.trim().to_owned())
+        })
+    });
+    let headers: Vec<(&'static str, &str)> =
+        csrf.as_deref().map(|token| (CSRF_HEADER, token)).into_iter().collect();
+    let ask = WebAsk { cookie, headers: &headers, form };
+    image::web_page(&format!("{web_root}{path}"), &ask).await
 }
 
 /// What a sign-in brought.
