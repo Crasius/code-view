@@ -1,41 +1,78 @@
-//! GitBucket provider (self-hosted only), built on GitBucket's GitHub-shaped REST API v3.
+//! GitBucket provider (self-hosted only), built on GitBucket's GitHub-shaped REST API v3. We support
+//! GitBucket 4.48.0 and later.
 //!
-//! Scaffold: every call refuses until the provider lands in this branch.
+//! What the API offers works: pull request lists, detail, opening, editing, merging (merge commit,
+//! squash, rebase), closing and reopening, general comments with edit and delete, labels, commit
+//! statuses as checks, linked issues and pull requests, branches and git. What it lacks is refused
+//! with [`ProviderError::Unsupported`] and hidden by the [`Capabilities`] flags: votes, reviewers,
+//! comments on diff lines, replies, resolving, the draft toggle, auto-merge, CI jobs and logs.
+//!
+//! Not overridden on purpose: `revision` keeps the trait's detail plus threads (two requests, the
+//! cheapest GitBucket has: no request names comments and the pull request together);
+//! `merge_policy` reports every strategy as not reported, since GitBucket's API names no
+//! repository merge options; `diff_stats` reports nothing, since no request names line counts;
+//! `fetch_image` asks anonymously, since GitBucket reads the token on `/api/*` only, so its
+//! `/_attached` images never see it.
 
 #![forbid(unsafe_code)]
 
+mod client;
+mod comments;
+mod dto;
+mod labels;
+mod linked;
+mod mapping;
+mod merge;
+mod pull_requests;
+mod repo_key;
+mod repositories;
+pub mod setup;
+mod statuses;
+mod units;
+
 use async_trait::async_trait;
 use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
+use review_core::provider::CommentActions;
 use review_core::{
-    Capabilities, Connection, GitRemote, Label, MergeOptions, PipelineJob, PipelineRun, Provider,
-    ProviderError, PullRequestDetail, RepositoryInfo, Result, ReviewThread, ReviewVote,
-    RunningLogs, ThreadComment, ThreadStatus, UserIdentity,
+    AccessProblem, AccessReport, Branch, Capabilities, Connection, GitRemote, ItemRef, Label,
+    LinkedItem, MergeOptions, MergeStrategy, NewPullRequest, NewThread, PipelineJob, PipelineRun,
+    Provider, ProviderError, PullRequestDetail, PullRequestEdit, RepositoryInfo, Result,
+    ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus,
+    UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
+use crate::client::GitBucketClient;
+
 pub struct GitBucketProvider {
+    client: GitBucketClient,
     capabilities: Capabilities,
 }
 
 impl GitBucketProvider {
-    pub fn new(_connection: Connection, _http: reqwest::Client) -> Self {
-        Self {
-            capabilities: Capabilities {
-                votes: Vec::new(),
-                merge_strategies: Vec::new(),
-                has_label_catalog: true,
-                running_logs: RunningLogs::WhenFinished,
-                line_comments: false,
-                thread_status: false,
-                reviewers: false,
-                draft_toggle: false,
-            },
-        }
+    /// `http` is the shared, pooled client (see [`review_core::http::build_client`]); auth goes on each request.
+    pub fn new(connection: Connection, http: reqwest::Client) -> Self {
+        let capabilities = Capabilities {
+            votes: Vec::new(),
+            merge_strategies: vec![
+                MergeStrategy::Merge,
+                MergeStrategy::Squash,
+                MergeStrategy::Rebase,
+            ],
+            has_label_catalog: true,
+            // No logs at all; the value only matters for platforms that serve them.
+            running_logs: RunningLogs::WhenFinished,
+            line_comments: false,
+            thread_status: false,
+            reviewers: false,
+            draft_toggle: false,
+        };
+        Self { client: GitBucketClient::new(connection, http), capabilities }
     }
 }
 
-fn refused<T>() -> Result<T> {
-    Err(ProviderError::Unsupported("GitBucket is not wired yet.".to_owned()))
+fn unsupported<T>(what: &str) -> Result<T> {
+    Err(ProviderError::Unsupported(what.to_owned()))
 }
 
 #[async_trait]
@@ -43,37 +80,68 @@ impl Provider for GitBucketProvider {
     fn capabilities(&self) -> &Capabilities {
         &self.capabilities
     }
+
     async fn current_user(&self) -> Result<UserIdentity> {
-        refused()
+        repositories::current_user(&self.client).await
     }
-    async fn list_repositories(&self, _search: Option<&str>) -> Result<Vec<RepositoryInfo>> {
-        refused()
+
+    async fn list_repositories(&self, search: Option<&str>) -> Result<Vec<RepositoryInfo>> {
+        repositories::list(&self.client, search).await
     }
-    async fn git_remote(&self, _repo: &str) -> Result<GitRemote> {
-        refused()
+
+    async fn git_remote(&self, repo: &str) -> Result<GitRemote> {
+        repositories::git_remote(&self.client, repo).await
     }
-    fn list_units(&self, _ask: &ListAsk) -> Listed {
-        unimplemented!("scaffold")
+
+    async fn branches(&self, repo: &str, search: Option<&str>) -> Result<Vec<Branch>> {
+        repositories::branches(&self.client, repo, search).await
     }
+
+    fn list_units(&self, ask: &ListAsk) -> Listed {
+        units::list(ask)
+    }
+
     async fn load_units(&self, requests: &[UnitRequest]) -> Vec<UnitAnswer> {
-        let _ = requests;
-        Vec::new()
+        units::load(&self.client, requests).await
     }
-    async fn pull_request(&self, _repo: &str, _number: u64) -> Result<PullRequestDetail> {
-        refused()
+
+    async fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestDetail> {
+        pull_requests::detail(&self.client, repo, number).await
     }
-    async fn merge(&self, _repo: &str, _number: u64, _options: &MergeOptions) -> Result<()> {
-        refused()
+
+    async fn create_pull_request(&self, repo: &str, pull_request: &NewPullRequest) -> Result<u64> {
+        pull_requests::create(&self.client, repo, pull_request).await
     }
-    async fn close(&self, _repo: &str, _number: u64) -> Result<()> {
-        refused()
+
+    async fn edit_pull_request(
+        &self,
+        repo: &str,
+        number: u64,
+        edit: &PullRequestEdit,
+    ) -> Result<()> {
+        pull_requests::edit(&self.client, repo, number, edit).await
     }
-    async fn reopen(&self, _repo: &str, _number: u64) -> Result<()> {
-        refused()
+
+    async fn row_statuses(&self, repo: &str, numbers: &[u64]) -> Result<Vec<(u64, RowStatus)>> {
+        statuses::row_statuses(&self.client, repo, numbers).await
     }
+
+    async fn merge(&self, repo: &str, number: u64, options: &MergeOptions) -> Result<()> {
+        merge::merge(&self.client, repo, number, options).await
+    }
+
+    async fn close(&self, repo: &str, number: u64) -> Result<()> {
+        pull_requests::close(&self.client, repo, number).await
+    }
+
+    async fn reopen(&self, repo: &str, number: u64) -> Result<()> {
+        pull_requests::reopen(&self.client, repo, number).await
+    }
+
     async fn set_draft(&self, _repo: &str, _number: u64, _is_draft: bool) -> Result<()> {
-        refused()
+        unsupported("GitBucket sets the draft state only when a pull request is opened.")
     }
+
     async fn set_vote(
         &self,
         _repo: &str,
@@ -81,25 +149,30 @@ impl Provider for GitBucketProvider {
         _vote: ReviewVote,
         _comment: Option<&str>,
     ) -> Result<()> {
-        refused()
+        unsupported("GitBucket has no approvals or votes.")
     }
+
     async fn add_reviewer(&self, _repo: &str, _number: u64, _user: &str) -> Result<()> {
-        refused()
+        unsupported("GitBucket has no reviewers.")
     }
+
     async fn remove_reviewer(&self, _repo: &str, _number: u64, _reviewer_id: &str) -> Result<()> {
-        refused()
+        unsupported("GitBucket has no reviewers.")
     }
-    async fn threads(&self, _repo: &str, _number: u64) -> Result<Vec<ReviewThread>> {
-        refused()
+
+    async fn threads(&self, repo: &str, number: u64) -> Result<Vec<ReviewThread>> {
+        comments::threads(&self.client, repo, number).await
     }
+
     async fn create_thread(
         &self,
-        _repo: &str,
-        _number: u64,
-        _thread: &review_core::NewThread,
+        repo: &str,
+        number: u64,
+        thread: &NewThread,
     ) -> Result<ReviewThread> {
-        refused()
+        comments::create(&self.client, repo, number, thread).await
     }
+
     async fn reply(
         &self,
         _repo: &str,
@@ -107,8 +180,9 @@ impl Provider for GitBucketProvider {
         _thread_id: &str,
         _body: &str,
     ) -> Result<ThreadComment> {
-        refused()
+        Err(comments::refuse_reply())
     }
+
     async fn set_thread_status(
         &self,
         _repo: &str,
@@ -116,25 +190,64 @@ impl Provider for GitBucketProvider {
         _thread_id: &str,
         _status: ThreadStatus,
     ) -> Result<()> {
-        refused()
+        unsupported("GitBucket comments cannot be resolved.")
     }
-    async fn available_labels(&self, _repo: &str) -> Result<Vec<Label>> {
-        refused()
+
+    fn comment_actions(&self, thread: &ReviewThread) -> CommentActions {
+        comments::actions(thread)
     }
-    async fn set_labels(&self, _repo: &str, _number: u64, _labels: &[String]) -> Result<()> {
-        refused()
+
+    fn thread_page_suffix(&self, thread: &ReviewThread) -> Option<String> {
+        comments::page_suffix(thread)
     }
-    async fn pipeline_runs(&self, _repo: &str, _number: u64) -> Result<Vec<PipelineRun>> {
-        refused()
+
+    async fn edit_comment(
+        &self,
+        repo: &str,
+        _number: u64,
+        thread_id: &str,
+        comment_id: &str,
+        body: &str,
+    ) -> Result<ThreadComment> {
+        comments::edit(&self.client, repo, thread_id, comment_id, body).await
     }
+
+    async fn delete_comment(
+        &self,
+        repo: &str,
+        _number: u64,
+        thread_id: &str,
+        comment_id: &str,
+    ) -> Result<()> {
+        comments::delete(&self.client, repo, thread_id, comment_id).await
+    }
+
+    async fn linked_items(&self, references: &[ItemRef]) -> Result<Vec<LinkedItem>> {
+        linked::items(&self.client, references).await
+    }
+
+    async fn available_labels(&self, repo: &str) -> Result<Vec<Label>> {
+        labels::available(&self.client, repo).await
+    }
+
+    async fn set_labels(&self, repo: &str, number: u64, labels: &[String]) -> Result<()> {
+        labels::set(&self.client, repo, number, labels).await
+    }
+
+    async fn pipeline_runs(&self, repo: &str, number: u64) -> Result<Vec<PipelineRun>> {
+        statuses::runs(&self.client, repo, number).await
+    }
+
+    /// Commit statuses have no jobs.
     async fn pipeline_jobs(
         &self,
         _repo: &str,
         _number: u64,
         _run_id: &str,
     ) -> Result<Vec<PipelineJob>> {
-        refused()
+        Ok(Vec::new())
     }
+
     async fn download_log(
         &self,
         _repo: &str,
@@ -142,6 +255,18 @@ impl Provider for GitBucketProvider {
         _log_id: &str,
         _sink: &mut (dyn AsyncWrite + Unpin + Send),
     ) -> Result<()> {
-        refused()
+        unsupported("GitBucket has no CI logs; open the status's link for its details.")
+    }
+
+    async fn inspect_access(&self) -> Result<AccessReport> {
+        setup::inspect(&self.client).await
+    }
+
+    async fn discover_scopes(&self) -> Result<Vec<ScopeCandidate>> {
+        setup::discover(&self.client).await
+    }
+
+    fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
+        setup::explain(&self.client, error)
     }
 }

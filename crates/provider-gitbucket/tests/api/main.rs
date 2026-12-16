@@ -1,0 +1,7 @@
+//! The provider against a mock GitBucket host, one module per subject, in one test binary.
+
+mod comments;
+mod listing;
+mod merge;
+mod pull_requests;
+mod support;
