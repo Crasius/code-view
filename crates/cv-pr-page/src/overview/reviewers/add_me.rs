@@ -1,6 +1,7 @@
-//! "Add me as reviewer" in the reviewers card: whether it is offered, its state this frame, and
-//! its controls, with the way to a token where the connection has none. The card places them in
-//! its last row and starts the add.
+//! "Add me as reviewer" in the reviewers card ("Assign me" where the reviewers are assignees,
+//! [`self_review::people`]): whether it is offered, its state this frame, and its controls, with
+//! the way to a token where the connection has none. The card places them in its last row and
+//! starts the add.
 
 use egui::Ui;
 use review_core::PullRequestDetail;
@@ -63,7 +64,8 @@ pub(super) fn offer(
     };
     let can_click = session.has_token && !actions.is_busy();
     // Before the platform said who the user is, the skeleton's name bar takes a typical width.
-    let name = me.map_or_else(|| self_review::LABEL.to_owned(), |me| me.display_name);
+    let label = self_review::people(session.kind).add_me;
+    let name = me.map_or_else(|| label.to_owned(), |me| me.display_name);
     is_offered.then_some(AddMe { name, can_click, is_running, failure })
 }
 
@@ -72,7 +74,7 @@ pub(super) fn offer(
 /// wide font made the row wider than the card and the card wider than the side column. Returns
 /// whether the button was clicked.
 pub(super) fn without_token(ui: &mut Ui, session: &PullRequestSession, add_me: &AddMe) -> bool {
-    let both = buttons::icon_button_width(ui, self_review::LABEL)
+    let both = buttons::icon_button_width(ui, self_review::people(session.kind).add_me)
         + ui.spacing().item_spacing.x
         + buttons::subtle_width(ui, ADD_TOKEN);
     if both <= ui.available_width() {
@@ -99,17 +101,18 @@ fn token_button(ui: &mut Ui, session: &PullRequestSession) {
 
 /// "Add me as reviewer", off with its reason without a token. Returns whether it was clicked.
 pub(super) fn button(ui: &mut Ui, session: &PullRequestSession, add_me: &AddMe) -> bool {
+    let words = self_review::people(session.kind);
     let is_failed = add_me.failure.is_some();
     let icon = if is_failed { icons::ARROW_CLOCKWISE } else { icons::USER_PLUS };
-    let tooltip = if is_failed { "Click to try again." } else { self_review::TOOLTIP };
+    let tooltip = if is_failed { "Click to try again." } else { words.add_me_tooltip };
     let reason = if session.has_token {
         "Another change to this pull request is still being saved."
     } else {
-        self_review::NO_TOKEN_TOOLTIP
+        words.no_token
     };
     let response = ui
         .add_enabled_ui(add_me.can_click || add_me.is_running, |ui| {
-            buttons::secondary_busy(ui, icon, self_review::LABEL, add_me.is_running)
+            buttons::secondary_busy(ui, icon, words.add_me, add_me.is_running)
         })
         .inner;
     response.on_hover_text(tooltip).on_disabled_hover_text(reason).clicked()

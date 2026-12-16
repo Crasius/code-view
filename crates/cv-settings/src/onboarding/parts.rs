@@ -3,6 +3,7 @@
 use cv_base::theme::{self, Palette, icons};
 use cv_widgets::{buttons, focus, glyph, row};
 use egui::{Align, Color32, Frame, Layout, Margin, Response, RichText, Sense, Stroke, Ui, vec2};
+use review_core::ProviderKind;
 use review_core::setup::{Access, FeatureCheck};
 
 const HEADLINE_SIZE: f32 = 22.0;
@@ -325,8 +326,14 @@ fn access_icon(access: Access, palette: &Palette) -> (&'static str, Color32, &'s
     }
 }
 
-/// One feature of the access checklist; missing and partial features carry their fix link.
-pub(crate) fn access_row(ui: &mut Ui, check: &FeatureCheck, fix_url: &str, host_label: &str) {
+/// One feature of the access checklist, named as the platform `kind` has it; missing and partial
+/// features carry their fix link.
+pub(crate) fn access_row(
+    ui: &mut Ui,
+    check: &FeatureCheck,
+    kind: ProviderKind,
+    (fix_url, host_label): (&str, &str),
+) {
     let palette = theme::palette(ui.ctx());
     let (icon, color, state) = access_icon(check.access, &palette);
     ui.horizontal(|ui| {
@@ -337,7 +344,7 @@ pub(crate) fn access_row(ui: &mut Ui, check: &FeatureCheck, fix_url: &str, host_
         row::centered_lines(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme::style::SPACE_LINE;
             ui.label(
-                RichText::new(check.feature.label())
+                RichText::new(check.feature.label(kind))
                     .font(theme::fonts::semibold_font(theme::style::BODY_SIZE)),
             );
             ui.label(

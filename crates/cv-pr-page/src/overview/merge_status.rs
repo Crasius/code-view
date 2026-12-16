@@ -1,5 +1,6 @@
 //! The merge-status card at the top of the overview: one line on the pipelines (expandable to
-//! the list of pipelines with their stages), merge conflicts (GitBucket reports them only on its
+//! the list of pipelines with their stages; on a platform without CI of its own, GitBucket, the
+//! status checks, named so), merge conflicts (GitBucket reports them only on its
 //! pages: without the connection's password the line leads to it), the auto-complete set on it (who
 //! set it and the strategy; the merge button cancels it), and approvals. Each line that asks
 //! for something offers the way to do it; a line too narrow for its detail beside the headline
@@ -21,6 +22,7 @@ use cv_services::Services;
 use cv_widgets::numbers::counted;
 use cv_widgets::states;
 use cv_widgets::{badges, buttons, elide, glyph, merge_strategy_icon, row, skeleton};
+use review_store::PullRequestTab;
 
 const STATUS_ICON: f32 = 22.0;
 /// The padding around a status line's content.
@@ -34,11 +36,17 @@ const SOURCE_MIN_ROW: f32 = 720.0;
 const BARS_MIN_ROW: f32 = 540.0;
 /// Room the merge type keeps while the branch's policy loads.
 const MERGE_TYPE_WIDTH: f32 = 150.0;
-const SHOW_LABEL: &str = "Show pipelines";
-const HIDE_LABEL: &str = "Hide pipelines";
+/// "Show pipelines" / "Hide pipelines"; "checks" where the platform runs no CI of its own.
+fn toggle_labels(kind: ProviderKind) -> (&'static str, &'static str) {
+    if kind.has_pipelines() {
+        ("Show pipelines", "Hide pipelines")
+    } else {
+        ("Show checks", "Hide checks")
+    }
+}
 
 pub(crate) enum MergeStatusAction {
-    /// "Show pipelines" / "Hide pipelines", or a click anywhere on the pipelines line.
+    /// "Show pipelines" / "Hide pipelines" ([`toggle_labels`]), or a click anywhere on the line.
     Toggle,
     /// Show this run full width in the Pipelines tab.
     OpenRun(String),
@@ -178,7 +186,7 @@ fn pipelines_line(
         (Some(runs), _) if runs.is_empty() => status_line(
             ui,
             (icons::INFO, palette.text_secondary),
-            "No pipelines for this commit",
+            &checks::none_reported(session.kind),
             None,
             |ui, _| {
                 buttons::subtle(ui, icons::ARROW_CLOCKWISE, "Refresh")
@@ -187,12 +195,13 @@ fn pipelines_line(
             },
         ),
         (Some(runs), _) => {
-            let summary = checks::summary(runs);
+            let summary = checks::summary(runs, session.kind);
             let icon = badges::run_status_icon(summary.status, &palette);
+            let labels = toggle_labels(session.kind);
             let (label, caret) = if input.is_expanded {
-                (HIDE_LABEL, icons::CARET_UP)
+                (labels.1, icons::CARET_UP)
             } else {
-                (SHOW_LABEL, icons::CARET_DOWN)
+                (labels.0, icons::CARET_DOWN)
             };
             // The whole line toggles, its button on top of it. The line takes no focus: the button
             // stays the way for the keyboard and screen readers.
@@ -211,7 +220,7 @@ fn pipelines_line(
                         )
                     });
                     // Right to left: the room of the wider label, so the detail never moves.
-                    ui.add_space(toggle_slack(ui, label));
+                    ui.add_space(toggle_slack(ui, labels, label));
                     toggle.clicked().then_some(MergeStatusAction::Toggle)
                 })
             });
@@ -231,7 +240,8 @@ fn pipelines_line(
             line.inner.or_else(|| line.response.clicked().then_some(MergeStatusAction::Toggle))
         }
         (None, Some(message)) => {
-            let text = format!("Pipelines did not load: {message}");
+            let what = if session.kind.has_pipelines() { "Pipelines" } else { "Checks" };
+            let text = format!("{what} did not load: {message}");
             status_line(ui, (icons::WARNING_CIRCLE, palette.error), &text, None, |ui, _| {
                 buttons::subtle(ui, icons::ARROW_CLOCKWISE, "Retry")
                     .clicked()
@@ -242,14 +252,15 @@ fn pipelines_line(
     }
 }
 
-/// How much narrower `label` is than the wider of the toggle's two labels.
-fn toggle_slack(ui: &Ui, label: &str) -> f32 {
+/// How much narrower `label` is than the wider of the toggle's two `labels`.
+fn toggle_slack(ui: &Ui, labels: (&str, &str), label: &str) -> f32 {
     let font = FontId::proportional(style::BODY_SIZE);
     let width = |text: &str| elide::text_width(ui, text, &font);
-    (width(SHOW_LABEL).max(width(HIDE_LABEL)) - width(label)).max(0.0)
+    (width(labels.0).max(width(labels.1)) - width(label)).max(0.0)
 }
 
-/// The pipelines, one row each, and the way to everything else in the Pipelines tab.
+/// The pipelines, one row each, and the way to everything else in the Pipelines tab (the Checks
+/// tab where the platform has only status checks).
 fn pipeline_list(
     ui: &mut Ui,
     runs: &[PipelineRun],
@@ -288,13 +299,12 @@ fn pipeline_list(
                 .max_rect(footer_rect.shrink2(vec2(style::SPACE_ROW_X, 0.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        if buttons::text_link(
-            &mut link_ui,
-            "All checks and jobs in Pipelines",
-            "Open the Pipelines tab",
-        )
-        .clicked()
-        {
+        let (link, hint) = if session.kind.has_pipelines() {
+            ("All checks and jobs in Pipelines", "Open the Pipelines tab")
+        } else {
+            ("All checks in the Checks tab", "Open the Checks tab")
+        };
+        if buttons::text_link(&mut link_ui, link, hint).clicked() {
             action = Some(MergeStatusAction::OpenChecks);
         }
         ui.painter().rect_stroke(
@@ -416,11 +426,8 @@ fn pipeline_row(ui: &mut Ui, rect: Rect, run: &PipelineRun, session: &PullReques
         open_color,
     );
     cv_widgets::focus::ring(ui, &response, rect);
-    let tooltip = if is_cut {
-        format!("{} ({status})\nOpen in the Pipelines tab", run.name)
-    } else {
-        "Open in the Pipelines tab".to_owned()
-    };
+    let open = format!("Open in the {} tab", PullRequestTab::Pipelines.name(session.kind));
+    let tooltip = if is_cut { format!("{} ({status})\n{open}", run.name) } else { open };
     response.on_hover_text(tooltip).clicked()
 }
 

@@ -618,7 +618,8 @@ fn paint_pull_request(
     let picked = item::paint(ui, &item, result, pull_request);
     let number = format!("{}{}", number_prefix(result.kind), pull_request.number);
     let edge = edge::of(result, hosts.statuses, hosts.pauses, &status_row);
-    let place_of_edge = edge::Place { rect, id, is_last, opacity, number: &number };
+    let place_of_edge =
+        edge::Place { rect, id, is_last, opacity, number: &number, kind: result.kind };
     let mut action = edge::paint(ui, &place_of_edge, edge).then_some(ListAction::Retry);
     drawn.keys.drawn(ui, place, id);
     if let Some(pick) = picked {

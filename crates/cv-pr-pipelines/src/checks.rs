@@ -8,7 +8,8 @@
 //!
 //! The overview shows the pull request's pipelines only ([`latest_pipelines`]): the latest run of
 //! each, never its stages, jobs or the status checks a CI posts per job. One pipeline in the pull
-//! request is one row there; the Pipelines tab keeps everything.
+//! request is one row there; the Pipelines tab keeps everything. A platform without CI of its own
+//! (GitBucket, [`ProviderKind::has_pipelines`]) has only status checks, and the sums name those.
 
 use std::collections::BTreeSet;
 
@@ -294,9 +295,39 @@ pub struct Summary {
     pub detail: String,
 }
 
+/// What the overview calls its rows: pipelines, or status checks on a platform that runs no CI of
+/// its own (GitBucket), which never names pipelines.
+#[derive(Clone, Copy)]
+struct Noun {
+    one: &'static str,
+    many: &'static str,
+    /// The plural at the start of a sentence.
+    title: &'static str,
+}
+
+impl Noun {
+    fn of(platform: ProviderKind) -> Self {
+        if platform.has_pipelines() {
+            Self { one: "pipeline", many: "pipelines", title: "Pipelines" }
+        } else {
+            Self { one: "status check", many: "status checks", title: "Status checks" }
+        }
+    }
+
+    fn counted(self, count: usize) -> String {
+        counted(count, self.one, self.many)
+    }
+}
+
+/// The overview's line for a commit without any run or check.
+pub fn none_reported(platform: ProviderKind) -> String {
+    format!("No {} for this commit", Noun::of(platform).many)
+}
+
 /// The verdict on [`latest_pipelines`]. Status checks are not rows there, but one that failed
 /// still fails the verdict and is named, so a failure never hides behind a green pipeline.
-pub fn summary(runs: &[PipelineRun]) -> Summary {
+pub fn summary(runs: &[PipelineRun], platform: ProviderKind) -> Summary {
+    let noun = Noun::of(platform);
     let pipelines = latest_pipelines(runs);
     let checks: Vec<Check<'_>> = pipelines.iter().map(|run| Check { run, job: None }).collect();
     let [failed, running, succeeded, neutral] = counts(checks.iter());
@@ -306,26 +337,26 @@ pub fn summary(runs: &[PipelineRun]) -> Summary {
         .filter(|run| !pipelines.iter().any(|shown| shown.id == run.id))
         .count();
     let (status, headline) = if pipelines.is_empty() {
-        (RunStatus::Neutral, "No pipelines for this commit".to_owned())
+        (RunStatus::Neutral, none_reported(platform))
     } else if failed > 0 {
-        (RunStatus::Failed, format!("{} failed", counted(failed, "pipeline", "pipelines")))
+        (RunStatus::Failed, format!("{} failed", noun.counted(failed)))
     } else if failed_checks > 0 {
         (
             RunStatus::Failed,
             format!("{} failed", counted(failed_checks, "status check", "status checks")),
         )
     } else if running > 0 {
-        (RunStatus::Running, format!("{} running", counted(running, "pipeline", "pipelines")))
+        (RunStatus::Running, format!("{} running", noun.counted(running)))
     } else if succeeded > 0 && neutral == 0 {
-        (RunStatus::Succeeded, "All pipelines succeeded".to_owned())
+        (RunStatus::Succeeded, format!("All {} succeeded", noun.many))
     } else if succeeded > 0 {
-        (RunStatus::Succeeded, "Pipelines succeeded".to_owned())
+        (RunStatus::Succeeded, format!("{} succeeded", noun.title))
     } else {
-        (RunStatus::Neutral, "Pipelines finished without a result".to_owned())
+        (RunStatus::Neutral, format!("{} finished without a result", noun.title))
     };
     let mut detail = Vec::new();
     if !pipelines.is_empty() {
-        detail.push(counted(pipelines.len(), "pipeline", "pipelines"));
+        detail.push(noun.counted(pipelines.len()));
     }
     for (count, word) in
         [(failed, "failed"), (running, "running"), (succeeded, "succeeded"), (neutral, "neutral")]
@@ -524,7 +555,7 @@ mod tests {
         );
 
         let all_good = vec![pipeline.clone(), run("scan", RunStatus::Succeeded, false)];
-        let verdict = summary(&all_good);
+        let verdict = summary(&all_good, ProviderKind::GitLab);
         assert_eq!(
             (verdict.headline.as_str(), verdict.detail.as_str()),
             ("All pipelines succeeded", "1 pipeline · 1 succeeded")
@@ -534,7 +565,7 @@ mod tests {
             run("scan", RunStatus::Failed, false),
             run("docs", RunStatus::Running, true),
         ];
-        let verdict = summary(&failing);
+        let verdict = summary(&failing, ProviderKind::GitLab);
         assert_eq!(verdict.status, RunStatus::Failed, "a failed status check still fails it");
         assert_eq!(
             (verdict.headline.as_str(), verdict.detail.as_str()),
@@ -557,7 +588,7 @@ mod tests {
             older("Pipeline #2277", RunStatus::Running),
             run("scan", RunStatus::Succeeded, false),
         ];
-        let verdict = summary(&runs);
+        let verdict = summary(&runs, ProviderKind::GitLab);
         assert_eq!(
             verdict.status,
             RunStatus::Succeeded,
@@ -590,7 +621,7 @@ mod tests {
         assert_eq!(names, ["Pipeline #2279", "scan", "Pipeline #2275", "Pipeline #2277"]);
 
         let only_older = vec![older("Pipeline #2275", RunStatus::Failed)];
-        let verdict = summary(&only_older);
+        let verdict = summary(&only_older, ProviderKind::GitLab);
         assert_eq!(verdict.status, RunStatus::Neutral);
         assert_eq!(
             (verdict.headline.as_str(), verdict.detail.as_str()),
@@ -610,7 +641,7 @@ mod tests {
         ];
         let ids: Vec<&str> = latest_pipelines(&runs).iter().map(|run| run.id.as_str()).collect();
         assert_eq!(ids, ["new"]);
-        let verdict = summary(&runs);
+        let verdict = summary(&runs, ProviderKind::GitLab);
         assert_eq!(
             (verdict.headline.as_str(), verdict.detail.as_str()),
             ("1 status check failed", "1 pipeline · 1 running · 1 status check failed")
@@ -623,6 +654,42 @@ mod tests {
         let names: Vec<&str> =
             latest_pipelines(&statuses_only).iter().map(|run| run.name.as_str()).collect();
         assert_eq!(names, ["sonar", "jenkins"], "without pipelines the status checks stand in");
-        assert_eq!(summary(&statuses_only).headline, "1 pipeline failed");
+        assert_eq!(summary(&statuses_only, ProviderKind::GitLab).headline, "1 pipeline failed");
+    }
+
+    /// GitBucket runs no CI of its own: its verdicts count status checks and never name pipelines.
+    #[test]
+    fn a_platform_without_pipelines_counts_status_checks() {
+        let failing = vec![
+            run("jenkins", RunStatus::Succeeded, false),
+            run("sonar", RunStatus::Failed, false),
+        ];
+        let passing = vec![run("jenkins", RunStatus::Succeeded, false)];
+        let neutral = vec![
+            run("jenkins", RunStatus::Succeeded, false),
+            run("docs", RunStatus::Neutral, false),
+        ];
+        let running = vec![run("jenkins", RunStatus::Running, false)];
+        let cases: [(&str, &[PipelineRun], (&str, &str)); 5] = [
+            (
+                "failed",
+                &failing,
+                ("1 status check failed", "2 status checks · 1 failed · 1 succeeded"),
+            ),
+            ("passed", &passing, ("All status checks succeeded", "1 status check · 1 succeeded")),
+            (
+                "neutral",
+                &neutral,
+                ("Status checks succeeded", "2 status checks · 1 succeeded · 1 neutral"),
+            ),
+            ("running", &running, ("1 status check running", "1 status check · 1 running")),
+            ("none", &[], ("No status checks for this commit", "")),
+        ];
+        for (case, runs, expected) in cases {
+            let verdict = summary(runs, ProviderKind::GitBucket);
+            assert_eq!((verdict.headline.as_str(), verdict.detail.as_str()), expected, "{case}");
+        }
+        assert_eq!(none_reported(ProviderKind::GitBucket), "No status checks for this commit");
+        assert_eq!(none_reported(ProviderKind::GitHub), "No pipelines for this commit");
     }
 }

@@ -21,7 +21,7 @@ use egui::{
     Align, Align2, Frame, Id, Key, Layout, Margin, Modifiers, Popup, PopupCloseBehavior, Rect,
     RectAlign, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
-use review_core::UserIdentity;
+use review_core::{ProviderKind, UserIdentity};
 use review_store::{ListFilters, ListPerson};
 
 use super::super::toolbar::HEADER_ROW;
@@ -51,10 +51,11 @@ pub(super) fn show(
     filters: &mut ListFilters,
     me: Option<&UserIdentity>,
     known: impl FnOnce() -> Vec<UserIdentity>,
+    kind: ProviderKind,
 ) -> bool {
     let size = vec2(BUTTON_WIDTH, HEADER_ROW);
     ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-        control(ui, filters, me, known)
+        control(ui, filters, me, known, kind)
     })
     .inner
 }
@@ -64,11 +65,12 @@ fn control(
     filters: &mut ListFilters,
     me: Option<&UserIdentity>,
     known: impl FnOnce() -> Vec<UserIdentity>,
+    kind: ProviderKind,
 ) -> bool {
     let (rect, _) =
         ui.allocate_exact_size(vec2(BUTTON_WIDTH, style::CONTROL_HEIGHT), Sense::hover());
     let id = ui.make_persistent_id("repository_person");
-    let summary = summary(filters);
+    let summary = summary(filters, kind);
     // The X takes the right end while a person is chosen; the button keeps the rest.
     // Its centre is the trailing slot's.
     let clear_rect = summary
@@ -92,7 +94,8 @@ fn control(
     } else if is_cut {
         button.on_hover_text(summary.as_deref().unwrap_or_default())
     } else {
-        button.on_hover_text("Show the pull requests one person created or reviews")
+        let reviews = if kind.reviewers_are_assignees() { "is assigned" } else { "reviews" };
+        button.on_hover_text(format!("Show the pull requests one person created or {reviews}"))
     };
 
     let mut changed = false;
@@ -118,7 +121,7 @@ fn control(
             let kept = ui.data(|data| data.get_temp::<OpenList>(state_id));
             let just_opened = kept.is_none();
             let mut state = kept.unwrap_or_else(|| OpenList::on(filters.repository_person.clone()));
-            let asks = list(ui, &mut state, just_opened, filters, me, known);
+            let asks = list(ui, &mut state, just_opened, (filters, kind), me, known);
             if !asks.closes {
                 ui.data_mut(|data| data.insert_temp(state_id, state));
             }
@@ -255,12 +258,12 @@ fn list(
     ui: &mut Ui,
     state: &mut OpenList,
     just_opened: bool,
-    filters: &mut ListFilters,
+    (filters, kind): (&mut ListFilters, ProviderKind),
     me: Option<&UserIdentity>,
     known: impl FnOnce() -> Vec<UserIdentity>,
 ) -> ListAsks {
     ui.spacing_mut().item_spacing.y = BLOCK_GAP;
-    let mut changed = column::role_segment(ui, &mut filters.repository_role);
+    let mut changed = column::role_segment(ui, &mut filters.repository_role, kind);
     // Before the search field, which would take Enter and the arrows for itself.
     let (up, down, enter, escape) = ui.input_mut(|input| {
         (

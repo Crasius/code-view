@@ -1,13 +1,14 @@
 //! Users, labels, repositories and pull requests → core types.
 //!
-//! GitBucket's pull request JSON is GitHub-shaped with fewer facts: no reviewers (assignees are
-//! no reviewers, so none are mapped), no line counts, `mergeable` always `null` (the merge state
-//! comes from the web page's merge guide, `pull_requests/web.rs`) and no `closed_at` (a merged
-//! pull request's `merged_at` stands in; a closed one has none).
+//! GitBucket's pull request JSON is GitHub-shaped with fewer facts: no reviews, so its assignees
+//! stand in as the reviewers, every one without a vote (`pull_requests/assignees.rs` adds and removes them); no
+//! line counts, `mergeable` always `null` (the merge state comes from the web page's merge guide,
+//! `pull_requests/web.rs`) and no `closed_at` (a merged pull request's `merged_at` stands in; a
+//! closed one has none).
 
 use review_core::{
     DiffStat, Label, MergeStatus, PullRequestDetail, PullRequestState, PullRequestSummary,
-    RepositoryInfo, UserIdentity,
+    RepositoryInfo, ReviewVote, Reviewer, UserIdentity,
 };
 
 use crate::dto::{LabelDto, PullRequestDto, RepositoryDto, UserDto};
@@ -45,6 +46,11 @@ pub(crate) fn state(dto: &PullRequestDto) -> PullRequestState {
     }
 }
 
+/// An assignee as a reviewer: GitBucket has no votes and no required reviewers.
+fn assignee(dto: UserDto) -> Reviewer {
+    Reviewer { identity: user(dto), vote: ReviewVote::None, is_required: false, is_group: false }
+}
+
 /// `requested_key` names the repository when the answer lacks `base.repo`.
 pub(crate) fn summary(dto: PullRequestDto, requested_key: &str) -> PullRequestSummary {
     let state = state(&dto);
@@ -57,6 +63,7 @@ pub(crate) fn summary(dto: PullRequestDto, requested_key: &str) -> PullRequestSu
     };
     let mut labels: Vec<Label> = dto.labels.into_iter().map(label).collect();
     labels.sort_by(|one, other| one.name.cmp(&other.name));
+    let reviewers = dto.assignees.unwrap_or_default().into_iter().map(assignee).collect();
     PullRequestSummary {
         repository_key,
         repository_name,
@@ -71,7 +78,7 @@ pub(crate) fn summary(dto: PullRequestDto, requested_key: &str) -> PullRequestSu
         updated_at: dto.updated_at,
         web_url: dto.html_url,
         labels,
-        reviewers: Vec::new(),
+        reviewers,
         checks: None,
         diff_stat: DiffStat::default(),
         head_sha: Some(dto.head.sha).filter(|sha| !sha.is_empty()),

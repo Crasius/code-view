@@ -218,7 +218,7 @@ pub(crate) fn paint_approvals(
     // Slot 0 is the leftmost; the last slot ends at the column's right edge.
     let center_at = |slot: usize| pos2(slot_x(right, slots - 1 - slot), row.y);
     for (slot, reviewer) in ordered.iter().take(shown).enumerate() {
-        paint_reviewer(painter, palette, ring, center_at(slot), reviewer);
+        paint_reviewer(painter, palette, ring, center_at(slot), reviewer, row.kind);
     }
     if folded > 0 {
         let center = center_at(shown);
@@ -262,10 +262,12 @@ fn paint_reviewer(
     ring: Color32,
     center: Pos2,
     reviewer: &Reviewer,
+    kind: ProviderKind,
 ) {
     painter.circle_filled(center, REVIEWER_REACH, ring);
     let (identity, vote) = (&reviewer.identity, reviewer.vote);
-    if vote == ReviewVote::None {
+    // Muted means "has not voted yet"; assignees (GitBucket) never vote, so they show in full.
+    if vote == ReviewVote::None && !kind.reviewers_are_assignees() {
         let mut muted = painter.clone();
         muted.multiply_opacity(MUTED);
         avatar::paint(&muted, center, REVIEWER_SIZE, identity);
@@ -290,9 +292,17 @@ fn in_vote_order(reviewers: &[Reviewer]) -> Vec<&Reviewer> {
 }
 
 /// The approvals indicator's tooltip and accessible name: a summary of the votes, the approvals
-/// the platform requires, then every reviewer with theirs.
+/// the platform requires, then every reviewer with theirs. GitBucket has no reviews: its reviewers
+/// are the assignees, who vote on nothing, so it names them only.
 pub(super) fn approvals_text(number: &str, votes: Votes<'_>, kind: ProviderKind) -> String {
     let ordered = in_vote_order(votes.reviewers);
+    if kind.reviewers_are_assignees() {
+        let names = ordered.iter().map(|reviewer| reviewer.identity.display_name.clone());
+        return std::iter::once(format!("Assignees of {number}"))
+            .chain(names)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     let cast = [
         ReviewVote::ChangesRequested,
         ReviewVote::WaitingForAuthor,
@@ -450,6 +460,17 @@ mod tests {
             ),
             "Approvals of !3: 1 approved\nApprovals: missing · 1 of 2 approvals\nAnn: Approved",
             "the rule the platform requires follows the summary"
+        );
+    }
+
+    /// GitBucket's reviewers are its assignees, who vote on nothing: no vote words.
+    #[test]
+    fn gitbucket_names_its_assignees() {
+        let assigned = [reviewer("dave", ReviewVote::None), reviewer("carol", ReviewVote::None)];
+        let votes = Votes { reviewers: &assigned, required: None };
+        assert_eq!(
+            approvals_text("#1", votes, ProviderKind::GitBucket),
+            "Assignees of #1\ndave\ncarol"
         );
     }
 }

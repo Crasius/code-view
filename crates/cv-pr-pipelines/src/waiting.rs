@@ -1,6 +1,7 @@
 //! What the tab shows while its runs or stages are on the way: a skeleton in the shape of what
 //! comes, or, while a rate limit holds the requests back, how long it lasts and the ways forward.
-//! Also what a run page shows in place of stages that did not load, or that the run has none of.
+//! Also what a run page shows in place of stages that did not load, or that the run has none of,
+//! and what the tab shows for a commit without any run or check.
 
 use cv_base::theme::{icons, style};
 use cv_pr_session::session::PullRequestSession;
@@ -61,17 +62,18 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
         ));
     }
     let resumes_in = countdown(limit.resumes_in);
+    let what = if session.kind.has_pipelines() { "pipelines" } else { "checks" };
     let detail = if is_probing {
         format!(
-            "One request is on its way to see whether {platform} accepts requests again. If not, the pipelines load on their own in {resumes_in}."
+            "One request is on its way to see whether {platform} accepts requests again. If not, the {what} load on their own in {resumes_in}."
         )
     } else if session.has_token {
         format!(
-            "{platform} asked this connection to slow down. The pipelines load on their own in {resumes_in}."
+            "{platform} asked this connection to slow down. The {what} load on their own in {resumes_in}."
         )
     } else {
         format!(
-            "{platform} allows a connection without a token only a few requests an hour. The pipelines load on their own in {resumes_in}; a token raises the limit."
+            "{platform} allows a connection without a token only a few requests an hour. The {what} load on their own in {resumes_in}; a token raises the limit."
         )
     };
     let actions: Vec<Action<'_>> = choices.iter().map(|(action, _)| *action).collect();
@@ -147,6 +149,17 @@ pub(crate) fn placeholder(
     }
 }
 
+/// The tab for a commit without any run or check. True when the user asked for the runs again.
+pub(crate) fn no_runs(ui: &mut Ui, platform: ProviderKind) -> bool {
+    let (title, detail) = if platform.has_pipelines() {
+        ("No pipelines", "No pipeline runs or status checks were reported for the latest commit.")
+    } else {
+        ("No status checks", "No status checks were reported for the latest commit.")
+    };
+    let refresh = [Action::secondary(icons::ARROW_CLOCKWISE, "Refresh")];
+    states::message_with_actions(ui, icons::ROCKET_LAUNCH, title, detail, &refresh).is_some()
+}
+
 /// A check that reports only a status: where its details are.
 pub(crate) fn status_only(
     ui: &mut Ui,
@@ -160,7 +173,9 @@ pub(crate) fn status_only(
         .collect();
     let detail =
         format!("This check reports only a status. Its details are on {}.", platform.label());
-    if states::message_with_actions(ui, icons::INFO, "No job details", &detail, &actions).is_some()
+    // A platform without CI of its own has no jobs to miss.
+    let title = if platform.has_pipelines() { "No job details" } else { "Status only" };
+    if states::message_with_actions(ui, icons::INFO, title, &detail, &actions).is_some()
         && let Some(url) = web_url
     {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));

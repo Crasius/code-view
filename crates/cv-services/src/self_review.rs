@@ -19,7 +19,9 @@ use std::time::Duration;
 
 use egui::{Id, Key, KeyboardShortcut, Modifiers};
 use review_core::listing::ErrorKind;
-use review_core::{Provider, ProviderError, PullRequestSummary, ReviewVote, UserIdentity};
+use review_core::{
+    Provider, ProviderError, ProviderKind, PullRequestSummary, ReviewVote, UserIdentity,
+};
 
 use cv_base::platform::shortcut;
 use cv_base::theme::{self, icons};
@@ -46,6 +48,77 @@ const MENU_TOOLTIP: &str =
 const PENDING_TOOLTIP: &str = "You are a reviewer of this pull request and have not voted yet.";
 pub const NO_TOKEN_TOOLTIP: &str = "This connection has no token, so it cannot change reviewers. Add one with write access in \
      Settings, under the connection.";
+
+/// What the pull request page calls the people on a pull request's [`PullRequestSummary::reviewers`]
+/// and the ways to change them: reviewers, or assignees where the platform's reviewers are its
+/// assignees ([`ProviderKind::reviewers_are_assignees`], GitBucket), which names no review there.
+pub struct People {
+    /// The card's title.
+    pub title: &'static str,
+    /// The card's add button and the add field's hint.
+    pub add: &'static str,
+    /// The add field's tooltip.
+    pub add_hint: &'static str,
+    pub none: &'static str,
+    /// A row's remove button.
+    pub remove: &'static str,
+    /// A row's accessible name before the person's name.
+    pub one: &'static str,
+    /// The skeleton row of an add on its way.
+    pub adding: &'static str,
+    pub added: &'static str,
+    pub removed: &'static str,
+    /// The write's name in "`<name>` failed: `<reason>`".
+    pub add_write: &'static str,
+    /// The signed-in user's own add ([`LABEL`]), its tooltip, its toast and its failure.
+    pub add_me: &'static str,
+    pub add_me_tooltip: &'static str,
+    pub add_me_done: &'static str,
+    pub add_me_failed: &'static str,
+    pub no_token: &'static str,
+}
+
+const REVIEWERS: People = People {
+    title: "Reviewers",
+    add: "Add reviewer",
+    add_hint: "A login or an e-mail address; Enter adds the reviewer.",
+    none: "No reviewers.",
+    remove: "Remove reviewer",
+    one: "Reviewer",
+    adding: "Adding reviewer",
+    added: "Reviewer added.",
+    removed: "Reviewer removed.",
+    add_write: "Adding the reviewer",
+    add_me: LABEL,
+    add_me_tooltip: TOOLTIP,
+    add_me_done: DONE,
+    add_me_failed: "Could not add you as a reviewer",
+    no_token: NO_TOKEN_TOOLTIP,
+};
+
+const ASSIGNEES: People = People {
+    title: "Assignees",
+    add: "Add assignee",
+    add_hint: "A login; Enter assigns the pull request to them.",
+    none: "No assignees.",
+    remove: "Remove assignee",
+    one: "Assignee",
+    adding: "Adding assignee",
+    added: "Assignee added.",
+    removed: "Assignee removed.",
+    add_write: "Assigning",
+    add_me: "Assign me",
+    add_me_tooltip: concat!("Assigns the pull request to you (", shortcut!(alt "R"), ")"),
+    add_me_done: "The pull request is assigned to you now.",
+    add_me_failed: "Could not assign you",
+    no_token: "This connection has no token, so it cannot change assignees. Add one with write \
+               access in Settings, under the connection.",
+};
+
+/// [`People`] as the platform `kind` names them.
+pub fn people(kind: ProviderKind) -> &'static People {
+    if kind.reviewers_are_assignees() { &ASSIGNEES } else { &REVIEWERS }
+}
 
 /// What a list row's menu knows about its pull request's connection and request.
 #[derive(Clone, Copy)]
@@ -561,6 +634,36 @@ mod tests {
 
     fn summary(author: UserIdentity, reviewers: Vec<Reviewer>) -> PullRequestSummary {
         PullRequestSummary { author, reviewers, ..samples::summary("cli/cli", 7) }
+    }
+
+    /// GitBucket has no reviews: every word for its assignees names neither a review nor a vote,
+    /// and every other platform keeps its reviewers.
+    #[test]
+    fn assignee_platforms_never_name_a_review() {
+        for kind in ProviderKind::ALL {
+            let words = super::people(kind);
+            let texts = [
+                words.title,
+                words.add,
+                words.add_hint,
+                words.none,
+                words.remove,
+                words.one,
+                words.adding,
+                words.added,
+                words.removed,
+                words.add_write,
+                words.add_me,
+                words.add_me_tooltip,
+                words.add_me_done,
+                words.add_me_failed,
+                words.no_token,
+            ];
+            let names_review = texts.iter().any(|text| text.to_lowercase().contains("review"));
+            assert_eq!(names_review, !kind.reviewers_are_assignees(), "{kind:?}: {texts:?}");
+            let names_vote = texts.iter().any(|text| text.to_lowercase().contains("vote"));
+            assert!(!kind.reviewers_are_assignees() || !names_vote, "{kind:?}: {texts:?}");
+        }
     }
 
     fn reviewer(identity: UserIdentity, vote: ReviewVote, is_group: bool) -> Reviewer {

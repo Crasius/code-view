@@ -41,7 +41,7 @@ pub struct Capabilities {
     pub draft_toggle: DraftToggle,
     /// The connection lacks the password that the platform's own web pages need for what its API
     /// cannot do (GitBucket: line comments, marking a draft ready, the merge state on private
-    /// repositories). The UI points to the password where those would be.
+    /// repositories, changing the assignees). The UI points to the password where those would be.
     pub needs_password: bool,
 }
 

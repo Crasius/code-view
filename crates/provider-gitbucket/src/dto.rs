@@ -60,6 +60,9 @@ pub(crate) struct PullRequestDto {
     pub merged_at: Option<OffsetDateTime>,
     #[serde(default)]
     pub labels: Vec<LabelDto>,
+    /// GitBucket's stand-in for reviewers (it has none); `assignee` repeats the first.
+    #[serde(default)]
+    pub assignees: Option<Vec<UserDto>>,
     /// `Option[Boolean]` in GitBucket's model; always sent by 4.48.
     #[serde(default)]
     pub draft: Option<bool>,

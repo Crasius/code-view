@@ -7,16 +7,25 @@
 //! API has no endpoint, GitBucket's own web pages and forms do it, with a web session the
 //! connection's password signs in (`web/`): comments on diff lines with replies, edit and delete
 //! (`line_comments.rs`), the merge state before a merge and marking a draft ready
-//! (`pull_requests/web.rs`). Without a password the [`Capabilities`] keep those writes off and
-//! point to the password (`needs_password`); line comments of a public repository still show.
-//! What neither offers is refused with [`ProviderError::Unsupported`] and hidden: votes,
-//! reviewers, resolving, marking a pull request a draft after opening, auto-merge, CI jobs and logs.
+//! (`pull_requests/web.rs`), adding and removing assignees (`pull_requests/assignees.rs`).
+//! GitBucket has no reviews: its assignees are the reviewers, without votes, read through the API
+//! with or without a password, and the app names them assignees
+//! (`ProviderKind::reviewers_are_assignees`). Without a password the [`Capabilities`] keep those
+//! writes off (`needs_password`, which the line comments, the draft, the merge state and the
+//! assignees, read only then, point to); line comments of a public repository still show. What
+//! neither offers is refused with [`ProviderError::Unsupported`] and hidden: votes, resolving,
+//! marking a pull request a draft after opening, auto-merge, CI jobs and logs. Its commit statuses
+//! are the only checks, so the app calls the tab "Checks" (`ProviderKind::has_pipelines`).
 //!
 //! Not overridden on purpose: `revision` keeps the trait's detail plus threads (the API's detail
 //! and comments, the merge guide and the conversation page, about 0.15 s each on a local 4.48.0:
 //! no cheaper request names comments, line comments and the merge state);
 //! `merge_policy` reports every strategy as not reported, since GitBucket's API names no
-//! repository merge options; `diff_stats` reports nothing, since no request names line counts.
+//! repository merge options; `diff_stats` reports nothing: the API names no line counts, and the
+//! web's whole patch (`/{o}/{r}/patch/{base}...{head}`, measured on 4.48.0) counts a renamed file
+//! as deleted and added (+105 −110 where git's rename detection and the Files tab count +7 −12)
+//! and costs the whole diff (7.6 MB, 0.8-1.5 s for 40,000 changed lines), so the lines come from
+//! git (`cv_services::diff_stats`).
 //!
 //! Images (`images.rs`): repository files load through the API with the token; attachments and
 //! avatars, which GitBucket serves to a browser session only, through a sign-in with the
@@ -56,7 +65,7 @@ use review_core::{
 use tokio::io::AsyncWrite;
 
 use crate::client::GitBucketClient;
-use crate::pull_requests::{merge, units};
+use crate::pull_requests::{assignees, merge, units};
 
 pub struct GitBucketProvider {
     client: GitBucketClient,
@@ -82,7 +91,7 @@ impl GitBucketProvider {
             running_logs: RunningLogs::WhenFinished,
             line_comments: has_web_session,
             thread_status: false,
-            reviewers: false,
+            reviewers: has_web_session,
             draft_toggle: if has_web_session {
                 DraftToggle::PublishOnly
             } else {
@@ -175,12 +184,13 @@ impl Provider for GitBucketProvider {
         unsupported("GitBucket has no approvals or votes.")
     }
 
-    async fn add_reviewer(&self, _repo: &str, _number: u64, _user: &str) -> Result<()> {
-        unsupported("GitBucket has no reviewers.")
+    /// Assigns `user`: GitBucket's assignees are its reviewers.
+    async fn add_reviewer(&self, repo: &str, number: u64, user: &str) -> Result<()> {
+        assignees::add(&self.client, repo, number, user).await
     }
 
-    async fn remove_reviewer(&self, _repo: &str, _number: u64, _reviewer_id: &str) -> Result<()> {
-        unsupported("GitBucket has no reviewers.")
+    async fn remove_reviewer(&self, repo: &str, number: u64, reviewer_id: &str) -> Result<()> {
+        assignees::remove(&self.client, repo, number, reviewer_id).await
     }
 
     async fn threads(&self, repo: &str, number: u64) -> Result<Vec<ReviewThread>> {

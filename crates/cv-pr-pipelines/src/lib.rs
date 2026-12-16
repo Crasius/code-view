@@ -45,6 +45,7 @@ use cv_widgets::states::{self, Action};
 use cv_widgets::time_text;
 use egui::Ui;
 use review_core::{PipelineJob, PipelineRun, Timestamp, short_sha};
+use review_store::PullRequestTab;
 
 use self::attempts::Known;
 use self::checks::{Check, CheckKey};
@@ -139,13 +140,14 @@ impl PipelinesTab {
         (self.selected_job, self.attempt, self.pending_log) = (None, None, None);
     }
 
-    /// The breadcrumb levels below the pull request, each with its link's tooltip: "Pipelines",
-    /// the run, the open job.
+    /// The breadcrumb levels below the pull request, each with its link's tooltip: the tab's name
+    /// ("Pipelines", or "Checks" where the platform has none), the run, the open job.
     pub fn trail(&self, session: &PullRequestSession) -> Vec<(String, &'static str)> {
         let Some(run) = session.runs.ready().and_then(|runs| self.selected(runs)) else {
             return Vec::new();
         };
-        let pipelines = ("Pipelines".to_owned(), "Back to the checks");
+        let tab = PullRequestTab::Pipelines.name(session.kind);
+        let pipelines = (tab.to_owned(), "Back to the checks");
         let run = (run.name.clone(), "Back to the run's stages");
         match self.page {
             Page::Checks => Vec::new(),
@@ -212,14 +214,7 @@ impl PipelinesTab {
             }
         };
         if runs.is_empty() {
-            let picked = states::message_with_actions(
-                ui,
-                icons::ROCKET_LAUNCH,
-                "No pipelines",
-                "No pipeline runs or status checks were reported for the latest commit.",
-                &[Action::secondary(icons::ARROW_CLOCKWISE, "Refresh")],
-            );
-            if picked.is_some() {
+            if waiting::no_runs(ui, session.kind) {
                 session.reload_runs(services);
             }
             return;

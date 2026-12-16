@@ -385,12 +385,19 @@ impl OverviewTab {
         let column_bottom = ui.max_rect().top() + room;
         // Card actions sit in the title line, so every input below spans the full card width.
         let can_edit = session.has_token && session.detail.ready().is_some();
-        // A platform without reviewers (GitBucket) lists none and adds none: no card.
-        if session.capabilities.reviewers {
+        // GitBucket's reviewers are its assignees, which it changes only with the connection's
+        // password: without it the card shows those assigned, read only, and leads to the
+        // password. A card that can change nothing and lead nowhere shows only when someone is set.
+        let can_change_reviewers = can_edit && session.capabilities.reviewers;
+        let has_reviewers =
+            session.detail.ready().is_some_and(|detail| !detail.summary.reviewers.is_empty());
+        let capabilities = &session.capabilities;
+        if capabilities.reviewers || capabilities.needs_password || has_reviewers {
+            let words = self_review::people(session.kind);
             let reviewers_action = |ui: &mut Ui| {
-                can_edit && buttons::icon(ui, icons::USER_PLUS, "Add reviewer").clicked()
+                can_change_reviewers && buttons::icon(ui, icons::USER_PLUS, words.add).clicked()
             };
-            section_card_with_action(ui, "Reviewers", reviewers_action, |ui, add_clicked| {
+            section_card_with_action(ui, words.title, reviewers_action, |ui, add_clicked| {
                 self.reviewers.show(ui, session, services, actions, add_clicked);
             });
             ui.add_space(style::SPACE_M);

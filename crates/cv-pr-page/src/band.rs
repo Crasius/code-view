@@ -209,5 +209,5 @@ fn tab_label(tab: Tab, session: &PullRequestSession) -> (&'static str, tabs::Tab
             is_blocked || session.commits.error().is_some(),
         ),
     };
-    (tab.name(), count)
+    (tab.name(session.kind), count)
 }

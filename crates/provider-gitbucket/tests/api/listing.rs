@@ -66,7 +66,7 @@ async fn a_repository_pages_by_25_until_a_short_page() {
     assert_eq!((first.repository_key.as_str(), first.state), (REPO, PullRequestState::Open));
     assert_eq!(first.author.login.as_deref(), Some(LOGIN));
     assert_eq!(first.labels[0].name, "bug");
-    assert_eq!(first.reviewers, [] as [review_core::Reviewer; 0], "GitBucket has none");
+    assert_eq!(first.reviewers, [] as [review_core::Reviewer; 0], "nobody assigned");
 }
 
 /// Four full pages are our bound: the unit says it was cut.

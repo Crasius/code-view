@@ -6,10 +6,10 @@
 
 use cv_runtime::cache::page_cache::PageCache;
 use cv_services::diff_stats::StatRow;
-use review_core::{Connection, UserIdentity};
+use review_core::{Connection, ProviderKind, UserIdentity};
 
 use super::filters::{Known, KnownRepository};
-use super::{PullRequestListPage, list_rows, person};
+use super::{ListSource, PullRequestListPage, list_rows, person};
 use crate::repositories;
 
 /// Every loaded row of `row`'s repository (each once), whose lines a platform that batches
@@ -49,10 +49,18 @@ pub(super) fn known<'a>(
     cached: &'a mut Cached<'_>,
 ) -> Known<'a, impl FnOnce() -> Vec<KnownRepository>, impl FnOnce() -> Vec<UserIdentity>> {
     let rows = page.queries.cards_and_own().flat_map(|result| result.rows().into_iter().flatten());
+    let kind = match &page.source {
+        ListSource::Repository { connection_id, .. } => {
+            cached.connections.iter().find(|connection| connection.id == *connection_id)
+        }
+        ListSource::Overview => None,
+    }
+    .map_or(ProviderKind::GitHub, |connection| connection.kind);
     Known {
         repositories: move || with_cached(page, cached),
         me,
         people: move || person::known(rows, me),
+        kind,
     }
 }
 
