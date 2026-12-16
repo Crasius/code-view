@@ -69,8 +69,10 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
             let check = ui.add_enabled_ui(!is_busy, |ui| {
                 buttons::primary_icon(ui, icons::KEY, "Check password")
             });
-            if check.inner.clicked() {
-                wizard.start_password_check(services);
+            if check.inner.clicked()
+                && let Some(draft) = wizard.draft(services)
+            {
+                wizard.one_step.check(services, &draft, wizard.password_input.clone());
             }
             return;
         }
@@ -172,7 +174,7 @@ fn recipes(wizard: &mut Wizard, ui: &mut Ui, cli_login: Option<&CliLogin>, host_
 }
 
 /// GitBucket's main way in: username and password, from which Code View makes a token on
-/// GitBucket's own pages ([`Wizard::start_password_sign_in`]); the password stays for images when
+/// GitBucket's own pages ([`super::gitbucket::OneStep::start`]); the password stays for images when
 /// kept. A failure says why in one line, with GitBucket's token page as the way on.
 fn password_sign_in(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services, host_label: &str) {
     let palette = theme::palette(ui.ctx());
@@ -220,8 +222,10 @@ fn password_sign_in(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services, h
         let button = ui.add_enabled_ui(is_ready, |ui| {
             buttons::primary_icon(ui, icons::KEY, "Sign in and create token")
         });
-        if button.inner.clicked() {
-            wizard.start_password_sign_in(services);
+        if button.inner.clicked()
+            && let Some(draft) = wizard.draft(services)
+        {
+            wizard.one_step.start(services, &draft, wizard.password_input.clone());
         }
     }
     if let Some(failure) = &wizard.one_step.failure {

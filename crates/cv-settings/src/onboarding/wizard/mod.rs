@@ -480,6 +480,31 @@ impl Wizard {
         self.existing.as_ref().and_then(|connection| connection.token().map(str::to_owned))
     }
 
+    /// The password the connection is saved with: GitBucket's only, when kept; the one the
+    /// one-step sign-in or the password check proved, or else the stored one. A typed password
+    /// GitBucket did not accept is never saved: a refused one would only fail every image again.
+    fn password(&self) -> Option<String> {
+        if self.kind != ProviderKind::GitBucket || !self.keeps_password {
+            return None;
+        }
+        if let Some(password) = &self.one_step.password {
+            return Some(password.clone());
+        }
+        self.existing.as_ref().and_then(|connection| connection.password().map(str::to_owned))
+    }
+
+    /// A password is typed that no sign-in or check proved yet.
+    fn typed_password_is_unproven(&self) -> bool {
+        !self.password_input.is_empty()
+            && self.one_step.password.as_deref() != Some(self.password_input.as_str())
+    }
+
+    /// GitBucket's step offers the one-step sign-in with username and password; opened for the
+    /// password alone (the token is fine), it does not.
+    fn signs_in_with_password(&self) -> bool {
+        self.kind == ProviderKind::GitBucket && !self.for_password
+    }
+
     /// The runtime problem when it is about the token; a refused password is not.
     fn token_problem(&self) -> Option<&AccessProblem> {
         self.problem.as_ref().filter(|problem| problem.credential == Credential::Token)
