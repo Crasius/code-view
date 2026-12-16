@@ -286,11 +286,13 @@ fn recipe(
 ) {
     let palette = theme::palette(ui.ctx());
     let is_recommended = emphasis.is_recommended;
+    // GitBucket's password sign-in above carries the recommendation.
+    let has_badge = is_recommended && !wizard.signs_in_with_password();
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(&recipe.title).font(theme::fonts::semibold_font(theme::style::BODY_SIZE)),
         );
-        if is_recommended {
+        if has_badge {
             badges::pill(ui, "Recommended", palette.selection, palette.accent_text);
         }
     });

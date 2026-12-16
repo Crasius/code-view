@@ -822,6 +822,20 @@ mod tests {
         assert_eq!(wizard.password(), None);
     }
 
+    /// GitBucket's token page lives under the account: once a username is typed, "Open token
+    /// page" leads there, not to the server's front page.
+    #[test]
+    fn gitbuckets_token_page_follows_the_typed_username() {
+        let mut wizard = Wizard::new(CliTools::default());
+        wizard.kind = ProviderKind::GitBucket;
+        wizard.hosting = super::Hosting::SelfHosted;
+        wizard.host_input = "https://git.example.com/gitbucket".to_owned();
+        let host = wizard.resolved().expect("a GitBucket host");
+        assert_eq!(wizard.fix_url(&host), "https://git.example.com/gitbucket");
+        wizard.user_name_input = " ada ".to_owned();
+        assert_eq!(wizard.fix_url(&host), "https://git.example.com/gitbucket/ada/_application");
+    }
+
     #[test]
     fn a_check_of_a_replaced_token_keeps_the_sign_in_step() {
         let wizard = checked("ghp_new", "ghp_old");
