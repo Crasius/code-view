@@ -184,25 +184,13 @@ pub(crate) fn choice_row(
         egui::FontId::proportional(theme::style::SMALL_SIZE),
         palette.text_secondary,
     );
-    let mark_center = egui::pos2(rect.right() - 24.0, rect.center().y);
-    if mark == Mark::Chevron {
-        painter.text(
-            mark_center,
-            egui::Align2::CENTER_CENTER,
-            icons::CARET_RIGHT,
-            egui::FontId::proportional(16.0),
-            palette.text_secondary,
-        );
-    } else {
-        painter.circle_stroke(
-            mark_center,
-            8.0,
-            Stroke::new(1.5, if is_selected { palette.accent } else { palette.text_secondary }),
-        );
-        if is_selected {
-            painter.circle_filled(mark_center, 4.5, palette.accent);
-        }
-    }
+    paint_mark(
+        painter,
+        &palette,
+        egui::pos2(rect.right() - 24.0, rect.center().y),
+        mark,
+        is_selected,
+    );
     let label = match badge {
         Some(badge) => format!("{title} ({badge}). {detail}"),
         None => format!("{title}. {detail}"),
@@ -215,6 +203,34 @@ pub(crate) fn choice_row(
     });
     focus::ring(ui, &response, rect);
     response
+}
+
+/// A choice row's `mark` centred on `center`.
+fn paint_mark(
+    painter: &egui::Painter,
+    palette: &Palette,
+    center: egui::Pos2,
+    mark: Mark,
+    is_selected: bool,
+) {
+    if mark == Mark::Chevron {
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            icons::CARET_RIGHT,
+            egui::FontId::proportional(16.0),
+            palette.text_secondary,
+        );
+    } else {
+        painter.circle_stroke(
+            center,
+            8.0,
+            Stroke::new(1.5, if is_selected { palette.accent } else { palette.text_secondary }),
+        );
+        if is_selected {
+            painter.circle_filled(center, 4.5, palette.accent);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
