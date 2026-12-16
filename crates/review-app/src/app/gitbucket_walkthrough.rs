@@ -1,8 +1,8 @@
 //! A GitBucket pull request, offline: a GitBucket connection with a path prefix answered by a
 //! scripted provider with GitBucket's capabilities (no votes, no line comments, no resolving, no
 //! reviewers, no draft toggle after opening, merge, squash and rebase) and a local git origin.
-//! Pull request 1 has one general comment and merges; 2 targets a protected branch, so GitBucket
-//! refuses its merge. As GitBucket's API does, the script reports no merge state ahead of a merge.
+//! Pull request 1 has one general comment and merges; GitBucket refuses to merge 2. As GitBucket's
+//! API does, the script reports no merge state ahead of a merge.
 //!
 //! Checks that the page offers only what GitBucket can do: no vote button, no Reviewers card, no
 //! "Add me as reviewer", no thread status, Resolve or Active/Resolved filter, no draft entries in
@@ -32,8 +32,8 @@ use review_core::{
 use super::ReviewApp;
 use super::scripted_platforms::{Origin, origin};
 use super::walkthrough::{
-    app_with, files_tab, has, open_in_tree, press, press_button, saved_paths, shows, type_into,
-    wait_for_diff, wait_until,
+    app_with, files_tab, has, open_in_tree, press, press_button, reads_whole, reads_whole_at,
+    saved_paths, shows, type_into, wait_for_diff, wait_until,
 };
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_services::self_review;
@@ -116,9 +116,9 @@ fn gitbucket_pull_request_offers_only_what_gitbucket_can_do() {
     let merged = calls.merges.lock().unwrap()[0].clone();
     assert_eq!(merged.strategy, MergeStrategy::Merge);
 
-    // A pull request on a protected branch merges now or not at all: GitBucket has no auto-merge.
+    // A pull request GitBucket refuses merges now or not at all: GitBucket has no auto-merge.
     open(&mut harness, 2);
-    wait_until(&mut harness, "the protected pull request", |harness| {
+    wait_until(&mut harness, "the refused pull request", |harness| {
         has(harness, "Blocked change") && button(harness, "Merge options")
     });
     assert!(!button(&harness, "Enable auto-merge"), "no auto-merge on GitBucket");
@@ -174,9 +174,9 @@ fn gitbucket_diff_lines_offer_no_comment() {
     }
 }
 
-/// GitBucket reports no merge state ahead of a merge: the card says it checks conflicts and
-/// protected branch rules when merging and leads to its page, whole at the smallest window, and a
-/// merge it refuses shows on the button while the card claims no other state.
+/// GitBucket reports no merge state ahead of a merge: the card says it tells conflicts only when
+/// asked to merge and leads to its page, whole at the smallest window, and a merge it refuses
+/// shows on the button while the card claims no other state.
 #[test]
 fn a_refused_merge_shows_on_the_button_and_the_card_claims_no_merge_state() {
     let scratch = ScratchDir::new("gitbucket-protected");
@@ -306,7 +306,7 @@ const MIN_SIZE: [f32; 2] = [960.0, 600.0];
 const BODY_SIZE: f32 = cv_base::theme::style::BODY_SIZE;
 const SMALL_SIZE: f32 = cv_base::theme::style::SMALL_SIZE;
 const NOT_CHECKED: &str = "Checked when merging";
-const NOT_CHECKED_DETAIL: &str = "GitBucket checks conflicts and protected branch rules only then";
+const NOT_CHECKED_DETAIL: &str = "GitBucket reports conflicts only when asked to merge";
 const NEEDS: &str = "Needs your password: the host shows this image to signed-in browsers only";
 const PASSWORD_HINT: &str = "Your GitBucket password";
 
@@ -320,35 +320,6 @@ fn password_field_ready(harness: &Harness<'_, ReviewApp>) -> bool {
             && rect.top() >= 48.0
             && rect.bottom() <= window.bottom()
     })
-}
-
-/// `text`'s label lies inside `container` and shows whole (see [`reads_whole_at`]).
-fn reads_whole(
-    harness: &Harness<'_, ReviewApp>,
-    text: &str,
-    container: egui::Rect,
-    font: &egui::FontId,
-) {
-    let label = harness.get_by_label(text).rect();
-    assert!(container.contains_rect(label), "{text:?} at {label:?} lies inside {container:?}");
-    reads_whole_at(harness, text, label, font);
-}
-
-/// A label at `label` showing `text` in `font` is not cut: as wide as the text on one line, or
-/// wrapped onto more lines.
-fn reads_whole_at(
-    harness: &Harness<'_, ReviewApp>,
-    text: &str,
-    label: egui::Rect,
-    font: &egui::FontId,
-) {
-    let line = harness.ctx.fonts_mut(|fonts| {
-        fonts.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size()
-    });
-    assert!(
-        label.width() >= line.x - 0.5 || label.height() >= 2.0 * line.y - 1.0,
-        "{text:?} shows whole: {label:?} for a line of {line:?}"
-    );
 }
 
 fn start(scratch: &ScratchDir) -> (Harness<'static, ReviewApp>, Arc<Calls>) {
@@ -476,8 +447,8 @@ impl Script for GitBucketScript {
         Ok(general_comment("5", &thread.body))
     }
 
-    /// Pull request 2 targets a protected branch whose rules are not met: GitBucket answers the
-    /// merge with a 405 (`MergeService.isMergeAllowed`), as its provider reads it.
+    /// GitBucket refuses to merge pull request 2: a 405 "Pull Request is not mergeable", as it
+    /// answers a merge that failed, read as its provider reads it.
     async fn merge(&self, _repo: &str, number: u64, options: &MergeOptions) -> Result<()> {
         self.calls.merges.lock().unwrap().push(options.clone());
         if number == 2 {

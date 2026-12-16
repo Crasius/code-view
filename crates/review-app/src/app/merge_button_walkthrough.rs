@@ -4,7 +4,8 @@
 //!
 //! Checks the in-place confirm (click twice, Enter, Esc, the 4 s window), the dropdown (number
 //! keys, picking keeps it open, message per strategy, Ctrl+Enter arms), what gets merged and
-//! remembered, and that an inactive window loads no policy. Auto-complete on each platform is in
+//! remembered, that an inactive window loads no policy, and that the blocked status line reads
+//! whole at the smallest window. Auto-complete on each platform is in
 //! [`auto_complete`].
 //! `cargo test -p review-app merge_button`
 
@@ -26,8 +27,8 @@ use review_core::{
 
 use super::ReviewApp;
 use super::walkthrough::{
-    app_with, has, hover_until, opened_urls, press, pump, saved_paths, saved_settings, set_focus,
-    wait_until,
+    app_with, has, hover_until, opened_urls, press, pump, reads_whole, saved_paths, saved_settings,
+    set_focus, wait_until,
 };
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::provider::{Script, Scripted};
@@ -194,6 +195,33 @@ fn merge_button_is_disabled_with_conflicts_and_warns_when_forced_past_policies()
     assert!(calls.auto_completes.lock().unwrap().is_empty(), "nothing set either");
 }
 
+/// At the smallest window a blocked pull request's status line keeps "Merging is blocked" and the
+/// policies' reason whole beside or under it, with the way to the platform in the card.
+#[test]
+fn a_blocked_line_reads_whole_at_the_smallest_window() {
+    let scratch = ScratchDir::new("merge-button-narrow");
+    let (mut harness, _calls) = start_sized(
+        &scratch,
+        "narrow",
+        ProviderKind::AzureDevOps,
+        Calls::default(),
+        [960.0, 600.0],
+    );
+    open(&mut harness, "narrow", 3);
+    wait_until(&mut harness, "the blocked line and its policy", |harness| {
+        has(harness, "Merging is blocked") && button(harness, "Set auto-complete")
+    });
+    let card = harness.get_by_role_and_label(Role::Group, "Merge status").rect();
+    let semibold = cv_base::theme::fonts::semibold_font(cv_base::theme::style::BODY_SIZE);
+    reads_whole(&harness, "Merging is blocked", card, &semibold);
+    let small = egui::FontId::proportional(cv_base::theme::style::SMALL_SIZE);
+    reads_whole(&harness, "Branch policies are not met", card, &small);
+    let in_card = harness
+        .query_all_by_role_and_label(Role::Button, "Open in Azure DevOps")
+        .any(|button| card.contains_rect(button.rect()));
+    assert!(in_card, "the way to the platform stays in the card");
+}
+
 #[test]
 fn merge_button_loads_no_policy_while_the_window_is_inactive() {
     let scratch = ScratchDir::new("merge-button-inactive");
@@ -225,6 +253,17 @@ fn start_on(
     kind: ProviderKind,
     calls: Calls,
 ) -> (Harness<'static, ReviewApp>, Arc<Calls>) {
+    start_sized(scratch, name, kind, calls, [1280.0, 860.0])
+}
+
+/// [`start_on`] in a window of `size`.
+fn start_sized(
+    scratch: &ScratchDir,
+    name: &str,
+    kind: ProviderKind,
+    calls: Calls,
+    size: [f32; 2],
+) -> (Harness<'static, ReviewApp>, Arc<Calls>) {
     let calls = Arc::new(calls);
     let script_calls = calls.clone();
     let connection = Connection {
@@ -233,7 +272,7 @@ fn start_on(
         token: Some("scripted".to_owned()),
         ..samples::connection(name, kind, "https://dev.azure.com/contoso")
     };
-    let builder = Harness::builder().with_size([1280.0, 860.0]).with_step_dt(1.0 / 30.0);
+    let builder = Harness::builder().with_size(size).with_step_dt(1.0 / 30.0);
     let harness = app_with(builder, saved_paths(scratch, &[connection]), move |_, _| {
         Arc::new(Scripted(MergeButtonScript { calls: script_calls.clone() }))
     });

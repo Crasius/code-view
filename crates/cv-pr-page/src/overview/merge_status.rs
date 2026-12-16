@@ -1,5 +1,5 @@
 //! The merge-status card at the top of the overview: one line on the pipelines (expandable to
-//! the list of pipelines with their stages), merge conflicts (GitBucket checks them only on a
+//! the list of pipelines with their stages), merge conflicts (GitBucket reports them only on a
 //! merge: the line says so and leads to its page), the auto-complete set on it (who
 //! set it and the strategy; the merge button cancels it), and approvals. Each line that asks
 //! for something offers the way to do it; a line too narrow for its detail beside the headline
@@ -465,14 +465,14 @@ fn conflicts_line(
             Some(blocked_reason(session.kind)),
             with_type(merge_type, open),
         ),
-        // GitBucket's API never reports mergeability (`mergeable` is always null): it checks
-        // conflicts and its protected branch rules only when asked to merge, and its own page
-        // shows both. A Refresh would never tell more.
+        // GitBucket's API never reports mergeability (`mergeable` is always null): a conflict
+        // shows only when a merge is asked for, and its own page shows the state. A Refresh would
+        // never tell more.
         MergeStatus::Unknown if session.kind == ProviderKind::GitBucket => status_line(
             ui,
             (icons::INFO, palette.text_secondary),
             "Checked when merging",
-            Some("GitBucket checks conflicts and protected branch rules only then"),
+            Some("GitBucket reports conflicts only when asked to merge"),
             with_type(merge_type, open),
         ),
         MergeStatus::Unknown => status_line(

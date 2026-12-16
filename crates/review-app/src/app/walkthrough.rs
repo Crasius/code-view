@@ -613,6 +613,35 @@ pub(super) fn has(harness: &Harness<'_, ReviewApp>, text: &str) -> bool {
     harness.query_all_by_label_contains(text).next().is_some()
 }
 
+/// `text`'s label lies inside `container` and shows whole (see [`reads_whole_at`]).
+pub(super) fn reads_whole(
+    harness: &Harness<'_, ReviewApp>,
+    text: &str,
+    container: egui::Rect,
+    font: &egui::FontId,
+) {
+    let label = harness.get_by_label(text).rect();
+    assert!(container.contains_rect(label), "{text:?} at {label:?} lies inside {container:?}");
+    reads_whole_at(harness, text, label, font);
+}
+
+/// A label at `label` showing `text` in `font` is not cut: as wide as the text on one line, or
+/// wrapped onto more lines.
+pub(super) fn reads_whole_at(
+    harness: &Harness<'_, ReviewApp>,
+    text: &str,
+    label: egui::Rect,
+    font: &egui::FontId,
+) {
+    let line = harness.ctx.fonts_mut(|fonts| {
+        fonts.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size()
+    });
+    assert!(
+        label.width() >= line.x - 0.5 || label.height() >= 2.0 * line.y - 1.0,
+        "{text:?} shows whole: {label:?} for a line of {line:?}"
+    );
+}
+
 /// Whether a label is `label`; any number of matches.
 pub(super) fn shows(harness: &Harness<'_, ReviewApp>, label: &str) -> bool {
     harness.query_all_by_label(label).next().is_some()
