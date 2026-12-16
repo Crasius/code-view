@@ -57,6 +57,10 @@ impl GitHubProvider {
             // The job log is one file written when the job completes; the REST API documents no
             // live log (<https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run>).
             running_logs: RunningLogs::WhenFinished,
+            line_comments: true,
+            thread_status: true,
+            reviewers: true,
+            draft_toggle: true,
         };
         Self {
             client: GitHubClient::new(connection, http),

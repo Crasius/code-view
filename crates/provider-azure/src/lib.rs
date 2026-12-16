@@ -88,6 +88,10 @@ impl AzureDevOpsProvider {
             // A timeline record lists its log once the agent uploaded some of it, usually when the
             // task finished; what is uploaded is served as it grows.
             running_logs: RunningLogs::Growing,
+            line_comments: true,
+            thread_status: true,
+            reviewers: true,
+            draft_toggle: true,
         };
         let token = TokenFacts::of(connection.token());
         AzureDevOpsProvider {

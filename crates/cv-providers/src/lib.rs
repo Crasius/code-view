@@ -1,5 +1,5 @@
 //! The provider factory: which client talks to a connection's platform. It is its own crate so
-//! that only the bin (and the tests that run against the mock hosts) link the three provider
+//! that only the bin (and the tests that run against the mock hosts) link the four provider
 //! crates; the libraries take the factory as a `ProviderFactory` value instead of naming them.
 
 #![forbid(unsafe_code)]
@@ -15,6 +15,9 @@ pub fn create_provider(connection: Connection, http: reqwest::Client) -> Arc<dyn
         ProviderKind::GitLab => Arc::new(provider_gitlab::GitLabProvider::new(connection, http)),
         ProviderKind::AzureDevOps => {
             Arc::new(provider_azure::AzureDevOpsProvider::new(connection, http))
+        }
+        ProviderKind::GitBucket => {
+            Arc::new(provider_gitbucket::GitBucketProvider::new(connection, http))
         }
     }
 }

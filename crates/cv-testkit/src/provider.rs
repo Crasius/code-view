@@ -34,6 +34,10 @@ pub static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities 
     merge_strategies: vec![MergeStrategy::Merge],
     has_label_catalog: false,
     running_logs: RunningLogs::WhenFinished,
+    line_comments: true,
+    thread_status: true,
+    reviewers: true,
+    draft_toggle: true,
 });
 
 /// The refusal of a method the test did not script.

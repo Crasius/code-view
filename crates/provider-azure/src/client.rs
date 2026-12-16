@@ -14,7 +14,9 @@ const SERVICES_IDENTITY_HOST: &str = "https://vssps.dev.azure.com";
 
 /// Azure DevOps Services (dev.azure.com) as opposed to an on-premises Azure DevOps Server.
 pub(crate) fn is_services_host(base: &str) -> bool {
-    base.trim_end_matches('/').eq_ignore_ascii_case(ProviderKind::AzureDevOps.default_base_url())
+    ProviderKind::AzureDevOps
+        .default_base_url()
+        .is_some_and(|services| base.trim_end_matches('/').eq_ignore_ascii_case(services))
 }
 
 /// A parsed repository key `organization/project/repository` (raw names, not encoded).

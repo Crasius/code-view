@@ -1,6 +1,6 @@
 [package]
 name = "cv-providers"
-description = "The provider factory: the GitHub, GitLab or Azure DevOps client for a connection."
+description = "The provider factory: the GitHub, GitLab, Azure DevOps or GitBucket client for a connection."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,7 @@ doctest = false
 
 [dependencies]
 provider-azure.workspace = true
+provider-gitbucket.workspace = true
 provider-github.workspace = true
 provider-gitlab.workspace = true
 reqwest.workspace = true

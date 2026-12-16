@@ -29,6 +29,15 @@ pub struct Capabilities {
     pub has_label_catalog: bool,
     /// What [`Provider::download_log`] serves of a log whose job still runs.
     pub running_logs: RunningLogs,
+    /// True when [`Provider::create_thread`] takes a [`crate::ThreadAnchor`] (comments on diff
+    /// lines); false where the API only takes general pull request comments (GitBucket).
+    pub line_comments: bool,
+    /// True when [`Provider::set_thread_status`] resolves and reopens threads.
+    pub thread_status: bool,
+    /// True when [`Provider::add_reviewer`] and [`Provider::remove_reviewer`] work.
+    pub reviewers: bool,
+    /// True when [`Provider::set_draft`] changes an open pull request's draft state.
+    pub draft_toggle: bool,
 }
 
 /// What the platform's API lets the signed-in user do with their own comments in one thread

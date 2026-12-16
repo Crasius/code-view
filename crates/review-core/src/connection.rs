@@ -5,25 +5,35 @@ pub enum ProviderKind {
     GitHub,
     GitLab,
     AzureDevOps,
+    /// Self-hosted only: there is no public GitBucket host.
+    GitBucket,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 3] =
-        [ProviderKind::AzureDevOps, ProviderKind::GitHub, ProviderKind::GitLab];
+    pub const ALL: [ProviderKind; 4] = [
+        ProviderKind::AzureDevOps,
+        ProviderKind::GitBucket,
+        ProviderKind::GitHub,
+        ProviderKind::GitLab,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ProviderKind::GitHub => "GitHub",
             ProviderKind::GitLab => "GitLab",
             ProviderKind::AzureDevOps => "Azure DevOps",
+            ProviderKind::GitBucket => "GitBucket",
         }
     }
 
-    pub fn default_base_url(self) -> &'static str {
+    /// The platform's public host; `None` for GitBucket, which has none, so its connections
+    /// always carry the user's server address.
+    pub fn default_base_url(self) -> Option<&'static str> {
         match self {
-            ProviderKind::GitHub => "https://github.com",
-            ProviderKind::GitLab => "https://gitlab.com",
-            ProviderKind::AzureDevOps => "https://dev.azure.com",
+            ProviderKind::GitHub => Some("https://github.com"),
+            ProviderKind::GitLab => Some("https://gitlab.com"),
+            ProviderKind::AzureDevOps => Some("https://dev.azure.com"),
+            ProviderKind::GitBucket => None,
         }
     }
 }
@@ -33,7 +43,7 @@ impl ProviderKind {
 /// `base_url` is the web root the user sees, without trailing slash
 /// (`https://github.com`, `https://gitlab.example.com`, `https://dev.azure.com`,
 /// or an Azure DevOps Server collection URL). Providers derive their API roots from it
-/// (GitHub Enterprise: `{base}/api/v3`, GitLab: `{base}/api/v4`).
+/// (GitHub Enterprise and GitBucket: `{base}/api/v3`, GitLab: `{base}/api/v4`).
 ///
 /// `organizations` scope listings: GitHub owners (orgs or users), GitLab group paths,
 /// Azure DevOps organizations. Azure DevOps Services needs at least one; for GitHub and
