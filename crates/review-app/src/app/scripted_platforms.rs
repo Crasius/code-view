@@ -128,7 +128,9 @@ impl PlatformScript {
         let base = &self.connection.base_url;
         let web_url = match kind {
             ProviderKind::AzureDevOps => format!("{base}/Web/_git/site/pullrequest/{number}"),
-            ProviderKind::GitHub => format!("{base}/{repository}/pull/{number}"),
+            ProviderKind::GitHub | ProviderKind::GitBucket => {
+                format!("{base}/{repository}/pull/{number}")
+            }
             ProviderKind::GitLab => format!("{base}/{repository}/-/merge_requests/{number}"),
         };
         PullRequestSummary {

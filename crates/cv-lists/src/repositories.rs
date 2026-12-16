@@ -597,7 +597,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             kind,
-            base_url: kind.default_base_url().into(),
+            base_url: kind.default_base_url().expect("a cloud platform").into(),
             organizations: Vec::new(),
             token: None,
         };
@@ -659,7 +659,7 @@ mod tests {
         {
             let connection = Connection {
                 name: name.into(),
-                ..samples::connection(id, kind, kind.default_base_url())
+                ..samples::connection(id, kind, kind.default_base_url().expect("a cloud platform"))
             };
             services.connections.upsert(connection).expect("the test profile keeps connections");
         }

@@ -18,6 +18,7 @@ pub const BRANCH_LIMIT: usize = 100;
 
 /// What a platform supports beyond the shared minimum, so the UI only offers what works.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "independent features a platform has or lacks")]
 pub struct Capabilities {
     /// Votes the current user can cast. Contains [`ReviewVote::None`] when "reset my vote" works.
     pub votes: Vec<ReviewVote>,

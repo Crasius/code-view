@@ -18,6 +18,8 @@
 //!   GitLab allows few GraphQL requests an hour, which the line counts already spend).
 //! - Azure DevOps: one request per pull request for its policy evaluations (with a token: policies
 //!   need sign-in even on public projects).
+//! - GitBucket: one request per pull request for its head commit's statuses (also without a
+//!   token: they are as readable as the repository).
 //!
 //! One rule renews the answers, whatever relisted the row (Refresh, a revisit, the beat, a warm, a
 //! catch-up with another page's answer): a row whose card's listing answered after the held

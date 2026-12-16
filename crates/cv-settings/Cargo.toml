@@ -44,6 +44,7 @@ review-git.workspace = true
 review-store.workspace = true
 # The token guides of each platform's setup (src/onboarding/guides.rs).
 provider-azure.workspace = true
+provider-gitbucket.workspace = true
 provider-github.workspace = true
 provider-gitlab.workspace = true
 egui.workspace = true

@@ -17,6 +17,8 @@
 //!   network), else, for pull requests of at most `AUTO_COUNT_FILES` files, by preparing the
 //!   mirror the way the pull request's page does: opening it then finds commits, blobs and the file
 //!   list ready. Larger ones wait for "Count lines".
+//! - GitBucket reports neither lines nor files: the lines from git, from the local mirror when it
+//!   holds both commits, else when the user asks ("Count lines"), which prepares the mirror.
 //! - GitHub rows of a repository's REST listing wait for "Count lines" (one request each).
 //!
 //! Favorites (pull requests of a starred repository) are always counted on their own, whatever
@@ -143,7 +145,7 @@ fn plan(row: &StatRow) -> Plan {
         ProviderKind::GitLab if row.has_token || row.is_favorite => Plan::Batch,
         // Without a token the files are unknown and nothing is fetched, but a mirror that holds
         // everything still counts the lines for free.
-        ProviderKind::AzureDevOps => Plan::PerPullRequest,
+        ProviderKind::AzureDevOps | ProviderKind::GitBucket => Plan::PerPullRequest,
         // A favorite's row of a repository's REST listing: one request for it.
         ProviderKind::GitHub if row.is_favorite => Plan::PerPullRequest,
         ProviderKind::GitLab | ProviderKind::GitHub => Plan::OnRequest,
@@ -347,6 +349,9 @@ fn why(row: &StatRow, was_asked: bool) -> String {
         ProviderKind::GitHub => {
             "GitHub lists a repository's pull requests without line counts; counting asks for this pull request once."
         }
+        ProviderKind::GitBucket => {
+            "GitBucket doesn't report line counts; counting fetches the pull request's commits once and is reused when you open it."
+        }
     };
     text.to_owned()
 }
@@ -387,7 +392,9 @@ pub fn count(
     }
     match row.kind {
         ProviderKind::GitLab => start_batch(services, row, &project_rows(row), false),
-        ProviderKind::AzureDevOps | ProviderKind::GitHub => start_single(services, row, true),
+        ProviderKind::AzureDevOps | ProviderKind::GitHub | ProviderKind::GitBucket => {
+            start_single(services, row, true);
+        }
     }
 }
 
@@ -420,7 +427,7 @@ fn start_batch(
     services.diff_stats.start(&rows, is_automatic, asked, load);
 }
 
-/// One pull request. Azure DevOps counts from git (see the module docs); `force` (the user asked)
+/// One pull request. Azure DevOps and GitBucket count from git (see the module docs); `force` (the user asked)
 /// and a favorite prepare the mirror whatever the size, without asking for the files first.
 fn start_single(services: &mut Services, row: &StatRow, force: bool) {
     let Some(provider) = services.provider(&row.connection_id) else {
@@ -433,7 +440,7 @@ fn start_single(services: &mut Services, row: &StatRow, force: bool) {
     load.start(
         &services.background,
         http::in_class(class(!force), async move {
-            if task_row.kind == ProviderKind::AzureDevOps {
+            if matches!(task_row.kind, ProviderKind::AzureDevOps | ProviderKind::GitBucket) {
                 count_from_git(provider.as_ref(), &mirrors, &task_row, whatever_the_size).await
             } else {
                 Ok(Outcome::counted(

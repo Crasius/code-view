@@ -35,7 +35,7 @@
 //! | Forward                             | `ARROW_RIGHT`             | Alt+Right     |
 //! | Refresh, reload, retry, check again | `ARROW_CLOCKWISE`         | F5 (pages)    |
 //! | Rerun pipeline jobs                 | `ARROWS_CLOCKWISE`        |               |
-//! | Open on GitHub / GitLab / Azure DevOps | platform mark (`provider_icon::glyph`) |  |
+//! | Open on GitHub / GitLab / Azure DevOps / GitBucket | platform mark (`provider_icon::glyph`) |  |
 //! | Open externally (docs, token page)  | `ARROW_SQUARE_OUT`        |               |
 //! | Copy text, path or command          | `COPY`                    |               |
 //! | Copy link                           | `LINK`                    |               |
@@ -279,6 +279,9 @@ pub const MUSIC_NOTES: &str = "\u{E340}";
 pub const NOTEBOOK: &str = "\u{E34E}";
 pub const PACKAGE: &str = "\u{E390}";
 pub const PAINT_BRUSH: &str = "\u{E6F0}";
+/// GitBucket's mark (Phosphor has no GitBucket logo, so its paint bucket stands in); drawn only
+/// through `cv_widgets::provider_icon`, which reads this glyph as GitBucket's token.
+pub const PAINT_BUCKET: &str = "\u{E392}";
 pub const PALETTE: &str = "\u{E6C8}";
 pub const PAPER_PLANE_RIGHT: &str = "\u{E396}";
 pub const PAPER_PLANE_TILT: &str = "\u{E398}";

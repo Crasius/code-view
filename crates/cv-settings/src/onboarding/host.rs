@@ -12,7 +12,7 @@ pub(crate) enum Hosting {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedHost {
     pub base_url: String,
-    /// Azure DevOps organization (Services) or collection (Server); `None` for GitHub and GitLab.
+    /// Azure DevOps organization (Services) or collection (Server); `None` for the others.
     pub organization: Option<String>,
 }
 
@@ -33,36 +33,40 @@ impl ResolvedHost {
     }
 }
 
-pub(crate) fn cloud_label(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::GitHub => "GitHub.com",
-        ProviderKind::GitLab => "GitLab.com",
-        ProviderKind::AzureDevOps => "Azure DevOps Services",
-    }
+/// The hostings the host step offers for `kind`, each with its title and detail; `None` for a
+/// platform that is self-hosted only (GitBucket), whose host step asks only for the server.
+pub(crate) fn hostings(kind: ProviderKind) -> Option<[(Hosting, &'static str, &'static str); 2]> {
+    let (cloud, cloud_detail, server, server_detail) = match kind {
+        ProviderKind::GitHub => (
+            "GitHub.com",
+            "github.com, including GitHub Enterprise Cloud organizations",
+            "GitHub Enterprise Server",
+            "Your company's own GitHub server",
+        ),
+        ProviderKind::GitLab => {
+            ("GitLab.com", "gitlab.com", "Self-managed GitLab", "Your company's own GitLab server")
+        }
+        ProviderKind::AzureDevOps => (
+            "Azure DevOps Services",
+            "dev.azure.com and *.visualstudio.com organizations",
+            "Azure DevOps Server",
+            "On-premises Azure DevOps Server or Team Foundation Server",
+        ),
+        ProviderKind::GitBucket => return None,
+    };
+    Some([(Hosting::Cloud, cloud, cloud_detail), (Hosting::SelfHosted, server, server_detail)])
 }
 
-pub(crate) fn cloud_detail(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::GitHub => "github.com, including GitHub Enterprise Cloud organizations",
-        ProviderKind::GitLab => "gitlab.com",
-        ProviderKind::AzureDevOps => "dev.azure.com and *.visualstudio.com organizations",
-    }
+/// Where `connection` is hosted: the cloud when its web root is the platform's public host.
+pub(crate) fn hosting_of(connection: &review_core::Connection) -> Hosting {
+    let cloud = connection.kind.default_base_url();
+    let is_cloud = cloud.is_some_and(|cloud| connection.base_url().eq_ignore_ascii_case(cloud));
+    if is_cloud { Hosting::Cloud } else { Hosting::SelfHosted }
 }
 
-pub(crate) fn self_hosted_label(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::GitHub => "GitHub Enterprise Server",
-        ProviderKind::GitLab => "Self-managed GitLab",
-        ProviderKind::AzureDevOps => "Azure DevOps Server",
-    }
-}
-
-pub(crate) fn self_hosted_detail(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::GitHub => "Your company's own GitHub server",
-        ProviderKind::GitLab => "Your company's own GitLab server",
-        ProviderKind::AzureDevOps => "On-premises Azure DevOps Server or Team Foundation Server",
-    }
+/// The hosting a newly picked `kind` starts on: self-hosted for a platform without a cloud.
+pub(crate) fn first_hosting(kind: ProviderKind, current: Hosting) -> Hosting {
+    if hostings(kind).is_some() { current } else { Hosting::SelfHosted }
 }
 
 /// Label and example of the one field the host step asks for.
@@ -76,12 +80,14 @@ pub(crate) fn field(kind: ProviderKind, hosting: Hosting) -> (&'static str, &'st
         }
         (ProviderKind::GitHub, _) => ("Server URL", "https://github.example.com"),
         (ProviderKind::GitLab, _) => ("Server URL", "https://gitlab.example.com"),
+        (ProviderKind::GitBucket, _) => ("Server URL", "https://git.example.com/gitbucket"),
     }
 }
 
 /// The host step needs no input for GitHub.com and GitLab.com.
 pub(crate) fn needs_input(kind: ProviderKind, hosting: Hosting) -> bool {
-    kind == ProviderKind::AzureDevOps || hosting == Hosting::SelfHosted
+    matches!(kind, ProviderKind::AzureDevOps | ProviderKind::GitBucket)
+        || hosting == Hosting::SelfHosted
 }
 
 pub(crate) fn resolve(
@@ -90,11 +96,14 @@ pub(crate) fn resolve(
     input: &str,
 ) -> Result<ResolvedHost, String> {
     let input = input.trim();
-    match (kind, hosting) {
-        (ProviderKind::GitHub | ProviderKind::GitLab, Hosting::Cloud) => {
-            Ok(ResolvedHost { base_url: kind.default_base_url().to_owned(), organization: None })
+    let cloud = kind.default_base_url().filter(|_| hosting == Hosting::Cloud);
+    match (kind, cloud) {
+        (ProviderKind::GitHub | ProviderKind::GitLab, Some(cloud)) => {
+            Ok(ResolvedHost { base_url: cloud.to_owned(), organization: None })
         }
-        (ProviderKind::GitHub | ProviderKind::GitLab, Hosting::SelfHosted) => {
+        // GitBucket has no cloud host: its server's web root, path prefix included
+        // (`https://host/gitbucket`).
+        (ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket, _) => {
             let url = web_root(input)?;
             let url = ["/api/v3", "/api/v4", "/api/graphql", "/api"]
                 .iter()
@@ -102,11 +111,11 @@ pub(crate) fn resolve(
                 .map_or(url.clone(), str::to_owned);
             Ok(ResolvedHost { base_url: url, organization: None })
         }
-        (ProviderKind::AzureDevOps, Hosting::Cloud) => Ok(ResolvedHost {
-            base_url: kind.default_base_url().to_owned(),
+        (ProviderKind::AzureDevOps, Some(cloud)) => Ok(ResolvedHost {
+            base_url: cloud.to_owned(),
             organization: Some(services_organization(input)?),
         }),
-        (ProviderKind::AzureDevOps, Hosting::SelfHosted) => {
+        (ProviderKind::AzureDevOps, None) => {
             let url = web_root(input)?;
             let (scheme, rest) = url.split_once("://").unwrap_or(("https", &url));
             let Some((server, collection)) = rest.rsplit_once('/') else {
@@ -235,6 +244,22 @@ mod tests {
             "https://gitlab.com"
         );
         assert!(resolve(ProviderKind::GitHub, Hosting::SelfHosted, " ").is_err());
+    }
+
+    #[test]
+    fn gitbucket_needs_its_server_and_keeps_a_path_prefix() {
+        for hosting in [Hosting::Cloud, Hosting::SelfHosted] {
+            assert_eq!(
+                resolved(ProviderKind::GitBucket, hosting, "git.example.com/gitbucket/api/v3/"),
+                ("https://git.example.com/gitbucket".to_owned(), None)
+            );
+            assert!(
+                resolve(ProviderKind::GitBucket, hosting, "").is_err(),
+                "no cloud to fall back to"
+            );
+        }
+        assert!(needs_input(ProviderKind::GitBucket, Hosting::Cloud));
+        assert!(hostings(ProviderKind::GitBucket).is_none(), "no choice between hostings");
     }
 
     #[test]

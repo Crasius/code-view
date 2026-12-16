@@ -185,6 +185,11 @@ mod tests {
         );
         assert_eq!(both.login_for(ProviderKind::GitLab, "gitlab.com", Hosting::Cloud), None);
         assert_eq!(
+            both.login_for(ProviderKind::GitBucket, "git.example.com", Hosting::SelfHosted),
+            None,
+            "GitBucket has no sign-in tool"
+        );
+        assert_eq!(
             CliTools::default().login_for(ProviderKind::GitHub, "github.com", Hosting::Cloud),
             None
         );

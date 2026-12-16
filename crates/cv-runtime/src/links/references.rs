@@ -1,6 +1,6 @@
 //! Shorthand references in plain text, as each platform links them:
 //!
-//! - GitHub: `#12` (issue or pull request of this repository), `owner/repo#12`.
+//! - GitHub and GitBucket: `#12` (issue or pull request of this repository), `owner/repo#12`.
 //! - GitLab: `#12` (issue), `!12` (merge request), `group/project#12`, `group/sub/project!12`.
 //! - Azure DevOps: `#12` (work item), `!12` (pull request).
 //!
@@ -22,8 +22,9 @@ pub fn find(text: &str, platform: ProviderKind) -> Vec<Range<usize>> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut index = 0;
+    let has_bang = matches!(platform, ProviderKind::GitLab | ProviderKind::AzureDevOps);
     while let Some(&marker) = bytes.get(index) {
-        let is_marker = marker == b'#' || (marker == b'!' && platform != ProviderKind::GitHub);
+        let is_marker = marker == b'#' || (marker == b'!' && has_bang);
         if !is_marker {
             index += 1;
             continue;
@@ -82,7 +83,7 @@ fn reference_start(text: &str, marker: usize, platform: ProviderKind) -> Option<
         !segment.is_empty() && !segment.starts_with('.') && !segment.ends_with('.')
     };
     let fits = match platform {
-        ProviderKind::GitHub => segments.len() == 2,
+        ProviderKind::GitHub | ProviderKind::GitBucket => segments.len() == 2,
         ProviderKind::GitLab => segments.len() >= 2,
         ProviderKind::AzureDevOps => false,
     };
@@ -148,7 +149,7 @@ pub fn ticket_keys(text: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
-    use review_core::ProviderKind::{AzureDevOps, GitHub, GitLab};
+    use review_core::ProviderKind::{AzureDevOps, GitBucket, GitHub, GitLab};
 
     use super::{find, ticket_keys};
 
@@ -165,6 +166,11 @@ mod tests {
         assert_eq!(refs("!12 is not a GitHub reference", GitHub), Vec::<&str>::new());
         assert_eq!(refs("a/b/c#4 has too many segments", GitHub), Vec::<&str>::new());
         assert_eq!(refs("my-org/my.repo#12", GitHub), ["my-org/my.repo#12"]);
+    }
+
+    #[test]
+    fn gitbucket_references_read_like_github() {
+        assert_eq!(refs("Fixes #59 and acme/site#3, not !12", GitBucket), ["#59", "acme/site#3"]);
     }
 
     #[test]

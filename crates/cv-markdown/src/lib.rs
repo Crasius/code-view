@@ -471,7 +471,9 @@ fn dialect_source(text: &str, platform: Option<ProviderKind>) -> Option<String> 
     let visible = mermaid::containers_as_fences(&visible);
     let source = match platform {
         Some(ProviderKind::AzureDevOps) => azure_headings(&visible),
-        Some(ProviderKind::GitHub | ProviderKind::GitLab) | None => visible,
+        Some(ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket) | None => {
+            visible
+        }
     };
     Some(source.into_owned())
 }

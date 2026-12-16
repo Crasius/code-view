@@ -575,7 +575,11 @@ fn remote(scratch: &ScratchDir) -> Fixture {
 fn connection(id: &str) -> Connection {
     Connection {
         name: "Local".to_owned(),
-        ..samples::connection(id, ProviderKind::GitHub, ProviderKind::GitHub.default_base_url())
+        ..samples::connection(
+            id,
+            ProviderKind::GitHub,
+            ProviderKind::GitHub.default_base_url().expect("a cloud platform"),
+        )
     }
 }
 

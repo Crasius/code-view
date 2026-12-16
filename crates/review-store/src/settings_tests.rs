@@ -110,6 +110,7 @@ fn customized() -> AppSettings {
             github: CommentEditor::Markdown,
             gitlab: CommentEditor::Markdown,
             azure_devops: CommentEditor::Rich,
+            gitbucket: CommentEditor::Rich,
         },
         checkouts: customized_checkouts(),
         repositories_connection: Some("ado-work".to_owned()),

@@ -124,7 +124,9 @@ fn texts(notice: &RateLimited, platform: &str, probe: ProbeState) -> (String, St
         Api::GraphQl => {
             let what = match notice.connection.kind {
                 ProviderKind::GitLab => "row statuses, line counts and pipeline job dependencies",
-                ProviderKind::GitHub | ProviderKind::AzureDevOps => "lists and details",
+                ProviderKind::GitHub | ProviderKind::AzureDevOps | ProviderKind::GitBucket => {
+                    "lists and details"
+                }
             };
             (
                 format!(
@@ -140,16 +142,17 @@ fn texts(notice: &RateLimited, platform: &str, probe: ProbeState) -> (String, St
     }
 }
 
-/// The platform's limits, retry now (shown disabled only while its probe is out: armed, it stays
-/// usable), and for an anonymous connection: add a token.
+/// The platform's limits where it documents them, retry now (shown disabled only while its probe
+/// is out: armed, it stays usable), and for an anonymous connection: add a token.
 fn actions(ui: &mut Ui, notice: &RateLimited, platform: &str, is_probing: bool) {
-    let docs = rate_limit_docs(&notice.connection);
-    let docs_label = format!("Open {platform} rate limit docs");
-    if buttons::secondary_icon(ui, icons::ARROW_SQUARE_OUT, &docs_label)
-        .on_hover_text(docs)
-        .clicked()
-    {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(docs));
+    if let Some(docs) = rate_limit_docs(&notice.connection) {
+        let docs_label = format!("Open {platform} rate limit docs");
+        if buttons::secondary_icon(ui, icons::ARROW_SQUARE_OUT, &docs_label)
+            .on_hover_text(docs)
+            .clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(docs));
+        }
     }
     if is_probing {
         ui.add_enabled_ui(false, |ui| {

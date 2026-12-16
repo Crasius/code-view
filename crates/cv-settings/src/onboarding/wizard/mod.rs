@@ -178,9 +178,7 @@ impl Wizard {
     }
 
     pub(crate) fn edit(connection: &Connection, cli_tools: CliTools, start: EditStart) -> Self {
-        let is_cloud =
-            connection.base_url().eq_ignore_ascii_case(connection.kind.default_base_url());
-        let hosting = if is_cloud { Hosting::Cloud } else { Hosting::SelfHosted };
+        let hosting = host::hosting_of(connection);
         let first_organization = connection.organizations.first().cloned().unwrap_or_default();
         let host_input = match (connection.kind, hosting) {
             (ProviderKind::AzureDevOps, Hosting::Cloud) => first_organization,
@@ -314,7 +312,7 @@ impl Wizard {
 
     fn step_labels(&self) -> [&'static str; 5] {
         let scope = match self.kind {
-            ProviderKind::GitLab => "Groups",
+            ProviderKind::GitLab | ProviderKind::GitBucket => "Groups",
             ProviderKind::AzureDevOps if self.hosting == Hosting::SelfHosted => "Collections",
             _ => "Organizations",
         };
@@ -415,7 +413,8 @@ impl Wizard {
     fn guide_at(&self, host: &ResolvedHost) -> TokenGuide {
         let owner = self.selected.first().map(String::as_str);
         let organization = host.organization.as_deref().or(owner);
-        guides::token_guide(self.kind, &host.base_url, organization)
+        let login = self.report().and_then(|report| report.user.login.as_deref());
+        guides::token_guide(self.kind, &host.base_url, organization, login)
     }
 
     /// Where a new token with the recommended settings is created on `host`.
@@ -510,6 +509,7 @@ impl Wizard {
     fn select_kind(&mut self, kind: ProviderKind) {
         if kind != self.kind {
             self.kind = kind;
+            self.hosting = host::first_hosting(kind, self.hosting);
             self.host_input.clear();
             self.ticked.clear();
             self.reset_token();

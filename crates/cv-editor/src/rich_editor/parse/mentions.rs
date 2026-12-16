@@ -108,7 +108,8 @@ fn mention_key_len(rest: &str, platform: ProviderKind) -> Option<usize> {
     if !rest.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric()) {
         return None;
     }
-    let allows_dot = platform == ProviderKind::GitLab;
+    // GitLab and GitBucket user names may hold dots.
+    let allows_dot = matches!(platform, ProviderKind::GitLab | ProviderKind::GitBucket);
     let len = rest
         .find(|ch: char| {
             !(ch.is_ascii_alphanumeric()

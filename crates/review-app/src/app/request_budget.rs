@@ -302,7 +302,7 @@ fn an_azure_cli_sign_in_that_lapses_while_minimized_keeps_its_list_current() {
         ..samples::connection(
             "ado",
             ProviderKind::AzureDevOps,
-            ProviderKind::AzureDevOps.default_base_url(),
+            ProviderKind::AzureDevOps.default_base_url().expect("a cloud platform"),
         )
     };
     let host = sign_ins.clone();
