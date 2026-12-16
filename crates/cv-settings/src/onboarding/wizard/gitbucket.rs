@@ -5,7 +5,9 @@
 
 use cv_runtime::background::{Task, TaskPoll};
 use cv_services::Services;
-use review_core::{Connection, ProblemAction, SignInFailure};
+use review_core::{Connection, ProblemAction, ProviderKind, SignInFailure};
+
+use super::Wizard;
 
 #[derive(Default)]
 pub(super) struct OneStep {
@@ -114,5 +116,48 @@ impl OneStep {
         };
         self.task = None;
         made
+    }
+}
+
+/// GitBucket's password in the wizard: the one-step sign-in, the check of a password typed alone,
+/// and which password the connection keeps.
+impl Wizard {
+    /// The password the connection is saved with: GitBucket's only, when kept; the one the
+    /// one-step sign-in or the password check proved, or else the stored one. A typed password
+    /// GitBucket did not accept is never saved: a refused one would only fail every image again.
+    pub(super) fn password(&self) -> Option<String> {
+        if self.kind != ProviderKind::GitBucket || !self.keeps_password {
+            return None;
+        }
+        if let Some(password) = &self.one_step.password {
+            return Some(password.clone());
+        }
+        self.existing.as_ref().and_then(|connection| connection.password().map(str::to_owned))
+    }
+
+    /// A password is typed that no sign-in or check proved yet.
+    pub(super) fn typed_password_is_unproven(&self) -> bool {
+        !self.password_input.is_empty()
+            && self.one_step.password.as_deref() != Some(self.password_input.as_str())
+    }
+
+    /// GitBucket's step offers the one-step sign-in with username and password; opened for the
+    /// password alone (the token is fine), it does not.
+    pub(super) fn signs_in_with_password(&self) -> bool {
+        self.kind == ProviderKind::GitBucket && !self.for_password
+    }
+
+    /// GitBucket's one-step sign-in with the typed username and password ([`OneStep::start`]).
+    pub(super) fn start_password_sign_in(&mut self, services: &Services) {
+        if let Some(draft) = self.draft(services) {
+            self.one_step.start(services, &draft, self.password_input.clone());
+        }
+    }
+
+    /// Opened for the password alone: checks the typed one ([`OneStep::check`]).
+    pub(super) fn start_password_check(&mut self, services: &Services) {
+        if let Some(draft) = self.draft(services) {
+            self.one_step.check(services, &draft, self.password_input.clone());
+        }
     }
 }
