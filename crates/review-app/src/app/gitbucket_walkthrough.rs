@@ -1,18 +1,21 @@
 //! A GitBucket pull request, offline: a GitBucket connection with a path prefix answered by a
-//! scripted provider with GitBucket's capabilities (no votes, no resolving, no reviewers, merge,
-//! squash and rebase) and a local git origin. Comments on diff lines, the merge state and marking a
-//! draft ready go through GitBucket's web pages, which need the connection's password: the script
-//! declares them as the provider does with and without one. Pull request 1 has one general comment
-//! and merges; GitBucket refuses to merge 2, which has conflicts.
+//! scripted provider with GitBucket's capabilities (no votes, no resolving, its assignees as the
+//! reviewers, merge, squash and rebase) and a local git origin. Comments on diff lines, the merge
+//! state, marking a draft ready and changing the assignees go through GitBucket's web pages, which
+//! need the connection's password: the script declares them as the provider does with and without
+//! one. Pull request 1 has one general comment, is assigned to dave, and merges; GitBucket refuses
+//! to merge 2, which has conflicts.
 //!
 //! Without the password, checks that the page offers only what GitBucket can do: no vote button,
-//! no Reviewers card, no "Add me as reviewer", no thread status, Resolve or Active/Resolved filter,
+//! the Reviewers card names the assignee read only (no vote, no add, no remove, no "Add me as
+//! reviewer"), no thread status, Resolve or Active/Resolved filter,
 //! no draft entries in the header menu, no auto-merge and no "Add comment" on diff lines, where a
 //! quiet strip leads to the password instead; while a general comment posts, the labels can be
 //! edited, the header offers "Close" and the merge button merges. The merge card says the merge
 //! state needs the password and leads to it, and a refused merge shows on the button. With the
 //! password, a comment written on a diff line posts with its anchor and shows as a thread on the
-//! line, the card tells the merge state, and a draft offers "Publish" only. Pull request 3 embeds an attachment GitBucket shows to signed-in browsers only: with
+//! line, the card tells the merge state, and a draft offers "Publish" only; the list row names the
+//! assignee, and the Reviewers card assigns and unassigns. Pull request 3 embeds an attachment GitBucket shows to signed-in browsers only: with
 //! no password saved, its card says why in full, leading with the browser, and offers "Add
 //! password", which opens the sign-in step at the password field. Pull request 4 embeds two
 //! whose sign-in GitBucket refused: the access banner says so once, and its fix opens the step at the password too.
@@ -29,7 +32,8 @@ use review_core::listing::ListAsk;
 use review_core::{
     AccessProblem, Capabilities, Connection, DraftToggle, GitRemote, MergeOptions, MergeStatus,
     MergeStrategy, NewThread, ProblemAction, ProviderError, ProviderKind, PullRequestDetail,
-    PullRequestSummary, Result, ReviewThread, RunningLogs, ThreadComment, ThreadStatus,
+    PullRequestSummary, Result, ReviewThread, ReviewVote, Reviewer, RunningLogs, ThreadComment,
+    ThreadStatus, UserIdentity,
 };
 
 use super::ReviewApp;
@@ -73,19 +77,22 @@ static WITHOUT_PASSWORD: LazyLock<Capabilities> = LazyLock::new(|| Capabilities 
 /// What GitBucket can do with the password, through its web pages.
 static WITH_PASSWORD: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     line_comments: true,
+    reviewers: true,
     draft_toggle: DraftToggle::PublishOnly,
     needs_password: false,
     ..WITHOUT_PASSWORD.clone()
 });
 
-/// The comments, merges and draft toggles the scripted provider was asked for, and the line
-/// comments it keeps.
+/// The comments, merges, draft toggles and assignee changes the scripted provider was asked for,
+/// and the line comments and assignees of pull request 1 it keeps.
 #[derive(Default)]
 struct Calls {
     comments: Mutex<Vec<NewThread>>,
     merges: Mutex<Vec<MergeOptions>>,
     drafts: Mutex<Vec<bool>>,
     line_threads: Mutex<Vec<ReviewThread>>,
+    assignees: Mutex<Vec<String>>,
+    assignee_changes: Mutex<Vec<String>>,
 }
 
 #[test]
@@ -102,7 +109,12 @@ fn gitbucket_pull_request_offers_only_what_gitbucket_can_do() {
     for label in ["Approve", "More votes", self_review::LABEL, "Resolve", "Reopen"] {
         assert!(!button(&harness, label), "no {label:?} on GitBucket");
     }
-    assert!(!shows(&harness, "Reviewers"), "no Reviewers card");
+    // The assignee is GitBucket's reviewer: named without a vote, changed only with the password.
+    assert!(shows(&harness, "Reviewers") && shows(&harness, "Reviewer dave"), "the assignee shows");
+    assert!(!has(&harness, "No vote"), "GitBucket's assignees vote on nothing");
+    for label in ["Add reviewer", "Remove reviewer"] {
+        assert!(!button(&harness, label), "no {label:?} without the password");
+    }
     assert!(!has(&harness, "All 1"), "no Active/Resolved filter without resolving");
     assert!(
         harness.query_by_label("Status: Active").is_none(),
@@ -288,6 +300,40 @@ fn with_the_password_the_merge_state_shows_and_a_draft_can_be_published() {
     wait_until(&mut harness, "the conflicts", |harness| has(harness, "Merge conflicts"));
 }
 
+/// GitBucket's assignees are its reviewers: the list row names the assignee, and with the password
+/// the Reviewers card assigns a login typed into it and unassigns with a row's remove button.
+#[test]
+fn with_the_password_assignees_show_in_the_list_and_change_on_the_page() {
+    let scratch = ScratchDir::new("gitbucket-assignees");
+    let (mut harness, calls) = start_with(&scratch, [1280.0, 860.0], &WITH_PASSWORD);
+    harness.state_mut().navigator.go(Route::RepositoryPullRequests {
+        connection_id: CONNECTION.to_owned(),
+        repository_key: REPOSITORY.to_owned(),
+    });
+    harness.step();
+    wait_until(&mut harness, "the row's assignee", |harness| {
+        harness.query_by_role_and_label(Role::Button, "Assignees of #1\ndave").is_some()
+    });
+    assert!(!has(&harness, "Approvals of #1"), "GitBucket's assignees vote on nothing");
+
+    open(&mut harness, 1);
+    wait_until(&mut harness, "the assignee on the page", |harness| shows(harness, "Reviewer dave"));
+    assert!(!has(&harness, "No vote"), "no vote under an assignee");
+    type_into(&mut harness, "Add reviewer", "carol");
+    harness.key_press(egui::Key::Enter);
+    wait_until(&mut harness, "carol assigned", |harness| shows(harness, "Reviewer carol"));
+
+    let dave = harness.get_by_label("Reviewer dave").rect();
+    let remove = harness
+        .query_all_by_role_and_label(Role::Button, "Remove reviewer")
+        .map(|node| node.rect())
+        .find(|rect| dave.contains_rect(*rect))
+        .expect("dave's remove button");
+    harness.click_at(remove);
+    wait_until(&mut harness, "dave unassigned", |harness| !shows(harness, "Reviewer dave"));
+    assert_eq!(*calls.assignee_changes.lock().unwrap(), ["add carol", "remove id-dave"]);
+}
+
 /// Without the password GitBucket tells no merge state: the card says the state needs it and
 /// leads to it, whole at the smallest window, and a merge GitBucket refuses shows on the button
 /// while the card claims no other state.
@@ -463,6 +509,7 @@ fn start_with(
     capabilities: &'static Capabilities,
 ) -> (Harness<'static, ReviewApp>, Arc<Calls>) {
     let calls = Arc::new(Calls::default());
+    calls.assignees.lock().unwrap().push("dave".to_owned());
     let script_calls = calls.clone();
     let origin = origin(scratch);
     let connection = Connection {
@@ -513,6 +560,30 @@ impl GitBucketScript {
     }
 }
 
+impl GitBucketScript {
+    /// Pull request `number` as GitBucket's provider reads it: every assignee a reviewer without a
+    /// vote.
+    fn summary(&self, number: u64) -> PullRequestSummary {
+        let assignees =
+            if number == 1 { self.calls.assignees.lock().unwrap().clone() } else { Vec::new() };
+        let reviewers = assignees
+            .iter()
+            .map(|login| Reviewer {
+                identity: UserIdentity {
+                    id: format!("id-{login}"),
+                    display_name: login.clone(),
+                    login: Some(login.clone()),
+                    avatar_url: None,
+                },
+                vote: ReviewVote::None,
+                is_required: false,
+                is_group: false,
+            })
+            .collect();
+        PullRequestSummary { reviewers, ..summary(number) }
+    }
+}
+
 fn summary(number: u64) -> PullRequestSummary {
     let title = if number == 1 { "Rename the login page" } else { "Blocked change" };
     PullRequestSummary {
@@ -550,7 +621,7 @@ impl Script for GitBucketScript {
     }
 
     async fn rows(&self, _ask: &ListAsk) -> Result<Vec<PullRequestSummary>> {
-        Ok((1..=2).map(summary).collect())
+        Ok((1..=2).map(|number| self.summary(number)).collect())
     }
 
     async fn pull_request(&self, _repo: &str, number: u64) -> Result<PullRequestDetail> {
@@ -558,7 +629,7 @@ impl Script for GitBucketScript {
         let is_draft =
             self.has_password() && number == 1 && self.calls.drafts.lock().unwrap().is_empty();
         Ok(PullRequestDetail {
-            summary: PullRequestSummary { is_draft, ..summary(number) },
+            summary: PullRequestSummary { is_draft, ..self.summary(number) },
             description: if number == 3 {
                 format!("The new page:\n\n![shot]({ATTACHMENT})")
             } else if number == 4 {
@@ -627,6 +698,19 @@ impl Script for GitBucketScript {
         };
         threads.push(line.clone());
         Ok(line)
+    }
+
+    /// GitBucket's provider assigns through the page's sidebar form.
+    async fn add_reviewer(&self, _repo: &str, _number: u64, user: &str) -> Result<()> {
+        self.calls.assignee_changes.lock().unwrap().push(format!("add {user}"));
+        self.calls.assignees.lock().unwrap().push(user.to_owned());
+        Ok(())
+    }
+
+    async fn remove_reviewer(&self, _repo: &str, _number: u64, reviewer_id: &str) -> Result<()> {
+        self.calls.assignee_changes.lock().unwrap().push(format!("remove {reviewer_id}"));
+        self.calls.assignees.lock().unwrap().retain(|login| format!("id-{login}") != reviewer_id);
+        Ok(())
     }
 
     async fn set_draft(&self, _repo: &str, _number: u64, is_draft: bool) -> Result<()> {

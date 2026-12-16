@@ -10,7 +10,7 @@
 //! | overview | `reach:{what}:{s}`, then the `found:{key}:{what}:{s}` it names | `repositories.rs` (`reachable`), then `GET /repos/{key}/pulls` each |
 //!
 //! `{s}` is the state filter, `{what}` the role: `all`, `created` (`author={login}`) or `review`
-//! (`assigned={login}`: GitBucket has no reviewers, so a review request is an assignment, as
+//! (`assigned={login}`: GitBucket's assignees are its reviewers, so a review request is an assignment, as
 //! `PullRequestScope::ReviewRequested` reads where a platform has none). A role needs the login,
 //! so its units need a token and fail alone without one. The repository page's "Reviewed by"
 //! adds nothing: GitBucket has no reviews, the page narrows its rows on the client.
@@ -21,8 +21,9 @@
 //!   one unit id has one description, and the two rank apart (`Rest` against `Favorite`).
 //! - Rows: the newest 100 by activity in every state (`pull_requests.rs`, ours), cut when the
 //!   fourth page of 25 is full. They name their author by login (GitBucket has no profile names,
-//!   `author_name: false`), no reviewer (`Asked`, empty: there is none), no checks and no line
-//!   counts; the checks of rows on screen come through `row_statuses`.
+//!   `author_name: false`), every assignee as a reviewer without a vote (`Asked`: GitBucket has no
+//!   reviews, an empty list means nobody is assigned), no checks and no line counts; the checks of
+//!   rows on screen come through `row_statuses`.
 //! - Every answer is the whole unit ([`UnitRows::full`]); a delta load asks the whole unit too,
 //!   since GitBucket has no "updated since" filter.
 

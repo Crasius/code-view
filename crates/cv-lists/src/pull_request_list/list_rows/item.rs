@@ -431,8 +431,9 @@ fn row_menu(
             ui.ctx().copy_text(pull_request.source_branch.clone());
             ui.close();
         }
-        // GitBucket has no reviewers (its provider's `capabilities().reviewers` is off), and a
-        // card knows its connection's platform, not its provider.
+        // GitBucket's reviewers are its assignees, which it changes only with the connection's
+        // password (its provider's `capabilities().reviewers`), and a card knows its connection's
+        // platform, not its provider: the pull request's page offers it where it works.
         if pull_request.state == PullRequestState::Open && kind != ProviderKind::GitBucket {
             ui.separator();
             if self_review::menu_entry(ui, pull_request, ask) {

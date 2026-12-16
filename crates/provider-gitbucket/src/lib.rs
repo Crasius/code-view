@@ -7,10 +7,12 @@
 //! API has no endpoint, GitBucket's own web pages and forms do it, with a web session the
 //! connection's password signs in (`web/`): comments on diff lines with replies, edit and delete
 //! (`line_comments.rs`), the merge state before a merge and marking a draft ready
-//! (`pull_requests/web.rs`). Without a password the [`Capabilities`] keep those writes off and
-//! point to the password (`needs_password`); line comments of a public repository still show.
-//! What neither offers is refused with [`ProviderError::Unsupported`] and hidden: votes,
-//! reviewers, resolving, marking a pull request a draft after opening, auto-merge, CI jobs and logs.
+//! (`pull_requests/web.rs`), adding and removing assignees (`assignees.rs`). GitBucket has no
+//! reviews: its assignees are the reviewers, without votes, read through the API with or without
+//! a password. Without a password the [`Capabilities`] keep those writes off and point to the
+//! password (`needs_password`); line comments of a public repository still show. What neither
+//! offers is refused with [`ProviderError::Unsupported`] and hidden: votes, resolving, marking a
+//! pull request a draft after opening, auto-merge, CI jobs and logs.
 //!
 //! Not overridden on purpose: `revision` keeps the trait's detail plus threads (the API's detail
 //! and comments, the merge guide and the conversation page, about 0.15 s each on a local 4.48.0:
@@ -27,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+mod assignees;
 mod client;
 mod comments;
 mod dto;
@@ -82,7 +85,7 @@ impl GitBucketProvider {
             running_logs: RunningLogs::WhenFinished,
             line_comments: has_web_session,
             thread_status: false,
-            reviewers: false,
+            reviewers: has_web_session,
             draft_toggle: if has_web_session {
                 DraftToggle::PublishOnly
             } else {
@@ -175,12 +178,13 @@ impl Provider for GitBucketProvider {
         unsupported("GitBucket has no approvals or votes.")
     }
 
-    async fn add_reviewer(&self, _repo: &str, _number: u64, _user: &str) -> Result<()> {
-        unsupported("GitBucket has no reviewers.")
+    /// Assigns `user`: GitBucket's assignees are its reviewers.
+    async fn add_reviewer(&self, repo: &str, number: u64, user: &str) -> Result<()> {
+        assignees::add(&self.client, repo, number, user).await
     }
 
-    async fn remove_reviewer(&self, _repo: &str, _number: u64, _reviewer_id: &str) -> Result<()> {
-        unsupported("GitBucket has no reviewers.")
+    async fn remove_reviewer(&self, repo: &str, number: u64, reviewer_id: &str) -> Result<()> {
+        assignees::remove(&self.client, repo, number, reviewer_id).await
     }
 
     async fn threads(&self, repo: &str, number: u64) -> Result<Vec<ReviewThread>> {

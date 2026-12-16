@@ -290,9 +290,17 @@ fn in_vote_order(reviewers: &[Reviewer]) -> Vec<&Reviewer> {
 }
 
 /// The approvals indicator's tooltip and accessible name: a summary of the votes, the approvals
-/// the platform requires, then every reviewer with theirs.
+/// the platform requires, then every reviewer with theirs. GitBucket has no reviews: its reviewers
+/// are the assignees, who vote on nothing, so it names them only.
 pub(super) fn approvals_text(number: &str, votes: Votes<'_>, kind: ProviderKind) -> String {
     let ordered = in_vote_order(votes.reviewers);
+    if kind == ProviderKind::GitBucket {
+        let names = ordered.iter().map(|reviewer| reviewer.identity.display_name.clone());
+        return std::iter::once(format!("Assignees of {number}"))
+            .chain(names)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     let cast = [
         ReviewVote::ChangesRequested,
         ReviewVote::WaitingForAuthor,
@@ -450,6 +458,17 @@ mod tests {
             ),
             "Approvals of !3: 1 approved\nApprovals: missing · 1 of 2 approvals\nAnn: Approved",
             "the rule the platform requires follows the summary"
+        );
+    }
+
+    /// GitBucket's reviewers are its assignees, who vote on nothing: no vote words.
+    #[test]
+    fn gitbucket_names_its_assignees() {
+        let assigned = [reviewer("dave", ReviewVote::None), reviewer("carol", ReviewVote::None)];
+        let votes = Votes { reviewers: &assigned, required: None };
+        assert_eq!(
+            approvals_text("#1", votes, ProviderKind::GitBucket),
+            "Assignees of #1\ndave\ncarol"
         );
     }
 }

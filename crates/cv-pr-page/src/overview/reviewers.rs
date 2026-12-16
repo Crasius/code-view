@@ -18,7 +18,8 @@ const FIELD_MIN_WIDTH: f32 = 96.0;
 /// A reviewer's avatar in the list.
 const AVATAR_SIZE: f32 = 28.0;
 
-/// Reviewer list with votes, plus add/remove when a token is configured.
+/// Reviewer list with votes where the platform has them, plus add/remove when a token is
+/// configured and the platform changes reviewers (GitBucket only with the connection's password).
 #[derive(Default)]
 pub(crate) struct ReviewerEditor {
     new_reviewer: String,
@@ -54,6 +55,9 @@ impl ReviewerEditor {
     ) {
         let palette = theme::palette(ui.ctx());
         self.settle(session, actions);
+        let can_change = session.has_token && session.capabilities.reviewers;
+        // GitBucket's assignees vote on nothing: their rows name them only.
+        let has_votes = !session.capabilities.votes.is_empty();
         let Some(detail) = session.detail.ready() else {
             for _ in 0..3 {
                 ui.horizontal(|ui| {
@@ -64,7 +68,8 @@ impl ReviewerEditor {
             }
             return;
         };
-        let add_me = (detail.summary.state == PullRequestState::Open)
+        let add_me = (detail.summary.state == PullRequestState::Open
+            && session.capabilities.reviewers)
             .then(|| add_me::offer(ui, session, detail, services, actions))
             .flatten();
         let reviewers = &detail.summary.reviewers;
@@ -85,12 +90,12 @@ impl ReviewerEditor {
                 RichText::new(title).size(theme::style::SMALL_SIZE).color(palette.text_secondary),
             );
             for reviewer in group {
-                if reviewer_row(ui, reviewer, session.has_token) {
+                if reviewer_row(ui, reviewer, can_change, has_votes) {
                     removed = Some(reviewer.identity.id.clone());
                 }
             }
             if let Some(name) = pending {
-                skeleton_row(ui, name, session.has_token);
+                skeleton_row(ui, name, can_change, has_votes);
             }
             ui.add_space(theme::style::SPACE_S);
         }
@@ -103,7 +108,9 @@ impl ReviewerEditor {
                 provider.remove_reviewer(&repository, number, &reviewer_id).await
             });
         }
-        self.add_row(ui, session, services, actions, add_clicked, add_me.as_ref());
+        if session.capabilities.reviewers {
+            self.add_row(ui, session, services, actions, add_clicked, add_me.as_ref());
+        }
     }
 
     /// Follows the add in flight: a refused one drops its skeleton (the reason shows where the
@@ -228,8 +235,8 @@ impl ReviewerEditor {
     }
 }
 
-/// Returns true when the remove button was clicked.
-fn reviewer_row(ui: &mut Ui, reviewer: &Reviewer, can_edit: bool) -> bool {
+/// Returns true when the remove button was clicked. `has_votes`: the vote shows under the name.
+fn reviewer_row(ui: &mut Ui, reviewer: &Reviewer, can_edit: bool, has_votes: bool) -> bool {
     let mut is_removed = false;
     let row = row_frame(ui, can_edit, |ui, text_width| {
         avatar::voted(ui, &reviewer.identity, AVATAR_SIZE, reviewer.vote);
@@ -243,7 +250,9 @@ fn reviewer_row(ui: &mut Ui, reviewer: &Reviewer, can_edit: bool) -> bool {
             } else {
                 ui.add(egui::Label::new(name).truncate());
             }
-            ui.label(vote_text(ui, reviewer.vote));
+            if has_votes {
+                ui.label(vote_text(ui, reviewer.vote));
+            }
         });
         if can_edit {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -265,14 +274,16 @@ fn reviewer_row(ui: &mut Ui, reviewer: &Reviewer, can_edit: bool) -> bool {
 
 /// The row of a reviewer being added, as [`reviewer_row`] will draw them without a vote: the
 /// avatar's circle and a bar as wide as each text line, in the same places.
-fn skeleton_row(ui: &mut Ui, name: &str, can_edit: bool) {
+fn skeleton_row(ui: &mut Ui, name: &str, can_edit: bool, has_votes: bool) {
     let row = row_frame(ui, can_edit, |ui, text_width| {
         skeleton::circle(ui, AVATAR_SIZE);
         row::centered_lines(ui, |ui| {
             ui.set_max_width(text_width);
             ui.spacing_mut().item_spacing.y = theme::style::SPACE_LINE;
             text_bar(ui, RichText::new(name).into(), text_width);
-            text_bar(ui, vote_text(ui, ReviewVote::None), text_width);
+            if has_votes {
+                text_bar(ui, vote_text(ui, ReviewVote::None), text_width);
+            }
         });
     });
     let id = ui.scope_id().with("reviewer_row_skeleton");
