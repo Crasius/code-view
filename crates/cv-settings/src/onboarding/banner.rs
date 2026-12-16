@@ -73,7 +73,7 @@ pub fn show(ui: &mut Ui, services: &mut Services) {
                         for action in problem.actions.iter().take(MAX_ACTIONS).rev() {
                             open_button(ui, &action.label, &action.url);
                         }
-                        super::fix_token_button(ui, &connection_id);
+                        super::fix_button(ui, &connection_id, problem.credential);
                     });
                 });
             });

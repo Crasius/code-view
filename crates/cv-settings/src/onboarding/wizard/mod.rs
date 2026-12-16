@@ -4,6 +4,7 @@
 //! connection only reaches the store when the user saves on the last step.
 
 mod access_step;
+mod chrome;
 mod scope_step;
 mod start_steps;
 mod token_step;
@@ -17,7 +18,7 @@ use cv_services::Services;
 use cv_widgets::buttons;
 use egui::{Align, Layout, RichText, Ui};
 use review_core::{
-    AccessProblem, AccessReport, Connection, ProviderKind, ScopeCandidate, TokenGuide,
+    AccessProblem, AccessReport, Connection, Credential, ProviderKind, ScopeCandidate, TokenGuide,
 };
 use review_store::VaultProblem;
 
@@ -25,6 +26,7 @@ use super::cli::{CliLogin, CliTools};
 use super::guides;
 use super::host::{self, Hosting, ResolvedHost};
 use super::parts;
+use chrome::{Fix, failed_callout, footer};
 
 /// Pause after the last keystroke before a pasted or typed token is checked.
 const CHECK_DELAY: Duration = Duration::from_millis(600);
@@ -54,8 +56,10 @@ pub(crate) enum EditStart {
     Token,
     /// Re-run the access check with the stored token.
     Recheck,
-    /// A request was denied at runtime; show why next to the token options.
-    Fix(Option<AccessProblem>),
+    /// A request was denied at runtime; show why next to the token options. The credential asked
+    /// for (or the one the problem names) decides where the sign-in step opens: GitBucket's
+    /// password brings its field into view.
+    Fix(Option<AccessProblem>, Credential),
 }
 
 pub(crate) enum WizardOutcome {
@@ -118,6 +122,14 @@ pub(crate) struct Wizard {
     token_input: String,
     reveals_token: bool,
     token_edited_at: Option<Instant>,
+    /// GitBucket's web sign-in password as typed; empty keeps the stored one.
+    password_input: String,
+    /// The stored password goes when the connection is saved.
+    drops_password: bool,
+    /// The wizard opened for GitBucket's password, which is then the main way, not the token.
+    for_password: bool,
+    /// Until the password field is in view and has focus, after opening for it.
+    wants_password_focus: bool,
     cli_tools: CliTools,
     cli_token: Option<(CliLogin, String)>,
     cli_fetch: Option<(CliLogin, Task<Result<String, String>>)>,
@@ -152,6 +164,10 @@ impl Wizard {
             token_input: String::new(),
             reveals_token: false,
             token_edited_at: None,
+            password_input: String::new(),
+            drops_password: false,
+            for_password: false,
+            wants_password_focus: false,
             cli_tools,
             cli_token: None,
             cli_fetch: None,
@@ -178,9 +194,7 @@ impl Wizard {
     }
 
     pub(crate) fn edit(connection: &Connection, cli_tools: CliTools, start: EditStart) -> Self {
-        let is_cloud =
-            connection.base_url().eq_ignore_ascii_case(connection.kind.default_base_url());
-        let hosting = if is_cloud { Hosting::Cloud } else { Hosting::SelfHosted };
+        let hosting = host::hosting_of(connection);
         let first_organization = connection.organizations.first().cloned().unwrap_or_default();
         let host_input = match (connection.kind, hosting) {
             (ProviderKind::AzureDevOps, Hosting::Cloud) => first_organization,
@@ -190,16 +204,27 @@ impl Wizard {
             (_, Hosting::Cloud) => String::new(),
             (_, Hosting::SelfHosted) => connection.base_url().to_owned(),
         };
-        let (step, problem, wants_check) = match start {
-            EditStart::Token => (Step::Token, None, false),
-            EditStart::Recheck => (Step::Access, None, connection.token().is_some()),
-            EditStart::Fix(problem) => (Step::Token, problem, false),
+        let (step, problem, wants_check, credential) = match start {
+            EditStart::Token => (Step::Token, None, false, Credential::Token),
+            EditStart::Recheck => {
+                (Step::Access, None, connection.token().is_some(), Credential::Token)
+            }
+            EditStart::Fix(problem, asked) => {
+                let named = problem.as_ref().map_or(asked, |problem| problem.credential);
+                let credential =
+                    if asked == Credential::Password { Credential::Password } else { named };
+                (Step::Token, problem, false, credential)
+            }
         };
+        let for_password =
+            credential == Credential::Password && connection.kind == ProviderKind::GitBucket;
         Self {
             existing: Some(connection.clone()),
             step,
             problem,
             wants_check,
+            for_password,
+            wants_password_focus: for_password,
             kind: connection.kind,
             hosting,
             host_input,
@@ -284,7 +309,7 @@ impl Wizard {
         ui.horizontal(|ui| {
             let title = match &self.existing {
                 Some(connection) if self.problem.is_some() => {
-                    format!("Fix the token of {}", connection.name)
+                    format!("Fix the sign-in of {}", connection.name)
                 }
                 Some(connection) => format!("Edit {}", connection.name),
                 None if self.is_first_run => "Welcome to Code View".to_owned(),
@@ -314,7 +339,7 @@ impl Wizard {
 
     fn step_labels(&self) -> [&'static str; 5] {
         let scope = match self.kind {
-            ProviderKind::GitLab => "Groups",
+            ProviderKind::GitLab | ProviderKind::GitBucket => "Groups",
             ProviderKind::AzureDevOps if self.hosting == Hosting::SelfHosted => "Collections",
             _ => "Organizations",
         };
@@ -415,7 +440,8 @@ impl Wizard {
     fn guide_at(&self, host: &ResolvedHost) -> TokenGuide {
         let owner = self.selected.first().map(String::as_str);
         let organization = host.organization.as_deref().or(owner);
-        guides::token_guide(self.kind, &host.base_url, organization)
+        let login = self.report().and_then(|report| report.user.login.as_deref());
+        guides::token_guide(self.kind, &host.base_url, organization, login)
     }
 
     /// Where a new token with the recommended settings is created on `host`.
@@ -433,6 +459,22 @@ impl Wizard {
             return Some(pasted.to_owned());
         }
         self.existing.as_ref().and_then(|connection| connection.token().map(str::to_owned))
+    }
+
+    /// The password the connection is saved with: GitBucket's only, typed or else the stored one.
+    fn password(&self) -> Option<String> {
+        if self.kind != ProviderKind::GitBucket || self.drops_password {
+            return None;
+        }
+        if !self.password_input.is_empty() {
+            return Some(self.password_input.clone());
+        }
+        self.existing.as_ref().and_then(|connection| connection.password().map(str::to_owned))
+    }
+
+    /// The runtime problem when it is about the token; a refused password is not.
+    fn token_problem(&self) -> Option<&AccessProblem> {
+        self.problem.as_ref().filter(|problem| problem.credential == Credential::Token)
     }
 
     fn report(&self) -> Option<&AccessReport> {
@@ -463,6 +505,7 @@ impl Wizard {
             base_url: host.base_url.clone(),
             organizations: self.organizations(&host),
             token: self.token(),
+            password: self.password(),
         })
     }
 
@@ -510,6 +553,7 @@ impl Wizard {
     fn select_kind(&mut self, kind: ProviderKind) {
         if kind != self.kind {
             self.kind = kind;
+            self.hosting = host::first_hosting(kind, self.hosting);
             self.host_input.clear();
             self.ticked.clear();
             self.reset_token();
@@ -519,6 +563,8 @@ impl Wizard {
 
     fn reset_token(&mut self) {
         self.token_input.clear();
+        self.password_input.clear();
+        self.drops_password = false;
         self.cli_token = None;
         self.cli_error = None;
         self.check = Check::Idle;
@@ -644,63 +690,11 @@ impl Wizard {
     }
 }
 
-/// What the user asked for to fix the token.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fix {
-    /// Check the same token again.
-    Recheck,
-    /// Back to the token step with an empty field.
-    NewToken,
-}
-
-/// Why the check failed: the problem's title and fix over the error, else the error alone, with a
-/// new token, a paste button when `offers_paste` (the token step leaves it out: its field is right
-/// there) and a retry.
-fn failed_callout(
-    ui: &mut Ui,
-    failure: &Failure,
-    fix_url: &str,
-    offers_paste: bool,
-) -> Option<Fix> {
-    let (title, body) = match &failure.problem {
-        Some(problem) => (problem.title.as_str(), format!("{}\n{}", problem.fix, failure.message)),
-        None => ("The token could not be checked", failure.message.clone()),
-    };
-    let mut fix = None;
-    parts::callout(ui, parts::Tone::Error, title, &body, |ui| {
-        parts::open_button(ui, true, "Create a new token", fix_url);
-        if offers_paste
-            && buttons::secondary_icon(ui, icons::CLIPBOARD_TEXT, "Paste a new token").clicked()
-        {
-            fix = Some(Fix::NewToken);
-        }
-        if buttons::secondary_icon(ui, icons::ARROW_CLOCKWISE, "Try again").clicked() {
-            fix = Some(Fix::Recheck);
-        }
-    });
-    fix
-}
-
-/// Back on the left, the step's actions on the right.
-fn footer(ui: &mut Ui, back: Option<&mut bool>, add_actions: impl FnOnce(&mut Ui)) {
-    ui.add_space(theme::style::SPACE_XL);
-    parts::divider(ui);
-    ui.add_space(theme::style::SPACE_M);
-    ui.horizontal(|ui| {
-        if let Some(back) = back
-            && buttons::secondary_icon(ui, icons::ARROW_LEFT, "Back").clicked()
-        {
-            *back = true;
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), add_actions);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use review_core::{AccessReport, ProviderKind, UserIdentity};
 
-    use super::{Check, CliTools, Step, Wizard};
+    use super::{Check, CliTools, EditStart, Step, Wizard};
     use cv_runtime::background::Task;
 
     /// The wizard at the sign-in step with `typed` in the token field, while the token `checked`
@@ -723,6 +717,32 @@ mod tests {
     #[test]
     fn a_working_token_moves_on_to_its_access() {
         assert_eq!(checked("ghp_new", "ghp_new").step, Step::Access);
+    }
+
+    /// GitBucket's password: a typed one replaces the stored one, which stays otherwise and goes on
+    /// "Forget"; other platforms save none.
+    #[test]
+    fn the_saved_password_is_gitbuckets_typed_or_stored() {
+        let stored = review_core::Connection {
+            id: "gb-1".to_owned(),
+            name: "Team".to_owned(),
+            kind: ProviderKind::GitBucket,
+            base_url: "https://git.example.com".to_owned(),
+            organizations: Vec::new(),
+            token: Some("token".to_owned()),
+            password: Some("stored".to_owned()),
+        };
+        let mut wizard = Wizard::edit(&stored, CliTools::default(), EditStart::Token);
+        assert_eq!(wizard.password().as_deref(), Some("stored"));
+        wizard.password_input = "typed pass".to_owned();
+        assert_eq!(wizard.password().as_deref(), Some("typed pass"));
+        wizard.password_input.clear();
+        wizard.drops_password = true;
+        assert_eq!(wizard.password(), None);
+
+        let github = review_core::Connection { kind: ProviderKind::GitHub, ..stored };
+        let wizard = Wizard::edit(&github, CliTools::default(), EditStart::Token);
+        assert_eq!(wizard.password(), None);
     }
 
     #[test]

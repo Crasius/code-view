@@ -23,7 +23,7 @@ pub(crate) fn connected_kinds(services: &Services) -> Vec<ProviderKind> {
 /// The strategies a favourite can name on `kind`: everything its API can merge with.
 pub(crate) fn choices(kind: ProviderKind) -> &'static [MergeStrategy] {
     match kind {
-        ProviderKind::GitHub => {
+        ProviderKind::GitHub | ProviderKind::GitBucket => {
             &[MergeStrategy::Merge, MergeStrategy::Squash, MergeStrategy::Rebase]
         }
         ProviderKind::AzureDevOps | ProviderKind::GitLab => &MergeStrategy::ALL,

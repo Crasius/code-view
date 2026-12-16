@@ -66,6 +66,7 @@ pub fn connection(id: &str, kind: ProviderKind, base_url: &str) -> Connection {
         base_url: base_url.to_owned(),
         organizations: Vec::new(),
         token: None,
+        password: None,
     }
 }
 

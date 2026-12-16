@@ -1,0 +1,32 @@
+[
+ {
+  "name": "bug",
+  "color": "fc2929",
+  "url": "https://example.com/api/v3/repos/acme/app/labels/bug"
+ },
+ {
+  "name": "duplicate",
+  "color": "cccccc",
+  "url": "https://example.com/api/v3/repos/acme/app/labels/duplicate"
+ },
+ {
+  "name": "enhancement",
+  "color": "84b6eb",
+  "url": "https://example.com/api/v3/repos/acme/app/labels/enhancement"
+ },
+ {
+  "name": "invalid",
+  "color": "e6e6e6",
+  "url": "https://example.com/api/v3/repos/acme/app/labels/invalid"
+ },
+ {
+  "name": "question",
+  "color": "cc317c",
+  "url": "https://example.com/api/v3/repos/acme/app/labels/question"
+ },
+ {
+  "name": "wontfix",
+  "color": "ffffff",
+  "url": "https://example.com/api/v3/repos/acme/app/labels/wontfix"
+ }
+]

@@ -129,6 +129,7 @@ mod tests {
             base_url: server.uri(),
             organizations: Vec::new(),
             token: Some("stale-token".to_owned()),
+            password: None,
         };
         let mut registry = ProviderRegistry::new(cv_providers::create_provider);
         let held = registry.get(&connection);
@@ -158,6 +159,7 @@ mod tests {
             base_url: server.uri(),
             organizations: Vec::new(),
             token: Some("token".to_owned()),
+            password: None,
         };
         let captured = cv_providers::create_provider(fixture.clone(), cv_testkit::http_client());
         let handed = Arc::clone(&captured);

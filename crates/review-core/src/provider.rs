@@ -18,6 +18,7 @@ pub const BRANCH_LIMIT: usize = 100;
 
 /// What a platform supports beyond the shared minimum, so the UI only offers what works.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "independent features a platform has or lacks")]
 pub struct Capabilities {
     /// Votes the current user can cast. Contains [`ReviewVote::None`] when "reset my vote" works.
     pub votes: Vec<ReviewVote>,
@@ -29,6 +30,15 @@ pub struct Capabilities {
     pub has_label_catalog: bool,
     /// What [`Provider::download_log`] serves of a log whose job still runs.
     pub running_logs: RunningLogs,
+    /// True when [`Provider::create_thread`] takes a [`crate::ThreadAnchor`] (comments on diff
+    /// lines); false where the API only takes general pull request comments (GitBucket).
+    pub line_comments: bool,
+    /// True when [`Provider::set_thread_status`] resolves and reopens threads.
+    pub thread_status: bool,
+    /// True when [`Provider::add_reviewer`] and [`Provider::remove_reviewer`] work.
+    pub reviewers: bool,
+    /// True when [`Provider::set_draft`] changes an open pull request's draft state.
+    pub draft_toggle: bool,
 }
 
 /// What the platform's API lets the signed-in user do with their own comments in one thread

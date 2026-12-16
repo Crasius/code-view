@@ -11,7 +11,7 @@ excessive-nesting-threshold = 6
 too-many-arguments-threshold = 7
 
 # doc_markdown: proper nouns that prose names without backticks. ".." keeps clippy's default list.
-doc-valid-idents = ["..", "AppKit", "AppleScript", "DejaVu", "MacPorts", "ProMotion", "SwiftShader"]
+doc-valid-idents = ["..", "AppKit", "AppleScript", "DejaVu", "GitBucket", "MacPorts", "ProMotion", "SwiftShader"]
 
 # RS-LINT-03: tests may unwrap, panic, print and index.
 allow-dbg-in-tests = true

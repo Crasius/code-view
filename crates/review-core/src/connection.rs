@@ -5,25 +5,35 @@ pub enum ProviderKind {
     GitHub,
     GitLab,
     AzureDevOps,
+    /// Self-hosted only: there is no public GitBucket host.
+    GitBucket,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 3] =
-        [ProviderKind::AzureDevOps, ProviderKind::GitHub, ProviderKind::GitLab];
+    pub const ALL: [ProviderKind; 4] = [
+        ProviderKind::AzureDevOps,
+        ProviderKind::GitBucket,
+        ProviderKind::GitHub,
+        ProviderKind::GitLab,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ProviderKind::GitHub => "GitHub",
             ProviderKind::GitLab => "GitLab",
             ProviderKind::AzureDevOps => "Azure DevOps",
+            ProviderKind::GitBucket => "GitBucket",
         }
     }
 
-    pub fn default_base_url(self) -> &'static str {
+    /// The platform's public host; `None` for GitBucket, which has none, so its connections
+    /// always carry the user's server address.
+    pub fn default_base_url(self) -> Option<&'static str> {
         match self {
-            ProviderKind::GitHub => "https://github.com",
-            ProviderKind::GitLab => "https://gitlab.com",
-            ProviderKind::AzureDevOps => "https://dev.azure.com",
+            ProviderKind::GitHub => Some("https://github.com"),
+            ProviderKind::GitLab => Some("https://gitlab.com"),
+            ProviderKind::AzureDevOps => Some("https://dev.azure.com"),
+            ProviderKind::GitBucket => None,
         }
     }
 }
@@ -33,11 +43,15 @@ impl ProviderKind {
 /// `base_url` is the web root the user sees, without trailing slash
 /// (`https://github.com`, `https://gitlab.example.com`, `https://dev.azure.com`,
 /// or an Azure DevOps Server collection URL). Providers derive their API roots from it
-/// (GitHub Enterprise: `{base}/api/v3`, GitLab: `{base}/api/v4`).
+/// (GitHub Enterprise and GitBucket: `{base}/api/v3`, GitLab: `{base}/api/v4`).
 ///
 /// `organizations` scope listings: GitHub owners (orgs or users), GitLab group paths,
 /// Azure DevOps organizations. Azure DevOps Services needs at least one; for GitHub and
 /// GitLab an empty list means "everything the token sees".
+///
+/// `password` is GitBucket's only: the account's password for GitBucket's own web sign-in, which
+/// images attached in private repositories need (GitBucket serves them to a browser session only,
+/// never for a token). Optional; like the token it rests only in the token vault.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Connection {
     pub id: String,
@@ -46,6 +60,7 @@ pub struct Connection {
     pub base_url: String,
     pub organizations: Vec<String>,
     pub token: Option<String>,
+    pub password: Option<String>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -57,6 +72,7 @@ impl std::fmt::Debug for Connection {
             .field("base_url", &self.base_url)
             .field("organizations", &self.organizations)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -64,6 +80,11 @@ impl std::fmt::Debug for Connection {
 impl Connection {
     pub fn token(&self) -> Option<&str> {
         self.token.as_deref().filter(|token| !token.is_empty())
+    }
+
+    /// The web sign-in password (see the type's doc), when one is saved.
+    pub fn password(&self) -> Option<&str> {
+        self.password.as_deref().filter(|password| !password.is_empty())
     }
 
     pub fn base_url(&self) -> &str {
@@ -76,7 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn connection_debug_never_prints_the_token() {
+    fn connection_debug_never_prints_the_token_or_the_password() {
         let connection = Connection {
             id: "c1".to_owned(),
             name: "Work".to_owned(),
@@ -84,11 +105,13 @@ mod tests {
             base_url: "https://github.example.test".to_owned(),
             organizations: vec!["acme".to_owned()],
             token: Some("secret-token".to_owned()),
+            password: Some("secret-password".to_owned()),
         };
 
         let printed = format!("{connection:?}");
 
         assert!(!printed.contains("secret-token"), "{printed}");
+        assert!(!printed.contains("secret-password"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
     }
 }

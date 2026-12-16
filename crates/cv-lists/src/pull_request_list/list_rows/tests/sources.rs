@@ -319,6 +319,7 @@ fn card_state(harness: &Harness<'_, Scene>) -> Option<CardFreshness> {
 fn blocked(actions: Vec<ProblemAction>) -> UnitRows {
     let access = AccessProblem {
         status: 403,
+        credential: review_core::Credential::Token,
         title: "acme hides its pull requests from this token".into(),
         fix: "Authorize the token for acme".into(),
         actions,
@@ -338,7 +339,10 @@ fn a_refused_token_says_sign_in_needed_and_offers_fix() {
     assert!(harness.query_by_role_and_label(Role::Button, "Fix").is_some(), "the note's way out");
     harness.click_at(button(&harness, "Fix gl"));
     harness.step();
-    assert_eq!(intents::take_fix_request(&harness.ctx).as_deref(), Some("gl"));
+    assert_eq!(
+        intents::take_fix_request(&harness.ctx).map(|request| request.connection_id).as_deref(),
+        Some("gl")
+    );
 }
 
 /// Regression: an organisation hidden by single sign-on had no state of its own. It says "Needs SSO
@@ -374,7 +378,10 @@ fn a_blocked_source_without_a_link_offers_fix() {
     ));
     harness.click_at(button(&harness, "Fix gl"));
     harness.step();
-    assert_eq!(intents::take_fix_request(&harness.ctx).as_deref(), Some("gl"));
+    assert_eq!(
+        intents::take_fix_request(&harness.ctx).map(|request| request.connection_id).as_deref(),
+        Some("gl")
+    );
 }
 
 /// Regression: a starred repository that is gone said "Not updated" with Retry. It says

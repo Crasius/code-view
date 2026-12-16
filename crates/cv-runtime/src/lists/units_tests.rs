@@ -124,6 +124,7 @@ fn a_delta_adds_and_a_full_answer_replaces_the_ids() {
     let truncated = Some(Truncated { shown: 2, total: Some(40) });
     let sso = AccessProblem {
         status: 403,
+        credential: review_core::Credential::Token,
         title: "Blocked by single sign-on".into(),
         fix: String::new(),
         actions: Vec::new(),

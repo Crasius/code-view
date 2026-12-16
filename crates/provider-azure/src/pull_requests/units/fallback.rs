@@ -137,6 +137,7 @@ mod tests {
             base_url: server.uri(),
             organizations: vec!["north".to_owned(), "south".to_owned()],
             token: None,
+            password: None,
         };
         let client = Client::new(connection, reqwest::Client::new());
         let memory = Memory::default();

@@ -118,6 +118,13 @@ pub(super) fn show(
 ) -> Option<HeaderAction> {
     let mut action = None;
     let votes = &session.capabilities.votes;
+    // A platform without votes (GitBucket) gets no vote button, only the way to a token.
+    if votes.is_empty() {
+        if !session.has_token && add_token_button(ui).clicked() {
+            action = Some(HeaderAction::OpenSettings);
+        }
+        return action;
+    }
     let me = known_user(session, services);
     let standing = self_review::standing(&detail.summary, me.as_ref());
     let own = own_vote(standing);
@@ -128,7 +135,7 @@ pub(super) fn show(
         *draft = None;
     }
     let rect = ui
-        .add_enabled_ui(can_write && !votes.is_empty(), |ui| {
+        .add_enabled_ui(can_write, |ui| {
             // Laid out right to left: the caret sits right of the main part, like a split button.
             ui.spacing_mut().item_spacing.x = 2.0;
             let caret = buttons::secondary_square(ui, icons::CARET_DOWN, "More votes");

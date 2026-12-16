@@ -127,6 +127,8 @@ impl AccessReport {
 pub enum ScopeKind {
     /// The signed-in user's own namespace.
     Account,
+    /// Another user's namespace whose repositories the token reaches (a collaboration).
+    User,
     Organization,
     Group,
     /// An Azure DevOps Server project collection.
@@ -137,6 +139,7 @@ impl ScopeKind {
     pub fn label(self) -> &'static str {
         match self {
             ScopeKind::Account => "Your account",
+            ScopeKind::User => "User",
             ScopeKind::Organization => "Organization",
             ScopeKind::Group => "Group",
             ScopeKind::Collection => "Collection",
@@ -161,9 +164,30 @@ pub struct AccessProblem {
     pub title: String,
     /// What to change on the token page, in the platform's own words.
     pub fix: String,
-    /// Pages that fix the problem directly ("Authorize for acme"), shown as buttons beside "Fix token".
+    /// Pages that fix the problem directly ("Authorize for acme"), shown as buttons beside the fix.
     /// Empty when the token page is the way out.
     pub actions: Vec<ProblemAction>,
+    /// The credential the platform refused, which names the fix ("Fix token", "Fix password").
+    pub credential: Credential,
+}
+
+/// What an [`AccessProblem`] is about: the connection's token, or the web password GitBucket
+/// connections keep for images only a signed-in session loads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Credential {
+    #[default]
+    Token,
+    Password,
+}
+
+impl Credential {
+    /// The fix button's text.
+    pub fn fix_label(self) -> &'static str {
+        match self {
+            Credential::Token => "Fix token",
+            Credential::Password => "Fix password",
+        }
+    }
 }
 
 /// A link that resolves an [`AccessProblem`] on the platform's own page.
@@ -225,6 +249,7 @@ pub fn generic_denial(error: &ProviderError) -> Option<AccessProblem> {
     match status {
         401 => Some(AccessProblem {
             status: 401,
+            credential: Credential::Token,
             title: "The token was rejected. It may have expired or been revoked.".to_owned(),
             fix: "Create a new token and paste it into this connection.".to_owned(),
             actions: Vec::new(),
@@ -233,6 +258,7 @@ pub fn generic_denial(error: &ProviderError) -> Option<AccessProblem> {
             let title = format!("Access denied: {}", crate::error::readable_body(body));
             Some(AccessProblem {
                 status: 403,
+                credential: Credential::Token,
                 title,
                 fix: "Give the token the missing permission, or create a new token with the recommended settings.".to_owned(),
                 actions: Vec::new(),

@@ -184,8 +184,8 @@ fn summary_row(
                 icons::rest_font(&palette, icons::SIZE_SMALL),
                 palette.text_secondary,
             );
-            if problem.is_some() {
-                onboarding::fix_token_button(ui, &connection.id);
+            if let Some(problem) = &problem {
+                onboarding::fix_button(ui, &connection.id, problem.credential);
             }
         },
         |ui| {
@@ -322,9 +322,10 @@ mod tests {
             id: "id".to_owned(),
             name: "name".to_owned(),
             kind,
-            base_url: kind.default_base_url().to_owned(),
+            base_url: kind.default_base_url().expect("a cloud platform").to_owned(),
             organizations: Vec::new(),
             token: token.map(str::to_owned),
+            password: None,
         }
     }
 

@@ -2,10 +2,11 @@
 //!
 //! GitHub's Octocat and GitLab's tanuki are Phosphor glyphs (Fill weight); Azure DevOps has none,
 //! so its mark is painted from its vector outline (simple-icons' 24-unit path, split into
-//! triangles, edges anti-aliased by a hairline stroke). No images, no SVG rasterizer.
+//! triangles, edges anti-aliased by a hairline stroke). GitBucket has neither a Phosphor nor a
+//! simple-icons logo, so Phosphor's paint bucket (Fill) stands for it. No images, no SVG rasterizer.
 //!
 //! Colors come from the palette: Azure DevOps blue and GitLab orange tuned for 3:1 or more on
-//! both themes' surfaces, GitHub monochrome in the text color. A mark is never the only clue:
+//! both themes' surfaces, GitHub and GitBucket monochrome in the text color. A mark is never the only clue:
 //! [`show`] and [`interact`] give it a tooltip and an accessible name with the platform and host
 //! ("GitLab self-managed · gitlab.example.com").
 //!
@@ -69,6 +70,7 @@ pub fn glyph(kind: ProviderKind) -> &'static str {
         ProviderKind::AzureDevOps => AZURE_DEVOPS,
         ProviderKind::GitHub => icons::GITHUB_LOGO,
         ProviderKind::GitLab => icons::GITLAB_LOGO,
+        ProviderKind::GitBucket => icons::PAINT_BUCKET,
     }
 }
 
@@ -80,7 +82,7 @@ fn kind_of(glyph: &str) -> Option<ProviderKind> {
 fn color(palette: &Palette, kind: ProviderKind) -> Color32 {
     match kind {
         ProviderKind::AzureDevOps => palette.platform_azure,
-        ProviderKind::GitHub => palette.text,
+        ProviderKind::GitHub | ProviderKind::GitBucket => palette.text,
         ProviderKind::GitLab => palette.platform_gitlab,
     }
 }
@@ -107,7 +109,7 @@ pub fn paint(painter: &Painter, palette: &Palette, center: Pos2, size: f32, kind
 fn paint_tinted(painter: &Painter, center: Pos2, size: f32, kind: ProviderKind, color: Color32) {
     match kind {
         ProviderKind::AzureDevOps => paint_azure(painter, center, size, color),
-        ProviderKind::GitHub | ProviderKind::GitLab => {
+        ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => {
             painter.text(
                 center,
                 Align2::CENTER_CENTER,
@@ -254,6 +256,7 @@ fn edition(kind: ProviderKind, host: &str) -> &'static str {
             "Azure DevOps"
         }
         ProviderKind::AzureDevOps => "Azure DevOps Server",
+        ProviderKind::GitBucket => "GitBucket",
     }
 }
 
@@ -324,6 +327,10 @@ mod tests {
         assert_eq!(
             describe(ProviderKind::AzureDevOps, "https://tfs.example.com/tfs/Default"),
             "Azure DevOps Server · tfs.example.com"
+        );
+        assert_eq!(
+            describe(ProviderKind::GitBucket, "https://git.example.com/gitbucket/acme/site/pull/3"),
+            "GitBucket · git.example.com"
         );
         assert_eq!(describe(ProviderKind::GitLab, ""), "GitLab");
     }

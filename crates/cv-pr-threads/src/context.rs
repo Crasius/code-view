@@ -10,6 +10,8 @@ use review_core::{Provider, ProviderKind};
 pub struct ThreadContext {
     pub platform: ProviderKind,
     pub can_write: bool,
+    /// The platform resolves threads; without (GitBucket) a thread has no status to show.
+    pub has_thread_status: bool,
     /// The pull request's author, who gets the "Author" badge.
     pub author_id: Option<String>,
     /// The pull request's web page, for thread links.
@@ -24,6 +26,7 @@ impl ThreadContext {
         Self {
             platform,
             can_write: false,
+            has_thread_status: true,
             author_id: None,
             web_url: None,
             connection_id: connection_id.to_owned(),

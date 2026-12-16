@@ -403,6 +403,7 @@ const MARKDOWN: CommentEditors = CommentEditors {
     github: CommentEditor::Markdown,
     gitlab: CommentEditor::Markdown,
     azure_devops: CommentEditor::Markdown,
+    gitbucket: CommentEditor::Markdown,
 };
 
 fn platform_probe(platform: ProviderKind) -> Probe {

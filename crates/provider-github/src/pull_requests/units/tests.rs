@@ -35,6 +35,7 @@ fn mock_connection(server: &MockServer, token: Option<&str>) -> Connection {
         base_url: server.uri(),
         organizations: Vec::new(),
         token: token.map(str::to_owned),
+        password: None,
     }
 }
 
@@ -901,6 +902,7 @@ fn offline(token: Option<&str>, owners: &[&str]) -> GitHubProvider {
         base_url: "http://127.0.0.1:9".to_owned(),
         organizations: owners.iter().map(|owner| (*owner).to_owned()).collect(),
         token: token.map(str::to_owned),
+        password: None,
     })
 }
 

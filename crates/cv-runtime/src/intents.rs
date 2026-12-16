@@ -10,7 +10,7 @@
 
 use cv_base::mailbox;
 use egui::Id;
-use review_core::ProviderKind;
+use review_core::{Credential, ProviderKind};
 
 const FIX_REQUEST_ID: &str = "review.onboarding.fix_request";
 const ADD_REQUEST_ID: &str = "review.onboarding.add_request";
@@ -44,14 +44,29 @@ pub fn take_new_pull_request(ctx: &egui::Context) -> Option<NewPullRequestAsk> {
     mailbox::take(ctx, Id::unique(NEW_PULL_REQUEST_ID))
 }
 
+/// A request to fix a connection's sign-in: which connection, and which of its credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixRequest {
+    pub connection_id: String,
+    /// The token, or GitBucket's web password, which the sign-in step brings into view.
+    pub credential: Credential,
+}
+
 /// Asks the app to open the setup wizard for `connection_id` at the token step. Takes effect
 /// after the current frame; the app switches to Settings.
 pub fn request_fix(ctx: &egui::Context, connection_id: &str) {
-    mailbox::post(ctx, Id::unique(FIX_REQUEST_ID), connection_id.to_owned());
+    request_credential_fix(ctx, connection_id, Credential::Token);
 }
 
-/// The pending [`request_fix`], at most once.
-pub fn take_fix_request(ctx: &egui::Context) -> Option<String> {
+/// [`request_fix`] for `credential`: the sign-in step opens at the password field for
+/// [`Credential::Password`].
+pub fn request_credential_fix(ctx: &egui::Context, connection_id: &str, credential: Credential) {
+    let request = FixRequest { connection_id: connection_id.to_owned(), credential };
+    mailbox::post(ctx, Id::unique(FIX_REQUEST_ID), request);
+}
+
+/// The pending [`request_fix`] or [`request_credential_fix`], at most once.
+pub fn take_fix_request(ctx: &egui::Context) -> Option<FixRequest> {
     mailbox::take(ctx, Id::unique(FIX_REQUEST_ID))
 }
 

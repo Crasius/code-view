@@ -74,6 +74,7 @@ review-grammars = { path = "crates/review-grammars" }
 provider-github = { path = "crates/provider-github" }
 provider-gitlab = { path = "crates/provider-gitlab" }
 provider-azure = { path = "crates/provider-azure" }
+provider-gitbucket = { path = "crates/provider-gitbucket" }
 # The app's UI crates, bottom-up in the layers of .agents/rules/rust.md (Workspace).
 cv-base = { path = "crates/cv-base" }
 cv-testkit = { path = "crates/cv-testkit" }

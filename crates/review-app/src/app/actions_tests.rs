@@ -114,7 +114,7 @@ fn scripted_services(dir: &ScratchDir, ctx: egui::Context) -> Services {
             ..samples::connection(
                 CONNECTION,
                 ProviderKind::GitHub,
-                ProviderKind::GitHub.default_base_url(),
+                ProviderKind::GitHub.default_base_url().expect("a cloud platform"),
             )
         }],
     );
@@ -301,6 +301,7 @@ static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     merge_strategies: MergeStrategy::ALL.to_vec(),
     has_label_catalog: true,
     running_logs: review_core::RunningLogs::Growing,
+    ..cv_testkit::provider::CAPABILITIES.clone()
 });
 
 #[async_trait]

@@ -19,7 +19,7 @@ use review_core::{
     MergeStrategy, NewPullRequest, NewThread, PipelineJob, PipelineRun, Provider, ProviderError,
     PullRequestDetail, PullRequestEdit, PullRequestRevision, PullRequestSummary, RepositoryInfo,
     RerunAction, Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ThreadComment,
-    ThreadStatus, Unreported, UserIdentity,
+    ThreadStatus, Unreported, UserIdentity, http,
 };
 use tokio::io::AsyncWrite;
 
@@ -34,6 +34,10 @@ pub static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities 
     merge_strategies: vec![MergeStrategy::Merge],
     has_label_catalog: false,
     running_logs: RunningLogs::WhenFinished,
+    line_comments: true,
+    thread_status: true,
+    reviewers: true,
+    draft_toggle: true,
 });
 
 /// The refusal of a method the test did not script.
@@ -46,7 +50,7 @@ fn refused<T>(method: &str) -> Result<T> {
 /// `ProviderError::Unsupported("<method> is not scripted in this test.")` (single items and writes).
 ///
 /// Each method has the signature of the [`Provider`] method of the same name. `merge_policy`,
-/// `revision`, `inspect_access` and `explain_denial` repeat the bodies of `Provider`'s own
+/// `revision`, `fetch_image`, `inspect_access` and `explain_denial` repeat the bodies of `Provider`'s own
 /// defaults (review-core's `provider.rs`), so they run on what the script answers; a changed
 /// default there changes here too. `Provider`'s other defaulted methods are not mirrored and keep
 /// their default; the test that first needs one adds it here and to [`Scripted`].
@@ -271,6 +275,17 @@ pub trait Script: Send + Sync {
         refused("rerun")
     }
 
+    async fn fetch_image(
+        &self,
+        _repo: &str,
+        url: &str,
+        limit: u64,
+        known: &http::image::Validators,
+    ) -> Result<http::image::Body> {
+        let accept = http::image::IMAGE_ACCEPT;
+        http::image::fetch(url, accept, limit, known, &http::image::Anonymous).await
+    }
+
     async fn inspect_access(&self) -> Result<AccessReport> {
         let user = self.current_user().await?;
         Ok(AccessReport::unverified(user, "Personal access token"))
@@ -489,6 +504,16 @@ impl<S: Script> Provider for Scripted<S> {
         action: &RerunAction,
     ) -> Result<()> {
         self.0.rerun(repo, number, run_id, action).await
+    }
+
+    async fn fetch_image(
+        &self,
+        repo: &str,
+        url: &str,
+        limit: u64,
+        known: &http::image::Validators,
+    ) -> Result<http::image::Body> {
+        self.0.fetch_image(repo, url, limit, known).await
     }
 
     async fn inspect_access(&self) -> Result<AccessReport> {

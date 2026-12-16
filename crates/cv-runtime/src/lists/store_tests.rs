@@ -421,6 +421,7 @@ fn the_list_state_names_the_first_thing_to_act_on() {
     assert_eq!(state(&store, &open), ListState::NotFound);
     let blocked = AccessProblem {
         status: 403,
+        credential: review_core::Credential::Token,
         title: "Blocked by single sign-on".into(),
         fix: String::new(),
         actions: Vec::new(),

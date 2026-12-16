@@ -33,6 +33,7 @@ pub(crate) fn provider(
             .map(|organization| (*organization).to_owned())
             .collect(),
         token: token.map(str::to_owned),
+        password: None,
     };
     AzureDevOpsProvider::new(connection, http::build_client())
 }

@@ -380,12 +380,16 @@ impl OverviewTab {
         let column_bottom = ui.max_rect().top() + room;
         // Card actions sit in the title line, so every input below spans the full card width.
         let can_edit = session.has_token && session.detail.ready().is_some();
-        let reviewers_action =
-            |ui: &mut Ui| can_edit && buttons::icon(ui, icons::USER_PLUS, "Add reviewer").clicked();
-        section_card_with_action(ui, "Reviewers", reviewers_action, |ui, add_clicked| {
-            self.reviewers.show(ui, session, services, actions, add_clicked);
-        });
-        ui.add_space(style::SPACE_M);
+        // A platform without reviewers (GitBucket) lists none and adds none: no card.
+        if session.capabilities.reviewers {
+            let reviewers_action = |ui: &mut Ui| {
+                can_edit && buttons::icon(ui, icons::USER_PLUS, "Add reviewer").clicked()
+            };
+            section_card_with_action(ui, "Reviewers", reviewers_action, |ui, add_clicked| {
+                self.reviewers.show(ui, session, services, actions, add_clicked);
+            });
+            ui.add_space(style::SPACE_M);
+        }
         let is_editing = self.labels.is_editing();
         let is_busy = actions.is_busy();
         let labels_action = |ui: &mut Ui| {

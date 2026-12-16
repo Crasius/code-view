@@ -14,6 +14,7 @@ const DOMAIN: &[&str] = &[
     "review-store",
     "review-grammars",
     "provider-azure",
+    "provider-gitbucket",
     "provider-github",
     "provider-gitlab",
 ];
@@ -30,6 +31,7 @@ const DIRECTION: &[(&str, Option<u8>, &[&str])] = &[
     ("review-agent", None, &["review-core"]),
     ("review-grammars", None, &[]),
     ("provider-azure", None, &["review-core"]),
+    ("provider-gitbucket", None, &["review-core"]),
     ("provider-github", None, &["review-core"]),
     ("provider-gitlab", None, &["review-core"]),
     ("repo-lint", None, &[]),
@@ -39,7 +41,13 @@ const DIRECTION: &[(&str, Option<u8>, &[&str])] = &[
     (
         "cv-providers",
         Some(1),
-        &["review-core", "provider-azure", "provider-github", "provider-gitlab"],
+        &[
+            "review-core",
+            "provider-azure",
+            "provider-gitbucket",
+            "provider-github",
+            "provider-gitlab",
+        ],
     ),
     ("cv-runtime", Some(2), &["review-core", "review-git", "review-store"]),
     ("cv-media", Some(3), &["review-core", "review-git", "review-agent"]),
@@ -69,6 +77,7 @@ const DIRECTION: &[(&str, Option<u8>, &[&str])] = &[
             "review-store",
             "review-agent",
             "provider-azure",
+            "provider-gitbucket",
             "provider-github",
             "provider-gitlab",
         ],

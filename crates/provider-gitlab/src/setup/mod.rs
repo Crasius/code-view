@@ -196,6 +196,7 @@ pub(crate) fn explain(error: &ProviderError) -> Option<AccessProblem> {
     if body.contains("insufficient_scope") {
         return Some(AccessProblem {
             status: 403,
+            credential: review_core::Credential::Token,
             title: "The token's scopes don't allow this request; it needs the api scope."
                 .to_owned(),
             fix: "Create a token with the api scope and paste it into this connection.".to_owned(),
@@ -207,6 +208,7 @@ pub(crate) fn explain(error: &ProviderError) -> Option<AccessProblem> {
         let permissions = bracketed(&message).unwrap_or_else(|| "a permission".to_owned());
         return Some(AccessProblem {
             status: 403,
+            credential: review_core::Credential::Token,
             title: format!("The fine-grained token lacks {permissions}."),
             fix: format!(
                 "Edit the token and add {permissions}, or create a token with the api scope."

@@ -26,7 +26,7 @@ struct Fake {
     wanted: Mutex<Vec<String>>,
     retried: Mutex<Vec<String>>,
     picture: Mutex<Option<Picture>>,
-    fixes: Mutex<usize>,
+    fixes: Mutex<Vec<Remedy>>,
 }
 
 impl Fake {
@@ -77,8 +77,8 @@ impl ImageSource for Fake {
         self.picture.lock().unwrap().clone()
     }
 
-    fn fix_access(&self, _ctx: &Context) {
-        *self.fixes.lock().unwrap() += 1;
+    fn fix_access(&self, _ctx: &Context, remedy: Remedy) {
+        self.fixes.lock().unwrap().push(remedy);
     }
 }
 
@@ -180,29 +180,57 @@ fn a_failed_image_says_why_and_offers_retry_and_the_browser() {
 
 #[test]
 fn a_private_image_offers_the_token_fix_on_a_card_of_the_usual_size() {
-    let mut harness = harness("![Screenshot](shot.png)\n\nBelow".to_owned(), None, [600.0, 300.0]);
-    let failure = ImageFailure {
-        remedy: Remedy::SignIn,
-        ..failure("Sign-in needed: this image is private", "github.com")
-    };
-    harness.state().source.set("shot.png", ImageState::Failed(Arc::new(failure)));
+    let text = "![Screenshot](shot.png)\n\n![Other](other.png)\n\nBelow".to_owned();
+    let mut harness = harness(text, None, [600.0, 400.0]);
+    let reason = "Sign-in needed: this image is private";
+    let private = ImageFailure { remedy: Remedy::SignIn, ..failure(reason, "github.com") };
+    harness.state().source.set("shot.png", ImageState::Failed(Arc::new(private)));
+    harness
+        .state()
+        .source
+        .set("other.png", ImageState::Failed(Arc::new(failure(reason, "github.com"))));
     harness.run_steps(3);
-    harness.get_by_label("Sign-in needed: this image is private · github.com");
-    harness.get_by_role_and_label(Role::Button, "Open in browser");
+    assert_eq!(harness.query_all_by_role_and_label(Role::Button, "Open in browser").count(), 2);
     harness.click_at(harness.get_by_role_and_label(Role::Button, "Fix token").rect());
     harness.run_steps(2);
-    assert_eq!(*harness.state().source.fixes.lock().unwrap(), 1);
-    let card = harness
-        .get_by_role_and_label(
-            Role::Image,
-            "Image Screenshot not shown: Sign-in needed: this image is private",
-        )
-        .rect();
+    assert_eq!(*harness.state().source.fixes.lock().unwrap(), [Remedy::SignIn]);
+    let card = |name: &str| {
+        harness
+            .get_by_role_and_label(Role::Image, &format!("Image {name} not shown: {reason}"))
+            .rect()
+    };
     assert_eq!(
-        card.height(),
-        super::images::CARD_HEIGHT,
+        card("Screenshot").height(),
+        card("Other").height(),
         "the extra action does not grow the card"
     );
+}
+
+/// A reason longer than the card's line wraps under the image's name instead of being cut, and
+/// the card spans the text's width, whatever the platform.
+#[test]
+fn a_failed_image_reads_its_whole_reason() {
+    let text = "![shot](shot.png)\n\nBelow".to_owned();
+    let mut harness = harness(text, None, [420.0, 400.0]);
+    let reason = "Needs your password: the host shows this image to signed-in browsers only";
+    let needs = ImageFailure { remedy: Remedy::Password, ..failure(reason, "git.example.com") };
+    harness.state().source.set("shot.png", ImageState::Failed(Arc::new(needs)));
+    harness.run_steps(3);
+    let card = harness
+        .get_by_role_and_label(Role::Image, &format!("Image shot not shown: {reason}"))
+        .rect();
+    let detail = format!("{reason} · git.example.com");
+    let label = harness.get_by_label(&detail).rect();
+    assert!(card.contains_rect(label), "the reason {label:?} lies inside the card {card:?}");
+    let font = egui::FontId::proportional(theme::style::SMALL_SIZE);
+    let line = harness.ctx.fonts_mut(|fonts| {
+        fonts.layout_no_wrap(detail.clone(), font, egui::Color32::PLACEHOLDER).size()
+    });
+    assert!(line.x > label.width(), "the reason is longer than the card's line");
+    assert!(label.height() >= 2.0 * line.y - 1.0, "so it wraps: {label:?} for lines of {line:?}");
+    let below = harness.get_by_label("Below").rect();
+    assert!(below.top() >= card.bottom(), "the text below starts after the grown card");
+    assert!(card.width() >= 420.0 - 80.0, "the card takes the text's width: {card:?}");
 }
 
 #[test]

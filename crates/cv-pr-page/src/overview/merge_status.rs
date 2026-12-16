@@ -1,7 +1,10 @@
 //! The merge-status card at the top of the overview: one line on the pipelines (expandable to
-//! the list of pipelines with their stages), merge conflicts, the auto-complete set on it (who
+//! the list of pipelines with their stages), merge conflicts (GitBucket reports them only on a
+//! merge: the line says so and leads to its page), the auto-complete set on it (who
 //! set it and the strategy; the merge button cancels it), and approvals. Each line that asks
-//! for something offers the way to do it. The pipelines start collapsed; whether they are open is
+//! for something offers the way to do it; a line too narrow for its detail beside the headline
+//! shows it under the headline, wrapped, and leaves out the merge type before it cuts the
+//! headline. The pipelines start collapsed; whether they are open is
 //! one setting for every pull request, kept across restarts. While a run is unfinished, the card
 //! follows it live, as the Pipelines tab does.
 
@@ -22,8 +25,6 @@ use cv_widgets::{badges, buttons, elide, glyph, merge_strategy_icon, row, skelet
 const STATUS_ICON: f32 = 22.0;
 /// The padding around a status line's content.
 const LINE_MARGIN: egui::Margin = egui::Margin::same(style::SPACE_L as i8);
-/// A status line's detail keeps this much room when the headline is long ("1 of 3…").
-const DETAIL_MIN_WIDTH: f32 = 64.0;
 const SOURCE_WIDTH: f32 = 130.0;
 const BARS_WIDTH: f32 = 150.0;
 const DURATION_WIDTH: f32 = 72.0;
@@ -84,11 +85,15 @@ pub(crate) fn show(
         if let Some(picked) = conflicts_line(ui, session, input.merge_type) {
             action = Some(picked);
         }
-        separator(ui);
-        if auto_complete_line(ui, session) {
+        // A platform without votes (GitBucket) has no approvals to report, nor an auto-merge.
+        let has_approvals = !session.capabilities.votes.is_empty();
+        if has_approvals || auto_complete::is_offered(session.kind) {
             separator(ui);
         }
-        if let Some(picked) = approvals_line(ui, session, input.can_approve) {
+        if auto_complete_line(ui, session) && has_approvals {
+            separator(ui);
+        }
+        if has_approvals && let Some(picked) = approvals_line(ui, session, input.can_approve) {
             action = Some(picked);
         }
     });
@@ -104,45 +109,45 @@ fn separator(ui: &mut Ui) {
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, palette.border));
 }
 
-/// One status line: icon, text, quiet detail and an optional action at the right. `content`
-/// draws the right side (right to left) and returns what was clicked.
+/// One status line: icon, text, quiet detail and an optional action at the right. `right`
+/// draws the right side (right to left) and returns what was clicked; it gets the room the icon
+/// and headline need, so that it can leave out what would cut the headline.
+///
+/// The actions come first, then the detail beside the headline where both fit; else the detail
+/// goes under the headline, whole.
 fn status_line<R>(
     ui: &mut Ui,
     icon: (&str, egui::Color32),
     text: &str,
     detail: Option<&str>,
-    right: impl FnOnce(&mut Ui) -> Option<R>,
+    right: impl FnOnce(&mut Ui, f32) -> Option<R>,
 ) -> Option<R> {
     let palette = theme::palette(ui.ctx());
     let mut picked = None;
+    let detail_text = |detail: &str| {
+        egui::RichText::new(detail).size(style::SMALL_SIZE).color(palette.text_secondary)
+    };
     egui::Frame::new().inner_margin(LINE_MARGIN).show(ui, |ui| {
+        let gap = style::SPACE_M;
+        let font = theme::fonts::semibold_font(style::BODY_SIZE);
+        let leading = STATUS_ICON + elide::text_width(ui, text, &font) + 2.0 * gap;
+        let mut is_detail_below = false;
         ui.horizontal(|ui| {
             ui.set_min_height(style::CONTROL_HEIGHT - style::SPACE_S);
-            ui.spacing_mut().item_spacing.x = style::SPACE_M;
-            let font = theme::fonts::semibold_font(style::BODY_SIZE);
-            // The action first, then the detail in what the headline leaves; when even the
-            // headline does not fit, both are cut (each shows in full on hover).
-            let headline = elide::text_width(ui, text, &font);
+            ui.spacing_mut().item_spacing.x = gap;
             row::with_trailing(
                 ui,
                 egui::Align::Center,
                 |ui| {
-                    picked = right(ui);
+                    picked = right(ui, leading);
                     if let Some(detail) = detail {
-                        let leading = STATUS_ICON + headline + 2.0 * ui.spacing().item_spacing.x;
-                        ui.scope(|ui| {
-                            ui.set_max_width(
-                                (ui.available_width() - leading).max(DETAIL_MIN_WIDTH),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(detail)
-                                        .size(style::SMALL_SIZE)
-                                        .color(palette.text_secondary),
-                                )
-                                .truncate(),
-                            );
-                        });
+                        let small = FontId::proportional(style::SMALL_SIZE);
+                        let width = elide::text_width(ui, detail, &small);
+                        if width <= ui.available_width() - leading {
+                            ui.label(detail_text(detail));
+                        } else {
+                            is_detail_below = true;
+                        }
                     }
                 },
                 |ui| {
@@ -151,6 +156,12 @@ fn status_line<R>(
                 },
             );
         });
+        if let Some(detail) = detail.filter(|_| is_detail_below) {
+            ui.horizontal(|ui| {
+                ui.add_space(STATUS_ICON + gap);
+                ui.add(egui::Label::new(detail_text(detail)).wrap());
+            });
+        }
     });
     picked
 }
@@ -167,7 +178,7 @@ fn pipelines_line(
             (icons::INFO, palette.text_secondary),
             "No pipelines for this commit",
             None,
-            |ui| {
+            |ui, _| {
                 buttons::subtle(ui, icons::ARROW_CLOCKWISE, "Refresh")
                     .clicked()
                     .then_some(MergeStatusAction::ReloadRuns)
@@ -187,7 +198,7 @@ fn pipelines_line(
             let line = ui.scope_builder(UiBuilder::new().sense(Sense::CLICK), |ui| {
                 // Selectable text would take the click for a selection.
                 ui.style_mut().interaction.selectable_labels = false;
-                status_line(ui, icon, &summary.headline, Some(&summary.detail), |ui| {
+                status_line(ui, icon, &summary.headline, Some(&summary.detail), |ui, _| {
                     let toggle = buttons::subtle(ui, caret, label);
                     toggle.widget_info(|| {
                         egui::WidgetInfo::selected(
@@ -219,7 +230,7 @@ fn pipelines_line(
         }
         (None, Some(message)) => {
             let text = format!("Pipelines did not load: {message}");
-            status_line(ui, (icons::WARNING_CIRCLE, palette.error), &text, None, |ui| {
+            status_line(ui, (icons::WARNING_CIRCLE, palette.error), &text, None, |ui, _| {
                 buttons::subtle(ui, icons::ARROW_CLOCKWISE, "Retry")
                     .clicked()
                     .then_some(MergeStatusAction::ReloadRuns)
@@ -421,17 +432,17 @@ fn conflicts_line(
         return skeleton_line(ui, 180.0);
     };
     let open_label = states::open_on_platform(session.kind);
-    let open = |ui: &mut Ui| {
+    let open = |ui: &mut Ui, _| {
         buttons::subtle(ui, cv_widgets::provider_icon::glyph(session.kind), &open_label)
             .clicked()
             .then_some(MergeStatusAction::OpenOnPlatform)
     };
-    let refresh = |ui: &mut Ui| {
+    let refresh = |ui: &mut Ui, _| {
         buttons::subtle(ui, icons::ARROW_CLOCKWISE, "Refresh")
             .clicked()
             .then_some(MergeStatusAction::Refresh)
     };
-    let none = |_: &mut Ui| None;
+    let none = |_: &mut Ui, _| None;
     match detail.merge_status {
         MergeStatus::Mergeable => status_line(
             ui,
@@ -454,6 +465,16 @@ fn conflicts_line(
             Some(blocked_reason(session.kind)),
             with_type(merge_type, open),
         ),
+        // GitBucket's API never reports mergeability (`mergeable` is always null): a conflict
+        // shows only when a merge is asked for, and its own page shows the state. A Refresh would
+        // never tell more.
+        MergeStatus::Unknown if session.kind == ProviderKind::GitBucket => status_line(
+            ui,
+            (icons::INFO, palette.text_secondary),
+            "Checked when merging",
+            Some("GitBucket reports conflicts only when asked to merge"),
+            with_type(merge_type, open),
+        ),
         MergeStatus::Unknown => status_line(
             ui,
             (icons::CLOCK, palette.text_secondary),
@@ -464,17 +485,33 @@ fn conflicts_line(
     }
 }
 
-/// The line's action, then (right to left: left of it) the merge type.
+/// The line's action, then (right to left: left of it) the merge type, where it leaves the
+/// headline its room (`leading`). In a narrow window the chip goes first: the merge button in the
+/// header names the same strategy.
 fn with_type<'a>(
     merge_type: Option<&'a MergeTypeLine>,
-    action: impl FnOnce(&mut Ui) -> Option<MergeStatusAction> + 'a,
-) -> impl FnOnce(&mut Ui) -> Option<MergeStatusAction> + 'a {
-    move |ui: &mut Ui| {
-        let picked = action(ui);
+    action: impl FnOnce(&mut Ui, f32) -> Option<MergeStatusAction> + 'a,
+) -> impl FnOnce(&mut Ui, f32) -> Option<MergeStatusAction> + 'a {
+    move |ui: &mut Ui, leading: f32| {
+        let picked = action(ui, leading);
         if let Some(line) = merge_type {
-            merge_type_chip(ui, line);
+            let chip = style::SPACE_S + merge_type_width(ui, line) + ui.spacing().item_spacing.x;
+            if ui.available_width() - chip >= leading {
+                merge_type_chip(ui, line);
+            }
         }
         picked
+    }
+}
+
+/// The room [`merge_type_chip`] takes after its leading space.
+fn merge_type_width(ui: &Ui, line: &MergeTypeLine) -> f32 {
+    match line {
+        MergeTypeLine::Pending => MERGE_TYPE_WIDTH,
+        MergeTypeLine::Ready { name, .. } => {
+            let name = elide::text_width(ui, name, &FontId::proportional(style::BODY_SIZE));
+            (icons::SIZE + style::SPACE_XS + name).max(MERGE_TYPE_WIDTH)
+        }
     }
 }
 
@@ -499,7 +536,7 @@ fn merge_type_chip(ui: &mut Ui, line: &MergeTypeLine) {
             let font = FontId::proportional(style::BODY_SIZE);
             let galley =
                 ui.painter().layout_no_wrap((*name).to_owned(), font, palette.text_secondary);
-            let width = (icons::SIZE + style::SPACE_XS + galley.size().x).max(MERGE_TYPE_WIDTH);
+            let width = merge_type_width(ui, line);
             let (rect, response) = ui
                 .allocate_exact_size(vec2(width, galley.size().y.max(icons::SIZE)), Sense::hover());
             let text_left = rect.right() - galley.size().x;
@@ -547,7 +584,7 @@ fn auto_complete_line(ui: &mut Ui, session: &PullRequestSession) -> bool {
     let palette = theme::palette(ui.ctx());
     let text = auto_complete::state_text(auto_complete, session.kind);
     let waits = auto_complete::waits_for(session.kind);
-    status_line(ui, (icons::CLOCK, palette.accent_text), &text, Some(waits), |_| None::<()>);
+    status_line(ui, (icons::CLOCK, palette.accent_text), &text, Some(waits), |_, _| None::<()>);
     true
 }
 
@@ -556,6 +593,7 @@ fn blocked_reason(kind: ProviderKind) -> &'static str {
         ProviderKind::AzureDevOps => "Branch policies are not met",
         ProviderKind::GitHub => "Branch protection rules are not met",
         ProviderKind::GitLab => "Merge checks are not met",
+        ProviderKind::GitBucket => "Protected branch rules are not met",
     }
 }
 
@@ -591,7 +629,7 @@ fn approvals_line(
         .count();
     let detail_text = (required > 0)
         .then(|| format!("{required_approved} of {required} required reviewers approved"));
-    let approve = |ui: &mut Ui| {
+    let approve = |ui: &mut Ui, _| {
         (can_approve && buttons::secondary_icon(ui, icons::CHECK, "Approve").clicked())
             .then_some(MergeStatusAction::Approve)
     };
@@ -606,7 +644,7 @@ fn approvals_line(
             (icons::CHECK_CIRCLE, palette.success),
             &text,
             detail_text.as_deref(),
-            |_| None,
+            |_, _| None,
         )
     } else if is_open {
         let count = counted(reviewers.len(), "reviewer", "reviewers");
@@ -623,9 +661,13 @@ fn approvals_line(
             approve,
         )
     } else {
-        status_line(ui, (icons::MINUS_CIRCLE, palette.text_secondary), "No approvals", None, |_| {
-            None
-        })
+        status_line(
+            ui,
+            (icons::MINUS_CIRCLE, palette.text_secondary),
+            "No approvals",
+            None,
+            |_, _| None,
+        )
     }
 }
 

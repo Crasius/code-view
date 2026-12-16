@@ -118,6 +118,7 @@ pub(crate) fn problem(connection: &Connection, blocked: &[Blocked]) -> Option<Ac
     };
     Some(AccessProblem {
         status: 403,
+        credential: review_core::Credential::Token,
         title: format!(
             "Pull requests from {which} are missing: the sign-in is not authorized for {its} SAML single sign-on."
         ),

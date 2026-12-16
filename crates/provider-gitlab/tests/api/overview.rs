@@ -220,6 +220,7 @@ fn all_with_groups_names_the_users_own_lists_first() {
         base_url: server_uri.to_owned(),
         organizations: vec!["a".to_owned(), "b".to_owned()],
         token: token.map(str::to_owned),
+        password: None,
     };
     let ids = |token| -> Vec<String> {
         let provider = GitLabProvider::new(connection(token), review_core::http::build_client());

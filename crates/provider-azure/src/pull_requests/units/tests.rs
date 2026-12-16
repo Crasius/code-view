@@ -15,6 +15,7 @@ fn client(token: Option<&str>) -> Client {
         base_url: "https://dev.azure.com".to_owned(),
         organizations: vec!["north".to_owned(), "south".to_owned()],
         token: token.map(str::to_owned),
+        password: None,
     };
     Client::new(connection, reqwest::Client::new())
 }

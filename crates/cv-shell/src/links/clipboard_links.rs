@@ -61,9 +61,12 @@ pub(crate) fn classify(text: &str, connections: &[Connection]) -> Target {
     link_access::locate(url, connections)
 }
 
-/// The host a setup for `request` connects to, for the toast: `github.com`, `dev.azure.com/contoso`.
+/// The host a setup for `request` connects to, for the toast: `github.com`, `dev.azure.com/contoso`;
+/// the platform's name where it has no cloud host (GitBucket: the setup asks for the server).
 pub(crate) fn host_label(request: &AddRequest) -> String {
-    let base = request.kind.default_base_url();
+    let Some(base) = request.kind.default_base_url() else {
+        return request.kind.label().to_owned();
+    };
     let host = base.split_once("://").map_or(base, |(_, host)| host);
     match (&request.organization, request.kind) {
         (Some(organization), ProviderKind::AzureDevOps) => format!("{host}/{organization}"),

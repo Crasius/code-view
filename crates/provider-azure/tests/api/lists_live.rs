@@ -23,7 +23,7 @@ const PROJECT: &str = "public";
 #[tokio::test]
 #[ignore = "asks dev.azure.com anonymously; run with --ignored"]
 async fn a_public_organization_needs_a_token_and_its_project_lists() {
-    let base = ProviderKind::AzureDevOps.default_base_url();
+    let base = ProviderKind::AzureDevOps.default_base_url().expect("a cloud platform");
     let connection = Connection {
         id: "azure-live".to_owned(),
         name: "dev.azure.com".to_owned(),
@@ -31,6 +31,7 @@ async fn a_public_organization_needs_a_token_and_its_project_lists() {
         base_url: base.to_owned(),
         organizations: vec![ORGANIZATION.to_owned()],
         token: None,
+        password: None,
     };
     let provider = AzureDevOpsProvider::new(connection, http::build_client());
 

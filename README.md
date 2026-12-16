@@ -1,6 +1,6 @@
 # Code View
 
-Code View is a desktop app for reviewing pull requests on GitHub, GitLab and Azure DevOps. It shows the pull requests of all your accounts in one window, and even huge diffs scroll as smoothly as in a text editor. It runs on Windows, macOS and Linux.
+Code View is a desktop app for reviewing pull requests on GitHub, GitLab, Azure DevOps and GitBucket. It shows the pull requests of all your accounts in one window, and even huge diffs scroll as smoothly as in a text editor. It runs on Windows, macOS and Linux.
 
 **[Download Code View](https://github.com/Crasius/code-view/releases)** · [Website](https://codeview.northbyte.sh)
 
@@ -8,7 +8,7 @@ Code View is a desktop app for reviewing pull requests on GitHub, GitLab and Azu
 
 ## All your pull requests in one list
 
-Connect your GitHub, GitLab and Azure DevOps accounts, and Code View shows their pull requests together, one card per account, with your starred repositories on top. You no longer need a browser tab for each of them. GitHub Enterprise Server, GitLab self-managed and Azure DevOps Server work as well.
+Connect your GitHub, GitLab, Azure DevOps and GitBucket accounts, and Code View shows their pull requests together, one card per account, with your starred repositories on top. You no longer need a browser tab for each of them. GitHub Enterprise Server, GitLab self-managed and Azure DevOps Server work as well.
 
 ![The pull request list scrolling from the Azure DevOps card to the GitHub and GitLab cards, each with its pull requests](docs/media/pull-request-lists.webp)
 

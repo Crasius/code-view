@@ -349,6 +349,7 @@ pub(crate) fn explain(connection: &Connection, error: &ProviderError) -> Option<
         let blocked = [Blocked { login: sso::owner_of_path(path).map(str::to_owned) }];
         return Some(AccessProblem {
             status: 403,
+            credential: review_core::Credential::Token,
             title: "The organization enforces SAML single sign-on and the token is not authorized for it."
                 .to_owned(),
             fix: sso::fix(connection).to_owned(),
@@ -359,6 +360,7 @@ pub(crate) fn explain(connection: &Connection, error: &ProviderError) -> Option<
         let permission = permission_for_path(path);
         return Some(AccessProblem {
             status: 403,
+            credential: review_core::Credential::Token,
             title: format!("The token lacks {permission} for this request."),
             fix: format!(
                 "Edit the fine-grained token and grant {permission}, or use a classic token with the repo scope."

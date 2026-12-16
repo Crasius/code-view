@@ -69,6 +69,17 @@ pub async fn send(request: RequestBuilder) -> Result<Response> {
     budget::execute(&client, request).await
 }
 
+/// Sends `request` outside the budget and its status handling: no slot, no rate-limit pause, no
+/// retry, and any status (or a malformed one) is the caller's to read. Only for an answer whose
+/// status says nothing about the request (GitBucket answers a comment's `DELETE` with the comment's
+/// id as its status). A write still ends the sharing of the GETs in flight while it runs.
+pub async fn send_bare(request: RequestBuilder) -> Result<Response> {
+    let (client, request) = request.build_split();
+    let request = request?;
+    let _write = write_guard(&request);
+    Ok(client.execute(request).await?)
+}
+
 /// The guard of `request` while it runs, when it is a write ([`is_write`], [`cache::Write`]).
 /// Made only for a write: a guard made and dropped at once would end the sharing of the GETs in
 /// flight as a finished write does.

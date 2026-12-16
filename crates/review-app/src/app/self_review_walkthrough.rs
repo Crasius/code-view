@@ -347,6 +347,7 @@ static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     merge_strategies: vec![MergeStrategy::Merge],
     has_label_catalog: true,
     running_logs: review_core::RunningLogs::WhenFinished,
+    ..cv_testkit::provider::CAPABILITIES.clone()
 });
 
 impl SelfReviewScript {

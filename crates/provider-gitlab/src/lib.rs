@@ -57,6 +57,10 @@ impl GitLabProvider {
             // The job trace of a running job is what it has written so far
             // (<https://docs.gitlab.com/api/jobs/#retrieve-a-log-file-for-a-job>).
             running_logs: RunningLogs::Growing,
+            line_comments: true,
+            thread_status: true,
+            reviewers: true,
+            draft_toggle: true,
         };
         Self {
             client,

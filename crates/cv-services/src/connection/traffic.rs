@@ -65,24 +65,26 @@ pub(crate) fn rate_limited(connections: &ConnectionStore) -> Vec<RateLimited> {
 }
 
 /// The platform's documentation of its rate limits, for the banner's help link. Self-managed GitLab
-/// sets its limits in the admin area; gitlab.com publishes its own.
-pub fn rate_limit_docs(connection: &Connection) -> &'static str {
+/// sets its limits in the admin area; gitlab.com publishes its own. GitBucket has none: it limits
+/// nothing by default (`GET /api/v3/rate_limit` answers "Rate limiting is not enabled."), so a
+/// wait there comes from a proxy in front of it, whose limits no platform page describes.
+pub fn rate_limit_docs(connection: &Connection) -> Option<&'static str> {
+    let is_gitlab_com = ProviderKind::GitLab
+        .default_base_url()
+        .is_some_and(|cloud| connection.base_url().eq_ignore_ascii_case(cloud));
     match connection.kind {
-        ProviderKind::GitLab
-            if connection
-                .base_url()
-                .eq_ignore_ascii_case(ProviderKind::GitLab.default_base_url()) =>
-        {
-            "https://docs.gitlab.com/user/gitlab_com/rate_limits/"
+        ProviderKind::GitLab if is_gitlab_com => {
+            Some("https://docs.gitlab.com/user/gitlab_com/rate_limits/")
         }
         ProviderKind::GitLab => {
-            "https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/"
+            Some("https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/")
         }
         ProviderKind::GitHub => {
-            "https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api"
+            Some("https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api")
         }
         ProviderKind::AzureDevOps => {
-            "https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits"
+            Some("https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits")
         }
+        ProviderKind::GitBucket => None,
     }
 }

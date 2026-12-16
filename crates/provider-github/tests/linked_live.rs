@@ -12,9 +12,10 @@ async fn anonymous_states_of_public_items() {
         id: "github-live".to_owned(),
         name: "github.com".to_owned(),
         kind: ProviderKind::GitHub,
-        base_url: ProviderKind::GitHub.default_base_url().to_owned(),
+        base_url: ProviderKind::GitHub.default_base_url().expect("a cloud platform").to_owned(),
         organizations: Vec::new(),
         token: None,
+        password: None,
     };
     let provider = GitHubProvider::new(connection, review_core::http::build_client());
     // rust-lang/rust#1 is an issue closed long ago; cli/cli#1 is the first merged pull request.

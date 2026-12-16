@@ -40,6 +40,7 @@ fn harness(paths: AppPaths, registry: Registry) -> Harness<'static, Shown> {
             base_url: "https://github.com".to_owned(),
             organizations: Vec::new(),
             token: None,
+            password: None,
         })
         .expect("saved");
     let services = Services::new(egui::Context::default(), paths, cv_providers::create_provider);

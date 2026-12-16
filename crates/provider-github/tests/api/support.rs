@@ -31,6 +31,7 @@ pub(crate) fn connection(server: &MockServer, token: Option<&str>) -> Connection
         base_url: server.uri(),
         organizations: Vec::new(),
         token: token.map(str::to_owned),
+        password: None,
     }
 }
 

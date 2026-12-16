@@ -10,8 +10,9 @@ use super::{Step, Wizard, footer};
 use crate::onboarding::host::{self, Hosting};
 use crate::onboarding::parts;
 
-const PLATFORMS: [(ProviderKind, &str); 3] = [
+const PLATFORMS: [(ProviderKind, &str); 4] = [
     (ProviderKind::AzureDevOps, "Azure DevOps Services or Azure DevOps Server"),
+    (ProviderKind::GitBucket, "Your own GitBucket server"),
     (ProviderKind::GitHub, "GitHub.com or GitHub Enterprise Server"),
     (ProviderKind::GitLab, "GitLab.com or self-managed GitLab"),
 ];
@@ -43,10 +44,8 @@ pub(crate) fn platform(wizard: &mut Wizard, ui: &mut Ui) {
 pub(crate) fn host(wizard: &mut Wizard, ui: &mut Ui) {
     let kind = wizard.kind;
     parts::headline(ui, &format!("Which {}?", kind.label()), "");
-    for (hosting, title, detail) in [
-        (Hosting::Cloud, host::cloud_label(kind), host::cloud_detail(kind)),
-        (Hosting::SelfHosted, host::self_hosted_label(kind), host::self_hosted_detail(kind)),
-    ] {
+    // A platform without a cloud host (GitBucket) skips the choice: only its server is asked for.
+    for (hosting, title, detail) in host::hostings(kind).into_iter().flatten() {
         let icon = if hosting == Hosting::Cloud { icons::LINK } else { icons::FOLDER };
         let is_selected = wizard.hosting == hosting;
         if parts::choice_row(ui, icon, title, detail, is_selected, parts::Mark::Radio).clicked()

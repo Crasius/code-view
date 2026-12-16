@@ -25,16 +25,17 @@ pub fn resolve(url: &str, connections: &[Connection]) -> Option<PullRequestKey> 
 /// For a URL no saved connection resolved: a pull request on a platform's cloud host (github.com,
 /// gitlab.com, dev.azure.com and `{org}.visualstudio.com`), as the connection setup that starts
 /// with its platform and, for Azure DevOps, its organization. Other hosts give `None`: their
-/// platform is unknown without a connection.
+/// platform is unknown without a connection, and GitBucket has no cloud host at all.
 pub fn unconnected_cloud_link(url: &str) -> Option<AddRequest> {
     ProviderKind::ALL.into_iter().find_map(|kind| {
         let cloud = Connection {
             id: String::new(),
             name: String::new(),
             kind,
-            base_url: kind.default_base_url().to_owned(),
+            base_url: kind.default_base_url()?.to_owned(),
             organizations: Vec::new(),
             token: None,
+            password: None,
         };
         let key = resolve(url, std::slice::from_ref(&cloud))?;
         let organization = (kind == ProviderKind::AzureDevOps)
@@ -72,7 +73,7 @@ pub fn item_web_url(connection: &Connection, item: &ItemRef) -> String {
         (_, ProviderKind::GitLab) => {
             format!("{base}/{}/-/issues/{}", encoded(&item.repository_key), item.number)
         }
-        // GitHub sends `/issues/{n}` of a pull request on to `/pull/{n}`.
+        // GitHub and GitBucket send `/issues/{n}` of a pull request on to `/pull/{n}`.
         _ => format!("{base}/{}/issues/{}", encoded(&item.repository_key), item.number),
     }
 }
@@ -100,7 +101,7 @@ pub fn web_url(connection: &Connection, repository_key: &str, number: u64) -> St
 pub fn repository_root(kind: ProviderKind, pull_request_url: &str) -> Option<String> {
     let page = address(pull_request_url);
     let (repository, _) = match kind {
-        ProviderKind::GitHub => page.rsplit_once("/pull/")?,
+        ProviderKind::GitHub | ProviderKind::GitBucket => page.rsplit_once("/pull/")?,
         ProviderKind::GitLab => page.rsplit_once("/-/merge_requests/")?,
         ProviderKind::AzureDevOps => page.rsplit_once("/pullrequest/")?,
     };
@@ -139,7 +140,9 @@ fn web_path(address: &str, connection: &Connection) -> Option<String> {
         return Some(path.to_owned());
     }
     let is_services = connection.kind == ProviderKind::AzureDevOps
-        && base.eq_ignore_ascii_case(ProviderKind::AzureDevOps.default_base_url());
+        && ProviderKind::AzureDevOps
+            .default_base_url()
+            .is_some_and(|services| base.eq_ignore_ascii_case(services));
     if !is_services {
         return None;
     }
@@ -161,10 +164,11 @@ fn parse_path(kind: ProviderKind, path: &str) -> Option<(String, u64)> {
     let segments: Vec<String> = path.split('/').map(decode).collect::<Option<_>>()?;
     let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
     match (kind, segments.as_slice()) {
-        // {owner}/{repo}/pull/{n}[/files]
-        (ProviderKind::GitHub, [owner, repository, "pull", number, ..]) => {
-            Some((format!("{owner}/{repository}"), number.parse().ok()?))
-        }
+        // {owner}/{repo}/pull/{n}[/files], below a GitBucket server's path prefix too
+        (
+            ProviderKind::GitHub | ProviderKind::GitBucket,
+            [owner, repository, "pull", number, ..],
+        ) => Some((format!("{owner}/{repository}"), number.parse().ok()?)),
         // {group/.../project}/-/merge_requests/{n}[/diffs]
         (ProviderKind::GitLab, _) => {
             let marker = segments.iter().position(|segment| *segment == "-")?;
@@ -190,7 +194,7 @@ fn parse_path(kind: ProviderKind, path: &str) -> Option<(String, u64)> {
     }
 }
 
-/// Issues (GitHub, GitLab) and work items (Azure DevOps) from their web paths.
+/// Issues (GitHub, GitLab, GitBucket) and work items (Azure DevOps) from their web paths.
 fn parse_item_path(kind: ProviderKind, path: &str) -> Option<ItemRef> {
     let segments: Vec<String> = path.split('/').map(decode).collect::<Option<_>>()?;
     let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
@@ -199,9 +203,10 @@ fn parse_item_path(kind: ProviderKind, path: &str) -> Option<ItemRef> {
     };
     match (kind, segments.as_slice()) {
         // {owner}/{repo}/issues/{n}
-        (ProviderKind::GitHub, [owner, repository, "issues", number, ..]) => {
-            item(ItemKind::Issue, format!("{owner}/{repository}"), number)
-        }
+        (
+            ProviderKind::GitHub | ProviderKind::GitBucket,
+            [owner, repository, "issues", number, ..],
+        ) => item(ItemKind::Issue, format!("{owner}/{repository}"), number),
         // {group/.../project}/-/issues/{n} or /-/work_items/{n}
         (ProviderKind::GitLab, _) => {
             let marker =
@@ -240,9 +245,11 @@ mod tests {
             connection("gl", ProviderKind::GitLab, "https://gitlab.example.com/"),
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
             connection("server", ProviderKind::AzureDevOps, "https://tfs.example.com/tfs"),
+            connection("gb", ProviderKind::GitBucket, "https://git.example.com/gitbucket"),
         ];
         let cases = [
             ("https://github.com/cli/cli/pull/14727/files", "gh", "cli/cli", 14727),
+            ("https://git.example.com/gitbucket/acme/site/pull/3/files", "gb", "acme/site", 3),
             (
                 "https://gitlab.example.com/group/sub/app/-/merge_requests/12/diffs?view=inline",
                 "gl",
@@ -312,9 +319,11 @@ mod tests {
             connection("gh", ProviderKind::GitHub, "https://github.com"),
             connection("gl", ProviderKind::GitLab, "https://gitlab.example.com/"),
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
+            connection("gb", ProviderKind::GitBucket, "https://git.example.com/gitbucket/"),
         ];
         let cases = [
             ("gh", "cli/cli", "https://github.com/cli/cli/pull/7"),
+            ("gb", "acme/site", "https://git.example.com/gitbucket/acme/site/pull/7"),
             ("gl", "group/sub/app", "https://gitlab.example.com/group/sub/app/-/merge_requests/7"),
             (
                 "ado",
@@ -341,6 +350,11 @@ mod tests {
                 .as_deref(),
             Some("https://gitlab.com/g/p")
         );
+        assert_eq!(
+            repository_root(ProviderKind::GitBucket, "https://git.example.com/gb/acme/site/pull/7")
+                .as_deref(),
+            Some("https://git.example.com/gb/acme/site")
+        );
     }
 
     #[test]
@@ -352,9 +366,17 @@ mod tests {
             connection("gl-self", ProviderKind::GitLab, "https://gitlab.example.com"),
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
             connection("ado-server", ProviderKind::AzureDevOps, "https://tfs.example.com/tfs"),
+            connection("gb", ProviderKind::GitBucket, "https://bucket.example.com/gitbucket"),
         ];
         let cases = [
             ("https://github.com/cli/cli/issues/5", "gh", ItemKind::Issue, "cli/cli", 5),
+            (
+                "https://bucket.example.com/gitbucket/acme/site/issues/9#comment-4",
+                "gb",
+                ItemKind::Issue,
+                "acme/site",
+                9,
+            ),
             (
                 "https://tfs.example.com/tfs/Coll/Proj/_git/repo/pullrequest/43",
                 "ado-server",
@@ -458,6 +480,8 @@ mod tests {
         // On an unknown host, or no pull request: nothing to set up.
         assert_eq!(unconnected_cloud_link("https://git.example.com/team/app/pull/8"), None);
         assert_eq!(unconnected_cloud_link("https://example.org/a/b/pull/1"), None);
+        // GitBucket has no cloud host: its links need a connection to the user's server.
+        assert_eq!(unconnected_cloud_link("https://git.example.com/gitbucket/a/b/pull/1"), None);
         assert_eq!(unconnected_cloud_link("https://github.com/cli/cli/issues/1"), None);
     }
 
