@@ -15,7 +15,7 @@ A low-footprint pull request review desktop app for Azure DevOps, GitHub, GitLab
 
 ## Done
 Done: every requirement works where the owner uses it, the shipped `dist/CodeView.exe` (rule `rust`, Ship), not only on `main`.
-- The build has zero errors and zero warnings, and `scripts/check.sh` is green. A failure is fixed at its cause, not its symptom.
+- The build has zero errors and zero warnings, `scripts/check.sh` is green in the worktree, and the merge request pipeline, the one gate, is green (rule `change-loop`). A failure is fixed at its cause, not its symptom.
 - The changed behaviour was exercised: a kittest walkthrough that asserts the new state, and the shipped build. A visual claim is checked on a render (rule `egui`, Look proof). Mention unchecked points only when they matter.
 - Every fixed bug has a regression test; every other test follows the matrix in rule `testing`.
 - Replaced code leaves in the same change: no TODO, parallel old and new path or compatibility shim stays behind.
@@ -95,7 +95,7 @@ The app talks to the owner's real accounts on GitHub, GitLab and Azure DevOps.
 One line per part where a wrong change is expensive: what breaks and how it is undone.
 - GitHub behaviour (`crates/provider-github`, `crates/cv-code/src/github_hunks.rs`, the scripted hosts in `crates/review-app/src/app/list_walkthroughs/hosts` and `crates/cv-testkit`): a feature passes against a scripted host that models GitHub wrongly and fails for users ("Reviewed by" missed reviewed pull requests; comments outside GitHub's three-line hunks got 422). Undone only by a new release; the mock is corrected first, so the test fails on the old code.
 - Pull request lists (`crates/cv-runtime/src/lists`, `crates/cv-lists`, `crates/cv-services/src/lists`, `crates/review-core/src/http`): green merges of the 0.1.12 rework still held stale lists, a possible header panic and wrong rows, fixed forward before the tag; one regression ("Reviewed by") shipped in two releases. A layout change in `crates/cv-runtime/src/lists/persist.rs` drops every user's saved lists once; nothing undoes it, the lists load again from the host.
-- Tags and the release pipeline (`.gitlab-ci.yml`, `ci/build-release.sh`, `ci/verify-release.sh`, `.github/workflows/release.yml`): a pushed tag is a public release on GitHub and Creative Downloads at once, and published files are never replaced, so a fault stays until a new version and a user's update. The run by hand before the tag (`docs/release.md`, Cut a release) caught broken Windows builds before v0.1.3.
+- Tags and the release pipeline (`.gitlab-ci.yml`, `ci/build-release.sh`, `ci/verify-release.sh`, `.github/workflows/release.yml`): a pushed tag is a public release on GitHub and Creative Downloads at once, and published files are never replaced, so a fault stays until a new version and a user's update. The tag's GitHub run is the first release build since the last release; a dry run (`docs/release.md`, GitHub release workflow) builds a change to the release build ahead of the tag. A run by hand before the tag caught broken Windows builds before v0.1.3.
 - Commit messages, authors and tags (`.agents/hooks/check-publish.sh`, `docs/release.md`, Public mirror): public and permanent once pushed; only a rewrite of the public history takes them back. A log path naming the user folder forced a 438-commit rewrite before the first push.
 
 ## Secrets
