@@ -37,7 +37,9 @@ pub fn open_on_platform(kind: ProviderKind) -> String {
 pub fn on_platform(kind: ProviderKind) -> String {
     match kind {
         ProviderKind::AzureDevOps => format!("in {}", kind.label()),
-        ProviderKind::GitHub | ProviderKind::GitLab => format!("on {}", kind.label()),
+        ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => {
+            format!("on {}", kind.label())
+        }
     }
 }
 

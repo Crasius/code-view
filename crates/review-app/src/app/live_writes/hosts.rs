@@ -19,6 +19,9 @@ use review_core::ProviderKind;
 use review_store::AppPaths;
 use serde_json::Value;
 
+/// Why [`Released::load`] takes no GitBucket repository, which every later step relies on.
+const REFUSED: &str = "the live write walkthroughs cover no GitBucket server: it has no CLI";
+
 /// The file in the owner's config folder that names the released repositories.
 pub(super) const TARGETS_FILE: &str = "live-writes.json";
 /// The shape of [`TARGETS_FILE`]. `repository` is the app's repository key; Azure DevOps takes the
@@ -64,6 +67,8 @@ impl Released {
             ProviderKind::AzureDevOps => "azure",
             ProviderKind::GitHub => "github",
             ProviderKind::GitLab => "gitlab",
+            // GitBucket has no CLI with its own sign-in, and the walkthroughs read no token.
+            ProviderKind::GitBucket => panic!("{REFUSED}"),
         };
         let text = std::fs::read_to_string(&file)
             .unwrap_or_else(|error| missing(&file, &format!("it is not readable: {error}")));
@@ -167,6 +172,7 @@ fn ci_file(kind: ProviderKind) -> Option<(&'static str, &'static str)> {
             ".gitlab-ci.yml",
             "fails:\n  script:\n    - exit 1\n  rules:\n    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"\n",
         )),
+        ProviderKind::GitBucket => unreachable!("{REFUSED}"),
     }
 }
 
@@ -294,6 +300,7 @@ impl<'r> TestPullRequest<'r> {
                     _ => State::Closed,
                 }
             }
+            ProviderKind::GitBucket => unreachable!("{REFUSED}"),
         })
     }
 
@@ -362,6 +369,7 @@ impl<'r> TestPullRequest<'r> {
                     "{pullRequestId:pullRequestId}",
                 ])
                 .map(|created| created["pullRequestId"].as_u64()),
+            ProviderKind::GitBucket => unreachable!("{REFUSED}"),
         };
         must(created).expect("the platform numbered the new pull request")
     }
@@ -381,6 +389,7 @@ impl<'r> TestPullRequest<'r> {
                 must(glab(&["api", &path]))[0]["status"].clone()
             }
             ProviderKind::AzureDevOps => Value::Null,
+            ProviderKind::GitBucket => unreachable!("{REFUSED}"),
         };
         runs.as_str().map(str::to_owned)
     }
@@ -410,6 +419,7 @@ impl<'r> TestPullRequest<'r> {
                 "--query",
                 "{status:status}",
             ]),
+            ProviderKind::GitBucket => unreachable!("{REFUSED}"),
         }
     }
 

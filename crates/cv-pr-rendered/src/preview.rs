@@ -324,7 +324,7 @@ impl Preview {
                 context: settings.context_lines,
                 // The rendered file follows the code zoom, like the diff of the same file.
                 scale: settings.code_font_size / AppSettings::DEFAULT_CODE_FONT_SIZE,
-                can_comment: session.has_token,
+                can_comment: session.can_comment_on_lines(),
                 threads,
                 show_threads: settings.show_comments_in_diff,
                 past_end: settings.scroll_past_end,

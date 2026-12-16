@@ -668,7 +668,11 @@ fn live_paths(scratch: &ScratchDir, platform: &Platform) -> AppPaths {
             .iter()
             .map(|organization| (*organization).to_owned())
             .collect(),
-        ..samples::connection(CONNECTION_ID, platform.kind, platform.kind.default_base_url())
+        ..samples::connection(
+            CONNECTION_ID,
+            platform.kind,
+            platform.kind.default_base_url().expect("a cloud platform"),
+        )
     };
     saved_paths(scratch, &[connection])
 }

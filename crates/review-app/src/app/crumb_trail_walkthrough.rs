@@ -241,7 +241,7 @@ fn start(scratch: &ScratchDir) -> Harness<'static, ReviewApp> {
         ..samples::connection(
             CONNECTION_ID,
             ProviderKind::GitHub,
-            ProviderKind::GitHub.default_base_url(),
+            ProviderKind::GitHub.default_base_url().expect("a cloud platform"),
         )
     };
     let builder = Harness::builder().with_size([1280.0, 860.0]).with_step_dt(1.0 / 30.0);

@@ -492,8 +492,9 @@ impl ThreadsUi {
         }
         let author = self.me_or_you();
         let created_at = self.posts.sent_at(key).unwrap_or_else(time::OffsetDateTime::now_utc);
-        // GitHub's pull request comments (no lines) take no replies and no status.
-        let can_answer = new.anchor.is_some() || self.context.platform != ProviderKind::GitHub;
+        // GitHub's and GitBucket's pull request comments (no lines) take no replies and no status.
+        let can_answer = new.anchor.is_some()
+            || !matches!(self.context.platform, ProviderKind::GitHub | ProviderKind::GitBucket);
         Some(ReviewThread {
             id: pending_id(key),
             status: ThreadStatus::Active,

@@ -75,6 +75,7 @@ static CAPABILITIES: std::sync::LazyLock<Capabilities> =
         merge_strategies: vec![MergeStrategy::Merge],
         has_label_catalog: true,
         running_logs: review_core::RunningLogs::Growing,
+        ..cv_testkit::provider::CAPABILITIES.clone()
     });
 
 #[async_trait]

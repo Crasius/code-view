@@ -50,7 +50,9 @@ impl PullRequestContext {
     pub(crate) fn mention_key(&self, person: &Person) -> Option<String> {
         match self.kind {
             ProviderKind::AzureDevOps => (!person.id.is_empty()).then(|| person.id.clone()),
-            ProviderKind::GitHub | ProviderKind::GitLab => person.login.clone(),
+            ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => {
+                person.login.clone()
+            }
         }
     }
 
@@ -80,12 +82,12 @@ impl PullRequestContext {
     }
 }
 
-/// The Markdown that mentions `key` on `kind`: `@login` on GitHub and GitLab, `@<id>` on Azure
-/// DevOps (its documented identity syntax).
+/// The Markdown that mentions `key` on `kind`: `@login` on GitHub, GitLab and GitBucket, `@<id>`
+/// on Azure DevOps (its documented identity syntax).
 pub(crate) fn mention_source(kind: ProviderKind, key: &str) -> String {
     match kind {
         ProviderKind::AzureDevOps => format!("@<{key}>"),
-        ProviderKind::GitHub | ProviderKind::GitLab => format!("@{key}"),
+        ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => format!("@{key}"),
     }
 }
 

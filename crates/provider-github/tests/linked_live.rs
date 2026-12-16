@@ -12,7 +12,7 @@ async fn anonymous_states_of_public_items() {
         id: "github-live".to_owned(),
         name: "github.com".to_owned(),
         kind: ProviderKind::GitHub,
-        base_url: ProviderKind::GitHub.default_base_url().to_owned(),
+        base_url: ProviderKind::GitHub.default_base_url().expect("a cloud platform").to_owned(),
         organizations: Vec::new(),
         token: None,
     };

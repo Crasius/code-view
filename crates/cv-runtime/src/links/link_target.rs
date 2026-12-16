@@ -42,7 +42,11 @@ impl Target {
     /// How the platform writes the reference (`#12`, `owner/repo#12`, `!12`), relative to `here`.
     pub fn label(&self, here: Option<&Here>) -> String {
         let marker = match self.item.kind {
-            ItemKind::PullRequest if here.is_none_or(|here| here.kind != ProviderKind::GitHub) => {
+            ItemKind::PullRequest
+                if here.is_none_or(|here| {
+                    !matches!(here.kind, ProviderKind::GitHub | ProviderKind::GitBucket)
+                }) =>
+            {
                 "!"
             }
             _ => "#",
@@ -72,8 +76,10 @@ pub fn classify(target: &str, connections: &[Connection], here: Option<&Here>) -
     let number: u64 = reference.get(1..)?.parse().ok()?;
     let repository = if path.is_empty() { here.repository_key.clone() } else { path.to_owned() };
     let (kind, repository_key, is_exact) = match (here.kind, is_bang) {
-        (ProviderKind::GitHub, false) => (ItemKind::IssueOrPullRequest, repository, true),
-        (ProviderKind::GitHub, true) => return None,
+        (ProviderKind::GitHub | ProviderKind::GitBucket, false) => {
+            (ItemKind::IssueOrPullRequest, repository, true)
+        }
+        (ProviderKind::GitHub | ProviderKind::GitBucket, true) => return None,
         (ProviderKind::GitLab, false) => (ItemKind::Issue, repository, true),
         (ProviderKind::GitLab, true) => (ItemKind::PullRequest, repository, true),
         (ProviderKind::AzureDevOps, _) if !path.is_empty() => return None,
@@ -125,6 +131,7 @@ mod tests {
             connection("gl-self", ProviderKind::GitLab, "https://gitlab.corp.example"),
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
             connection("ado-server", ProviderKind::AzureDevOps, "https://tfs.corp.example/tfs"),
+            connection("gb", ProviderKind::GitBucket, "https://git.corp.example/gitbucket"),
         ]
     }
 
@@ -155,6 +162,10 @@ mod tests {
         assert_eq!(
             resolved("https://gitlab.corp.example/a/b/c/-/merge_requests/4/diffs", None),
             Some(("gl-self".to_owned(), ItemKind::PullRequest, "a/b/c".to_owned(), 4, true))
+        );
+        assert_eq!(
+            resolved("https://git.corp.example/gitbucket/acme/site/pull/4", None),
+            Some(("gb".to_owned(), ItemKind::PullRequest, "acme/site".to_owned(), 4, true))
         );
         assert_eq!(resolved("https://example.org/a/b/pull/1", None), None);
     }
@@ -195,6 +206,12 @@ mod tests {
             resolved("#12", Some(&azure)),
             Some(("ado".into(), ItemKind::WorkItem, "org/Proj".into(), 12, true))
         );
+        let gitbucket = here("gb", ProviderKind::GitBucket, "acme/site");
+        assert_eq!(
+            resolved("#7", Some(&gitbucket)),
+            Some(("gb".into(), ItemKind::IssueOrPullRequest, "acme/site".into(), 7, true))
+        );
+        assert_eq!(resolved("!7", Some(&gitbucket)), None);
         assert_eq!(resolved("#12", None), None, "references need a repository");
     }
 

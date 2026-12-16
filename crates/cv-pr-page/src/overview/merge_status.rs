@@ -84,11 +84,15 @@ pub(crate) fn show(
         if let Some(picked) = conflicts_line(ui, session, input.merge_type) {
             action = Some(picked);
         }
-        separator(ui);
-        if auto_complete_line(ui, session) {
+        // A platform without votes (GitBucket) has no approvals to report, nor an auto-merge.
+        let has_approvals = !session.capabilities.votes.is_empty();
+        if has_approvals || auto_complete::is_offered(session.kind) {
             separator(ui);
         }
-        if let Some(picked) = approvals_line(ui, session, input.can_approve) {
+        if auto_complete_line(ui, session) && has_approvals {
+            separator(ui);
+        }
+        if has_approvals && let Some(picked) = approvals_line(ui, session, input.can_approve) {
             action = Some(picked);
         }
     });
@@ -556,6 +560,7 @@ fn blocked_reason(kind: ProviderKind) -> &'static str {
         ProviderKind::AzureDevOps => "Branch policies are not met",
         ProviderKind::GitHub => "Branch protection rules are not met",
         ProviderKind::GitLab => "Merge checks are not met",
+        ProviderKind::GitBucket => "Protected branch rules are not met",
     }
 }
 

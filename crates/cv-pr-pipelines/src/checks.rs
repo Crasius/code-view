@@ -225,6 +225,8 @@ pub fn source(run: &PipelineRun, platform: ProviderKind) -> &'static str {
         ProviderKind::GitLab => "GitLab CI",
         ProviderKind::GitHub => "GitHub Actions",
         ProviderKind::AzureDevOps => "Azure Pipelines",
+        // GitBucket runs no CI of its own: every run it reports is a commit status.
+        ProviderKind::GitBucket => "Status check",
     }
 }
 

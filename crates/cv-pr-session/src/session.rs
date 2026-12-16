@@ -179,6 +179,12 @@ impl PullRequestSession {
         }
     }
 
+    /// The user can start a comment on diff lines: signed in, on a platform whose API anchors
+    /// comments to lines (GitBucket takes only general comments).
+    pub fn can_comment_on_lines(&self) -> bool {
+        self.has_token && self.capabilities.line_comments
+    }
+
     /// The repository's clone URL, once the platform named it.
     pub fn clone_url(&self) -> Option<String> {
         self.repository.clone_url()

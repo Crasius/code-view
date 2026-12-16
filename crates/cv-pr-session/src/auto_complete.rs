@@ -5,6 +5,9 @@
 //! the chosen strategy and options instead of completing, unless the user turned that off in the
 //! dropdown for this page (an admin who bypasses policies completes at once). Once auto-complete is
 //! set, the button cancels it. A pull request that can complete now keeps the plain complete.
+//!
+//! GitBucket has no auto-merge ([`is_offered`]): its button always merges now, and it shares
+//! GitHub's words below only to keep the matches whole.
 
 use review_core::{
     AutoComplete, MergeStatus, MergeStrategy, PipelineRun, ProviderKind, PullRequestDetail,
@@ -34,7 +37,7 @@ pub fn mode(
 ) -> Mode {
     if detail.auto_complete.is_some() {
         Mode::CancelAutoComplete
-    } else if is_waiting(detail, runs, kind) && wants_auto.unwrap_or(true) {
+    } else if is_offered(kind) && is_waiting(detail, runs, kind) && wants_auto.unwrap_or(true) {
         Mode::SetAutoComplete
     } else {
         Mode::Now
@@ -64,11 +67,17 @@ pub fn is_waiting(
     is_running || lacks_approval
 }
 
+/// The platform completes a pull request on its own once its policies pass: every platform but
+/// GitBucket, whose API has no auto-merge.
+pub fn is_offered(kind: ProviderKind) -> bool {
+    kind != ProviderKind::GitBucket
+}
+
 /// "Auto-complete" or "Auto-merge".
 pub(crate) fn noun(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::AzureDevOps => "Auto-complete",
-        ProviderKind::GitHub | ProviderKind::GitLab => "Auto-merge",
+        ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => "Auto-merge",
     }
 }
 
@@ -76,7 +85,7 @@ pub(crate) fn noun(kind: ProviderKind) -> &'static str {
 pub fn set_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::AzureDevOps => "Set auto-complete",
-        ProviderKind::GitHub => "Enable auto-merge",
+        ProviderKind::GitHub | ProviderKind::GitBucket => "Enable auto-merge",
         ProviderKind::GitLab => "Set to auto-merge",
     }
 }
@@ -85,7 +94,7 @@ pub fn set_label(kind: ProviderKind) -> &'static str {
 pub fn cancel_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::AzureDevOps => "Cancel auto-complete",
-        ProviderKind::GitHub => "Disable auto-merge",
+        ProviderKind::GitHub | ProviderKind::GitBucket => "Disable auto-merge",
         ProviderKind::GitLab => "Cancel auto-merge",
     }
 }
@@ -138,7 +147,9 @@ pub fn hover(
 pub fn choice_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::AzureDevOps => "Complete automatically when policies pass",
-        ProviderKind::GitHub => "Merge automatically when requirements are met",
+        ProviderKind::GitHub | ProviderKind::GitBucket => {
+            "Merge automatically when requirements are met"
+        }
         ProviderKind::GitLab => "Merge automatically when checks pass",
     }
 }
@@ -147,10 +158,12 @@ pub fn choice_label(kind: ProviderKind) -> &'static str {
 pub(crate) fn done_text(mode: Mode, kind: ProviderKind) -> &'static str {
     match (mode, kind) {
         (Mode::CancelAutoComplete, ProviderKind::AzureDevOps) => "Auto-complete cancelled.",
-        (Mode::CancelAutoComplete, ProviderKind::GitHub) => "Auto-merge disabled.",
+        (Mode::CancelAutoComplete, ProviderKind::GitHub | ProviderKind::GitBucket) => {
+            "Auto-merge disabled."
+        }
         (Mode::CancelAutoComplete, ProviderKind::GitLab) => "Auto-merge cancelled.",
         (_, ProviderKind::AzureDevOps) => "Auto-complete set.",
-        (_, ProviderKind::GitHub) => "Auto-merge enabled.",
+        (_, ProviderKind::GitHub | ProviderKind::GitBucket) => "Auto-merge enabled.",
         (_, ProviderKind::GitLab) => "Set to auto-merge.",
     }
 }
@@ -160,7 +173,7 @@ pub(crate) fn done_text(mode: Mode, kind: ProviderKind) -> &'static str {
 pub fn state_text(auto_complete: &AutoComplete, kind: ProviderKind) -> String {
     let verb = match kind {
         ProviderKind::AzureDevOps => "set",
-        ProviderKind::GitHub => "enabled",
+        ProviderKind::GitHub | ProviderKind::GitBucket => "enabled",
         ProviderKind::GitLab => "turned on",
     };
     let by = auto_complete
@@ -180,7 +193,9 @@ pub fn state_text(auto_complete: &AutoComplete, kind: ProviderKind) -> String {
 pub fn waits_for(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::AzureDevOps => "Completes once the branch policies pass",
-        ProviderKind::GitHub => "Merges once the required checks and reviews pass",
+        ProviderKind::GitHub | ProviderKind::GitBucket => {
+            "Merges once the required checks and reviews pass"
+        }
         ProviderKind::GitLab => "Merges once the pipeline and merge checks pass",
     }
 }
@@ -189,7 +204,9 @@ pub fn waits_for(kind: ProviderKind) -> &'static str {
 pub(crate) fn set_strategy(strategy: MergeStrategy, kind: ProviderKind) -> Option<MergeStrategy> {
     match kind {
         ProviderKind::GitLab => (strategy == MergeStrategy::Squash).then_some(strategy),
-        ProviderKind::AzureDevOps | ProviderKind::GitHub => Some(strategy),
+        ProviderKind::AzureDevOps | ProviderKind::GitHub | ProviderKind::GitBucket => {
+            Some(strategy)
+        }
     }
 }
 
@@ -246,6 +263,17 @@ mod tests {
             set.auto_complete = Some(AutoComplete { set_by: None, strategy: None });
             assert_eq!(mode(&set, None, kind, Some(false)), Mode::CancelAutoComplete);
         }
+    }
+
+    /// GitBucket has no auto-merge: even a blocked pull request merges now.
+    #[test]
+    fn gitbucket_always_merges_now() {
+        let gitbucket = ProviderKind::GitBucket;
+        assert_eq!(mode(&detail(MergeStatus::Blocked), None, gitbucket, None), Mode::Now);
+        assert_eq!(
+            mode(&detail(MergeStatus::Blocked), None, ProviderKind::GitHub, None),
+            Mode::SetAutoComplete
+        );
     }
 
     /// Azure DevOps' merge status says nothing of policies: running builds and missing required

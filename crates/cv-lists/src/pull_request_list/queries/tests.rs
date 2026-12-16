@@ -37,7 +37,7 @@ fn github(token: Option<&str>) -> Connection {
         id: "gh-1".into(),
         name: "GitHub".into(),
         kind: ProviderKind::GitHub,
-        base_url: ProviderKind::GitHub.default_base_url().into(),
+        base_url: ProviderKind::GitHub.default_base_url().expect("a cloud platform").into(),
         organizations: vec!["acme".into()],
         token: token.map(str::to_owned),
     }

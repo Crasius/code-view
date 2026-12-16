@@ -132,7 +132,7 @@ fn connection() -> Connection {
         ..samples::connection(
             CONNECTION_ID,
             ProviderKind::GitHub,
-            ProviderKind::GitHub.default_base_url(),
+            ProviderKind::GitHub.default_base_url().expect("a cloud platform"),
         )
     }
 }

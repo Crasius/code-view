@@ -233,7 +233,9 @@ fn holds_a_sign_in(connection: &Connection, now: WallTime) -> bool {
 /// Only the Azure CLI option stores JWTs; personal access tokens never look like one.
 pub(crate) fn uses_azure_cli(connection: &Connection) -> bool {
     connection.kind == ProviderKind::AzureDevOps
-        && connection.base_url().eq_ignore_ascii_case(ProviderKind::AzureDevOps.default_base_url())
+        && ProviderKind::AzureDevOps
+            .default_base_url()
+            .is_some_and(|services| connection.base_url().eq_ignore_ascii_case(services))
         && connection
             .token()
             .is_some_and(|token| token.starts_with("eyJ") && token.split('.').count() == 3)
@@ -310,7 +312,7 @@ mod tests {
             id: "ado".into(),
             name: "Contoso".into(),
             kind: ProviderKind::AzureDevOps,
-            base_url: ProviderKind::AzureDevOps.default_base_url().into(),
+            base_url: azure_services(),
             organizations: vec!["contoso".into()],
             token: Some(token.into()),
         };
@@ -398,6 +400,11 @@ mod tests {
         keys: Vec<(&'static str, ListKey)>,
     }
 
+    /// Azure DevOps Services, where the Azure CLI signs in.
+    fn azure_services() -> String {
+        ProviderKind::AzureDevOps.default_base_url().expect("a cloud platform").to_owned()
+    }
+
     impl Rig {
         fn new(dir: &ScratchDir, sign_in: &str) -> Self {
             Self::with_azure(dir, &[sign_in])
@@ -417,7 +424,7 @@ mod tests {
                     id,
                     name: "Contoso".into(),
                     kind: ProviderKind::AzureDevOps,
-                    base_url: ProviderKind::AzureDevOps.default_base_url().into(),
+                    base_url: azure_services(),
                     organizations: vec![organization],
                     token: Some((*sign_in).into()),
                 }

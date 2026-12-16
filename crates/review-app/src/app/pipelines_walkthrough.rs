@@ -1247,6 +1247,7 @@ impl PipelinesScript {
             } else {
                 RunningLogs::Growing
             },
+            ..cv_testkit::provider::CAPABILITIES.clone()
         };
         Self { scenario, calls, capabilities }
     }

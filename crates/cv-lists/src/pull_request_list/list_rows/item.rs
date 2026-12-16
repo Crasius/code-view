@@ -191,7 +191,7 @@ pub(crate) fn paint(
     } else {
         response
     };
-    if let Some(pick) = row_menu(&response, pull_request, is_favorite, &ask) {
+    if let Some(pick) = row_menu(&response, (result.kind, pull_request), is_favorite, &ask) {
         return Some(pick);
     }
     if counts_lines {
@@ -392,7 +392,7 @@ fn meta_line(
 /// The row's context menu; its first entry, the star, opens under the pointer.
 fn row_menu(
     response: &egui::Response,
-    pull_request: &PullRequestSummary,
+    (kind, pull_request): (ProviderKind, &PullRequestSummary),
     is_favorite: bool,
     ask: &RowAsk<'_>,
 ) -> Option<RowPick> {
@@ -431,7 +431,9 @@ fn row_menu(
             ui.ctx().copy_text(pull_request.source_branch.clone());
             ui.close();
         }
-        if pull_request.state == PullRequestState::Open {
+        // GitBucket has no reviewers (its provider's `capabilities().reviewers` is off), and a
+        // card knows its connection's platform, not its provider.
+        if pull_request.state == PullRequestState::Open && kind != ProviderKind::GitBucket {
             ui.separator();
             if self_review::menu_entry(ui, pull_request, ask) {
                 picked = Some(RowPick::AddMe);

@@ -18,7 +18,9 @@ pub(super) enum Plan {
 
 pub(super) fn plan(row: &StatusRow) -> Plan {
     match (row.kind, row.has_token) {
-        (ProviderKind::AzureDevOps, true) => Plan::Single,
+        // GitBucket's commit statuses are readable wherever the repository is, and it has no rate
+        // limit of its own.
+        (ProviderKind::AzureDevOps, true) | (ProviderKind::GitBucket, _) => Plan::Single,
         (ProviderKind::GitHub | ProviderKind::GitLab, true) => Plan::Batch,
         (ProviderKind::AzureDevOps, false) => Plan::NotOffered(
             "Azure DevOps shows branch policies only to signed-in users. Add a token to see them here.",
