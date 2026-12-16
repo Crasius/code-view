@@ -35,7 +35,7 @@ use super::walkthrough::{
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_services::self_review;
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{Clicks, ScratchDir, samples};
+use cv_testkit::{ScratchDir, samples};
 
 const CONNECTION: &str = "gb";
 const BASE_URL: &str = "https://git.example.com/gitbucket";
@@ -201,8 +201,8 @@ fn a_private_attachment_leads_to_the_password_field() {
 }
 
 /// A password GitBucket refused while two images signed in: the access banner says so once, with
-/// GitBucket's sign-in page as a way on; both cards name the refusal, and "Add password" opens the
-/// connection's sign-in step.
+/// GitBucket's sign-in page as a way on; both cards name the refusal and offer "Add password", and
+/// the banner's fix opens the connection's sign-in step with its password field.
 #[test]
 fn a_refused_password_is_reported_once_with_its_fix() {
     let scratch = ScratchDir::new("gitbucket-refused");
@@ -217,8 +217,11 @@ fn a_refused_password_is_reported_once_with_its_fix() {
     let ways = harness.query_all_by_role_and_label(Role::Button, "Sign in on GitBucket").count();
     assert_eq!(ways, 1, "one banner for both images");
 
-    let add = harness.get_all_by_role_and_label(Role::Button, "Add password").next();
-    harness.click_at(add.expect("the first card's Add password").rect());
+    let adds = harness.query_all_by_role_and_label(Role::Button, "Add password").count();
+    assert_eq!(adds, 2, "each card leads to the password too");
+
+    // The banner's own fix opens the same step.
+    press(&mut harness, "Fix token");
     wait_until(&mut harness, "the sign-in step", |harness| {
         harness.state().route == Route::Settings
             && has(harness, "Fix the sign-in of Acme GitBucket")
