@@ -1,4 +1,4 @@
-toolkit: 45d4de43750aea81028ba6e9c016aec1a0e8a5b6
+toolkit: 85492baada30ed80d4218a05c8062b08d5b75b1c
 mode: update
 has: [windows, claude, codex, dotnet, node, uv, glab, gitleaks, orca, jq]
 answers:
@@ -19,10 +19,10 @@ files:
   .agents/budgets.debt.txt: ef53f8651e1c3e357ce324f138fef7b8ca2fde9e
   .agents/hooks/check-budgets.sh: c0193fd76e8efe1aba34094795addf332b64e518
   .agents/hooks/check-claude.sh: 7618143f04ccae41b8cd9fab00bef88a4eaf2b10
-  .agents/hooks/history-guard.sh: b7be50b188db01023c0b867bbf40c6adfd7d1233
-  .agents/hooks/pre-shell.sh: 89cb7c4e20123755f6b303cabe030730b0206515
+  .agents/hooks/history-guard.sh: 26a95844c2f661b18e48d6c976822498d0a96e32
+  .agents/hooks/pre-shell.sh: d259a8873cb2b5e8657a0f080e927ffbe2233b7c
   .agents/hooks/repo-check.sh: e8846b3c57b2d6e1584797e7a94a13ecf7d14819
-  .agents/rules/change-loop.md: 1241a811c44322e267352c4fd3ed548b0adbe400
+  .agents/rules/change-loop.md: 2df248c36dd802480f84039ebfceb843c9e8c0ce
   .agents/rules/ci.md: 3afc8bc2408a1be751ad373ab5c5fca98d7ccd47
   .agents/rules/desktop.md: 27e796b1ef61fee0aa2707425e7c4d9e8249ca33
   .agents/rules/egui.md: d08afb029d35c77a6b97ce2eebe9db46a3936f91
@@ -64,7 +64,7 @@ files:
   .claude/skills/work/SKILL.md: 34a29efec2d708594b1b1507f11b784547aa1a20
   .codex/hooks.json: acaa6de28ccadc2685c57f0f376b5dd2de7bc88a
   .gitleaks.toml: f8e8f48d263f47c57e484cb633785d68d3a54cb4
-  AGENTS.md: 85bb906f8899827de4152bebbb3c7797db8943eb
+  AGENTS.md: 62a77ffa9c7c245c073ec8a4c18d95624a781190
   CLAUDE.md: d653f2ec661dd643c468b1426d8a3b09d6a8fd71
   README.md: c7a7fe3e3f535b186bc8b77584ab04f445ee7f52
   docs/decisions.md: 43ef225adc997cb1ef928bdab2c4430550b32319
@@ -76,4 +76,4 @@ files:
   scripts/land.sh: e3edc6de6da72b46f3e20ca44505e2a51a83b125
   scripts/stacks/core.json: c81e021fca6c549a7c62c27168c78fd68576705b
   scripts/worktree.sh: cd698a7885af30fe3d1d5540780fedd3b42c808a
-applied: 2026-12-13
+applied: 2026-12-16
