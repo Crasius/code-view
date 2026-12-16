@@ -113,6 +113,8 @@ mod forwarded_link_walkthrough;
 #[cfg(test)]
 mod frame_rate_walkthrough;
 #[cfg(test)]
+mod gitbucket_sign_in_walkthrough;
+#[cfg(test)]
 mod gitbucket_walkthrough;
 #[cfg(test)]
 mod github_mock;

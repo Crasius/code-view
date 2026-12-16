@@ -385,6 +385,15 @@ impl Provider for WatchedProvider {
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         self.current().explain_denial(error)
     }
+
+    async fn create_token(
+        &self,
+        user_name: &str,
+        password: &str,
+    ) -> std::result::Result<String, review_core::SignInFailure> {
+        let provider = self.current();
+        http::for_connection(&self.connection_id, provider.create_token(user_name, password)).await
+    }
 }
 
 #[cfg(test)]

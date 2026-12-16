@@ -10,14 +10,16 @@
 //! do something with 401 `Requires authentication` too (its `Unauthorized()` for "not editable",
 //! "issues not readable"), so the body tells a rejected token from a refused account.
 
+use reqwest::Url;
+use review_core::http::image;
 use review_core::setup::{
-    Access, AccessProblem, AccessReport, Feature, FeatureCheck, ScopeCandidate, ScopeKind,
-    TokenGuide, TokenRecipe, TokenSetting, generic_denial,
+    Access, AccessProblem, AccessReport, Feature, FeatureCheck, ProblemAction, ScopeCandidate,
+    ScopeKind, SignInFailure, TokenGuide, TokenRecipe, TokenSetting, generic_denial,
 };
 use review_core::{ProviderError, Result};
 
 use crate::client::GitBucketClient;
-use crate::repositories;
+use crate::{repositories, web};
 
 /// Where to make a token on the host at `base_url`: the account's Applications page when the login
 /// is known, else the host (the page's address names the login).
@@ -118,6 +120,198 @@ pub(crate) async fn discover(client: &GitBucketClient) -> Result<Vec<ScopeCandid
         kind: ScopeKind::User,
     });
     Ok(std::iter::once(account).chain(organizations).chain(users).collect())
+}
+
+/// What GitBucket shows beside a token made by the one-step sign-in, on the Applications page.
+pub const TOKEN_NOTE: &str = "Code View";
+
+/// A personal access token made with `user_name` and `password` the way a browser makes one, since
+/// GitBucket's API makes none (measured on 4.48.0 and master):
+///
+/// 1. `GET /user` with Basic auth checks the password and names the account (an LDAP login may
+///    differ from it); a refusal ends here, before any web form saw the password.
+/// 2. GitBucket's sign-in form opens a session ([`web::Visit::sign_in`], with the CSRF token where
+///    the server asks for it).
+/// 3. `GET /{login}/_application` must show the form that posts to `/{login}/_personalToken`;
+///    another page makes no token.
+/// 4. That form, with the note [`TOKEN_NOTE`], makes the token and redirects back to the page,
+///    which shows it once: in the `value` of the `<input id="generated-token">` and nowhere else
+///    in a form field. Only that element is read; without it the token is not guessed.
+/// 5. `GET /signout` ends the session; the visit's cookies go with it.
+///
+/// Each failure is one line with the token page as the way on. Nothing is retried: a refused
+/// password is asked once.
+pub(crate) async fn create_token(
+    client: &GitBucketClient,
+    user_name: &str,
+    password: &str,
+) -> std::result::Result<String, SignInFailure> {
+    let web_root = client.web_root();
+    let user_name = user_name.trim();
+    let may_send = Url::parse(web_root).is_ok_and(|url| image::may_carry_credentials(&url));
+    if !may_send {
+        return Err(failure(
+            web_root,
+            user_name,
+            "Code View sends passwords over https only, or to this computer.",
+            "Create a token on GitBucket's token page and paste it below.",
+        ));
+    }
+    let login = match client.user_with_password(user_name, password).await {
+        Ok(user) => user.login.unwrap_or_else(|| user_name.to_owned()),
+        Err(ProviderError::Status { status: 401, .. }) => {
+            return Err(refused(web_root, user_name).await);
+        }
+        Err(error @ ProviderError::Status { .. }) => {
+            return Err(failed(web_root, user_name, &error));
+        }
+        Err(error) => return Err(unreachable(web_root, user_name, &error)),
+    };
+    let mut visit = web::Visit::new(web_root);
+    let made = match visit.sign_in(user_name, password).await {
+        Ok(sign_in) if sign_in.is_signed_in => make_token(&mut visit, &login).await,
+        Ok(sign_in) => Err(refused_by_form(web_root, &login, sign_in.offers_single_sign_on)),
+        Err(error) => Err(failed(web_root, &login, &error)),
+    };
+    let signed_out = visit.get("/signout").await;
+    // A sign-out that failed changes nothing for the token: the session's cookies go with the
+    // visit, were never stored, and GitBucket ends the session at its own timeout.
+    drop(signed_out);
+    made
+}
+
+/// Steps 3 and 4 of [`create_token`] in the signed-in `visit`.
+async fn make_token(
+    visit: &mut web::Visit,
+    login: &str,
+) -> std::result::Result<String, SignInFailure> {
+    let web_root = visit.web_root().to_owned();
+    let account = format!("/{}", urlencoding::encode(login));
+    let page = format!("{account}/_application");
+    let form = format!("{account}/_personalToken");
+    let before = visit.get(&page).await.map_err(|error| failed(&web_root, login, &error))?;
+    if before.status != 200 || !before.body.contains(&format!("{form}\"")) {
+        return Err(unrecognized(&web_root, login, false));
+    }
+    let posted = visit
+        .post(&form, &[("note", TOKEN_NOTE)])
+        .await
+        .map_err(|error| failed(&web_root, login, &error))?;
+    if !(300..400).contains(&posted.status) {
+        return Err(unrecognized(&web_root, login, false));
+    }
+    let after = visit.get(&page).await.map_err(|error| failed(&web_root, login, &error))?;
+    generated_token(&after.body).ok_or_else(|| unrecognized(&web_root, login, true))
+}
+
+/// The `value` of the one `<input>` with `id="generated-token"`: the token GitBucket shows once.
+/// `None` unless there is exactly one such element and its value looks like a token (letters,
+/// digits, `-` and `_`; GitBucket's are 40 hex digits).
+fn generated_token(page: &str) -> Option<String> {
+    let mut found = page.match_indices("<input").filter_map(|(start, _)| {
+        let tag = &page[start..start + page[start..].find('>')?];
+        tag.contains("id=\"generated-token\"").then_some(tag)
+    });
+    let tag = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let value_start = tag.find(" value=\"")? + " value=\"".len();
+    let value = &tag[value_start..value_start + tag[value_start..].find('"')?];
+    let is_token = !value.is_empty()
+        && value.chars().all(|char| char.is_ascii_alphanumeric() || char == '-' || char == '_');
+    is_token.then(|| value.to_owned())
+}
+
+fn failure(web_root: &str, login: &str, title: &str, fix: &str) -> SignInFailure {
+    let url =
+        if login.is_empty() { web_root.to_owned() } else { applications_page(web_root, login) };
+    SignInFailure {
+        title: title.to_owned(),
+        fix: fix.to_owned(),
+        actions: vec![ProblemAction {
+            label: "Open token page".to_owned(),
+            url,
+            organization: None,
+        }],
+    }
+}
+
+/// A wrong password or an unknown user (GitBucket tells them apart nowhere). A server that offers
+/// single sign-on says why a correct password may still fail: accounts made by it have none. The
+/// sign-in page is asked for without cookies, so it shows no refused password.
+async fn refused(web_root: &str, user_name: &str) -> SignInFailure {
+    let offers_single_sign_on = web::Visit::new(web_root)
+        .get("/signin")
+        .await
+        .is_ok_and(|page| web::offers_single_sign_on(&page.body));
+    refused_by_form(web_root, user_name, offers_single_sign_on)
+}
+
+fn refused_by_form(web_root: &str, user_name: &str, offers_single_sign_on: bool) -> SignInFailure {
+    if offers_single_sign_on {
+        failure(
+            web_root,
+            user_name,
+            "GitBucket refused this username or password.",
+            "This server also signs in through single sign-on, and accounts made that way have \
+             no GitBucket password: create a token on the token page and paste it below. \
+             Otherwise check both and sign in again.",
+        )
+    } else {
+        failure(
+            web_root,
+            user_name,
+            "GitBucket refused this username or password.",
+            "Check both and sign in again, or create a token on the token page and paste it \
+             below.",
+        )
+    }
+}
+
+/// A request of [`create_token`] after the password check that failed with `error`.
+fn failed(web_root: &str, login: &str, error: &ProviderError) -> SignInFailure {
+    match error {
+        ProviderError::Status { status: 401 | 403, .. } => failure(
+            web_root,
+            login,
+            "GitBucket did not let this account create a token.",
+            "Create one on the token page yourself, or ask your GitBucket administrator.",
+        ),
+        ProviderError::Status { .. } | ProviderError::Decode(_) => {
+            unrecognized(web_root, login, false)
+        }
+        _ => unreachable(web_root, login, error),
+    }
+}
+
+/// The server did not answer (or the address is no web address).
+fn unreachable(web_root: &str, login: &str, error: &ProviderError) -> SignInFailure {
+    failure(
+        web_root,
+        login,
+        &format!("GitBucket did not answer: {error}"),
+        "Check the server address on the Host step and that the server runs, then sign in again.",
+    )
+}
+
+/// GitBucket answered, but not as the steps of [`create_token`] expect; `was_made` when the form
+/// that makes the token had already answered.
+fn unrecognized(web_root: &str, login: &str, was_made: bool) -> SignInFailure {
+    let fix = if was_made {
+        format!(
+            "Create a token on the token page yourself and paste it below; delete the one named \
+             \"{TOKEN_NOTE}\" there."
+        )
+    } else {
+        "Create a token on the token page yourself and paste it below.".to_owned()
+    };
+    failure(
+        web_root,
+        login,
+        "GitBucket's pages did not look as Code View expects, so it read no token.",
+        &fix,
+    )
 }
 
 /// A 401 read by its body (module doc); a 403 as on every platform.

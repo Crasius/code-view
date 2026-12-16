@@ -14,7 +14,10 @@
 //!
 //! Images (`images.rs`): repository files load through the API with the token; attachments and
 //! avatars, which GitBucket serves to a browser session only, through a sign-in with the
-//! connection's optional password (`session.rs`).
+//! connection's optional password (`web/session.rs`).
+//!
+//! Sign-in (`setup.rs`, `web/mod.rs`): besides a pasted token, a token made with username and
+//! password on GitBucket's own pages, which GitBucket's API cannot make.
 
 #![forbid(unsafe_code)]
 
@@ -28,9 +31,9 @@ mod mapping;
 mod pull_requests;
 mod repo_key;
 mod repositories;
-mod session;
 pub mod setup;
 mod statuses;
+mod web;
 
 use async_trait::async_trait;
 use review_core::http::image::{Body, Validators};
@@ -40,8 +43,8 @@ use review_core::{
     AccessProblem, AccessReport, Branch, Capabilities, Connection, GitRemote, ItemRef, Label,
     LinkedItem, MergeOptions, MergeStrategy, NewPullRequest, NewThread, PipelineJob, PipelineRun,
     Provider, ProviderError, PullRequestDetail, PullRequestEdit, RepositoryInfo, Result,
-    ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus,
-    UserIdentity,
+    ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, SignInFailure, ThreadComment,
+    ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -282,5 +285,13 @@ impl Provider for GitBucketProvider {
 
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         setup::explain(&self.client, error)
+    }
+
+    async fn create_token(
+        &self,
+        user_name: &str,
+        password: &str,
+    ) -> std::result::Result<String, SignInFailure> {
+        setup::create_token(&self.client, user_name, password).await
     }
 }

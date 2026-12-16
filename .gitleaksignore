@@ -11,3 +11,7 @@ e51afe82e0b179af1750ed1eca66884e26a28c45:crates/review-app/src/app/setup_walkthr
 # are shorter since, so that the scan reads none in them wherever they move.
 5a65974b6f9327dc795aab4ad0b8e1682dcde4cb:crates/review-app/src/app/scripted_gitlab.rs:gitlab-pat:21
 5a65974b6f9327dc795aab4ad0b8e1682dcde4cb:crates/review-app/src/app/scripted_gitlab.rs:gitlab-pat:22
+# GitBucket's CSRF tokens as recorded from a local throwaway instance, in the commit that added the
+# one-step sign-in, read on 2026-12-16. They are short fakes since.
+6ff013eef0b3eaac12bc9d1c92b22421e54ae0bd:crates/provider-gitbucket/tests/api/images.rs:generic-api-key:295
+6ff013eef0b3eaac12bc9d1c92b22421e54ae0bd:crates/provider-gitbucket/tests/api/images.rs:generic-api-key:313

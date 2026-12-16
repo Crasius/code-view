@@ -1,0 +1,223 @@
+
+
+<!DOCTYPE html>
+<html prefix="og: http://ogp.me/ns#" lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="csrf-param" content="org.scalatra.CsrfTokenSupport.key" />
+    <meta name="csrf-token" content="a10939cefdcb38fc3d0844e65c447c93313f7cab" />
+    <title>Applications</title>
+    <meta property="og:title" content="Applications" />
+    <meta property="og:type" content="object" />
+    <meta property="og:url" content="http://localhost:18083/root/_application" />
+    
+      <meta property="og:image" content="http://localhost:18083/assets/common/images/gitbucket_ogp.png" />
+    
+    
+    <link rel="icon" href="/assets/common/images/gitbucket.png?20261216115030" type="image/vnd.microsoft.icon" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link href="/assets/vendors/google-fonts/css/source-sans-pro.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/bootstrap-3.4.1/css/bootstrap.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/octicons-4.4.0/octicons.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/bootstrap-datetimepicker-4.17.44/css/bootstrap-datetimepicker.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/colorpicker/css/bootstrap-colorpicker.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/color-themes-for-google-code-prettify/github-v2.min.css?20261216115030" type="text/css" rel="stylesheet"/>
+    <link href="/assets/vendors/facebox/facebox.css?20261216115030" rel="stylesheet"/>
+    <link href="/assets/vendors/AdminLTE-2.4.2/css/AdminLTE.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/AdminLTE-2.4.2/css/skins/skin-blue.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/font-awesome-4.7.0/css/font-awesome.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/jquery-ui/jquery-ui.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/jquery-ui/jquery-ui.structure.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/jquery-ui/jquery-ui.theme.min.css?20261216115030" rel="stylesheet">
+    <link href="/assets/common/css/gitbucket.css?20261216115030" rel="stylesheet">
+    <link href="/assets/vendors/tipped/tipped.css?20261216115030" rel="stylesheet">
+    <script src="/assets/vendors/jquery/jquery-3.5.1.min.js?20261216115030"></script>
+    <script src="/assets/vendors/jquery-ui/jquery-ui.min.js?20261216115030"></script>
+    <script src="/assets/vendors/dropzone/dropzone.min.js?20261216115030"></script>
+    <script src="/assets/common/js/validation.js?20261216115030"></script>
+    <script src="/assets/common/js/gitbucket.js?20261216115030"></script>
+    <script src="/assets/vendors/bootstrap-3.4.1/js/bootstrap.min.js?20261216115030"></script>
+    <script src="/assets/vendors/bootstrap3-typeahead/bootstrap3-typeahead.min.js?20261216115030"></script>
+    <script src="/assets/vendors/bootstrap-datetimepicker-4.17.44/js/moment.min.js?20261216115030"></script>
+    <script src="/assets/vendors/bootstrap-datetimepicker-4.17.44/js/bootstrap-datetimepicker.min.js?20261216115030"></script>
+    <script src="/assets/vendors/colorpicker/js/bootstrap-colorpicker.min.js?20261216115030"></script>
+    <script src="/assets/vendors/google-code-prettify/prettify.js?20261216115030"></script>
+    <script src="/assets/vendors/elastic/jquery.elastic.source.js?20261216115030"></script>
+    <script src="/assets/vendors/facebox/facebox.js?20261216115030"></script>
+    <script src="/assets/vendors/jquery-hotkeys/jquery.hotkeys.js?20261216115030"></script>
+    <script src="/assets/vendors/jquery-textcomplete-1.8.4/jquery.textcomplete.min.js?20261216115030"></script>
+    <script src="/assets/vendors/tipped/tipped.min.js?20261216115030"></script>
+    
+    <script src="/assets/vendors/AdminLTE-2.4.2/js/adminlte.min.js?20261216115030" type="text/javascript"></script>
+    
+  </head>
+  <body class="skin-blue page-load sidebar-mini ">
+    <div class="wrapper">
+      <header class="main-header">
+        <a href="/" class="logo">
+          <span class="logo-mini"><img src="/assets/common/images/gitbucket.svg?20261216115030" alt="GitBucket" /></span>
+          <span class="logo-lg">
+            <img src="/assets/common/images/gitbucket.svg?20261216115030" alt="GitBucket" />
+            <span class="header-title strong">GitBucket</span>
+          </span>
+        </a>
+        <nav class="navbar navbar-static-top" role="navigation">
+          <!-- Sidebar toggle button-->
+          
+            <a href="#" class="sidebar-toggle" data-toggle="push-menu" role="button" title="Toggle navigation">
+              <span class="sr-only">Toggle navigation</span>
+            </a>
+          
+          
+            <form id="search" action="/search" method="GET" class="pc navbar-form navbar-left" role="search">
+              <div class="form-group">
+                <input type="text" name="query" id="navbar-search-input" class="form-control" placeholder="Find a repository" aria-label="Search"/>
+              </div>
+            </form>
+            <ul class="pc nav navbar-nav">
+              <li><a href="/dashboard/pulls">Pull requests</a></li>
+              <li><a href="/dashboard/issues">Issues</a></li>
+              
+                
+                  <li><a href="/gist">Snippets</a></li>
+                
+              
+            </ul>
+          
+          <div class="navbar-custom-menu">
+            <ul class="nav navbar-nav">
+              
+                <li class="dropdown notifications-menu">
+                  <a class="dropdown-toggle menu" data-toggle="dropdown" href="#" aria-label="Create new…">
+                    <i class="octicon octicon-plus" style="color: black;"></i><span class="caret" style="color: black; vertical-align: middle;"></span>
+                  </a>
+                  <ul class="dropdown-menu pull-right" style="width: auto;">
+                    <li>
+                      <ul class="menu">
+                        
+                          <li><a href="/new">New repository</a></li>
+                        
+                        <li><a href="/groups/new">New group</a></li>
+                      </ul>
+                    </li>
+                  </ul>
+                </li>
+                <li class="dropdown notifications-menu">
+                  <a class="dropdown-toggle menu" data-toggle="dropdown" href="#" data-toggle="tooltip" data-placement="bottom" title="Signed is as root">
+                    <img src="/root/_avatar?20261216115036" class="avatar-mini" style="width: 16px; height: 16px;"
+     alt="@root" /><span class="caret" style="color: black; vertical-align: middle;"></span>
+                  </a>
+                  <ul class="dropdown-menu pull-right" style="width: auto;">
+                    <li>
+                      <ul class="menu">
+                        <li><a href="/root">Your profile</a></li>
+                        <li><a href="/root/_edit">Account settings</a></li>
+                        
+                          <li><a href="/admin/users">System administration</a></li>
+                        
+                        <li><a href="/signout">Sign out</a></li>
+                      </ul>
+                    </li>
+                  </ul>
+                </li>
+              
+            </ul>
+          </div>
+        </nav>
+      </header>
+      
+  
+<div class="main-sidebar">
+  <div class="sidebar">
+    <ul class="sidebar-menu">
+      
+        <li class="menu-item-hover ">
+          <a href="/root/_edit">
+            <i class="menu-icon octicon octicon-person"></i> <span>Profile</span>
+          </a>
+        </li>
+        
+        <li class="menu-item-hover ">
+          <a href="/root/_gpg">
+            <i class="menu-icon octicon octicon-key"></i> <span>GPG Keys</span>
+          </a>
+        </li>
+        <li class="menu-item-hover active">
+          <a href="/root/_application">
+            <i class="menu-icon octicon octicon-rocket"></i> <span>Applications</span>
+          </a>
+        </li>
+        <li class="menu-item-hover ">
+          <a href="/root/_hooks">
+            <i class="menu-icon octicon octicon-zap"></i> <span>Service Hooks</span>
+          </a>
+        </li>
+        <li class="menu-item-hover ">
+          <a href="/root/_preferences">
+            <i class="menu-icon octicon octicon-star"></i> <span>Preferences</span>
+          </a>
+        </li>
+        
+          
+            <li class="menu-item-hover ">
+              <a href="/root/_notifications">
+                <i class="menu-icon octicon octicon-plug"></i> <span>Notifications</span>
+              </a>
+            </li>
+          
+        
+      
+    </ul>
+  </div>
+</div>
+<div class="content-wrapper">
+  <div class="content body">
+    
+    <div class="panel panel-default">
+      <div class="panel-heading strong">Personal access tokens</div>
+      <div class="panel-body">
+        
+          No tokens.
+        
+        
+        
+      </div>
+    </div>
+    <form method="POST" action="/root/_personalToken" validate="true" autocomplete="off">
+      <input type="hidden" name="org.scalatra.CsrfTokenSupport.key" value="a10939cefdcb38fc3d0844e65c447c93313f7cab"/>
+      <div class="panel panel-default">
+        <div class="panel-heading strong">Generate new token</div>
+        <div class="panel-body">
+          <fieldset>
+            <label for="note" class="strong">Token description</label>
+            <div><span id="error-note" class="error"></span></div>
+            <input type="text" name="note" id="note" class="form-control"/>
+            <p class="muted">What is this token for?</p>
+          </fieldset>
+          <input type="submit" class="btn btn-success" value="Generate token"/>
+        </div>
+      </div>
+    </form>
+  
+  </div>
+</div>
+
+
+    </div>
+    <script>
+      $(function(){
+        
+        
+          $(".sidebar-toggle").on('click', function(e){
+            $.post('/sidebar-collapse', { collapse: !$('body').hasClass('sidebar-collapse') });
+          });
+        
+      });
+    </script>
+    
+    
+  </body>
+</html>
+

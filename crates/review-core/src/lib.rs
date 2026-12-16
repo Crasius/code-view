@@ -25,5 +25,6 @@ pub use error::{ProviderError, Result};
 pub use model::*;
 pub use provider::{BRANCH_LIMIT, Capabilities, Provider};
 pub use setup::{
-    AccessProblem, AccessReport, Credential, ProblemAction, ScopeCandidate, TokenGuide,
+    AccessProblem, AccessReport, Credential, ProblemAction, ScopeCandidate, SignInFailure,
+    TokenGuide,
 };

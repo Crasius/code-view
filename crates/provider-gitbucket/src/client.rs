@@ -25,7 +25,7 @@ use serde::de::DeserializeOwned;
 
 use crate::dto::UserDto;
 use crate::mapping;
-use crate::session::WebSession;
+use crate::web::session::WebSession;
 
 /// GitBucket's fixed page size of every paged listing (`PullRequestService.PullRequestLimit`).
 pub(crate) const PAGE_SIZE: usize = 25;
@@ -149,6 +149,23 @@ impl GitBucketClient {
         let user = mapping::user(dto);
         *lock(&self.user) = Some(user.clone());
         Ok(user)
+    }
+
+    /// The account `user_name` and `password` sign in as: `GET /user` with Basic auth, which
+    /// GitBucket's API checks like its sign-in form (an LDAP login answers with the account's own
+    /// name). A refused password is a 401 `Bad credentials`, as for an unknown user.
+    pub(crate) async fn user_with_password(
+        &self,
+        user_name: &str,
+        password: &str,
+    ) -> Result<UserIdentity> {
+        let request = self
+            .http
+            .get(format!("{}/user", self.api_root))
+            .header(ACCEPT, "application/json")
+            .basic_auth(user_name, Some(password));
+        let dto: UserDto = http::json(request).await?;
+        Ok(mapping::user(dto))
     }
 
     /// The signed-in user's login ([`Self::me`]).

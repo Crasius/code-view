@@ -5,7 +5,7 @@
 //! host and path, never the query (signed addresses carry their signature there).
 //!
 //! Platforms that serve some images to a browser session only (GitBucket) sign in through their own
-//! web form with [`post_sign_in`] and pass the session cookie in their [`Authorize`].
+//! web form with [`web_page`] and pass the session cookie in their [`Authorize`].
 //!
 //! A caller that keeps a copy passes its [`Validators`]: every hop asks with `If-None-Match` and
 //! `If-Modified-Since`, and a `304` comes back as [`Body::NotModified`] without a body. Hosts that
@@ -165,40 +165,82 @@ pub async fn fetch(
     )))
 }
 
-/// What a web sign-in form answered, unfollowed.
-#[derive(Debug, Clone)]
-pub struct FormAnswer {
+/// The most of a web page's body [`web_page`] reads: our own bound, far above the sign-in and
+/// settings pages it is meant for (GitBucket's are about 10 KB).
+pub const WEB_PAGE_LIMIT: u64 = 1024 * 1024;
+
+/// A web page asked for as a browser asks: with the session's cookies and, for a form, its fields.
+pub struct WebAsk<'a> {
+    /// The `Cookie` header, when the visit has cookies.
+    pub cookie: Option<&'a str>,
+    /// Further headers, such as a form's CSRF token.
+    pub headers: &'a [(&'static str, &'a str)],
+    /// Fields posted url-encoded; `None` asks with `GET`.
+    pub form: Option<&'a [(&'a str, &'a str)]>,
+}
+
+/// What a web page or form answered, unfollowed. No `Debug`: a page may show a token, and a
+/// form's answer may echo what was typed into it.
+pub struct WebAnswer {
     pub status: u16,
     /// The `Location` header as sent.
     pub location: Option<String>,
     /// Every `Set-Cookie` header as sent.
     pub set_cookies: Vec<String>,
+    /// The body as text, at most [`WEB_PAGE_LIMIT`] bytes.
+    pub body: String,
 }
 
-/// Posts `form` (a platform's web sign-in: user name and password) to `url` and hands back the
-/// answer without following it: the redirect is the answer. Like every request it goes through the
-/// host's budget. Refused before anything is sent where credentials may not travel
-/// ([`may_carry_credentials`]). Errors never name the form.
-pub async fn post_sign_in(url: &str, form: &[(&str, &str)]) -> Result<FormAnswer> {
+/// Asks for the page at `url` with `ask` (a platform's own web forms: sign-in, settings) and hands
+/// back the answer without following it: a redirect is the answer. Like every request it goes
+/// through the host's budget, and a status other than success or redirect is an error. Refused
+/// before anything is sent where credentials may not travel ([`may_carry_credentials`]): cookies of
+/// a session and passwords are credentials. Errors never name the form or the cookies.
+pub async fn web_page(url: &str, ask: &WebAsk<'_>) -> Result<WebAnswer> {
     let url = web_url(url)?;
     if !may_carry_credentials(&url) {
         return Err(ProviderError::Unsupported(
             "Passwords are sent over https only, or to this computer.".to_owned(),
         ));
     }
-    let (client, request) = client().post(url.clone()).form(form).build_split();
-    let response = budget::execute_with(&client, request?, |status| {
+    let mut request = match ask.form {
+        Some(form) => client().post(url.clone()).form(form),
+        None => client().get(url.clone()),
+    };
+    if let Some(cookie) = ask.cookie {
+        let mut value = reqwest::header::HeaderValue::from_str(cookie).map_err(|_| {
+            ProviderError::Local("A cookie of the session is not a valid header.".to_owned())
+        })?;
+        value.set_sensitive(true);
+        request = request.header(reqwest::header::COOKIE, value);
+    }
+    for (name, value) in ask.headers {
+        request = request.header(*name, *value);
+    }
+    let (client, request) = request.build_split();
+    let mut response = budget::execute_with(&client, request?, |status| {
         status.is_success() || status.is_redirection()
     })
     .await
     .map_err(|error| redact(error, &url))?;
     let headers = response.headers();
     let text = |value: &reqwest::header::HeaderValue| value.to_str().ok().map(str::to_owned);
-    Ok(FormAnswer {
-        status: response.status().as_u16(),
-        location: headers.get(LOCATION).and_then(text),
-        set_cookies: headers.get_all(SET_COOKIE).iter().filter_map(text).collect(),
-    })
+    let status = response.status().as_u16();
+    let location = headers.get(LOCATION).and_then(text);
+    let set_cookies = headers.get_all(SET_COOKIE).iter().filter_map(text).collect();
+    let mut body = BytesMut::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| redact(error.into(), &url))? {
+        if (body.len() + chunk.len()) as u64 > WEB_PAGE_LIMIT {
+            return Err(ProviderError::Decode(format!(
+                "{} sent a page larger than {} KB",
+                url.path(),
+                WEB_PAGE_LIMIT / 1024
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8_lossy(&body).into_owned();
+    Ok(WebAnswer { status, location, set_cookies, body })
 }
 
 /// Credentials travel over https only; plain http only on the loopback interface (local servers).

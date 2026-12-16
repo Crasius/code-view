@@ -100,6 +100,15 @@ pub(crate) fn fixture(name: &str) -> Value {
     serde_json::from_str(&text).expect("the fixture is JSON")
 }
 
+/// `tests/fixtures/{name}.html`: a web page recorded from GitBucket (4.48.0 or master, as its name
+/// says), a generated token replaced.
+pub(crate) fn page(name: &str) -> String {
+    let root = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets the manifest folder");
+    let file =
+        std::path::Path::new(&root).join("tests").join("fixtures").join(format!("{name}.html"));
+    std::fs::read_to_string(file).expect("the page fixture reads")
+}
+
 /// The open pull request fixture as number `number` with head `sha`.
 pub(crate) fn pull(number: u64, sha: &str) -> Value {
     let mut pull = fixture("pull_request");

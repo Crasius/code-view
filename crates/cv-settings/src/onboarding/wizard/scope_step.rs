@@ -45,7 +45,7 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) ->
 
     let mut saved = None;
     ui.add_space(theme::style::SPACE_M);
-    let vault = wizard.vault_message(ui, problem.is_none());
+    let vault = super::vault_message(ui, &wizard.vault, problem.is_none());
     if vault.wants_recheck {
         wizard.vault = VaultCheck::Idle;
     }

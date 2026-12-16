@@ -1,6 +1,7 @@
 //! Images: repository files through the API with the token, attachments and avatars through a web
 //! session the provider signs in for with the connection's password. Answers recorded from
-//! GitBucket 4.48.0, as the provider's `images` and `session` modules describe them.
+//! GitBucket 4.48.0 and master (its CSRF token), as the provider's `images`, `session` and `web`
+//! modules describe them.
 
 use std::time::Duration;
 
@@ -31,10 +32,28 @@ fn signed_in(server: &MockServer, id: &str) -> ResponseTemplate {
         .insert_header("Set-Cookie", format!("JSESSIONID={id}; Path=/gitbucket; HttpOnly"))
 }
 
-/// The form GitBucket's sign-in page posts, for [`LOGIN`] and [`PASSWORD`].
+/// The session cookie GitBucket 4.48.0's sign-in page sets, as recorded behind a prefix.
+const PAGE_SESSION: &str = "JSESSIONID=node0page.node0";
+
+/// GitBucket 4.48.0's sign-in page: a new session and the form, no CSRF token.
+async fn sign_in_page(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/gitbucket/signin"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Set-Cookie", format!("{PAGE_SESSION}; Path=/gitbucket; HttpOnly"))
+                .set_body_raw(support::page("signin_4.48.0"), "text/html;charset=utf-8"),
+        )
+        .mount(server)
+        .await;
+}
+
+/// The form GitBucket's sign-in page posts, for [`LOGIN`] and [`PASSWORD`], with the page's
+/// session.
 fn sign_in() -> wiremock::MockBuilder {
     Mock::given(method("POST"))
         .and(path("/gitbucket/signin"))
+        .and(header("cookie", PAGE_SESSION))
         .and(header("content-type", "application/x-www-form-urlencoded"))
         .and(body_string(format!("userName={LOGIN}&password=s3cret+pass")))
 }
@@ -107,14 +126,15 @@ async fn public_images_load_without_signing_in() {
     assert!(is_png(&fetch(&provider, &avatar).await));
 }
 
-/// A private attachment: refused without a session, one sign-in with the password (posted
-/// without a cookie, its 302 not followed), then the image with the session's cookie. Twenty
-/// images at once share that one sign-in.
+/// A private attachment: refused without a session, one sign-in with the password (posted with
+/// the sign-in page's cookie, its 302 not followed), then the image with the session's cookie.
+/// Twenty images at once share that one sign-in.
 #[tokio::test]
 async fn a_private_attachment_signs_in_once_and_loads_with_the_session() {
     let server = MockServer::start().await;
     user(&server).await;
     let provider = support::with_password(&server, Some(PASSWORD));
+    sign_in_page(&server).await;
     Mock::given(method("GET"))
         .and(path(attachment_path()))
         .and(header("cookie", "JSESSIONID=node0first.node0"))
@@ -136,8 +156,12 @@ async fn a_private_attachment_signs_in_once_and_loads_with_the_session() {
     let url = attachment_url(&server);
     let bodies = futures_util::future::join_all((0..20).map(|_| fetch(&provider, &url))).await;
     assert!(bodies.iter().all(is_png), "{bodies:?}");
+    assert_eq!(requests(&server, "GET", "/gitbucket/signin").await.len(), 1);
     let posts = requests(&server, "POST", "/gitbucket/signin").await;
-    assert!(!posts[0].headers.contains_key("cookie"), "the sign-in is posted without a cookie");
+    assert!(
+        !posts[0].headers.contains_key("x-xsrf-token"),
+        "4.48.0 sets no CSRF token, so none is sent"
+    );
     assert!(
         requests(&server, "GET", "/gitbucket/").await.is_empty(),
         "the sign-in's redirect is not followed"
@@ -151,6 +175,7 @@ async fn an_expired_session_signs_in_once_more() {
     let server = MockServer::start().await;
     user(&server).await;
     let provider = support::with_password(&server, Some(PASSWORD));
+    sign_in_page(&server).await;
     sign_in()
         .respond_with(signed_in(&server, "node0a.node0"))
         .up_to_n_times(1)
@@ -199,6 +224,7 @@ async fn a_wrong_password_is_reported_and_never_tried_again() {
     let server = MockServer::start().await;
     user(&server).await;
     let provider = support::with_password(&server, Some(PASSWORD));
+    sign_in_page(&server).await;
     Mock::given(method("GET"))
         .and(path(attachment_path()))
         .respond_with(refused())
@@ -226,6 +252,134 @@ async fn a_wrong_password_is_reported_and_never_tried_again() {
     }
 }
 
+/// GitBucket 4.48.0 signs the sign-in page's session in and sets no new cookie: the image goes
+/// with the page's session.
+#[tokio::test]
+async fn a_sign_in_without_a_new_cookie_keeps_the_pages_session() {
+    let server = MockServer::start().await;
+    user(&server).await;
+    let provider = support::with_password(&server, Some(PASSWORD));
+    sign_in_page(&server).await;
+    sign_in()
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("Location", format!("{}/gitbucket/", server.uri())),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(attachment_path()))
+        .and(header("cookie", PAGE_SESSION))
+        .respond_with(png())
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(attachment_path()))
+        .respond_with(refused())
+        .mount(&server)
+        .await;
+    assert!(is_png(&fetch(&provider, &attachment_url(&server)).await));
+}
+
+/// GitBucket after 4.48.0 (master, recorded; the values shortened so that the secret scan reads
+/// no token in them): the sign-in page sets the CSRF token as the cookie `XSRF-TOKEN`, a sign-in
+/// without it in `X-XSRF-TOKEN` is refused with 403, and the sign-in replaces session and token;
+/// the image goes with the new session.
+#[tokio::test]
+async fn a_sign_in_sends_the_csrf_token_the_server_set() {
+    let server = MockServer::start().await;
+    user(&server).await;
+    let provider = support::with_password(&server, Some(PASSWORD));
+    let page_session = "JSESSIONID=node0page.node0";
+    let page_token = "page-csrf";
+    Mock::given(method("GET"))
+        .and(path("/gitbucket/signin"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .append_header(
+                    "Set-Cookie",
+                    format!("{page_session}; Path=/gitbucket; HttpOnly; SameSite=Lax"),
+                )
+                .append_header(
+                    "Set-Cookie",
+                    format!("XSRF-TOKEN={page_token}; Path=/gitbucket; SameSite=Lax"),
+                )
+                .set_body_raw(support::page("signin_master"), "text/html;charset=utf-8"),
+        )
+        .mount(&server)
+        .await;
+    let session = "JSESSIONID=node0session.node0";
+    let token = "session-csrf";
+    Mock::given(method("POST"))
+        .and(path("/gitbucket/signin"))
+        .and(header("cookie", format!("{page_session}; XSRF-TOKEN={page_token}").as_str()))
+        .and(header("x-xsrf-token", page_token))
+        .and(body_string(format!("userName={LOGIN}&password=s3cret+pass")))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .append_header(
+                    "Set-Cookie",
+                    format!("{session}; Path=/gitbucket; HttpOnly; SameSite=Lax"),
+                )
+                .append_header("Set-Cookie", format!("XSRF-TOKEN={token}; Path=/gitbucket"))
+                .insert_header("Location", format!("{}/gitbucket/", server.uri())),
+        )
+        .expect(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/gitbucket/signin"))
+        .respond_with(ResponseTemplate::new(403).set_body_raw(
+            "The request has no valid CSRF token. Reload the page and try again.",
+            "text/html;charset=utf-8",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(attachment_path()))
+        .and(header("cookie", format!("{session}; XSRF-TOKEN={token}").as_str()))
+        .respond_with(png())
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(attachment_path()))
+        .respond_with(refused())
+        .mount(&server)
+        .await;
+    assert!(is_png(&fetch(&provider, &attachment_url(&server)).await));
+}
+
+/// A sign-in GitBucket refuses as a form (master's 403 without a CSRF token) is remembered like
+/// a refused password: images never post it again.
+#[tokio::test]
+async fn a_refused_sign_in_form_is_not_posted_again() {
+    let server = MockServer::start().await;
+    user(&server).await;
+    let provider = support::with_password(&server, Some(PASSWORD));
+    sign_in_page(&server).await;
+    sign_in()
+        .respond_with(ResponseTemplate::new(403).set_body_raw(
+            "The request has no valid CSRF token. Reload the page and try again.",
+            "text/html;charset=utf-8",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(attachment_path()))
+        .respond_with(refused())
+        .mount(&server)
+        .await;
+    for _ in 0..2 {
+        let body = fetch(&provider, &attachment_url(&server)).await;
+        assert!(matches!(body, Body::NeedsPassword { refused: Some(_) }), "{body:?}");
+    }
+}
+
 /// Without a password the image says so, and nothing is posted.
 #[tokio::test]
 async fn without_a_password_the_image_asks_for_one() {
@@ -249,6 +403,7 @@ async fn credentials_never_reach_another_host() {
     let other = MockServer::start().await;
     user(&server).await;
     let provider = support::with_password(&server, Some(PASSWORD));
+    sign_in_page(&server).await;
     sign_in().respond_with(signed_in(&server, "node0s.node0")).mount(&server).await;
     Mock::given(method("GET"))
         .and(path(attachment_path()))

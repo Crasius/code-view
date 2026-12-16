@@ -24,7 +24,7 @@
 //! travel ([`image::may_carry_credentials`]: https, or this computer). A server reached over
 //! plain http on another machine gets its images asked anonymously; a private one says why.
 //!
-//! [`session`]: crate::session
+//! [`session`]: crate::web::session
 
 // RS-DONT-04: parses image addresses from the host's texts, so indexing is checked here.
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
@@ -35,7 +35,7 @@ use review_core::http::image::{self, Authorize, Body, Validators};
 use review_core::{ProviderError, Result};
 
 use crate::client::GitBucketClient;
-use crate::session::{Cookie, Session, refused_problem};
+use crate::web::session::{Cookie, Session, refused_problem};
 
 /// Why a private image of a server reached over plain http does not load.
 const PLAIN_HTTP: &str = "GitBucket shows this image to signed-in browsers only, and Code View \

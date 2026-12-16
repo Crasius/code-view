@@ -5,4 +5,5 @@ mod images;
 mod listing;
 mod merge;
 mod pull_requests;
+mod sign_in;
 mod support;
