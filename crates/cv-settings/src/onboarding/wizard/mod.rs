@@ -474,14 +474,17 @@ impl Wizard {
         self.existing.as_ref().and_then(|connection| connection.token().map(str::to_owned))
     }
 
-    /// The password the connection is saved with: GitBucket's only, when kept, typed or else the
-    /// stored one.
+    /// The password the connection is saved with: GitBucket's only, when kept; the one the
+    /// one-step sign-in proved, or typed alone when the step opened for it, or else the stored one.
     fn password(&self) -> Option<String> {
         if self.kind != ProviderKind::GitBucket || !self.keeps_password {
             return None;
         }
-        if !self.password_input.is_empty() {
+        if self.for_password && !self.password_input.is_empty() {
             return Some(self.password_input.clone());
+        }
+        if let Some(password) = &self.one_step.password {
+            return Some(password.clone());
         }
         self.existing.as_ref().and_then(|connection| connection.password().map(str::to_owned))
     }
@@ -715,8 +718,10 @@ mod tests {
         assert_eq!(checked("ghp_new", "ghp_new").step, Step::Access);
     }
 
-    /// GitBucket's password: a typed one replaces the stored one, which stays otherwise; unticking
-    /// "Keep the password" saves none; other platforms save none.
+    /// GitBucket's password: one the sign-in proved, or one typed for the password alone, replaces
+    /// the stored one, which stays otherwise; a typed password the sign-in did not prove (refused,
+    /// or never tried) is not saved; unticking "Keep the password" saves none; other platforms save
+    /// none.
     #[test]
     fn the_saved_password_is_gitbuckets_typed_or_stored() {
         let stored = review_core::Connection {
@@ -730,6 +735,12 @@ mod tests {
         };
         let mut wizard = Wizard::edit(&stored, CliTools::default(), EditStart::Token);
         assert_eq!(wizard.password().as_deref(), Some("stored"));
+        wizard.password_input = "refused pass".to_owned();
+        assert_eq!(wizard.password().as_deref(), Some("stored"), "unproven: the stored one stays");
+        wizard.one_step.password = Some("proven pass".to_owned());
+        assert_eq!(wizard.password().as_deref(), Some("proven pass"));
+        wizard.one_step.password = None;
+        wizard.for_password = true;
         wizard.password_input = "typed pass".to_owned();
         assert_eq!(wizard.password().as_deref(), Some("typed pass"));
         wizard.keeps_password = false;

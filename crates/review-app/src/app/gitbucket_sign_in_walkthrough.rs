@@ -3,7 +3,8 @@
 //! `XSRF-TOKEN`, refused without it), no network, no real account. Username and password make a
 //! token on GitBucket's own pages, the wizard checks it and goes on to the access step, and the
 //! saved connection holds that token and the password only when "Keep the password" stayed on. A
-//! wrong password fails once, before any web form, with the account's token page as the way on.
+//! wrong password fails once, before any web form, with the account's token page as the way on,
+//! and is never saved.
 //! `cargo test -p review-app --bin CodeView app::gitbucket_sign_in_walkthrough`
 
 use std::sync::Arc;
@@ -90,6 +91,34 @@ fn a_wrong_password_fails_once_with_the_token_page() {
         harness.query_by_label("What this token can do").is_none(),
         "the wizard stays on the sign-in step"
     );
+}
+
+/// Regression: a password GitBucket refused stayed in its field and was saved with a token pasted
+/// afterwards, so every image sign-in would have posted it again.
+#[test]
+fn a_refused_password_is_not_saved_with_a_pasted_token() {
+    let scratch = ScratchDir::new("gitbucket-sign-in-refused-kept");
+    let host = GitBucket::start();
+    let mut harness = app(&scratch, &[]);
+    to_sign_in_step(&mut harness, &host.uri());
+    sign_in(&mut harness, "wrong");
+    wait_until(&mut harness, "the refusal", |harness| {
+        harness.query_by_label("GitBucket refused this username or password.").is_some()
+    });
+    let is_token_field = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+        node.placeholder() == Some("Paste the token here; it is checked right away")
+    };
+    harness.get_by(is_token_field).focus();
+    harness.step();
+    harness.get_by(is_token_field).type_text(MADE_TOKEN);
+    wait_until(&mut harness, "the access step with the pasted token", |harness| {
+        harness.query_by_label("What this token can do").is_some()
+    });
+    save(&mut harness);
+    let store = ConnectionStore::open(&scratch.app_paths()).expect("saved store");
+    let saved = store.all().first().expect("one connection");
+    assert_eq!(saved.token(), Some(MADE_TOKEN));
+    assert_eq!(saved.password(), None, "the refused password is not kept");
 }
 
 /// From the welcome screen through GitBucket's host step (the mock's address) to its sign-in step.
