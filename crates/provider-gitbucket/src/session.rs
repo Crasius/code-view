@@ -125,6 +125,7 @@ fn signed_in(answer: &FormAnswer, web_root: &str) -> Option<String> {
 pub(crate) fn refused_problem(web_root: &str) -> review_core::AccessProblem {
     review_core::AccessProblem {
         status: 401,
+        credential: review_core::Credential::Password,
         title: "GitBucket refused the password saved for this connection.".to_owned(),
         fix: "Enter your current GitBucket password in the connection's sign-in step: images \
               attached in private repositories need it. Accounts that sign in through single \

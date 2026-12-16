@@ -381,6 +381,7 @@ pub(crate) fn explain(error: &ProviderError) -> Option<AccessProblem> {
     let scope = scope_for_path(path);
     Some(AccessProblem {
         status: *status,
+        credential: review_core::Credential::Token,
         title: format!(
             "Azure DevOps refused the token for this request. It may have expired, belong to another organization, \
              or lack {scope}."

@@ -604,6 +604,7 @@ mod tests {
     async fn a_refused_password_raises_the_banner_and_a_missing_one_does_not() {
         let problem = AccessProblem {
             status: 401,
+            credential: review_core::Credential::Token,
             title: "GitBucket refused the password saved for this connection.".to_owned(),
             fix: "Enter your current password.".to_owned(),
             actions: Vec::new(),

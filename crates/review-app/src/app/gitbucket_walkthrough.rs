@@ -221,7 +221,7 @@ fn a_refused_password_is_reported_once_with_its_fix() {
     assert_eq!(adds, 2, "each card leads to the password too");
 
     // The banner's own fix opens the same step.
-    press(&mut harness, "Fix token");
+    press(&mut harness, "Fix password");
     wait_until(&mut harness, "the sign-in step", |harness| {
         harness.state().route == Route::Settings
             && has(harness, "Fix the sign-in of Acme GitBucket")
@@ -366,6 +366,7 @@ impl Script for GitBucketScript {
         if REFUSED.contains(&url) {
             let problem = AccessProblem {
                 status: 401,
+                credential: review_core::Credential::Password,
                 title: REFUSED_TITLE.to_owned(),
                 fix: "Enter your current GitBucket password in the connection's sign-in step."
                     .to_owned(),

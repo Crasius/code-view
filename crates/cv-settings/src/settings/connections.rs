@@ -184,8 +184,8 @@ fn summary_row(
                 icons::rest_font(&palette, icons::SIZE_SMALL),
                 palette.text_secondary,
             );
-            if problem.is_some() {
-                onboarding::fix_token_button(ui, &connection.id);
+            if let Some(problem) = &problem {
+                onboarding::fix_button(ui, &connection.id, problem.credential);
             }
         },
         |ui| {

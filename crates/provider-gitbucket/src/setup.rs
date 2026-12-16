@@ -145,5 +145,11 @@ pub(crate) fn explain(client: &GitBucketClient, error: &ProviderError) -> Option
             "Ask a repository owner for write access, or act on your own comments only.".to_owned(),
         )
     };
-    Some(AccessProblem { status: 401, title, fix, actions: Vec::new() })
+    Some(AccessProblem {
+        status: 401,
+        title,
+        fix,
+        actions: Vec::new(),
+        credential: review_core::Credential::Token,
+    })
 }

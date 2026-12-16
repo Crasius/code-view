@@ -266,6 +266,7 @@ fn apply(services: &mut Services, connection_id: &str, result: Result<String, St
             connection_id,
             AccessProblem {
                 status: 401,
+                credential: review_core::Credential::Token,
                 title: format!("The Azure CLI sign-in could not be renewed. {message}"),
                 fix: "Run az login in a terminal, then choose Fix token and Use my Azure CLI sign-in.".to_owned(),
                 actions: Vec::new(),

@@ -319,6 +319,7 @@ fn card_state(harness: &Harness<'_, Scene>) -> Option<CardFreshness> {
 fn blocked(actions: Vec<ProblemAction>) -> UnitRows {
     let access = AccessProblem {
         status: 403,
+        credential: review_core::Credential::Token,
         title: "acme hides its pull requests from this token".into(),
         fix: "Authorize the token for acme".into(),
         actions,

@@ -105,6 +105,7 @@ impl Reach {
             // A GitHub CLI token is not changed on the token page (`sso.rs`): `gh` adds the scope.
             Some(Unlisted::MissingScope) if sso::is_oauth_token(connection) => Some(AccessProblem {
                 status: 403,
+                credential: review_core::Credential::Token,
                 title: no_scope.to_owned(),
                 fix: "Run gh auth refresh -s read:org in a terminal, then choose Fix token and Use \
                       my GitHub CLI sign-in again, or name the organizations in the connection's \
@@ -114,6 +115,7 @@ impl Reach {
             }),
             Some(Unlisted::MissingScope) => Some(AccessProblem {
                 status: 403,
+                credential: review_core::Credential::Token,
                 title: no_scope.to_owned(),
                 fix: "Add the read:org scope to the token on its page, or name the organizations \
                       in the connection's owners."
@@ -126,6 +128,7 @@ impl Reach {
             }),
             Some(Unlisted::FineGrained) => Some(AccessProblem {
                 status: 403,
+                credential: review_core::Credential::Token,
                 title: "A fine-grained token can't list your organizations.".to_owned(),
                 fix: "Name the token's organization in the connection's owners with Fix.".to_owned(),
                 actions: Vec::new(),
