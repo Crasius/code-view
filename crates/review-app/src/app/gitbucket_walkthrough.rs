@@ -195,11 +195,12 @@ fn gitbucket_diff_lines_offer_no_comment() {
     assert!(!has(&harness, PASSWORD_LINE), "dismissed");
 }
 
-/// The diff's strip opens the connection's sign-in step at the password field.
+/// The diff's strip reads whole in the smallest window and opens the connection's sign-in step at
+/// the password field.
 #[test]
 fn the_diff_leads_to_the_password() {
     let scratch = ScratchDir::new("gitbucket-diff-password");
-    let (mut harness, _calls) = start(&scratch);
+    let (mut harness, _calls) = start_sized(&scratch, MIN_SIZE);
     open(&mut harness, 1);
     wait_until(&mut harness, "the pull request", |harness| has(harness, "Rename the login page"));
     files_tab(&mut harness);
@@ -207,7 +208,8 @@ fn the_diff_leads_to_the_password() {
     wait_until(&mut harness, "the rendered change", |harness| has(harness, "Fast now."));
     press(&mut harness, "Preview");
     wait_for_diff(&mut harness, "README.md");
-    assert!(has(&harness, PASSWORD_LINE), "the strip above the diff");
+    let line = harness.get_by_label(PASSWORD_LINE).rect();
+    reads_whole_at(&harness, PASSWORD_LINE, line, &egui::FontId::proportional(BODY_SIZE));
     press(&mut harness, "Add password");
     wait_until(&mut harness, "the password field, focused and in view", |harness| {
         harness.state().route == Route::Settings && password_field_ready(harness)
@@ -410,7 +412,7 @@ const BODY_SIZE: f32 = cv_base::theme::style::BODY_SIZE;
 const SMALL_SIZE: f32 = cv_base::theme::style::SMALL_SIZE;
 const NOT_CHECKED: &str = "Merge state needs your password";
 const NOT_CHECKED_DETAIL: &str = "GitBucket shows it only on its pages";
-const PASSWORD_LINE: &str = "Add your GitBucket password to comment on lines.";
+const PASSWORD_LINE: &str = "Line comments need your GitBucket password.";
 const LINE_COMMENT: &str = "Should this name stay public?";
 const NEEDS: &str = "Signed-in browsers only: open it in the browser, or add your password";
 const PASSWORD_HINT: &str = "Your GitBucket password";

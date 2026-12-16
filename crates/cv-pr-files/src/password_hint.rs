@@ -1,6 +1,6 @@
 //! The quiet strip above a diff on a connection whose comments on diff lines need the password it
-//! lacks (GitBucket's web pages): it says so and leads to the password field. "Not now" hides it
-//! for every pull request of that connection until the app restarts, so it never nags.
+//! lacks (GitBucket's web pages): it says so and leads to the password field. "Not now" (its x)
+//! hides it for every pull request of that connection until the app restarts, so it never nags.
 //!
 //! Bound: one flag per dismissed connection id in egui's temporary memory, none at idle.
 
@@ -12,9 +12,9 @@ use cv_widgets::{buttons, glyph};
 /// One line of text and the actions, as the whitespace banner: the diff below never moves.
 const BANNER_HEIGHT: f32 = 32.0;
 
-pub(crate) const TEXT: &str = "Add your GitBucket password to comment on lines.";
-pub(crate) const ADD_LABEL: &str = "Add password";
-pub(crate) const LATER_LABEL: &str = "Not now";
+const TEXT: &str = "Line comments need your GitBucket password.";
+const ADD_LABEL: &str = "Add password";
+const LATER_LABEL: &str = "Not now";
 
 fn dismissed_id(connection_id: &str) -> Id {
     Id::unique(("password_hint_dismissed", connection_id))
@@ -39,10 +39,8 @@ pub(crate) fn show(ui: &mut Ui, connection_id: &str) -> bool {
                 vec2(ui.available_width(), BANNER_HEIGHT),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    if buttons::subtle(ui, icons::X, LATER_LABEL)
-                        .on_hover_text("Hide this until Code View restarts")
-                        .clicked()
-                    {
+                    // Icon only: the sentence keeps its room in the smallest window.
+                    if buttons::icon(ui, icons::X, LATER_LABEL).clicked() {
                         ui.ctx().data_mut(|data| data.insert_temp(dismissed, true));
                     }
                     if buttons::subtle(ui, icons::KEY, ADD_LABEL)
