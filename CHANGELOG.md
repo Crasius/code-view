@@ -6,9 +6,20 @@ This file lists what changed in Code View for the people who use it. Each releas
 
 ### New
 
-- Code View now connects to GitBucket servers (4.48.0 or later), as an experimental platform. Add your server with its address, then sign in with your GitBucket username and password: Code View creates a personal access token named "Code View" on GitBucket for you. You can also create a token yourself; the link leads straight to your account's Applications page.
-- On GitBucket you can review pull requests with their diff, description, labels and checks, write, edit and delete comments, open, close and reopen pull requests, and merge them as a merge commit, squash or rebase. What GitBucket does not offer, such as comments on diff lines, approvals, reviewers or auto-merge, does not appear.
-- Images attached to comments in private GitBucket repositories load when you keep your GitBucket password with the connection. Accounts that sign in through single sign-on open such images in the browser.
+- **GitBucket support (experimental).** Code View now connects to your own GitBucket server, version 4.48.0 or later. GitBucket is new in Code View and marked experimental, so reports from your server are welcome.
+- **Connecting.** Add your server with its address; a server under a path such as `https://git.example.com/gitbucket` works too. Then sign in with your GitBucket username and password: Code View signs in on GitBucket's own sign-in page, creates a personal access token named "Code View" there, signs out and checks the token. You can also create a token yourself; once you typed your username, the link leads straight to your account's Applications page. Accounts that sign in through single sign-on create their token that way, since such accounts usually have no GitBucket password.
+- **What works on GitBucket:**
+  - Lists of your pull requests, those assigned to you and those of each repository, including repositories where you are a collaborator, with line counts and checks.
+  - Pull requests with their diff, files, commits, description and labels.
+  - General comments: write, edit and delete your own.
+  - Opening pull requests, also as a draft, and editing their title, description and target branch.
+  - Closing, reopening and merging as a merge commit, squash or rebase, optionally deleting the source branch.
+  - Commit statuses that your CI posts, shown as checks with their links.
+  - Links to GitBucket pull requests, issues and comments, and `#12` references in texts.
+  - Images from the repository, and images attached to comments (see below).
+- **What GitBucket does not offer, so Code View does not show it:** comments on diff lines and replies within a conversation, resolving conversations, approvals and votes, reviewers (the "Reviewed by" filter finds no GitBucket pull requests), switching an open pull request between draft and ready, auto-merge, and pipeline jobs, logs and reruns. GitBucket reports merge conflicts only when you merge, so the Overview says "Checked when merging" instead of a conflict state.
+- **Images in private repositories.** GitBucket shows images attached to comments in private repositories only to signed-in browsers. Keep your GitBucket password with the connection and Code View signs in for them; the password rests in your system's credential store like the token. Without it, or for accounts that sign in through single sign-on, the image offers "Open in browser" and "Add password". On a server reached over plain `http://`, such images open in the browser only.
+- **Good to know.** Each sign-in with username and password creates a new "Code View" token on your account; you can remove old ones on GitBucket's Applications page. Without groups picked for the connection, Code View looks through up to 100 users and groups of the server to find your repositories.
 
 ### Improved
 
