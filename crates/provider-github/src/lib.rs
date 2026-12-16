@@ -60,7 +60,8 @@ impl GitHubProvider {
             line_comments: true,
             thread_status: true,
             reviewers: true,
-            draft_toggle: true,
+            draft_toggle: review_core::DraftToggle::Both,
+            needs_password: false,
         };
         Self {
             client: GitHubClient::new(connection, http),

@@ -2,6 +2,7 @@
 
 mod comments;
 mod images;
+mod line_comments;
 mod listing;
 mod merge;
 mod pull_requests;

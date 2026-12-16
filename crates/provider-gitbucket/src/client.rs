@@ -12,8 +12,12 @@
 //! - Kept in memory, never saved: the signed-in user once `GET /user` answered (the login builds
 //!   the git header and the role filters), and the head commit of every pull request a listing or
 //!   a detail named, by repository and number, so a list row's checks cost one request
-//!   ([`HEADS_LIMIT`] entries at most; idle it holds the heads of the rows listed last), and the
-//!   web session images may need ([`WebSession`], one cookie).
+//!   ([`HEADS_LIMIT`] entries at most; idle it holds the heads of the rows listed last), the
+//!   web session ([`WebSession`], one cookie), the accounts web pages name by login only
+//!   ([`PEOPLE_LIMIT`] at most; idle those of the pull requests read last), and the Markdown of the
+//!   user's own line comments, which GitBucket's pages show only rendered ([`SOURCES_LIMIT`] at
+//!   most, by comment and its rendering; idle those of the pull requests read last). Each map is
+//!   emptied when full.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -34,6 +38,12 @@ pub(crate) const PAGE_SIZE: usize = 25;
 /// grows past it; a row whose head is not kept costs one more request.
 pub(crate) const HEADS_LIMIT: usize = 5_000;
 
+/// Accounts kept by login at most: our own number.
+pub(crate) const PEOPLE_LIMIT: usize = 1_000;
+
+/// Own line comments' Markdown kept at most: our own number.
+pub(crate) const SOURCES_LIMIT: usize = 1_000;
+
 /// What a walk over numbered pages read.
 pub(crate) struct Pages<T> {
     pub items: Vec<T>,
@@ -48,6 +58,9 @@ pub(crate) struct GitBucketClient {
     user: Mutex<Option<UserIdentity>>,
     heads: Mutex<HashMap<(String, u64), String>>,
     session: WebSession,
+    people: Mutex<HashMap<String, UserIdentity>>,
+    /// Comment id to its body as the page shows it written as Markdown, and its own Markdown.
+    sources: Mutex<HashMap<u64, (String, String)>>,
 }
 
 impl GitBucketClient {
@@ -60,6 +73,8 @@ impl GitBucketClient {
             user: Mutex::new(None),
             heads: Mutex::new(HashMap::new()),
             session: WebSession::default(),
+            people: Mutex::new(HashMap::new()),
+            sources: Mutex::new(HashMap::new()),
         }
     }
 
@@ -189,6 +204,53 @@ impl GitBucketClient {
 
     pub(crate) fn head(&self, repo: &str, number: u64) -> Option<String> {
         lock(&self.heads).get(&(repo.to_ascii_lowercase(), number)).cloned()
+    }
+
+    /// The account `login` a web page names: the signed-in user, one kept, or `GET /users/{login}`.
+    /// One the API does not name (a deleted account) is its login without an id.
+    pub(crate) async fn person(&self, login: &str) -> UserIdentity {
+        let key = login.to_lowercase();
+        if let Some(known) = lock(&self.people).get(&key) {
+            return known.clone();
+        }
+        let is_me = self.known_login().is_some_and(|me| me.eq_ignore_ascii_case(login));
+        let found = if is_me {
+            self.me().await.ok()
+        } else {
+            let path = format!("/users/{}", urlencoding::encode(login));
+            self.get_json::<UserDto>(&path).await.ok().map(mapping::user)
+        };
+        let Some(person) = found else {
+            return UserIdentity {
+                id: String::new(),
+                display_name: login.to_owned(),
+                login: Some(login.to_owned()),
+                avatar_url: None,
+            };
+        };
+        let mut people = lock(&self.people);
+        if people.len() >= PEOPLE_LIMIT {
+            people.clear();
+        }
+        people.insert(key, person.clone());
+        person
+    }
+
+    /// The Markdown of comment `id` when it was kept while its page showed it as `shown`.
+    pub(crate) fn source(&self, id: u64, shown: &str) -> Option<String> {
+        lock(&self.sources)
+            .get(&id)
+            .filter(|(known, _)| known == shown)
+            .map(|(_, source)| source.clone())
+    }
+
+    /// Keeps the Markdown `source` of comment `id`, which its page shows as `shown`.
+    pub(crate) fn keep_source(&self, id: u64, shown: String, source: String) {
+        let mut sources = lock(&self.sources);
+        if sources.len() >= SOURCES_LIMIT {
+            sources.clear();
+        }
+        sources.insert(id, (shown, source));
     }
 }
 

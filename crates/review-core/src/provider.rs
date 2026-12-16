@@ -31,14 +31,39 @@ pub struct Capabilities {
     /// What [`Provider::download_log`] serves of a log whose job still runs.
     pub running_logs: RunningLogs,
     /// True when [`Provider::create_thread`] takes a [`crate::ThreadAnchor`] (comments on diff
-    /// lines); false where the API only takes general pull request comments (GitBucket).
+    /// lines); false where the connection cannot write them (GitBucket without its password).
     pub line_comments: bool,
     /// True when [`Provider::set_thread_status`] resolves and reopens threads.
     pub thread_status: bool,
     /// True when [`Provider::add_reviewer`] and [`Provider::remove_reviewer`] work.
     pub reviewers: bool,
-    /// True when [`Provider::set_draft`] changes an open pull request's draft state.
-    pub draft_toggle: bool,
+    /// Which way [`Provider::set_draft`] changes an open pull request's draft state.
+    pub draft_toggle: DraftToggle,
+    /// The connection lacks the password that the platform's own web pages need for what its API
+    /// cannot do (GitBucket: line comments, marking a draft ready, the merge state on private
+    /// repositories). The UI points to the password where those would be.
+    pub needs_password: bool,
+}
+
+/// Which way [`Provider::set_draft`] changes an open pull request's draft state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftToggle {
+    /// Neither way.
+    None,
+    /// Draft to ready only (GitBucket's "Ready for review").
+    PublishOnly,
+    /// Both ways.
+    Both,
+}
+
+impl DraftToggle {
+    pub fn can_publish(self) -> bool {
+        self != Self::None
+    }
+
+    pub fn can_mark_draft(self) -> bool {
+        self == Self::Both
+    }
 }
 
 /// What the platform's API lets the signed-in user do with their own comments in one thread

@@ -1,0 +1,203 @@
+<div class="issue-comment-box" style="background-color:  #fbeed5 ;">
+  <div class="box-content" style="border: 1px solid  #c09853 ;padding:0">
+    <div id="merge-pull-request">
+      
+      <div style="padding:15px">
+        
+          <div class="merge-indicator merge-indicator-alert"><span class="octicon octicon-alert"></span></div>
+          <span class="strong">This branch has conflicts that must be resolved</span>
+          <div class="small">
+            
+              <a href="#" class="show-command-line">Use the command line</a> to resolve conflicts before continuing.
+            
+          </div>
+          <div>
+            <hr>
+             <p>Can't merge <code><a>991429f</a></code> into <code><a>fbfb92a</a></code></p>
+<p>Conflicting files:</p>
+<ul>
+ <li><code>notes.txt</code></li>
+</ul> 
+          </div>
+        
+      </div>
+      
+        <div style="padding:15px; border-top:solid 1px #e5e5e5; background:#fafafa">
+          <div class="btn-group">
+            <input type="button" class="btn btn-default" id="merge-pull-request-button"
+                   value="Create a merge commit"
+                   disabled="true"/>
+            <button id="merge-strategy-btn" class="dropdown-toggle btn btn-default" data-toggle="dropdown"
+                     disabled="true">
+              <span class="caret"></span>
+            </button>
+            <ul class="dropdown-menu">
+            
+              
+                <li>
+                  <a href="javascript:void(0);" class="merge-strategy" data-value="merge-commit">
+                    <strong>Create a merge commit</strong><br>These commits will be added to the base branch via a merge commit.
+                  </a>
+                </li>
+              
+              
+                <li>
+                  <a href="javascript:void(0);" class="merge-strategy" data-value="squash">
+                    <strong>Squash and merge</strong><br>These commits will be combined into one commit in the base branch.
+                  </a>
+                </li>
+              
+              
+                <li>
+                  <a href="javascript:void(0);" class="merge-strategy" data-value="rebase">
+                    <strong>Rebase and merge</strong><br>These commits will be rebased and added to the base branch.
+                  </a>
+                </li>
+              
+            
+            </ul>
+          </div>
+        &nbsp;&nbsp;You can also merge branches on the <a href="#" class="show-command-line">command line</a>.
+          <div id="command-line" style="display: none;margin-top: 15px;">
+            <hr />
+            
+              <span class="strong">Checkout via command line</span>
+              <p>
+                If you cannot merge a pull request automatically here, you have the option of checking
+                it out via command line to resolve conflicts and perform a manual merge.
+              </p>
+            
+            
+  <div class="input-group" style="margin-bottom: 0px;">
+    
+              <div class="input-group-btn" data-toggle="buttons">
+                <label class="btn btn-sm btn-default active" id="repository-url-http"><input type="radio" checked>HTTP</label>
+                
+              </div>
+              <input type="text" class="form-control input-sm" value="http://localhost:18081/git/root/web.git" id="repository-url" readonly aria-label="repository-url"/>
+            
+    <span class="input-group-btn">
+      <span id="repository-url-copy" class="btn btn-sm btn-default" 
+        data-clipboard-text="http://localhost:18081/git/root/web.git" data-placement="bottom" title="copy to clipboard"><i class="octicon octicon-clippy"></i></span>
+    </span>
+  </div>
+
+<script>
+// copy to clipboard
+(function() {
+  // if document.execCommand('copy') is available, use it for copy.
+  if (document.queryCommandSupported('copy')) {
+    var title = $('#repository-url-copy').attr('title');
+    $('#repository-url-copy').tooltip({
+      
+      container: 'body'
+    });
+    $('#repository-url-copy').on('click', function() {
+      var target = document.getElementById('repository-url');
+      if (!target) { 
+        $('#repository-url-copy').attr('title', 'failed to copy').tooltip('fixTitle').tooltip('show');
+        return;
+      }
+      if (typeof target.select === 'function') {
+        target.select();
+      } else {
+        var range = document.createRange();
+        range.selectNodeContents(target);
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      document.execCommand('copy');
+      $('#repository-url-copy').attr('title', 'copied!').tooltip('fixTitle').tooltip('show');
+      $('#repository-url-copy').attr('title', title).tooltip('fixTitle');
+    });
+  } else {
+    // if copy is not supported, remove the copy button
+    $('#repository-url-copy').remove();
+  }
+})();
+</script>
+
+            <div style="margin-top: 10px;">
+              <p>
+                <span class="strong">Step 1:</span> From your project repository, check out a new branch and test the changes.
+              </p>
+              <pre>git checkout -b root-conflict main
+git pull http://localhost:18081/git/root/web.git conflict</pre>
+            </div>
+            <div>
+              <p>
+                <span class="strong">Step 2:</span> Merge the changes and update on the server.
+              </p>
+              <pre>git checkout main
+git merge --no-ff root-conflict
+git push origin main</pre>
+            </div>
+          </div>
+        </div>
+      
+    </div>
+    <div id="confirm-merge-form" style="display: none; padding: 12px;">
+      <form method="POST" action="/root/web/pull/2/merge" validate="true">
+        <div class="strong">
+          Merge pull request #2 from root/conflict
+        </div>
+        <span id="error-message" class="error"></span>
+        <textarea name="message" style="height: 80px; margin-top: 8px; margin-bottom: 8px;" class="form-control">Conflict</textarea>
+        <div>
+          <div>
+            <input type="button" class="btn btn-default" value="Cancel" id="cancel-merge-pull-request"/>
+            <input type="submit" class="btn btn-success" value="Confirm merge"/>
+            <input type="hidden" name="strategy" value="merge-commit"/>
+            <input type="hidden" name="isDraft" value="false" />
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+
+$(function(){
+  $('#ready-for-review').click(function(){
+    $.post('/root/web/pull/2/update_draft', function(data, status){
+      location.reload();
+    })
+  });
+});
+
+$(function(){
+  $('.show-command-line').click(function(){
+    $('#command-line').toggle();
+    return false;
+  });
+  function setToggleAllChecksLabel(){
+    $("#toggle-all-checks").text($('.build-statuses-list').is(":visible") ? "Hide all checks" : "Show all checks");
+  }
+  setToggleAllChecksLabel();
+  $('#toggle-all-checks').click(function(){
+    $('.build-statuses-list').toggle();
+    setToggleAllChecksLabel();
+  })
+
+  $('#merge-pull-request-button').click(function(){
+    $('#merge-pull-request').hide();
+    $('#confirm-merge-form').show();
+  });
+  $('#cancel-merge-pull-request').click(function(){
+    $('#merge-pull-request').show();
+    $('#confirm-merge-form').hide();
+  });
+
+  
+
+  $('.merge-strategy').click(function(){
+    $('input#merge-pull-request-button').val($(this).find('strong').text());
+    $('input[name=strategy]').val($(this).data('value'));
+
+  });
+});
+</script>
+
+

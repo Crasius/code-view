@@ -1,18 +1,21 @@
 //! A GitBucket pull request, offline: a GitBucket connection with a path prefix answered by a
-//! scripted provider with GitBucket's capabilities (no votes, no line comments, no resolving, no
-//! reviewers, no draft toggle after opening, merge, squash and rebase) and a local git origin.
-//! Pull request 1 has one general comment and merges; GitBucket refuses to merge 2. As GitBucket's
-//! API does, the script reports no merge state ahead of a merge.
+//! scripted provider with GitBucket's capabilities (no votes, no resolving, no reviewers, merge,
+//! squash and rebase) and a local git origin. Comments on diff lines, the merge state and marking a
+//! draft ready go through GitBucket's web pages, which need the connection's password: the script
+//! declares them as the provider does with and without one. Pull request 1 has one general comment
+//! and merges; GitBucket refuses to merge 2, which has conflicts.
 //!
-//! Checks that the page offers only what GitBucket can do: no vote button, no Reviewers card, no
-//! "Add me as reviewer", no thread status, Resolve or Active/Resolved filter, no draft entries in
-//! the header menu, no auto-merge and no "Add comment" on diff lines; while a general comment
-//! posts, the labels can be edited, the header offers "Close" and the merge button merges. The
-//! merge card says GitBucket checks a merge only when merging, and a refused merge shows on the
-//! button. Pull request 3 embeds an attachment GitBucket shows to signed-in browsers only: with
+//! Without the password, checks that the page offers only what GitBucket can do: no vote button,
+//! no Reviewers card, no "Add me as reviewer", no thread status, Resolve or Active/Resolved filter,
+//! no draft entries in the header menu, no auto-merge and no "Add comment" on diff lines, where a
+//! quiet strip leads to the password instead; while a general comment posts, the labels can be
+//! edited, the header offers "Close" and the merge button merges. The merge card says the merge
+//! state needs the password and leads to it, and a refused merge shows on the button. With the
+//! password, a comment written on a diff line posts with its anchor and shows as a thread on the
+//! line, the card tells the merge state, and a draft offers "Publish" only. Pull request 3 embeds an attachment GitBucket shows to signed-in browsers only: with
 //! no password saved, its card says why in full, leading with the browser, and offers "Add
-//! password", which opens the sign-in step at the password field. Pull request 4 embeds two whose sign-in GitBucket refused: the
-//! access banner says so once, and its fix opens the step at the password too.
+//! password", which opens the sign-in step at the password field. Pull request 4 embeds two
+//! whose sign-in GitBucket refused: the access banner says so once, and its fix opens the step at the password too.
 //! `cargo test -p review-app --bin CodeView app::gitbucket_walkthrough`
 
 use std::sync::{Arc, LazyLock, Mutex};
@@ -24,21 +27,22 @@ use egui_kittest::kittest::{AccessKitNode, NodeT, Queryable};
 use review_core::http::image::{Body, Validators};
 use review_core::listing::ListAsk;
 use review_core::{
-    AccessProblem, Capabilities, Connection, GitRemote, MergeOptions, MergeStatus, MergeStrategy,
-    NewThread, ProblemAction, ProviderError, ProviderKind, PullRequestDetail, PullRequestSummary,
-    Result, ReviewThread, RunningLogs, ThreadComment, ThreadStatus,
+    AccessProblem, Capabilities, Connection, DraftToggle, GitRemote, MergeOptions, MergeStatus,
+    MergeStrategy, NewThread, ProblemAction, ProviderError, ProviderKind, PullRequestDetail,
+    PullRequestSummary, Result, ReviewThread, RunningLogs, ThreadComment, ThreadStatus,
 };
 
 use super::ReviewApp;
 use super::scripted_platforms::{Origin, origin};
 use super::walkthrough::{
-    app_with, files_tab, has, open_in_tree, press, press_button, reads_whole, reads_whole_at,
-    saved_paths, shows, type_into, wait_for_diff, wait_until,
+    app_with, files_tab, has, hover_until_add_comment, open_in_tree, press, press_button,
+    press_role, pump, reads_whole, reads_whole_at, saved_paths, shows, type_into, wait_for_diff,
+    wait_until,
 };
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_services::self_review;
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{ScratchDir, samples};
+use cv_testkit::{Clicks, ScratchDir, samples};
 
 const CONNECTION: &str = "gb";
 const BASE_URL: &str = "https://git.example.com/gitbucket";
@@ -53,8 +57,8 @@ const REFUSED: [&str; 2] = [
 ];
 const REFUSED_TITLE: &str = "GitBucket refused the password saved for this connection.";
 
-/// What GitBucket's API can do, as the provider declares it.
-static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
+/// What GitBucket can do on a connection without its password, as the provider declares it.
+static WITHOUT_PASSWORD: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     votes: Vec::new(),
     merge_strategies: vec![MergeStrategy::Merge, MergeStrategy::Squash, MergeStrategy::Rebase],
     has_label_catalog: true,
@@ -62,14 +66,26 @@ static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     line_comments: false,
     thread_status: false,
     reviewers: false,
-    draft_toggle: false,
+    draft_toggle: DraftToggle::None,
+    needs_password: true,
 });
 
-/// The general comments and merges the scripted provider was asked for.
+/// What GitBucket can do with the password, through its web pages.
+static WITH_PASSWORD: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
+    line_comments: true,
+    draft_toggle: DraftToggle::PublishOnly,
+    needs_password: false,
+    ..WITHOUT_PASSWORD.clone()
+});
+
+/// The comments, merges and draft toggles the scripted provider was asked for, and the line
+/// comments it keeps.
 #[derive(Default)]
 struct Calls {
     comments: Mutex<Vec<NewThread>>,
     merges: Mutex<Vec<MergeOptions>>,
+    drafts: Mutex<Vec<bool>>,
+    line_threads: Mutex<Vec<ReviewThread>>,
 }
 
 #[test]
@@ -172,11 +188,109 @@ fn gitbucket_diff_lines_offer_no_comment() {
             y += 3.0;
         }
     }
+
+    // A quiet strip leads to the password instead, and "Not now" puts it away.
+    assert!(has(&harness, PASSWORD_LINE), "the diff says what comments on lines need");
+    press(&mut harness, "Not now");
+    assert!(!has(&harness, PASSWORD_LINE), "dismissed");
 }
 
-/// GitBucket reports no merge state ahead of a merge: the card says it tells conflicts only when
-/// asked to merge and leads to its page, whole at the smallest window, and a merge it refuses
-/// shows on the button while the card claims no other state.
+/// The diff's strip reads whole in the smallest window and opens the connection's sign-in step at
+/// the password field.
+#[test]
+fn the_diff_leads_to_the_password() {
+    let scratch = ScratchDir::new("gitbucket-diff-password");
+    let (mut harness, _calls) = start_sized(&scratch, MIN_SIZE);
+    open(&mut harness, 1);
+    wait_until(&mut harness, "the pull request", |harness| has(harness, "Rename the login page"));
+    files_tab(&mut harness);
+    open_in_tree(&mut harness, "README.md");
+    wait_until(&mut harness, "the rendered change", |harness| has(harness, "Fast now."));
+    press(&mut harness, "Preview");
+    wait_for_diff(&mut harness, "README.md");
+    let line = harness.get_by_label(PASSWORD_LINE).rect();
+    reads_whole_at(&harness, PASSWORD_LINE, line, &egui::FontId::proportional(BODY_SIZE));
+    press(&mut harness, "Add password");
+    wait_until(&mut harness, "the password field, focused and in view", |harness| {
+        harness.state().route == Route::Settings && password_field_ready(harness)
+    });
+}
+
+/// With the password, a comment written on a diff line posts with its anchor and shows as a
+/// thread on that line; the diff shows no password strip.
+#[test]
+fn a_line_comment_posts_and_shows_on_its_line() {
+    let scratch = ScratchDir::new("gitbucket-line-comment");
+    let (mut harness, calls) = start_with(&scratch, [1280.0, 860.0], &WITH_PASSWORD);
+    open(&mut harness, 1);
+    wait_until(&mut harness, "the pull request", |harness| has(harness, "Rename the login page"));
+    files_tab(&mut harness);
+    open_in_tree(&mut harness, "README.md");
+    wait_until(&mut harness, "the rendered change", |harness| has(harness, "Fast now."));
+    press(&mut harness, "Preview");
+    wait_for_diff(&mut harness, "README.md");
+    assert!(!has(&harness, PASSWORD_LINE), "no strip with the password");
+    let diff = harness.get_by_label("Diff of README.md").rect();
+    hover_until_add_comment(&mut harness, diff, &[0.75]);
+    harness.click_at(harness.get_by_label("Add comment").rect());
+    wait_until(&mut harness, "the line composer", |harness| {
+        harness.query_by_label_contains("Comment on line").is_some()
+    });
+    type_into(&mut harness, "Leave a comment", LINE_COMMENT);
+    press_button(&mut harness, "Comment");
+    wait_until(&mut harness, "the line comment", |_| !calls.comments.lock().unwrap().is_empty());
+    let posted = calls.comments.lock().unwrap()[0].clone();
+    let anchor = posted.anchor.expect("a comment on a line");
+    assert_eq!((posted.body.as_str(), anchor.path.as_str()), (LINE_COMMENT, "README.md"));
+    assert!(anchor.new_line.is_some() || anchor.old_line.is_some(), "{anchor:?}");
+
+    wait_until(&mut harness, "the thread in the diff", |harness| {
+        harness.query_by_label(LINE_COMMENT).is_some_and(|node| diff.contains_rect(node.rect()))
+    });
+
+    // A second comment on the same line joins the thread there, as GitBucket groups them: one
+    // card shows both, while the post is on its way and after the threads load again.
+    hover_until_add_comment(&mut harness, diff, &[0.75]);
+    harness.click_at(harness.get_by_label("Add comment").rect());
+    wait_until(&mut harness, "the second composer", |harness| {
+        harness.query_by_label_contains("Comment on line").is_some()
+    });
+    type_into(&mut harness, "Leave a comment", JOINED);
+    press_button(&mut harness, "Comment");
+    let one_card = |harness: &Harness<'_, ReviewApp>| {
+        let cards = harness.query_all_by_label(LINE_COMMENT).count();
+        assert!(cards <= 1, "one card for the line's thread, not {cards}");
+        cards == 1 && has(harness, JOINED)
+    };
+    wait_until(&mut harness, "both comments in one card", one_card);
+    pump(&mut harness, 2.0);
+    assert!(one_card(&harness), "still one card once the threads loaded again");
+    assert_eq!(calls.comments.lock().unwrap().len(), 2);
+}
+
+/// With the password, the card tells GitBucket's merge state, and a draft offers "Publish" but
+/// never "Mark as draft".
+#[test]
+fn with_the_password_the_merge_state_shows_and_a_draft_can_be_published() {
+    let scratch = ScratchDir::new("gitbucket-merge-state");
+    let (mut harness, calls) = start_with(&scratch, MIN_SIZE, &WITH_PASSWORD);
+    open(&mut harness, 1);
+    wait_until(&mut harness, "the merge state", |harness| has(harness, "No merge conflicts"));
+    assert!(!has(&harness, NOT_CHECKED), "the state is known");
+    press(&mut harness, "More actions");
+    assert!(menu_item(&harness, "Publish"), "a draft is marked ready");
+    assert!(!menu_item(&harness, "Mark as draft"), "GitBucket sets a draft only when opened");
+    press_role(&mut harness, Role::MenuItem, "Publish");
+    wait_until(&mut harness, "the draft toggle", |_| !calls.drafts.lock().unwrap().is_empty());
+    assert_eq!(*calls.drafts.lock().unwrap(), [false]);
+
+    open(&mut harness, 2);
+    wait_until(&mut harness, "the conflicts", |harness| has(harness, "Merge conflicts"));
+}
+
+/// Without the password GitBucket tells no merge state: the card says the state needs it and
+/// leads to it, whole at the smallest window, and a merge GitBucket refuses shows on the button
+/// while the card claims no other state.
 #[test]
 fn a_refused_merge_shows_on_the_button_and_the_card_claims_no_merge_state() {
     let scratch = ScratchDir::new("gitbucket-protected");
@@ -191,8 +305,8 @@ fn a_refused_merge_shows_on_the_button_and_the_card_claims_no_merge_state() {
     let card = harness.get_by_role_and_label(Role::Group, "Merge status").rect();
     reads_whole(&harness, NOT_CHECKED, card, &cv_base::theme::fonts::semibold_font(BODY_SIZE));
     reads_whole(&harness, NOT_CHECKED_DETAIL, card, &egui::FontId::proportional(SMALL_SIZE));
-    let open_page = harness.get_by_role_and_label(Role::Button, "Open on GitBucket").rect();
-    assert!(card.contains_rect(open_page), "the card leads to GitBucket's page");
+    let add = harness.get_by_role_and_label(Role::Button, "Add password").rect();
+    assert!(card.contains_rect(add), "the card leads to the password");
 
     press(&mut harness, "Merge commit");
     press(&mut harness, "Click again to merge");
@@ -233,7 +347,13 @@ fn a_private_attachment_leads_to_the_password_field() {
         &egui::FontId::proportional(SMALL_SIZE),
     );
 
-    press(&mut harness, "Add password");
+    // The card's own "Add password", not the merge card's.
+    let add = harness
+        .query_all_by_role_and_label(Role::Button, "Add password")
+        .map(|node| node.rect())
+        .find(|rect| card.contains_rect(*rect))
+        .expect("the card's Add password");
+    harness.click_at(add);
     wait_until(&mut harness, "the password field, focused and in view", |harness| {
         harness.state().route == Route::Settings && password_field_ready(harness)
     });
@@ -281,7 +401,11 @@ fn a_refused_password_is_reported_once_with_its_fix() {
         reads_whole_at(&harness, &reason, detail, &egui::FontId::proportional(SMALL_SIZE));
     }
 
-    let adds = harness.query_all_by_role_and_label(Role::Button, "Add password").count();
+    let merge_card = harness.get_by_role_and_label(Role::Group, "Merge status").rect();
+    let adds = harness
+        .query_all_by_role_and_label(Role::Button, "Add password")
+        .filter(|node| !merge_card.contains_rect(node.rect()))
+        .count();
     assert_eq!(adds, 2, "each card leads to the password too");
 
     // The banner's own fix opens the same step, at the password.
@@ -305,8 +429,11 @@ fn a_refused_password_is_reported_once_with_its_fix() {
 const MIN_SIZE: [f32; 2] = [960.0, 600.0];
 const BODY_SIZE: f32 = cv_base::theme::style::BODY_SIZE;
 const SMALL_SIZE: f32 = cv_base::theme::style::SMALL_SIZE;
-const NOT_CHECKED: &str = "Checked when merging";
-const NOT_CHECKED_DETAIL: &str = "GitBucket reports conflicts only when asked to merge";
+const NOT_CHECKED: &str = "Merge state needs your password";
+const NOT_CHECKED_DETAIL: &str = "GitBucket shows it only on its pages";
+const PASSWORD_LINE: &str = "Line comments need your GitBucket password.";
+const LINE_COMMENT: &str = "Should this name stay public?";
+const JOINED: &str = "It is linked from the docs.";
 const NEEDS: &str = "Signed-in browsers only: open it in the browser, or add your password";
 const PASSWORD_HINT: &str = "Your GitBucket password";
 
@@ -327,6 +454,14 @@ fn start(scratch: &ScratchDir) -> (Harness<'static, ReviewApp>, Arc<Calls>) {
 }
 
 fn start_sized(scratch: &ScratchDir, size: [f32; 2]) -> (Harness<'static, ReviewApp>, Arc<Calls>) {
+    start_with(scratch, size, &WITHOUT_PASSWORD)
+}
+
+fn start_with(
+    scratch: &ScratchDir,
+    size: [f32; 2],
+    capabilities: &'static Capabilities,
+) -> (Harness<'static, ReviewApp>, Arc<Calls>) {
     let calls = Arc::new(Calls::default());
     let script_calls = calls.clone();
     let origin = origin(scratch);
@@ -338,7 +473,11 @@ fn start_sized(scratch: &ScratchDir, size: [f32; 2]) -> (Harness<'static, Review
     };
     let builder = Harness::builder().with_size(size).with_step_dt(1.0 / 30.0);
     let harness = app_with(builder, saved_paths(scratch, &[connection]), move |_, _| {
-        Arc::new(Scripted(GitBucketScript { calls: script_calls.clone(), origin: origin.clone() }))
+        Arc::new(Scripted(GitBucketScript {
+            calls: script_calls.clone(),
+            origin: origin.clone(),
+            capabilities,
+        }))
     });
     (harness, calls)
 }
@@ -365,6 +504,13 @@ fn menu_item(harness: &Harness<'_, ReviewApp>, label: &str) -> bool {
 struct GitBucketScript {
     calls: Arc<Calls>,
     origin: Origin,
+    capabilities: &'static Capabilities,
+}
+
+impl GitBucketScript {
+    fn has_password(&self) -> bool {
+        self.capabilities.line_comments
+    }
 }
 
 fn summary(number: u64) -> PullRequestSummary {
@@ -396,7 +542,7 @@ fn general_comment(id: &str, body: &str) -> ReviewThread {
 #[async_trait]
 impl Script for GitBucketScript {
     fn capabilities(&self) -> &Capabilities {
-        &CAPABILITIES
+        self.capabilities
     }
 
     async fn git_remote(&self, _repo: &str) -> Result<GitRemote> {
@@ -408,8 +554,11 @@ impl Script for GitBucketScript {
     }
 
     async fn pull_request(&self, _repo: &str, number: u64) -> Result<PullRequestDetail> {
+        // With the password, pull request 1 is a draft until it is marked ready.
+        let is_draft =
+            self.has_password() && number == 1 && self.calls.drafts.lock().unwrap().is_empty();
         Ok(PullRequestDetail {
-            summary: summary(number),
+            summary: PullRequestSummary { is_draft, ..summary(number) },
             description: if number == 3 {
                 format!("The new page:\n\n![shot]({ATTACHMENT})")
             } else if number == 4 {
@@ -422,8 +571,13 @@ impl Script for GitBucketScript {
             },
             target_sha: self.origin.target.clone(),
             head_sha: self.origin.head.clone(),
-            // GitBucket's `mergeable` is always null: the provider reports no merge state.
-            merge_status: MergeStatus::Unknown,
+            // GitBucket's API never reports one: the provider reads it from the merge guide, with
+            // the password.
+            merge_status: match (self.has_password(), number) {
+                (false, _) => MergeStatus::Unknown,
+                (true, 2) => MergeStatus::Conflicts,
+                (true, _) => MergeStatus::Mergeable,
+            },
             git_fetch_refs: vec!["refs/heads/feature".to_owned(), "refs/heads/main".to_owned()],
             ..samples::detail(REPOSITORY, number)
         })
@@ -431,7 +585,9 @@ impl Script for GitBucketScript {
 
     async fn threads(&self, _repo: &str, number: u64) -> Result<Vec<ReviewThread>> {
         Ok(if number == 1 {
-            vec![general_comment("4", "Ship it once the build passes.")]
+            let mut threads = vec![general_comment("4", "Ship it once the build passes.")];
+            threads.extend(self.calls.line_threads.lock().unwrap().iter().cloned());
+            threads
         } else {
             Vec::new()
         })
@@ -444,7 +600,38 @@ impl Script for GitBucketScript {
         thread: &NewThread,
     ) -> Result<ReviewThread> {
         self.calls.comments.lock().unwrap().push(thread.clone());
-        Ok(general_comment("5", &thread.body))
+        let Some(anchor) = &thread.anchor else {
+            return Ok(general_comment("5", &thread.body));
+        };
+        // As GitBucket's provider answers: a comment on a line that has a thread joins it (GitBucket
+        // groups them by line) and comes back as that thread; a reply, no resolving.
+        let mut threads = self.calls.line_threads.lock().unwrap();
+        let id = (6 + threads.iter().map(|line| line.comments.len()).sum::<usize>()).to_string();
+        let new = general_comment(&id, &thread.body).comments.remove(0);
+        let same_line = |line: &&mut ReviewThread| {
+            line.anchor.as_ref().is_some_and(|on| {
+                (&on.path, on.old_line, on.new_line)
+                    == (&anchor.path, anchor.old_line, anchor.new_line)
+            })
+        };
+        if let Some(line) = threads.iter_mut().find(same_line) {
+            line.comments.push(new);
+            return Ok(line.clone());
+        }
+        let line = ReviewThread {
+            id: format!("line:{id}"),
+            anchor: Some(anchor.clone()),
+            can_reply: true,
+            comments: vec![new],
+            ..general_comment(&id, &thread.body)
+        };
+        threads.push(line.clone());
+        Ok(line)
+    }
+
+    async fn set_draft(&self, _repo: &str, _number: u64, is_draft: bool) -> Result<()> {
+        self.calls.drafts.lock().unwrap().push(is_draft);
+        Ok(())
     }
 
     /// GitBucket refuses to merge pull request 2: a 405 "Pull Request is not mergeable", as it

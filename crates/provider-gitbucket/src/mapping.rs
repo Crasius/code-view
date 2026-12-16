@@ -2,8 +2,8 @@
 //!
 //! GitBucket's pull request JSON is GitHub-shaped with fewer facts: no reviewers (assignees are
 //! no reviewers, so none are mapped), no line counts, `mergeable` always `null` (the merge state
-//! stays unknown until a merge is tried) and no `closed_at` (a merged pull request's `merged_at`
-//! stands in; a closed one has none).
+//! comes from the web page's merge guide, `pull_requests/web.rs`) and no `closed_at` (a merged
+//! pull request's `merged_at` stands in; a closed one has none).
 
 use review_core::{
     DiffStat, Label, MergeStatus, PullRequestDetail, PullRequestState, PullRequestSummary,

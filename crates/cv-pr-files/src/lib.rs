@@ -40,11 +40,11 @@ use self::tab::review::stepping::{self, Stepping};
 use self::tab::review::viewed::{ViewedMarks, ViewedToggle};
 use self::tab::start::{self, Start};
 use self::tab::summary_pane::SummaryPane;
-use self::tab::{choices, layout, rendered};
+use self::tab::{choices, layout, rendered, strips};
 use cv_code::diff_rows::Layout;
 use cv_editor::markdown_editor;
 use cv_pr_diff::diff_view::{ChangePosition, DiffEvent, DiffInputs, DiffView, LineRequest};
-use cv_pr_diff::{find, whitespace_notice};
+use cv_pr_diff::find;
 use cv_pr_rendered::file_header::{self, HeaderAction};
 use cv_pr_rendered::preview::Preview;
 use cv_pr_session::actions::ActionRunner;
@@ -531,11 +531,7 @@ impl FilesTab {
         self.diffs.ensure_contents(file, env.session, env.services);
         markdown_editor::FileContext { path: file.path.clone(), diff: diff.clone() }
             .publish(ui.ctx());
-        if let Some(summary) = diff.whitespace()
-            && whitespace_notice::banner(ui, summary, env.services.settings.ignore_whitespace)
-        {
-            toggle_ignore_whitespace(env.services);
-        }
+        strips::show(ui, env.session, env.services, &diff);
         let event = self.show_diff_view(ui, env, file, &diff, layout);
         self.apply_diff_event(event, env, file);
     }

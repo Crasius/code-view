@@ -1,0 +1,1591 @@
+<!DOCTYPE html>
+<html prefix="og: http://ogp.me/ns#" lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <title>Feature - Pull request #1 - root/web</title>
+    <meta property="og:title" content="Feature - Pull request #1 - root/web" />
+    <meta property="og:type" content="object" />
+    <meta property="og:url" content="http://localhost:18086/root/web/pull/1" />
+    
+    
+      <meta property="og:image" content="http://localhost:18086/root/_avatar" />
+      
+    
+    <link rel="icon" href="/assets/common/images/gitbucket.png?20261216170030" type="image/vnd.microsoft.icon" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link href="/assets/vendors/google-fonts/css/source-sans-pro.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/bootstrap-3.4.1/css/bootstrap.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/octicons-4.4.0/octicons.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/bootstrap-datetimepicker-4.17.44/css/bootstrap-datetimepicker.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/colorpicker/css/bootstrap-colorpicker.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/color-themes-for-google-code-prettify/github-v2.min.css?20261216170030" type="text/css" rel="stylesheet"/>
+    <link href="/assets/vendors/facebox/facebox.css?20261216170030" rel="stylesheet"/>
+    <link href="/assets/vendors/AdminLTE-2.4.2/css/AdminLTE.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/AdminLTE-2.4.2/css/skins/skin-blue.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/font-awesome-4.7.0/css/font-awesome.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/jquery-ui/jquery-ui.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/jquery-ui/jquery-ui.structure.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/jquery-ui/jquery-ui.theme.min.css?20261216170030" rel="stylesheet">
+    <link href="/assets/common/css/gitbucket.css?20261216170030" rel="stylesheet">
+    <link href="/assets/vendors/tipped/tipped.css?20261216170030" rel="stylesheet">
+    <script src="/assets/vendors/jquery/jquery-3.5.1.min.js?20261216170030"></script>
+    <script src="/assets/vendors/jquery-ui/jquery-ui.min.js?20261216170030"></script>
+    <script src="/assets/vendors/dropzone/dropzone.min.js?20261216170030"></script>
+    <script src="/assets/common/js/validation.js?20261216170030"></script>
+    <script src="/assets/common/js/gitbucket.js?20261216170030"></script>
+    <script src="/assets/vendors/bootstrap-3.4.1/js/bootstrap.min.js?20261216170030"></script>
+    <script src="/assets/vendors/bootstrap3-typeahead/bootstrap3-typeahead.min.js?20261216170030"></script>
+    <script src="/assets/vendors/bootstrap-datetimepicker-4.17.44/js/moment.min.js?20261216170030"></script>
+    <script src="/assets/vendors/bootstrap-datetimepicker-4.17.44/js/bootstrap-datetimepicker.min.js?20261216170030"></script>
+    <script src="/assets/vendors/colorpicker/js/bootstrap-colorpicker.min.js?20261216170030"></script>
+    <script src="/assets/vendors/google-code-prettify/prettify.js?20261216170030"></script>
+    <script src="/assets/vendors/elastic/jquery.elastic.source.js?20261216170030"></script>
+    <script src="/assets/vendors/facebox/facebox.js?20261216170030"></script>
+    <script src="/assets/vendors/jquery-hotkeys/jquery.hotkeys.js?20261216170030"></script>
+    <script src="/assets/vendors/jquery-textcomplete-1.8.4/jquery.textcomplete.min.js?20261216170030"></script>
+    <script src="/assets/vendors/tipped/tipped.min.js?20261216170030"></script>
+    
+      <meta name="go-import" content="localhost:18086/root/web git http://localhost:18086/git/root/web.git" />
+    
+    <script src="/assets/vendors/AdminLTE-2.4.2/js/adminlte.min.js?20261216170030" type="text/javascript"></script>
+    
+  </head>
+  <body class="skin-blue page-load sidebar-mini ">
+    <div class="wrapper">
+      <header class="main-header">
+        <a href="/" class="logo">
+          <span class="logo-mini"><img src="/assets/common/images/gitbucket.svg?20261216170030" alt="GitBucket" /></span>
+          <span class="logo-lg">
+            <img src="/assets/common/images/gitbucket.svg?20261216170030" alt="GitBucket" />
+            <span class="header-title strong">GitBucket</span>
+          </span>
+        </a>
+        <nav class="navbar navbar-static-top" role="navigation">
+          <!-- Sidebar toggle button-->
+          
+            <a href="#" class="sidebar-toggle" data-toggle="push-menu" role="button" title="Toggle navigation">
+              <span class="sr-only">Toggle navigation</span>
+            </a>
+          
+          
+            <form id="search" action="/search" method="GET" class="pc navbar-form navbar-left" role="search">
+              <div class="form-group">
+                <input type="text" name="query" id="navbar-search-input" class="form-control" placeholder="Find a repository" aria-label="Search"/>
+              </div>
+            </form>
+            <ul class="pc nav navbar-nav">
+              <li><a href="/dashboard/pulls">Pull requests</a></li>
+              <li><a href="/dashboard/issues">Issues</a></li>
+              
+                
+                  <li><a href="/gist">Snippets</a></li>
+                
+              
+            </ul>
+          
+          <div class="navbar-custom-menu">
+            <ul class="nav navbar-nav">
+              
+                <li class="dropdown notifications-menu">
+                  <a class="dropdown-toggle menu" data-toggle="dropdown" href="#" aria-label="Create new…">
+                    <i class="octicon octicon-plus" style="color: black;"></i><span class="caret" style="color: black; vertical-align: middle;"></span>
+                  </a>
+                  <ul class="dropdown-menu pull-right" style="width: auto;">
+                    <li>
+                      <ul class="menu">
+                        
+                          <li><a href="/new">New repository</a></li>
+                        
+                        <li><a href="/groups/new">New group</a></li>
+                      </ul>
+                    </li>
+                  </ul>
+                </li>
+                <li class="dropdown notifications-menu">
+                  <a class="dropdown-toggle menu" data-toggle="dropdown" href="#" data-toggle="tooltip" data-placement="bottom" title="Signed is as root">
+                    <img src="/root/_avatar?20261216170150" class="avatar-mini" style="width: 16px; height: 16px;"
+     alt="@root" /><span class="caret" style="color: black; vertical-align: middle;"></span>
+                  </a>
+                  <ul class="dropdown-menu pull-right" style="width: auto;">
+                    <li>
+                      <ul class="menu">
+                        <li><a href="/root">Your profile</a></li>
+                        <li><a href="/root/_edit">Account settings</a></li>
+                        
+                          <li><a href="/admin/users">System administration</a></li>
+                        
+                        <li><a href="/signout">Sign out</a></li>
+                      </ul>
+                    </li>
+                  </ul>
+                </li>
+              
+            </ul>
+          </div>
+        </nav>
+      </header>
+      
+  
+
+
+<div class="main-sidebar">
+  <div class="sidebar">
+    <ul class="sidebar-menu">
+      
+  <li class = "menu-item-hover ">
+    
+      <a href="/root/web">
+        <i class="menu-icon octicon octicon-code"></i>
+        <span>Files</span>
+        
+      </a>
+    
+  </li>
+
+      
+        
+  <li class = "menu-item-hover ">
+    
+      <a href="/root/web/branches">
+        <i class="menu-icon octicon octicon-git-branch"></i>
+        <span>Branches</span>
+        
+          <span class="pull-right-container"><span class="label label-primary pull-right">3</span></span>
+        
+      </a>
+    
+  </li>
+
+      
+      
+  <li class = "menu-item-hover ">
+    
+      <a href="/root/web/releases">
+        <i class="menu-icon octicon octicon-tag"></i>
+        <span>Releases</span>
+        
+      </a>
+    
+  </li>
+
+      
+        
+  <li class = "menu-item-hover ">
+    
+      <a href="/root/web/issues">
+        <i class="menu-icon octicon octicon-issue-opened"></i>
+        <span>Issues</span>
+        
+      </a>
+    
+  </li>
+
+        
+  <li class = "menu-item-hover active">
+    
+      <a href="/root/web/pulls">
+        <i class="menu-icon octicon octicon-git-pull-request"></i>
+        <span>Pull requests</span>
+        
+          <span class="pull-right-container"><span class="label label-primary pull-right">2</span></span>
+        
+      </a>
+    
+  </li>
+
+        
+  <li class = "menu-item-hover ">
+    
+      <a href="/root/web/issues/labels">
+        <i class="menu-icon octicon octicon-tag"></i>
+        <span>Labels</span>
+        
+      </a>
+    
+  </li>
+
+        
+  <li class = "menu-item-hover ">
+    
+      <a href="/root/web/issues/priorities">
+        <i class="menu-icon octicon octicon-flame"></i>
+        <span>Priorities</span>
+        
+      </a>
+    
+  </li>
+
+        
+  <li class = "menu-item-hover ">
+    
+      <a href="/root/web/issues/milestones">
+        <i class="menu-icon octicon octicon-milestone"></i>
+        <span>Milestones</span>
+        
+      </a>
+    
+  </li>
+
+      
+      
+        
+  <li class = "menu-item-hover ">
+    
+      <a href="/root/web/wiki">
+        <i class="menu-icon octicon octicon-book"></i>
+        <span>Wiki</span>
+        
+      </a>
+    
+  </li>
+
+      
+      
+      
+        
+  <li class = "menu-item-hover ">
+    
+      <a href="/root/web/settings">
+        <i class="menu-icon octicon octicon-gear"></i>
+        <span>Settings</span>
+        
+      </a>
+    
+  </li>
+
+      
+    </ul>
+  </div>
+</div>
+<div class="content-wrapper">
+  <div class="content body clearfix">
+    <div class="headbar">
+      <div class="container">
+        
+
+        
+        <div class="head">
+          <div class="pull-right">
+            
+              
+  <div class="btn-group" >
+    <button class="dropdown-toggle btn btn-default btn-sm" data-toggle="dropdown">
+      
+        
+        <span class="strong"
+              >
+          Watching
+        </span>
+      
+      <span class="caret"></span>
+    </button>
+    <ul class="dropdown-menu pull-right">
+      
+      
+  
+    <li>
+      <a href="#" class="watch" data-id="watching">
+        
+  <i class="octicon octicon-check"></i>
+
+        <span class="notification-label strong">Watching</span>
+        <div class="muted small">Notify all conversations.</div>
+      </a>
+    </li>
+  
+    <li>
+      <a href="#" class="watch" data-id="not_watching">
+        
+  <i class="octicon"></i>
+
+        <span class="notification-label strong">Not watching</span>
+        <div class="muted small">Notify when participating.</div>
+      </a>
+    </li>
+  
+    <li>
+      <a href="#" class="watch" data-id="ignoring">
+        
+  <i class="octicon"></i>
+
+        <span class="notification-label strong">Ignoring</span>
+        <div class="muted small">Never notify.</div>
+      </a>
+    </li>
+  
+
+    </ul>
+  </div>
+  
+
+
+<script>
+$(function(){
+  $('a.watch').click(function(){
+    var selected = $(this);
+    var notification = selected.data('id');
+    $.post('/root/web/watch',
+      { notification : notification },
+      function(){
+        $('a.watch i.octicon-check').removeClass('octicon-check');
+        $('a.watch[data-id=' + notification + '] i').addClass('octicon-check');
+
+        // Update button label
+        var label = selected.find('span.notification-label').text().trim();
+        selected.parents('div.btn-group').find('button>span.strong').text(label);
+      }
+    );
+    return false;
+  });
+});
+</script>
+
+            
+            
+              
+                <a class="btn btn-default btn-sm" href="/root/web/fork" rel="facebox">
+                  <span class="strong"><i class="octicon octicon-repo-forked"></i>Fork</span><span class="muted">: 0</span>
+                </a>
+              
+            
+            <form id="fork-form" method="post" action="/root/web/fork" style="display: none;">
+              <input type="hidden" name="account" value="root"/>
+            </form>
+          </div>
+          
+  <i class="mega-octicon octicon-lock"></i>
+
+
+          <a href="/root">root</a> / <a href="/root/web" class="strong">web</a>
+
+          
+            
+          
+        </div>
+      </div>
+    </div>
+    
+      <div>
+        <div class="show-title pull-right">
+          
+            <a class="btn btn-default" href="#" id="edit">Edit</a>
+          
+          
+            <a class="btn btn-success" href="/root/web/compare">New pull request</a>
+          
+        </div>
+        <div class="edit-title pull-right" style="display: none;">
+          <a class="btn btn-success" href="#" id="update">Save</a>  <a class="btn btn-default" href="#" id="cancel">
+          Cancel</a>
+        </div>
+        <h1 class="body-title">
+          <span class="show-title">
+            <span id="show-title">Feature</span>
+            <span class="muted">#1</span>
+          </span>
+          <span class="edit-title" style="display: none;">
+            <span id="error-edit-title" class="error"></span>
+            <input type="text" class="form-control" style="width: 700px;" id="edit-title" value="Feature"/>
+          </span>
+        </h1>
+      </div>
+      <div style="margin-bottom: 15px">
+      
+        <span class="label label-success issue-status">Open</span>
+        <span class="muted">
+          <a href="/root" class="username strong">root</a>
+          wants to merge 1 commit
+          into <code><a href="/root/web/tree/main">root:main</a></code>
+          from <code><a href="/root/web/tree/feature">root:feature</a></code>
+        </span>
+      
+      </div>
+      <ul class="nav nav-tabs fill-width" id="pullreq-tab">
+        <li class="active"><a href="/root/web/pull/1">Conversation <span class="badge">1</span></a></li>
+        <li ><a href="/root/web/pull/1/commits">Commits <span class="badge">1</span></a></li>
+        <li ><a href="/root/web/pull/1/files">Files Changed <span class="badge">1</span></a></li>
+      </ul>
+      <div class="tab-content fill-width" style="padding-top: 20px;">
+        
+        
+        
+  <link href="/assets/vendors/jsdifflib/diffview.css?20261216170030" type="text/css" rel="stylesheet" />
+  <div class="col-md-9">
+    <div id="comment-list">
+      
+
+
+  <div class="panel panel-default issue-comment-box">
+    <div class="panel-heading">
+      <a href="/root" class=""><img src="/root/_avatar?20261216170150" class="avatar-mini" style="width: 20px; height: 20px;"
+     alt="@root" /></a>
+      <a href="/root" class="username strong">root</a>
+      <span class="muted">commented 
+  <span data-toggle="tooltip" title="2026-12-16 17:01:58">
+    
+      2 seconds ago
+    
+  </span>
+
+</span>
+      <span class="pull-right">
+        
+          <a href="#" data-issue-id="1"><i class="octicon octicon-pencil" aria-label="Edit"></i></a>
+        
+      </span>
+    </div>
+    <div class="panel-body markdown-body" id="issueContent">
+      <p>Feature body</p>
+    </div>
+  </div>
+
+
+    <div class="panel panel-default">
+  <div class="panel-heading">
+    <span class="monospace">notes.txt</span>
+    
+  </div>
+  <div style="" class="fold-comments-1">
+    
+    <div class="panel-body">
+    
+      <div class="commit-comment-box inline-comment" id="discussion_r1"
+  filename="notes.txt"
+  newline="5"
+  >
+  <div class="commit-comment-1">
+    <div class="markdown-body">
+      <div>
+        <a href="/root" class=""><img src="/root/_avatar?20261216170150" class="avatar-mini" style="width: 20px; height: 20px;"
+     alt="@root" /></a>
+        <a href="/root" class="username strong">root</a>
+        <span class="muted">
+  <span data-toggle="tooltip" title="2026-12-16 17:02:00">
+    
+      just now
+    
+  </span>
+
+</span>
+        <span class="pull-right">
+        
+          <a href="#" data-comment-id="1"><i class="octicon octicon-pencil" aria-label="Edit"></i></a>&nbsp;
+          <a href="#" data-comment-id="1"><i class="octicon octicon-x" aria-label="Remove"></i></a>
+        
+        </span>
+      </div>
+      <div class="commit-commentContent-1">
+          <p>Berlin</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+    
+    </div>
+  </div>
+</div>
+
+
+
+  
+
+<script>
+$(function(){
+
+  $('.issue-comment-box i.octicon-pencil').click(function(){
+    let id  = $(this).closest('a').data('comment-id');
+    let url = '/root/web/issue_comments/_data/' + id;
+    let $content = $('#commentContent-' + id);
+
+    if(!id){
+      id  = $(this).closest('a').data('issue-id');
+      url = '/root/web/issues/_data/' + id;
+      $content = $('#issueContent');
+    }
+
+    $.get(url, { dataType : 'html' }, function(data){
+      $content.empty().html(data);
+    });
+    return false;
+  });
+  $('.issue-comment-box i.octicon-x').click(function(){
+    if(confirm('Are you sure you want to delete this?')) {
+      const id = $(this).closest('a').data('comment-id');
+      $.post('/root/web/issue_comments/delete/' + id, function(data){
+        if(data > 0) {
+          $('#comment-' + id).remove();
+        }
+      });
+    }
+    return false;
+  });
+
+  $(document).on('click', '.commit-comment-box i.octicon-pencil', function(){
+    const id  = $(this).closest('a').data('comment-id');
+    const url = '/root/web/commit_comments/_data/' + id;
+    const $content = $('.commit-commentContent-' + id, $(this).closest('.commit-comment-box'));
+
+    $.get(url, { dataType : 'html' }, function(data){
+      $content.empty().html(data);
+    });
+
+    return false;
+  });
+
+  $(document).on('click', '.commit-comment-box i.octicon-x', function(){
+    if(confirm('Are you sure you want to delete this?')) {
+      const id = $(this).closest('a').data('comment-id');
+      $.post('/root/web/commit_comments/delete/' + id,
+      function(data){
+        if(data > 0) {
+          const comment = $('.commit-comment-' + id);
+
+          // diff view
+          const tr = comment.closest('.not-diff');
+          if(tr.length > 0){
+            if(tr.prev('.not-diff').length === 0){
+              tr.next('.not-diff:has(.reply-comment)').remove();
+            }
+            tr.remove();
+          }
+
+          // comment list view
+          const panel = comment.closest('div.panel:has(.commit-comment-box)');
+          if(panel.length > 0){
+            comment.parent('.commit-comment-box').remove();
+            if(panel.has('.commit-comment-box').length === 0){
+              panel.remove();
+            }
+          } else {
+            comment.remove();
+          }
+        }
+      });
+    }
+    return false;
+  });
+
+  $('div[class*=commit-commentContent-]').on('click', ':checkbox', function(ev){
+    const $commentContent = $(ev.target).parents('div[class*=commit-commentContent-]'),
+        commentId = $commentContent.attr('class').match(/commit-commentContent-.+/)[0].replace(/commit-commentContent-/, ''),
+        checkboxes = $commentContent.find(':checkbox');
+    $.get('/root/web/commit_comments/_data/' + commentId, { dataType : 'html' },
+      function(responseContent){
+        $.ajax({
+          url: '/root/web/commit_comments/edit/' + commentId,
+          type: 'POST',
+          data: {
+            issueId : 0,
+            content : applyTaskListCheckedStatus(responseContent, checkboxes)
+          },
+          success: function(data) {
+            $('.commit-commentContent-' + commentId).html(data.content);
+          }
+        });
+      }
+    );
+  });
+
+
+  $('#issueContent').on('click', ':checkbox', function(ev){
+    const checkboxes = $('#issueContent :checkbox');
+    $.get('/root/web/issues/_data/1', { dataType : 'html' },
+      function(responseContent){
+        $.ajax({
+          url: '/root/web/issues/edit/1',
+          type: 'POST',
+          data: {
+            title   : $('#issueTitle').text(),
+            content : applyTaskListCheckedStatus(responseContent, checkboxes)
+          }
+        });
+      }
+    );
+  });
+
+  $('div[id^=commentContent-]').on('click', ':checkbox', function(ev){
+    const $commentContent = $(ev.target).parents('div[id^=commentContent-]'),
+        commentId = $commentContent.attr('id').replace(/commentContent-/, ''),
+        checkboxes = $commentContent.find(':checkbox');
+    $.get('/root/web/issue_comments/_data/' + commentId, { dataType : 'html' },
+      function(responseContent){
+        $.ajax({
+          url: '/root/web/issue_comments/edit/' + commentId,
+          type: 'POST',
+          data: {
+            issueId : 0,
+            content : applyTaskListCheckedStatus(responseContent, checkboxes)
+          }
+        });
+      }
+    );
+  });
+
+});
+</script>
+
+
+    </div>
+    
+      
+        <div class="check-conflict" style="display: none; margin-bottom: 20px;">
+          <div class="issue-comment-box" style="background-color: #fbeed5">
+            <div class="box-content" style="border: 1px solid #c09853; padding: 10px;">
+              <img src="/assets/common/images/indicator.gif?20261216170030"/> Checking...
+            </div>
+          </div>
+        </div>
+      
+      
+        
+        
+      
+      
+  <form method="POST" validate="true" autocomplete="off">
+    <div class="panel panel-default issue-comment-box">
+      <div class="panel-body">
+        <div class="tabbable">
+  <ul class="nav nav-tabs">
+    <li class="active"><a href="#tab1797436920733" data-toggle="tab" id="write1797436920733">Write</a></li>
+    <li><a href="#tab1797436920734" data-toggle="tab" id="preview1797436920733">Preview</a></li>
+    <li class="nav navbar-nav navbar-default" id="markdown-toolbar1797436920733" style="background-color: inherit;">
+      <div class="btn-group">
+        <button type="button" class="btn btn-default navbar-btn btn-sm" id="markdown-bold1797436920733" title="Bold" style="margin-top: 8px; margin-bottom: 8px;"><i class="fa fa-bold"></i></button>
+        <button type="button" class="btn btn-default navbar-btn btn-sm" id="markdown-italic1797436920733" title="Italic" style="margin-top: 8px; margin-bottom: 8px;"><i class="fa fa-italic"></i></button>
+        <button type="button" class="btn btn-default navbar-btn btn-sm" id="markdown-code1797436920733" title="Code" style="margin-top: 8px; margin-bottom: 8px;"><i class="fa fa-code"></i></button>
+        <button type="button" class="btn btn-default navbar-btn btn-sm" id="markdown-link1797436920733" title="Link" style="margin-top: 8px; margin-bottom: 8px;"><i class="fa fa-link"></i></button>
+
+        <button type="button" class="btn btn-default navbar-btn btn-sm" id="markdown-heading1797436920733" title="Heading" style="margin-left: 4px; margin-top: 8px; margin-bottom: 8px;"><i class="fa fa-header"></i></button>
+        <button type="button" class="btn btn-default navbar-btn btn-sm" id="markdown-quote1797436920733" title="Quote" style="margin-top: 8px; margin-bottom: 8px;"><i class="fa fa-quote-right"></i></button>
+        <button type="button" class="btn btn-default navbar-btn btn-sm" id="markdown-list-ul1797436920733" title="Unordered List" style="margin-top: 8px; margin-bottom: 8px;"><i class="fa fa-list-ul"></i></button>
+        <button type="button" class="btn btn-default navbar-btn btn-sm" id="markdown-list-ol1797436920733" title="Ordered List" style="margin-top: 8px; margin-bottom: 8px;"><i class="fa fa-list-ol"></i></button>
+        <button type="button" class="btn btn-default navbar-btn btn-sm" id="markdown-task1797436920733" title="Task List" style="margin-top: 8px; margin-bottom: 8px;"><i class="fa  fa-check-square-o"></i></button>
+      </div>
+    </li>
+  </ul>
+  <div class="tab-content">
+    <div class="tab-pane active" style="margin-top: 4px;" id="tab1797436920733">
+      <span id="error-content" class="error"></span>
+      
+      <div class="muted attachable">
+  
+        <textarea id="content1797436920733" class="form-control" name="content" placeholder="Leave a comment" style="resize: vertical; " aria-label="Comment body"
+           tabindex="1"
+          ></textarea>
+      
+  <div class="clickable">Attach images or documents by dragging &amp; dropping, or selecting them.</div>
+</div>
+
+<script>
+$(function(){
+  
+    
+      var user = [];
+      $.get('/_user/proposals', { query: '', user: true, group: false }, function (data) { user = data.options; });
+    
+  
+    
+      var issue = [];
+      $.get('/root/web/_issue/proposals', function (data) { issue = data.options; });
+    
+  
+    
+      var emoji = [{"value":"heart_decoration","label":"heart_decoration"},{"value":"arrow_double_up","label":"arrow_double_up"},{"value":"wavy_dash","label":"wavy_dash"},{"value":"man_with_gua_pi_mao","label":"man_with_gua_pi_mao"},{"value":"smile_cat","label":"smile_cat"},{"value":"birthday","label":"birthday"},{"value":"bowling","label":"bowling"},{"value":"shower","label":"shower"},{"value":"mailbox_with_no_mail","label":"mailbox_with_no_mail"},{"value":"copyright","label":"copyright"},{"value":"ledger","label":"ledger"},{"value":"speaker","label":"speaker"},{"value":"heavy_check_mark","label":"heavy_check_mark"},{"value":"rage","label":"rage"},{"value":"baby_bottle","label":"baby_bottle"},{"value":"laughing","label":"laughing"},{"value":"raised_hands","label":"raised_hands"},{"value":"arrow_left","label":"arrow_left"},{"value":"anchor","label":"anchor"},{"value":"heavy_plus_sign","label":"heavy_plus_sign"},{"value":"bow","label":"bow"},{"value":"mag","label":"mag"},{"value":"point_up","label":"point_up"},{"value":"secret","label":"secret"},{"value":"arrow_up_small","label":"arrow_up_small"},{"value":"stuck_out_tongue_closed_eyes","label":"stuck_out_tongue_closed_eyes"},{"value":"ear_of_rice","label":"ear_of_rice"},{"value":"clock6","label":"clock6"},{"value":"school","label":"school"},{"value":"construction","label":"construction"},{"value":"no_mobile_phones","label":"no_mobile_phones"},{"value":"tulip","label":"tulip"},{"value":"rage4","label":"rage4"},{"value":"x","label":"x"},{"value":"chart_with_downwards_trend","label":"chart_with_downwards_trend"},{"value":"koala","label":"koala"},{"value":"clock530","label":"clock530"},{"value":"paperclip","label":"paperclip"},{"value":"u5272","label":"u5272"},{"value":"question","label":"question"},{"value":"art","label":"art"},{"value":"scream","label":"scream"},{"value":"peach","label":"peach"},{"value":"black_square_button","label":"black_square_button"},{"value":"put_litter_in_its_place","label":"put_litter_in_its_place"},{"value":"newspaper","label":"newspaper"},{"value":"minidisc","label":"minidisc"},{"value":"thumbsdown","label":"thumbsdown"},{"value":"alien","label":"alien"},{"value":"eight_pointed_black_star","label":"eight_pointed_black_star"},{"value":"door","label":"door"},{"value":"signal_strength","label":"signal_strength"},{"value":"bus","label":"bus"},{"value":"white_circle","label":"white_circle"},{"value":"japanese_castle","label":"japanese_castle"},{"value":"arrows_clockwise","label":"arrows_clockwise"},{"value":"bamboo","label":"bamboo"},{"value":"see_no_evil","label":"see_no_evil"},{"value":"two_men_holding_hands","label":"two_men_holding_hands"},{"value":"fr","label":"fr"},{"value":"unamused","label":"unamused"},{"value":"clock11","label":"clock11"},{"value":"diamond_shape_with_a_dot_inside","label":"diamond_shape_with_a_dot_inside"},{"value":"registered","label":"registered"},{"value":"mahjong","label":"mahjong"},{"value":"dolphin","label":"dolphin"},{"value":"dizzy_face","label":"dizzy_face"},{"value":"arrows_counterclockwise","label":"arrows_counterclockwise"},{"value":"trident","label":"trident"},{"value":"hurtrealbad","label":"hurtrealbad"},{"value":"scroll","label":"scroll"},{"value":"wine_glass","label":"wine_glass"},{"value":"low_brightness","label":"low_brightness"},{"value":"candy","label":"candy"},{"value":"running_shirt_with_sash","label":"running_shirt_with_sash"},{"value":"clock1","label":"clock1"},{"value":"cocktail","label":"cocktail"},{"value":"sailboat","label":"sailboat"},{"value":"sheep","label":"sheep"},{"value":"bento","label":"bento"},{"value":"love_letter","label":"love_letter"},{"value":"accept","label":"accept"},{"value":"ng","label":"ng"},{"value":"moon","label":"moon"},{"value":"leaves","label":"leaves"},{"value":"abc","label":"abc"},{"value":"chocolate_bar","label":"chocolate_bar"},{"value":"fuelpump","label":"fuelpump"},{"value":"two_hearts","label":"two_hearts"},{"value":"sparkles","label":"sparkles"},{"value":"trumpet","label":"trumpet"},{"value":"no_smoking","label":"no_smoking"},{"value":"loop","label":"loop"},{"value":"page_facing_up","label":"page_facing_up"},{"value":"ghost","label":"ghost"},{"value":"100","label":"100"},{"value":"calling","label":"calling"},{"value":"lips","label":"lips"},{"value":"stars","label":"stars"},{"value":"metro","label":"metro"},{"value":"passport_control","label":"passport_control"},{"value":"house_with_garden","label":"house_with_garden"},{"value":"fried_shrimp","label":"fried_shrimp"},{"value":"game_die","label":"game_die"},{"value":"scorpius","label":"scorpius"},{"value":"mountain_bicyclist","label":"mountain_bicyclist"},{"value":"movie_camera","label":"movie_camera"},{"value":"four","label":"four"},{"value":"cow","label":"cow"},{"value":"performing_arts","label":"performing_arts"},{"value":"three","label":"three"},{"value":"tiger","label":"tiger"},{"value":"heavy_dollar_sign","label":"heavy_dollar_sign"},{"value":"mailbox_closed","label":"mailbox_closed"},{"value":"tokyo_tower","label":"tokyo_tower"},{"value":"mask","label":"mask"},{"value":"kissing_closed_eyes","label":"kissing_closed_eyes"},{"value":"soon","label":"soon"},{"value":"dress","label":"dress"},{"value":"ram","label":"ram"},{"value":"rice_cracker","label":"rice_cracker"},{"value":"hocho","label":"hocho"},{"value":"fire","label":"fire"},{"value":"japanese_goblin","label":"japanese_goblin"},{"value":"name_badge","label":"name_badge"},{"value":"triumph","label":"triumph"},{"value":"shell","label":"shell"},{"value":"mount_fuji","label":"mount_fuji"},{"value":"izakaya_lantern","label":"izakaya_lantern"},{"value":"bear","label":"bear"},{"value":"no_entry","label":"no_entry"},{"value":"droplet","label":"droplet"},{"value":"aquarius","label":"aquarius"},{"value":"snowboarder","label":"snowboarder"},{"value":"u7533","label":"u7533"},{"value":"email","label":"email"},{"value":"ophiuchus","label":"ophiuchus"},{"value":"clock1130","label":"clock1130"},{"value":"inbox_tray","label":"inbox_tray"},{"value":"uk","label":"uk"},{"value":"carousel_horse","label":"carousel_horse"},{"value":"red_car","label":"red_car"},{"value":"convenience_store","label":"convenience_store"},{"value":"wc","label":"wc"},{"value":"no_bicycles","label":"no_bicycles"},{"value":"banana","label":"banana"},{"value":"heavy_division_sign","label":"heavy_division_sign"},{"value":"stuck_out_tongue_winking_eye","label":"stuck_out_tongue_winking_eye"},{"value":"hotsprings","label":"hotsprings"},{"value":"arrow_lower_right","label":"arrow_lower_right"},{"value":"virgo","label":"virgo"},{"value":"alarm_clock","label":"alarm_clock"},{"value":"heavy_minus_sign","label":"heavy_minus_sign"},{"value":"credit_card","label":"credit_card"},{"value":"kissing","label":"kissing"},{"value":"tea","label":"tea"},{"value":"file_folder","label":"file_folder"},{"value":"leftwards_arrow_with_hook","label":"leftwards_arrow_with_hook"},{"value":"sake","label":"sake"},{"value":"mag_right","label":"mag_right"},{"value":"eyeglasses","label":"eyeglasses"},{"value":"flashlight","label":"flashlight"},{"value":"water_buffalo","label":"water_buffalo"},{"value":"collision","label":"collision"},{"value":"mans_shoe","label":"mans_shoe"},{"value":"bookmark_tabs","label":"bookmark_tabs"},{"value":"radio","label":"radio"},{"value":"nose","label":"nose"},{"value":"notebook","label":"notebook"},{"value":"crown","label":"crown"},{"value":"interrobang","label":"interrobang"},{"value":"raised_hand","label":"raised_hand"},{"value":"kr","label":"kr"},{"value":"taurus","label":"taurus"},{"value":"flags","label":"flags"},{"value":"boot","label":"boot"},{"value":"point_left","label":"point_left"},{"value":"tophat","label":"tophat"},{"value":"hotel","label":"hotel"},{"value":"goberserk","label":"goberserk"},{"value":"trollface","label":"trollface"},{"value":"running","label":"running"},{"value":"arrow_up_down","label":"arrow_up_down"},{"value":"globe_with_meridians","label":"globe_with_meridians"},{"value":"lollipop","label":"lollipop"},{"value":"up","label":"up"},{"value":"ok_hand","label":"ok_hand"},{"value":"tram","label":"tram"},{"value":"joy_cat","label":"joy_cat"},{"value":"cherries","label":"cherries"},{"value":"grinning","label":"grinning"},{"value":"ant","label":"ant"},{"value":"horse_racing","label":"horse_racing"},{"value":"train2","label":"train2"},{"value":"white_check_mark","label":"white_check_mark"},{"value":"u7981","label":"u7981"},{"value":"heart_eyes_cat","label":"heart_eyes_cat"},{"value":"goat","label":"goat"},{"value":"whale2","label":"whale2"},{"value":"smirk_cat","label":"smirk_cat"},{"value":"tropical_drink","label":"tropical_drink"},{"value":"bowtie","label":"bowtie"},{"value":"zero","label":"zero"},{"value":"wrench","label":"wrench"},{"value":"snowman","label":"snowman"},{"value":"small_orange_diamond","label":"small_orange_diamond"},{"value":"clock830","label":"clock830"},{"value":"panda_face","label":"panda_face"},{"value":"squirrel","label":"squirrel"},{"value":"angel","label":"angel"},{"value":"hand","label":"hand"},{"value":"feelsgood","label":"feelsgood"},{"value":"skull","label":"skull"},{"value":"curry","label":"curry"},{"value":"tiger2","label":"tiger2"},{"value":"closed_umbrella","label":"closed_umbrella"},{"value":"cd","label":"cd"},{"value":"necktie","label":"necktie"},{"value":"hibiscus","label":"hibiscus"},{"value":"leopard","label":"leopard"},{"value":"person_with_pouting_face","label":"person_with_pouting_face"},{"value":"exclamation","label":"exclamation"},{"value":"clock430","label":"clock430"},{"value":"minibus","label":"minibus"},{"value":"kissing_cat","label":"kissing_cat"},{"value":"dromedary_camel","label":"dromedary_camel"},{"value":"arrow_heading_up","label":"arrow_heading_up"},{"value":"book","label":"book"},{"value":"grey_question","label":"grey_question"},{"value":"musical_keyboard","label":"musical_keyboard"},{"value":"rainbow","label":"rainbow"},{"value":"rice_scene","label":"rice_scene"},{"value":"clock5","label":"clock5"},{"value":"snail","label":"snail"},{"value":"earth_asia","label":"earth_asia"},{"value":"dolls","label":"dolls"},{"value":"waxing_crescent_moon","label":"waxing_crescent_moon"},{"value":"currency_exchange","label":"currency_exchange"},{"value":"palm_tree","label":"palm_tree"},{"value":"angry","label":"angry"},{"value":"gift","label":"gift"},{"value":"bird","label":"bird"},{"value":"rat","label":"rat"},{"value":"princess","label":"princess"},{"value":"mortar_board","label":"mortar_board"},{"value":"cat2","label":"cat2"},{"value":"turtle","label":"turtle"},{"value":"dollar","label":"dollar"},{"value":"potable_water","label":"potable_water"},{"value":"us","label":"us"},{"value":"syringe","label":"syringe"},{"value":"it","label":"it"},{"value":"bulb","label":"bulb"},{"value":"children_crossing","label":"children_crossing"},{"value":"wink","label":"wink"},{"value":"tshirt","label":"tshirt"},{"value":"camera","label":"camera"},{"value":"toilet","label":"toilet"},{"value":"oncoming_bus","label":"oncoming_bus"},{"value":"two","label":"two"},{"value":"watch","label":"watch"},{"value":"grin","label":"grin"},{"value":"honeybee","label":"honeybee"},{"value":"a","label":"a"},{"value":"guardsman","label":"guardsman"},{"value":"aerial_tramway","label":"aerial_tramway"},{"value":"grey_exclamation","label":"grey_exclamation"},{"value":"musical_score","label":"musical_score"},{"value":"clock10","label":"clock10"},{"value":"barber","label":"barber"},{"value":"couple_with_heart","label":"couple_with_heart"},{"value":"triangular_ruler","label":"triangular_ruler"},{"value":"small_red_triangle_down","label":"small_red_triangle_down"},{"value":"rage3","label":"rage3"},{"value":"hamster","label":"hamster"},{"value":"microscope","label":"microscope"},{"value":"office","label":"office"},{"value":"clubs","label":"clubs"},{"value":"microphone","label":"microphone"},{"value":"pineapple","label":"pineapple"},{"value":"fork_and_knife","label":"fork_and_knife"},{"value":"thumbsup","label":"thumbsup"},{"value":"sunflower","label":"sunflower"},{"value":"sunrise_over_mountains","label":"sunrise_over_mountains"},{"value":"dancer","label":"dancer"},{"value":"tennis","label":"tennis"},{"value":"bullettrain_side","label":"bullettrain_side"},{"value":"black_square","label":"black_square"},{"value":"fast_forward","label":"fast_forward"},{"value":"blue_car","label":"blue_car"},{"value":"spades","label":"spades"},{"value":"gift_heart","label":"gift_heart"},{"value":"crossed_flags","label":"crossed_flags"},{"value":"ab","label":"ab"},{"value":"mailbox","label":"mailbox"},{"value":"ambulance","label":"ambulance"},{"value":"sunny","label":"sunny"},{"value":"clipboard","label":"clipboard"},{"value":"womens","label":"womens"},{"value":"egg","label":"egg"},{"value":"smirk","label":"smirk"},{"value":"tent","label":"tent"},{"value":"lock","label":"lock"},{"value":"innocent","label":"innocent"},{"value":"warning","label":"warning"},{"value":"sweat_smile","label":"sweat_smile"},{"value":"cupid","label":"cupid"},{"value":"pencil","label":"pencil"},{"value":"fountain","label":"fountain"},{"value":"trophy","label":"trophy"},{"value":"helicopter","label":"helicopter"},{"value":"boat","label":"boat"},{"value":"computer","label":"computer"},{"value":"m","label":"m"},{"value":"car","label":"car"},{"value":"u7121","label":"u7121"},{"value":"large_blue_diamond","label":"large_blue_diamond"},{"value":"arrow_up","label":"arrow_up"},{"value":"kimono","label":"kimono"},{"value":"blossom","label":"blossom"},{"value":"moyai","label":"moyai"},{"value":"dog","label":"dog"},{"value":"smile","label":"smile"},{"value":"cn","label":"cn"},{"value":"runner","label":"runner"},{"value":"bride_with_veil","label":"bride_with_veil"},{"value":"person_frowning","label":"person_frowning"},{"value":"feet","label":"feet"},{"value":"star","label":"star"},{"value":"seat","label":"seat"},{"value":"walking","label":"walking"},{"value":"tv","label":"tv"},{"value":"anguished","label":"anguished"},{"value":"capricorn","label":"capricorn"},{"value":"doughnut","label":"doughnut"},{"value":"man","label":"man"},{"value":"honey_pot","label":"honey_pot"},{"value":"non-potable_water","label":"non-potable_water"},{"value":"sunglasses","label":"sunglasses"},{"value":"neckbeard","label":"neckbeard"},{"value":"smiling_imp","label":"smiling_imp"},{"value":"sagittarius","label":"sagittarius"},{"value":"monkey","label":"monkey"},{"value":"person_with_blond_hair","label":"person_with_blond_hair"},{"value":"zap","label":"zap"},{"value":"flushed","label":"flushed"},{"value":"jack_o_lantern","label":"jack_o_lantern"},{"value":"unlock","label":"unlock"},{"value":"point_up_2","label":"point_up_2"},{"value":"ring","label":"ring"},{"value":"chestnut","label":"chestnut"},{"value":"checkered_flag","label":"checkered_flag"},{"value":"incoming_envelope","label":"incoming_envelope"},{"value":"school_satchel","label":"school_satchel"},{"value":"spaghetti","label":"spaghetti"},{"value":"mouse","label":"mouse"},{"value":"+1","label":"+1"},{"value":"fearful","label":"fearful"},{"value":"whale","label":"whale"},{"value":"last_quarter_moon_with_face","label":"last_quarter_moon_with_face"},{"value":"arrow_right","label":"arrow_right"},{"value":"dango","label":"dango"},{"value":"jeans","label":"jeans"},{"value":"construction_worker","label":"construction_worker"},{"value":"de","label":"de"},{"value":"four_leaf_clover","label":"four_leaf_clover"},{"value":"hearts","label":"hearts"},{"value":"clock9","label":"clock9"},{"value":"stew","label":"stew"},{"value":"small_red_triangle","label":"small_red_triangle"},{"value":"moneybag","label":"moneybag"},{"value":"seedling","label":"seedling"},{"value":"snake","label":"snake"},{"value":"hammer","label":"hammer"},{"value":"clock930","label":"clock930"},{"value":"pouch","label":"pouch"},{"value":"tomato","label":"tomato"},{"value":"clock1030","label":"clock1030"},{"value":"arrow_backward","label":"arrow_backward"},{"value":"bread","label":"bread"},{"value":"mute","label":"mute"},{"value":"ticket","label":"ticket"},{"value":"couplekiss","label":"couplekiss"},{"value":"horse","label":"horse"},{"value":"department_store","label":"department_store"},{"value":"six_pointed_star","label":"six_pointed_star"},{"value":"dart","label":"dart"},{"value":"older_man","label":"older_man"},{"value":"heart_eyes","label":"heart_eyes"},{"value":"u5408","label":"u5408"},{"value":"lipstick","label":"lipstick"},{"value":"straight_ruler","label":"straight_ruler"},{"value":"expressionless","label":"expressionless"},{"value":"high_brightness","label":"high_brightness"},{"value":"wind_chime","label":"wind_chime"},{"value":"fries","label":"fries"},{"value":"penguin","label":"penguin"},{"value":"beers","label":"beers"},{"value":"purple_heart","label":"purple_heart"},{"value":"satellite","label":"satellite"},{"value":"calendar","label":"calendar"},{"value":"confounded","label":"confounded"},{"value":"massage","label":"massage"},{"value":"fire_engine","label":"fire_engine"},{"value":"underage","label":"underage"},{"value":"bicyclist","label":"bicyclist"},{"value":"yum","label":"yum"},{"value":"symbols","label":"symbols"},{"value":"bank","label":"bank"},{"value":"godmode","label":"godmode"},{"value":"pouting_cat","label":"pouting_cat"},{"value":"astonished","label":"astonished"},{"value":"speech_balloon","label":"speech_balloon"},{"value":"grimacing","label":"grimacing"},{"value":"euro","label":"euro"},{"value":"card_index","label":"card_index"},{"value":"crocodile","label":"crocodile"},{"value":"hatching_chick","label":"hatching_chick"},{"value":"o2","label":"o2"},{"value":"dvd","label":"dvd"},{"value":"saxophone","label":"saxophone"},{"value":"key","label":"key"},{"value":"capital_abcd","label":"capital_abcd"},{"value":"icecream","label":"icecream"},{"value":"hushed","label":"hushed"},{"value":"oden","label":"oden"},{"value":"1234","label":"1234"},{"value":"left_right_arrow","label":"left_right_arrow"},{"value":"articulated_lorry","label":"articulated_lorry"},{"value":"rocket","label":"rocket"},{"value":"slot_machine","label":"slot_machine"},{"value":"heavy_multiplication_x","label":"heavy_multiplication_x"},{"value":"nut_and_bolt","label":"nut_and_bolt"},{"value":"joy","label":"joy"},{"value":"ski","label":"ski"},{"value":"clapper","label":"clapper"},{"value":"sob","label":"sob"},{"value":"six","label":"six"},{"value":"roller_coaster","label":"roller_coaster"},{"value":"hospital","label":"hospital"},{"value":"police_car","label":"police_car"},{"value":"rice","label":"rice"},{"value":"point_down","label":"point_down"},{"value":"money_with_wings","label":"money_with_wings"},{"value":"woman","label":"woman"},{"value":"beer","label":"beer"},{"value":"foggy","label":"foggy"},{"value":"postal_horn","label":"postal_horn"},{"value":"v","label":"v"},{"value":"tangerine","label":"tangerine"},{"value":"persevere","label":"persevere"},{"value":"oncoming_police_car","label":"oncoming_police_car"},{"value":"clock730","label":"clock730"},{"value":"factory","label":"factory"},{"value":"vs","label":"vs"},{"value":"wink2","label":"wink2"},{"value":"keycap_ten","label":"keycap_ten"},{"value":"zzz","label":"zzz"},{"value":"ru","label":"ru"},{"value":"ocean","label":"ocean"},{"value":"pig_nose","label":"pig_nose"},{"value":"page_with_curl","label":"page_with_curl"},{"value":"pencil2","label":"pencil2"},{"value":"wolf","label":"wolf"},{"value":"light_rail","label":"light_rail"},{"value":"oncoming_taxi","label":"oncoming_taxi"},{"value":"truck","label":"truck"},{"value":"hash","label":"hash"},{"value":"violin","label":"violin"},{"value":"waning_gibbous_moon","label":"waning_gibbous_moon"},{"value":"japanese_ogre","label":"japanese_ogre"},{"value":"id","label":"id"},{"value":"e-mail","label":"e-mail"},{"value":"large_orange_diamond","label":"large_orange_diamond"},{"value":"wave","label":"wave"},{"value":"hourglass","label":"hourglass"},{"value":"womans_clothes","label":"womans_clothes"},{"value":"basketball","label":"basketball"},{"value":"earth_americas","label":"earth_americas"},{"value":"yellow_heart","label":"yellow_heart"},{"value":"ear","label":"ear"},{"value":"tanabata_tree","label":"tanabata_tree"},{"value":"b","label":"b"},{"value":"surfer","label":"surfer"},{"value":"bangbang","label":"bangbang"},{"value":"frog","label":"frog"},{"value":"gun","label":"gun"},{"value":"clock4","label":"clock4"},{"value":"video_camera","label":"video_camera"},{"value":"cake","label":"cake"},{"value":"repeat_one","label":"repeat_one"},{"value":"fax","label":"fax"},{"value":"clock230","label":"clock230"},{"value":"on","label":"on"},{"value":"cloud","label":"cloud"},{"value":"cancer","label":"cancer"},{"value":"milky_way","label":"milky_way"},{"value":"outbox_tray","label":"outbox_tray"},{"value":"libra","label":"libra"},{"value":"no_pedestrians","label":"no_pedestrians"},{"value":"bullettrain_front","label":"bullettrain_front"},{"value":"european_post_office","label":"european_post_office"},{"value":"fish_cake","label":"fish_cake"},{"value":"date","label":"date"},{"value":"dragon","label":"dragon"},{"value":"eyes","label":"eyes"},{"value":"relieved","label":"relieved"},{"value":"vertical_traffic_light","label":"vertical_traffic_light"},{"value":"worried","label":"worried"},{"value":"seven","label":"seven"},{"value":"smoking","label":"smoking"},{"value":"small_blue_diamond","label":"small_blue_diamond"},{"value":"cow2","label":"cow2"},{"value":"bouquet","label":"bouquet"},{"value":"ship","label":"ship"},{"value":"closed_lock_with_key","label":"closed_lock_with_key"},{"value":"floppy_disk","label":"floppy_disk"},{"value":"purse","label":"purse"},{"value":"part_alternation_mark","label":"part_alternation_mark"},{"value":"bug","label":"bug"},{"value":"hourglass_flowing_sand","label":"hourglass_flowing_sand"},{"value":"sweat","label":"sweat"},{"value":"open_hands","label":"open_hands"},{"value":"telescope","label":"telescope"},{"value":"mobile_phone_off","label":"mobile_phone_off"},{"value":"facepunch","label":"facepunch"},{"value":"trolleybus","label":"trolleybus"},{"value":"aries","label":"aries"},{"value":"leo","label":"leo"},{"value":"ok_woman","label":"ok_woman"},{"value":"information_desk_person","label":"information_desk_person"},{"value":"cinema","label":"cinema"},{"value":"satisfied","label":"satisfied"},{"value":"tropical_fish","label":"tropical_fish"},{"value":"headphones","label":"headphones"},{"value":"tada","label":"tada"},{"value":"speedboat","label":"speedboat"},{"value":"revolving_hearts","label":"revolving_hearts"},{"value":"house","label":"house"},{"value":"girl","label":"girl"},{"value":"cookie","label":"cookie"},{"value":"u6e80","label":"u6e80"},{"value":"anger","label":"anger"},{"value":"rage2","label":"rage2"},{"value":"steam_locomotive","label":"steam_locomotive"},{"value":"christmas_tree","label":"christmas_tree"},{"value":"evergreen_tree","label":"evergreen_tree"},{"value":"pill","label":"pill"},{"value":"arrow_heading_down","label":"arrow_heading_down"},{"value":"mailbox_with_mail","label":"mailbox_with_mail"},{"value":"open_file_folder","label":"open_file_folder"},{"value":"monorail","label":"monorail"},{"value":"musical_note","label":"musical_note"},{"value":"full_moon_with_face","label":"full_moon_with_face"},{"value":"chicken","label":"chicken"},{"value":"pisces","label":"pisces"},{"value":"briefcase","label":"briefcase"},{"value":"man_with_turban","label":"man_with_turban"},{"value":"hear_no_evil","label":"hear_no_evil"},{"value":"dragon_face","label":"dragon_face"},{"value":"clock7","label":"clock7"},{"value":"star2","label":"star2"},{"value":"racehorse","label":"racehorse"},{"value":"clock130","label":"clock130"},{"value":"new","label":"new"},{"value":"coffee","label":"coffee"},{"value":"cool","label":"cool"},{"value":"arrow_upper_right","label":"arrow_upper_right"},{"value":"do_not_litter","label":"do_not_litter"},{"value":"sunrise","label":"sunrise"},{"value":"link","label":"link"},{"value":"ramen","label":"ramen"},{"value":"last_quarter_moon","label":"last_quarter_moon"},{"value":"handbag","label":"handbag"},{"value":"sound","label":"sound"},{"value":"beginner","label":"beginner"},{"value":"sweat_drops","label":"sweat_drops"},{"value":"dash","label":"dash"},{"value":"u6709","label":"u6709"},{"value":"customs","label":"customs"},{"value":"older_woman","label":"older_woman"},{"value":"baby_chick","label":"baby_chick"},{"value":"fish","label":"fish"},{"value":"books","label":"books"},{"value":"santa","label":"santa"},{"value":"battery","label":"battery"},{"value":"chart","label":"chart"},{"value":"hatched_chick","label":"hatched_chick"},{"value":"dancers","label":"dancers"},{"value":"ribbon","label":"ribbon"},{"value":"pig2","label":"pig2"},{"value":"bell","label":"bell"},{"value":"109","label":"109"},{"value":"arrow_forward","label":"arrow_forward"},{"value":"clap","label":"clap"},{"value":"city_sunrise","label":"city_sunrise"},{"value":"diamonds","label":"diamonds"},{"value":"fist","label":"fist"},{"value":"suspect","label":"suspect"},{"value":"couple","label":"couple"},{"value":"white_square","label":"white_square"},{"value":"no_mouth","label":"no_mouth"},{"value":"baggage_claim","label":"baggage_claim"},{"value":"bikini","label":"bikini"},{"value":"watermelon","label":"watermelon"},{"value":"balloon","label":"balloon"},{"value":"u55b6","label":"u55b6"},{"value":"cop","label":"cop"},{"value":"closed_book","label":"closed_book"},{"value":"heavy_exclamation_mark","label":"heavy_exclamation_mark"},{"value":"es","label":"es"},{"value":"baby","label":"baby"},{"value":"tongue","label":"tongue"},{"value":"heartpulse","label":"heartpulse"},{"value":"black_joker","label":"black_joker"},{"value":"cold_sweat","label":"cold_sweat"},{"value":"congratulations","label":"congratulations"},{"value":"neutral_face","label":"neutral_face"},{"value":"earth_africa","label":"earth_africa"},{"value":"circus_tent","label":"circus_tent"},{"value":"deciduous_tree","label":"deciduous_tree"},{"value":"mens","label":"mens"},{"value":"telephone_receiver","label":"telephone_receiver"},{"value":"left_luggage","label":"left_luggage"},{"value":"tractor","label":"tractor"},{"value":"negative_squared_cross_mark","label":"negative_squared_cross_mark"},{"value":"loudspeaker","label":"loudspeaker"},{"value":"disappointed","label":"disappointed"},{"value":"womans_hat","label":"womans_hat"},{"value":"rugby_football","label":"rugby_football"},{"value":"abcd","label":"abcd"},{"value":"busstop","label":"busstop"},{"value":"boy","label":"boy"},{"value":"koko","label":"koko"},{"value":"gemini","label":"gemini"},{"value":"football","label":"football"},{"value":"airplane","label":"airplane"},{"value":"black_circle","label":"black_circle"},{"value":"fallen_leaf","label":"fallen_leaf"},{"value":"telephone","label":"telephone"},{"value":"arrow_right_hook","label":"arrow_right_hook"},{"value":"mushroom","label":"mushroom"},{"value":"ice_cream","label":"ice_cream"},{"value":"end","label":"end"},{"value":"maple_leaf","label":"maple_leaf"},{"value":"rabbit2","label":"rabbit2"},{"value":"taxi","label":"taxi"},{"value":"black_nib","label":"black_nib"},{"value":"arrow_double_down","label":"arrow_double_down"},{"value":"rooster","label":"rooster"},{"value":"guitar","label":"guitar"},{"value":"first_quarter_moon","label":"first_quarter_moon"},{"value":"partly_sunny","label":"partly_sunny"},{"value":"new_moon","label":"new_moon"},{"value":"nail_care","label":"nail_care"},{"value":"bust_in_silhouette","label":"bust_in_silhouette"},{"value":"statue_of_liberty","label":"statue_of_liberty"},{"value":"clock12","label":"clock12"},{"value":"japan","label":"japan"},{"value":"cyclone","label":"cyclone"},{"value":"apple","label":"apple"},{"value":"radio_button","label":"radio_button"},{"value":"shaved_ice","label":"shaved_ice"},{"value":"shit","label":"shit"},{"value":"five","label":"five"},{"value":"meat_on_bone","label":"meat_on_bone"},{"value":"weary","label":"weary"},{"value":"notes","label":"notes"},{"value":"sun_with_face","label":"sun_with_face"},{"value":"jp","label":"jp"},{"value":"boom","label":"boom"},{"value":"sparkling_heart","label":"sparkling_heart"},{"value":"sos","label":"sos"},{"value":"clock330","label":"clock330"},{"value":"pizza","label":"pizza"},{"value":"train","label":"train"},{"value":"information_source","label":"information_source"},{"value":"volcano","label":"volcano"},{"value":"haircut","label":"haircut"},{"value":"open_mouth","label":"open_mouth"},{"value":"recycle","label":"recycle"},{"value":"scissors","label":"scissors"},{"value":"round_pushpin","label":"round_pushpin"},{"value":"eggplant","label":"eggplant"},{"value":"arrow_down_small","label":"arrow_down_small"},{"value":"blush","label":"blush"},{"value":"smiley","label":"smiley"},{"value":"imp","label":"imp"},{"value":"bathtub","label":"bathtub"},{"value":"ok","label":"ok"},{"value":"church","label":"church"},{"value":"custard","label":"custard"},{"value":"parking","label":"parking"},{"value":"waning_crescent_moon","label":"waning_crescent_moon"},{"value":"ideograph_advantage","label":"ideograph_advantage"},{"value":"twisted_rightwards_arrows","label":"twisted_rightwards_arrows"},{"value":"dizzy","label":"dizzy"},{"value":"pear","label":"pear"},{"value":"wedding","label":"wedding"},{"value":"broken_heart","label":"broken_heart"},{"value":"high_heel","label":"high_heel"},{"value":"sleeping","label":"sleeping"},{"value":"green_apple","label":"green_apple"},{"value":"white_square_button","label":"white_square_button"},{"value":"heart","label":"heart"},{"value":"vibration_mode","label":"vibration_mode"},{"value":"bridge_at_night","label":"bridge_at_night"},{"value":"sa","label":"sa"},{"value":"shirt","label":"shirt"},{"value":"repeat","label":"repeat"},{"value":"first_quarter_moon_with_face","label":"first_quarter_moon_with_face"},{"value":"pray","label":"pray"},{"value":"fishing_pole_and_fish","label":"fishing_pole_and_fish"},{"value":"vhs","label":"vhs"},{"value":"ox","label":"ox"},{"value":"rowboat","label":"rowboat"},{"value":"relaxed","label":"relaxed"},{"value":"white_flower","label":"white_flower"},{"value":"rage1","label":"rage1"},{"value":"clock630","label":"clock630"},{"value":"video_game","label":"video_game"},{"value":"two_women_holding_hands","label":"two_women_holding_hands"},{"value":"grapes","label":"grapes"},{"value":"shoe","label":"shoe"},{"value":"arrow_lower_left","label":"arrow_lower_left"},{"value":"traffic_light","label":"traffic_light"},{"value":"cat","label":"cat"},{"value":"lemon","label":"lemon"},{"value":"curly_loop","label":"curly_loop"},{"value":"large_blue_circle","label":"large_blue_circle"},{"value":"muscle","label":"muscle"},{"value":"-1","label":"-1"},{"value":"melon","label":"melon"},{"value":"bar_chart","label":"bar_chart"},{"value":"elephant","label":"elephant"},{"value":"soccer","label":"soccer"},{"value":"love_hotel","label":"love_hotel"},{"value":"envelope","label":"envelope"},{"value":"sushi","label":"sushi"},{"value":"stuck_out_tongue","label":"stuck_out_tongue"},{"value":"clock2","label":"clock2"},{"value":"pensive","label":"pensive"},{"value":"umbrella","label":"umbrella"},{"value":"green_book","label":"green_book"},{"value":"arrow_down","label":"arrow_down"},{"value":"frowning","label":"frowning"},{"value":"confused","label":"confused"},{"value":"sweet_potato","label":"sweet_potato"},{"value":"clock3","label":"clock3"},{"value":"metal","label":"metal"},{"value":"baseball","label":"baseball"},{"value":"confetti_ball","label":"confetti_ball"},{"value":"oncoming_automobile","label":"oncoming_automobile"},{"value":"hankey","label":"hankey"},{"value":"bookmark","label":"bookmark"},{"value":"family","label":"family"},{"value":"golf","label":"golf"},{"value":"rotating_light","label":"rotating_light"},{"value":"kissing_smiling_eyes","label":"kissing_smiling_eyes"},{"value":"finnadie","label":"finnadie"},{"value":"tm","label":"tm"},{"value":"speak_no_evil","label":"speak_no_evil"},{"value":"cherry_blossom","label":"cherry_blossom"},{"value":"gb","label":"gb"},{"value":"octopus","label":"octopus"},{"value":"clock8","label":"clock8"},{"value":"punch","label":"punch"},{"value":"beetle","label":"beetle"},{"value":"bike","label":"bike"},{"value":"sparkler","label":"sparkler"},{"value":"u6307","label":"u6307"},{"value":"pushpin","label":"pushpin"},{"value":"wheelchair","label":"wheelchair"},{"value":"u7a7a","label":"u7a7a"},{"value":"shipit","label":"shipit"},{"value":"top","label":"top"},{"value":"herb","label":"herb"},{"value":"crying_cat_face","label":"crying_cat_face"},{"value":"corn","label":"corn"},{"value":"space_invader","label":"space_invader"},{"value":"kiss","label":"kiss"},{"value":"kissing_heart","label":"kissing_heart"},{"value":"notebook_with_decorative_cover","label":"notebook_with_decorative_cover"},{"value":"mountain_railway","label":"mountain_railway"},{"value":"bomb","label":"bomb"},{"value":"strawberry","label":"strawberry"},{"value":"city_sunset","label":"city_sunset"},{"value":"smiley_cat","label":"smiley_cat"},{"value":"monkey_face","label":"monkey_face"},{"value":"flower_playing_cards","label":"flower_playing_cards"},{"value":"post_office","label":"post_office"},{"value":"cl","label":"cl"},{"value":"ferris_wheel","label":"ferris_wheel"},{"value":"pound","label":"pound"},{"value":"european_castle","label":"european_castle"},{"value":"memo","label":"memo"},{"value":"full_moon","label":"full_moon"},{"value":"ballot_box_with_check","label":"ballot_box_with_check"},{"value":"8ball","label":"8ball"},{"value":"sleepy","label":"sleepy"},{"value":"eight_spoked_asterisk","label":"eight_spoked_asterisk"},{"value":"mega","label":"mega"},{"value":"new_moon_with_face","label":"new_moon_with_face"},{"value":"busts_in_silhouette","label":"busts_in_silhouette"},{"value":"hamburger","label":"hamburger"},{"value":"poultry_leg","label":"poultry_leg"},{"value":"suspension_railway","label":"suspension_railway"},{"value":"u6708","label":"u6708"},{"value":"rose","label":"rose"},{"value":"poodle","label":"poodle"},{"value":"nine","label":"nine"},{"value":"clock1230","label":"clock1230"},{"value":"waxing_gibbous_moon","label":"waxing_gibbous_moon"},{"value":"iphone","label":"iphone"},{"value":"tired_face","label":"tired_face"},{"value":"snowflake","label":"snowflake"},{"value":"no_good","label":"no_good"},{"value":"blue_heart","label":"blue_heart"},{"value":"scream_cat","label":"scream_cat"},{"value":"green_heart","label":"green_heart"},{"value":"restroom","label":"restroom"},{"value":"lock_with_ink_pen","label":"lock_with_ink_pen"},{"value":"rabbit","label":"rabbit"},{"value":"one","label":"one"},{"value":"rice_ball","label":"rice_ball"},{"value":"triangular_flag_on_post","label":"triangular_flag_on_post"},{"value":"gem","label":"gem"},{"value":"dog2","label":"dog2"},{"value":"arrow_upper_left","label":"arrow_upper_left"},{"value":"pig","label":"pig"},{"value":"free","label":"free"},{"value":"blue_book","label":"blue_book"},{"value":"red_circle","label":"red_circle"},{"value":"sandal","label":"sandal"},{"value":"cry","label":"cry"},{"value":"pager","label":"pager"},{"value":"blowfish","label":"blowfish"},{"value":"crystal_ball","label":"crystal_ball"},{"value":"chart_with_upwards_trend","label":"chart_with_upwards_trend"},{"value":"baby_symbol","label":"baby_symbol"},{"value":"electric_plug","label":"electric_plug"},{"value":"octocat","label":"octocat"},{"value":"orange_book","label":"orange_book"},{"value":"paw_prints","label":"paw_prints"},{"value":"o","label":"o"},{"value":"mouse2","label":"mouse2"},{"value":"point_right","label":"point_right"},{"value":"station","label":"station"},{"value":"mountain_cableway","label":"mountain_cableway"},{"value":"no_entry_sign","label":"no_entry_sign"},{"value":"phone","label":"phone"},{"value":"swimmer","label":"swimmer"},{"value":"rewind","label":"rewind"},{"value":"fireworks","label":"fireworks"},{"value":"bath","label":"bath"},{"value":"eight","label":"eight"},{"value":"heartbeat","label":"heartbeat"},{"value":"railway_car","label":"railway_car"},{"value":"poop","label":"poop"},{"value":"postbox","label":"postbox"},{"value":"cactus","label":"cactus"},{"value":"boar","label":"boar"},{"value":"thought_balloon","label":"thought_balloon"},{"value":"camel","label":"camel"},{"value":"yen","label":"yen"},{"value":"no_bell","label":"no_bell"},{"value":"atm","label":"atm"}];
+      
+    
+  
+  $('#content1797436920733').textcomplete([
+    
+      
+        {
+          id: 'user',
+          match: /\B@([\-+\w]*)$/,
+          search: function (term, callback) {
+            callback($.map(user, function (proposal) {
+              return proposal.value.indexOf(term) === 0 ? proposal : null;
+            }));
+          },
+          template: function (option) {
+            return option.label;
+          },
+          replace: function (option) {
+            return '@' + option.value + ' ';
+          },
+          index: 1
+        },
+      
+    
+      
+        {
+          id: 'issue',
+          match: /\B#([\-+\w]*)$/,
+          search: function (term, callback) {
+            callback($.map(issue, function (proposal) {
+              return proposal.value.indexOf(term) === 0 ? proposal : null;
+            }));
+          },
+          template: function (option) {
+            return option.label;
+          },
+          replace: function (option) {
+            return '#' + option.value + ' ';
+          },
+          index: 1
+        },
+      
+    
+      
+        {
+          id: 'emoji',
+          match: /\B:([\-+\w]*)$/,
+          search: function (term, callback) {
+            callback($.map(emoji, function (proposal) {
+              return proposal.value.indexOf(term) === 0 ? proposal : null;
+            }));
+          },
+          template: function (option) {
+            return '<img src="/plugin-assets/emoji/' + option.value + '.png" class="emoji"></img>' + option.value;
+          },
+          replace: function (option) {
+            return ':' + option.value + ': ';
+          },
+          index: 1
+        },
+      
+    
+  ], {
+    onKeydown: function (e, commands) {
+      if (e.ctrlKey && e.keyCode === 74) { // CTRL-J
+        return commands.KEY_ENTER;
+      }
+    }
+  });
+
+  
+    try {
+      $([$('#content1797436920733')[0]]).dropzone({
+        
+  url: '/upload/file/root/web',
+  maxFilesize: 3,
+  timeout: 30000,
+  clickable: false,
+  previewTemplate: "<div class=\"dz-preview\">\n  <div class=\"dz-progress\"><span class=\"dz-upload\" data-dz-uploadprogress>Uploading your files...</span></div>\n  <div class=\"dz-error-message\"><span data-dz-errormessage></span></div>\n</div>",
+  success: function(file, id) {
+    var attachFile = (file.type.match(/image\/.*/) ? '\n![' + file.name.split('.')[0] : '\n[' + file.name) +
+        '](http://localhost:18086/root/web/_attached/' + id + ')';
+    $('#content1797436920733').val($('#content1797436920733').val() + attachFile);
+    $(file.previewElement).prevAll('div.dz-preview').addBack().remove();
+  }
+
+      });
+      $([$('#content1797436920733').closest('div')[0], $('#content1797436920733').next('div')[0]]).dropzone({
+        
+  url: '/upload/file/root/web',
+  maxFilesize: 3,
+  timeout: 30000,
+  clickable: true,
+  previewTemplate: "<div class=\"dz-preview\">\n  <div class=\"dz-progress\"><span class=\"dz-upload\" data-dz-uploadprogress>Uploading your files...</span></div>\n  <div class=\"dz-error-message\"><span data-dz-errormessage></span></div>\n</div>",
+  success: function(file, id) {
+    var attachFile = (file.type.match(/image\/.*/) ? '\n![' + file.name.split('.')[0] : '\n[' + file.name) +
+        '](http://localhost:18086/root/web/_attached/' + id + ')';
+    $('#content1797436920733').val($('#content1797436920733').val() + attachFile);
+    $(file.previewElement).prevAll('div.dz-preview').addBack().remove();
+  }
+
+      });
+    } catch(e) {
+      if (e.message !== "Dropzone already attached.") {
+        throw e;
+      }
+    }
+  
+});
+
+  $('#content1797436920733').bind('paste', function(e){
+    const items = e.originalEvent.clipboardData.items;
+    for (var i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type.indexOf('image') != -1) {
+        const file = item.getAsFile();
+        const formData = new FormData();
+        formData.append('file', file);
+
+        $.ajax({
+          url: '/upload/file/root/web',
+          type: 'POST',
+          contentType: false,
+          processData: false,
+          data: formData,
+          success: function(id) {
+            const attachFile = `\n![${file.name.split('.')[0]}](http://localhost:18086/root/web/_attached/${id})`;
+            $('#content1797436920733').val($('#content1797436920733').val() + attachFile);
+          }
+        });
+      }
+    }
+  });
+</script>
+
+
+
+    </div>
+    <div class="tab-pane" id="tab1797436920734">
+      <div class="markdown-body" id="preview-area1797436920733">
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+$(function(){
+  // load textarea.js
+  var script = document.getElementById("textareajs");
+  if (script == null) {
+    script = document.createElement("script");
+    script.id = "textareajs";
+    script.src = '/assets/common/js/textarea.js?20261216170030';
+    document.body.appendChild(script);
+  }
+
+  // target textarea
+  const textarea = document.getElementById("content1797436920733");
+
+  // for capture markdown bold button clicks
+  const markedownBold = document.getElementById("markdown-bold1797436920733");
+  markedownBold.addEventListener('click', (e) => {
+    surroundSelection(textarea, "**", "**", false);
+  }, true);
+
+  // for capture markdown italic button clicks
+  const markdownItalic = document.getElementById("markdown-italic1797436920733");
+  markdownItalic.addEventListener('click', (e) => {
+    surroundSelection(textarea, "*", "*", false);
+  }, true);
+
+  // for capture markdown code button clicks
+  const markdownCode = document.getElementById("markdown-code1797436920733");
+  markdownCode.addEventListener('click', (e) => {
+    setCode(textarea);
+  }, true);
+
+  // for capture markdown link button clicks
+  const markdownLink = document.getElementById("markdown-link1797436920733");
+  markdownLink.addEventListener('click', (e) => {
+    surroundSelection(textarea, "[", "]()", true);
+  }, true);
+
+  // for capture markdown heading button clicks
+  const markdownHeading = document.getElementById("markdown-heading1797436920733");
+  markdownHeading.addEventListener('click', (e) => {
+    setHeadding(textarea);
+  }, true);
+
+  // for capture markdown quote button clicks
+  const markdownQuote = document.getElementById("markdown-quote1797436920733");
+  markdownQuote.addEventListener('click', (e) => {
+    setQuote(textarea);
+  }, true);
+
+  // for capture markdown list ul button clicks
+  const markdownListUl = document.getElementById("markdown-list-ul1797436920733");
+  markdownListUl.addEventListener('click', (e) => {
+    setUnorderedList(textarea);
+  }, true);
+
+  // for capture markdown list ul button clicks
+  const markdownListOl = document.getElementById("markdown-list-ol1797436920733");
+  markdownListOl.addEventListener('click', (e) => {
+    setOrderedList(textarea);
+  }, true);
+
+  // for capture markdown list ul button clicks
+  const markdownTask = document.getElementById("markdown-task1797436920733");
+  markdownTask.addEventListener('click', (e) => {
+    setTaskList(textarea);
+  }, true);
+
+  
+    $('#content1797436920733').elastic();
+    $('#content1797436920733').trigger('blur');
+  
+  
+
+  $('#write1797436920733').on('shown.bs.tab', function(){
+    $('#content1797436920733').trigger('focus');
+    $('#markdown-toolbar1797436920733').show()
+  });
+
+  $('#preview1797436920733').click(function(){
+    $('#preview-area1797436920733').html('<img src="/assets/common/images/indicator.gif?20261216170030"> Previewing...');
+    $.post('/root/web/_preview', {
+      filename         : "temporary.md",
+      content          : $('#content1797436920733').val(),
+      enableWikiLink   : false,
+      enableRefsLink   : true,
+      enableLineBreaks : true,
+      enableTaskList   : true
+    }, function(data){
+      $('#preview-area1797436920733').html(data);
+      $('#preview-area1797436920733 input').prop('disabled', true);
+      prettyPrint();
+    });
+    $('#markdown-toolbar1797436920733').hide();
+  });
+});
+</script>
+
+        <div class="text-right">
+          <input type="hidden" name="issueId" value="1"/>
+          
+            <input type="hidden" id="action" name="action" value="comment"/>
+            <div class="btn-group dropup">
+              <input type="submit" class="btn btn-success" tabindex="2" formaction="/root/web/issue_comments/new" value="Comment" id="submit-button"/>
+              <button type="button" class="btn btn-success dropdown-toggle" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" aria-label="Select method">
+                <span class="caret"></span>
+              </button>
+              <ul class="dropdown-menu dropdown-menu-right">
+                <li><a id="menu-comment">Comment</a></li>
+                <li><a id="menu-x-and-comment">Close and comment</a></li>
+              </ul>
+            </div>
+          
+        </div>
+      </div>
+    </div>
+  </form>
+
+<script>
+$(function(){
+  $('#menu-comment').click(function(){
+    $('#submit-button').attr('value', 'Comment').attr('formaction', '/root/web/issue_comments/new');
+    $('#action').val('comment');
+  });
+  $('#menu-x-and-comment').click(function(){
+    $('#submit-button').attr('value', 'Close and comment').attr('formaction', '/root/web/issue_comments/state');
+    $('#action').val('close');
+  });
+});
+</script>
+
+    
+  </div>
+  <div class="col-md-3">
+    <div style="margin-bottom: 14px;">
+  <span class="muted small strong">Labels</span>
+  
+    <div class="pull-right">
+      
+  <div class="btn-group" >
+    <button class="dropdown-toggle btn btn-default btn-sm" data-toggle="dropdown">
+      
+        
+        <span class="strong"
+              >
+          Edit
+        </span>
+      
+      <span class="caret"></span>
+    </button>
+    <ul class="dropdown-menu pull-right">
+      
+        <li><input id="labels-D9HS-input" type="text" class="form-control input-sm dropdown-filter-input" placeholder="Filter Labels"/></li>
+      
+      
+        
+          <li>
+            <a href="#" class="toggle-label" data-label-id="1">
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #fc2929;">&nbsp;</span>
+              bug
+            </a>
+          </li>
+        
+          <li>
+            <a href="#" class="toggle-label" data-label-id="2">
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #cccccc;">&nbsp;</span>
+              duplicate
+            </a>
+          </li>
+        
+          <li>
+            <a href="#" class="toggle-label" data-label-id="3">
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #84b6eb;">&nbsp;</span>
+              enhancement
+            </a>
+          </li>
+        
+          <li>
+            <a href="#" class="toggle-label" data-label-id="4">
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #e6e6e6;">&nbsp;</span>
+              invalid
+            </a>
+          </li>
+        
+          <li>
+            <a href="#" class="toggle-label" data-label-id="5">
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #cc317c;">&nbsp;</span>
+              question
+            </a>
+          </li>
+        
+          <li>
+            <a href="#" class="toggle-label" data-label-id="6">
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #ffffff;">&nbsp;</span>
+              wontfix
+            </a>
+          </li>
+        
+      
+    </ul>
+  </div>
+  
+    <script>
+    $(window).on('load', function(){
+      $('#labels-D9HS-input').parent().click(function(e) {
+        e.stopPropagation();
+      });
+      $('#labels-D9HS-input').keyup(function() {
+        var inputVal = $('#labels-D9HS-input').val();
+        $.each($('#labels-D9HS-input').parent().parent().find('a'), function(index, elem) {
+          if ( !inputVal || !elem.text.trim() || elem.text.trim().toLowerCase().indexOf(inputVal.toLowerCase()) >=0 ) {
+            $(elem).parent().show();
+          } else {
+            $(elem).parent().hide();
+          }
+        });
+      });
+    });
+    </script>
+  
+
+
+      
+    </div>
+  
+</div>
+<ul class="label-list nav nav-pills nav-stacked">
+  
+  <li><span class="muted">None yet</span></li>
+
+
+
+</ul>
+<hr/>
+
+<div style="margin-bottom: 14px;">
+  <span class="muted small strong">Priority</span>
+  
+    <div class="pull-right">
+      
+  <div class="btn-group" >
+    <button class="dropdown-toggle btn btn-default btn-sm" data-toggle="dropdown">
+      
+        
+        <span class="strong"
+              >
+          Edit
+        </span>
+      
+      <span class="caret"></span>
+    </button>
+    <ul class="dropdown-menu pull-right">
+      
+        <li><input id="priority-V0SA-input" type="text" class="form-control input-sm dropdown-filter-input" placeholder="Filter Priority"/></li>
+      
+      
+        <li><a href="javascript:void(0);" class="priority" data-id=""><i class="octicon octicon-x"></i> Clear priority</a></li>
+        
+          <li>
+            <a href="javascript:void(0);" class="priority" data-id="1" data-name="highest" data-color="#fc2929" data-font-color="#ffffff" title="All defects at this priority must be fixed before any public product is delivered." >
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #fc2929;">&nbsp;</span>
+              highest
+            </a>
+          </li>
+        
+          <li>
+            <a href="javascript:void(0);" class="priority" data-id="2" data-name="very high" data-color="#fc5629" data-font-color="#ffffff" title="Issues must be addressed before a final product is delivered." >
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #fc5629;">&nbsp;</span>
+              very high
+            </a>
+          </li>
+        
+          <li>
+            <a href="javascript:void(0);" class="priority" data-id="3" data-name="high" data-color="#fc9629" data-font-color="#000000" title="Issues should be addressed before a final product is delivered. If the issue cannot be resolved before delivery, it should be prioritized for the next release." >
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #fc9629;">&nbsp;</span>
+              high
+            </a>
+          </li>
+        
+          <li>
+            <a href="javascript:void(0);" class="priority" data-id="4" data-name="important" data-color="#fccd29" data-font-color="#000000" title="Issues can be shipped with a final product, but should be reviewed before the next release." >
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #fccd29;">&nbsp;</span>
+              important
+            </a>
+          </li>
+        
+          <li>
+            <a href="javascript:void(0);" class="priority" data-id="5" data-name="default" data-color="#acacac" data-font-color="#000000" title="Default." >
+              
+  <i class="octicon"></i>
+
+              <span class="label" style="background-color: #acacac;">&nbsp;</span>
+              default
+            </a>
+          </li>
+        
+      
+    </ul>
+  </div>
+  
+    <script>
+    $(window).on('load', function(){
+      $('#priority-V0SA-input').parent().click(function(e) {
+        e.stopPropagation();
+      });
+      $('#priority-V0SA-input').keyup(function() {
+        var inputVal = $('#priority-V0SA-input').val();
+        $.each($('#priority-V0SA-input').parent().parent().find('a'), function(index, elem) {
+          if ( !inputVal || !elem.text.trim() || elem.text.trim().toLowerCase().indexOf(inputVal.toLowerCase()) >=0 ) {
+            $(elem).parent().show();
+          } else {
+            $(elem).parent().hide();
+          }
+        });
+      });
+    });
+    </script>
+  
+
+
+    </div>
+  
+</div>
+<span id="label-priority">
+  
+    <span class="muted small">No priority</span>
+  
+</span>
+
+<hr/>
+
+<div style="margin-bottom: 14px;">
+  <span class="muted small strong">Milestone</span>
+  
+    <div class="pull-right">
+      
+  <div class="btn-group" >
+    <button class="dropdown-toggle btn btn-default btn-sm" data-toggle="dropdown">
+      
+        
+        <span class="strong"
+              >
+          Edit
+        </span>
+      
+      <span class="caret"></span>
+    </button>
+    <ul class="dropdown-menu pull-right">
+      
+        <li><input id="milestone-aJ4x-input" type="text" class="form-control input-sm dropdown-filter-input" placeholder="Filter Milestone"/></li>
+      
+      
+        <li><a href="javascript:void(0);" class="milestone" data-id=""><i class="octicon octicon-x"></i> Clear this milestone</a></li>
+        
+      
+    </ul>
+  </div>
+  
+    <script>
+    $(window).on('load', function(){
+      $('#milestone-aJ4x-input').parent().click(function(e) {
+        e.stopPropagation();
+      });
+      $('#milestone-aJ4x-input').keyup(function() {
+        var inputVal = $('#milestone-aJ4x-input').val();
+        $.each($('#milestone-aJ4x-input').parent().parent().find('a'), function(index, elem) {
+          if ( !inputVal || !elem.text.trim() || elem.text.trim().toLowerCase().indexOf(inputVal.toLowerCase()) >=0 ) {
+            $(elem).parent().show();
+          } else {
+            $(elem).parent().hide();
+          }
+        });
+      });
+    });
+    </script>
+  
+
+
+    </div>
+  
+</div>
+<div id="milestone-progress-area">
+  
+</div>
+<span id="label-milestone">
+  
+    <span class="muted small">No milestone</span>
+  
+</span>
+
+<hr/>
+<div style="margin-bottom: 14px;">
+  <span class="muted small strong">Assignee</span>
+  
+    <div class="pull-right">
+      
+  <div class="btn-group" >
+    <button class="dropdown-toggle btn btn-default btn-sm" data-toggle="dropdown">
+      
+        
+        <span class="strong"
+              >
+          Edit
+        </span>
+      
+      <span class="caret"></span>
+    </button>
+    <ul class="dropdown-menu pull-right">
+      
+        <li><input id="assignee-29J3-input" type="text" class="form-control input-sm dropdown-filter-input" placeholder="Filter Assignee"/></li>
+      
+      
+        
+          <li>
+            <a href="javascript:void(0);" class="toggle-assign" data-name="root">
+              
+  <i class="octicon"></i>
+<img src="/root/_avatar?20261216170150" class="avatar-mini" style="width: 20px; height: 20px;"
+     alt="@root" /> root
+            </a>
+          </li>
+        
+      
+    </ul>
+  </div>
+  
+    <script>
+    $(window).on('load', function(){
+      $('#assignee-29J3-input').parent().click(function(e) {
+        e.stopPropagation();
+      });
+      $('#assignee-29J3-input').keyup(function() {
+        var inputVal = $('#assignee-29J3-input').val();
+        $.each($('#assignee-29J3-input').parent().parent().find('a'), function(index, elem) {
+          if ( !inputVal || !elem.text.trim() || elem.text.trim().toLowerCase().indexOf(inputVal.toLowerCase()) >=0 ) {
+            $(elem).parent().show();
+          } else {
+            $(elem).parent().hide();
+          }
+        });
+      });
+    });
+    </script>
+  
+
+
+    </div>
+  
+</div>
+<span id="label-assigned">
+  
+  
+    <span class="muted small">No one assigned</span>
+  
+</span>
+
+
+
+
+
+  
+    
+<hr/>
+<div style="margin-bottom: 14px;">
+  <span class="muted small strong">Notifications</span>
+  <div class="pull-right">
+    
+      <input type="button" class="btn btn-default btn-sm strong issue-notification" value="Unsubscribe" data-subscribed="false" />
+    
+  </div>
+</div>
+<span id="label-issue-notification">
+  
+    <span class="muted small">You’re receiving notifications.</span>
+  
+</span>
+<script>
+$(function(){
+  $('.issue-notification').click(function(){
+    var $this = $(this);
+    var subscribed = $this.data('subscribed');
+    $.post('/root/web/issues/1/notification',
+      { 'subscribed' : subscribed },
+      function(){
+        if(subscribed == 'false'){
+          $this.val('Subscribe').data('subscribed', 'true');
+          $('#label-issue-notification').html($('<span class="muted small">').text('You’re not receiving notifications.'));
+        } else {
+          $this.val('Unsubscribe').data('subscribed', 'false');
+          $('#label-issue-notification').html($('<span class="muted small">').text('You’re receiving notifications.'));
+        }
+      }
+    );
+  });
+});
+</script>
+
+  
+  <hr/>
+  <div style="margin-bottom: 14px;">
+    
+      <div class="muted small strong">1 participant</div>
+    
+  </div>
+  
+    
+      <a href="/root" class=""><img src="/root/_avatar?20261216170150" class="avatar-mini" style="width: 20px; height: 20px;"
+     alt="@root"
+     data-toggle="tooltip" title="@root" /></a>
+    
+  
+
+<script>
+$(function(){
+
+  $('a.toggle-label').click(function(){
+    const path = switchToggleOptions($(this));
+    $.post('/root/web/issues/1/label/' + path,
+      { labelId : $(this).data('label-id') },
+      function(data){
+        $('ul.label-list').empty().html(data);
+      }
+    );
+    return false;
+  });
+
+  $('a.milestone').click(function(){
+    const title = $(this).data('title');
+    const milestoneId = $(this).data('id');
+    $.post('/root/web/issues/1/milestone',
+      { milestoneId: milestoneId },
+      function(data){
+        displayMilestone(title, milestoneId, data);
+      }
+    );
+  });
+
+  $('a.priority').click(function(){
+    const priorityName = $(this).data('name');
+    const priorityId = $(this).data('id');
+    const description = $(this).attr('title');
+    const color = $(this).data('color');
+    const fontColor = $(this).data('font-color');
+    $.post('/root/web/issues/1/priority',
+      { priorityId: priorityId },
+      function(data){
+        displayPriority(priorityName, priorityId, description, color, fontColor);
+      }
+    );
+  });
+
+  $('a.toggle-assign').click(function(){
+    const path = switchToggleOptions($(this));
+    $.post('/root/web/issues/1/assignee/' + path,
+      { assigneeUserName : $(this).data('name') },
+      function(data){
+        const assignees = Array();
+        $('a.toggle-assign').each(function(i, e){
+          if($(e).children('i').hasClass('octicon-check') == true){
+            assignees.push($(e).text().trim());
+          }
+        });
+        displayAssignee(assignees);
+      }
+    );
+    return false;
+  });
+
+
+  function switchToggleOptions($this){
+    const i = $this.children('i');
+    if(i.hasClass('octicon-check')){
+      i.removeClass('octicon-check');
+      return 'delete';
+    } else {
+      i.addClass('octicon-check');
+      return 'new';
+    }
+  }
+
+  function displayMilestone(title, milestoneId, progress){
+    $('a.milestone i.octicon-check').removeClass('octicon-check');
+    if(milestoneId == ''){
+      $('#label-milestone').html($('<span class="muted small">').text('No milestone'));
+      $('#milestone-progress-area').empty();
+    } else {
+      $('#label-milestone').html($('<a class="strong small username">').text(title)
+        .attr('href', '/root/web/issues?milestone=' + encodeURIComponent(title) + '&state=open'));
+      if(progress){
+        $('#milestone-progress-area').html(progress);
+      }
+      $('a.milestone[data-id=' + milestoneId + '] i').addClass('octicon-check');
+    }
+  }
+
+  function displayPriority(priorityName, priorityId, description, color, fontColor){
+    $('a.priority i.octicon-check').removeClass('octicon-check');
+    if(priorityId == ''){
+      $('#label-priority').html($('<span class="muted small">').text('No priority'));
+    } else {
+      $('#label-priority').html($('<a class="issue-priority">').text(priorityName)
+        .attr('href', '/root/web/issues?priority=' + encodeURIComponent(priorityName) + '&state=open')
+        .attr('title', description)
+        .css({
+          "background-color": color,
+          "color": fontColor
+        }));
+
+      $('a.priority[data-id=' + priorityId + '] i').addClass('octicon-check');
+    }
+  }
+
+  function displayAssignee(assignees){
+    $('a.assign i.octicon-check').removeClass('octicon-check');
+    if(assignees.length == 0){
+      $('#label-assigned').html($('<span class="muted small">').text('No one assigned'));
+    } else {
+      $('#label-assigned').empty();
+      for (const userName of assignees) {
+        $('#label-assigned').append($('<div>').append(
+            $('a.toggle-assign').parent().find("img.avatar-mini[alt='@" + userName + "']").clone(false),
+            ' ',
+            $('<a class="username strong small">').attr('href', '/' + userName).text(userName)));
+      }
+    }
+  }
+});
+</script>
+
+  </div>
+  <script>
+  $(function(){
+    
+      const checkConflict = $('.check-conflict').show();
+      if(checkConflict.length){
+        $.get('/root/web/pull/1/mergeguide', function(data){ $('.check-conflict').html(data); });
+      }
+    
+    $('.delete-branch').click(function(e){
+      const branchName = $(e.target).data('name');
+      return confirm('Are you sure you want to remove the ' + branchName + ' branch?');
+    });
+  });
+  </script>
+
+      </div>
+  
+  </div>
+</div>
+<script>
+$(function(){
+  $('a[rel*=facebox]').facebox({
+    'loadingImage': '/assets/vendors/facebox/loading.gif?20261216170030',
+    'closeImage': '/assets/vendors/facebox/closelabel.png?20261216170030'
+  });
+
+  $(document).on("click", ".js-fork-owner-select-target", function() {
+    var account = $(this).text().replace("@", "");
+    $("#account").val(account);
+    $("#fork").submit();
+  });
+});
+</script>
+
+
+
+
+    </div>
+    <script>
+      $(function(){
+        
+        
+          $(".sidebar-toggle").on('click', function(e){
+            $.post('/sidebar-collapse', { collapse: !$('body').hasClass('sidebar-collapse') });
+          });
+        
+      });
+    </script>
+    
+    
+  </body>
+</html>
+
+<script>
+  $(function(){
+   $('#edit').click(function(){
+      $('.edit-title').show();
+      $('.show-title').hide();
+      $('#edit-title').focus();
+      return false;
+    });
+
+    $('#update').click(function(){
+      $(this).attr('disabled', 'disabled');
+      $.ajax({
+        url: '/root/web/issues/edit_title/1',
+        type: 'POST',
+        data: {
+          title   : $('#edit-title').val()
+        }
+      }).done(function(data){
+        $('#show-title').empty().text(data.title);
+        $('#cancel').click();
+        $(this).removeAttr('disabled');
+      }).fail(function(req){
+        $(this).removeAttr('disabled');
+        $('#error-edit-title').text($.parseJSON(req.responseText).title);
+      });
+      return false;
+    });
+
+    $('#cancel').click(function(){
+      $('.edit-title').hide();
+      $('.show-title').show();
+      return false;
+    });
+  });
+</script>
+
+
+

@@ -1,5 +1,6 @@
 //! One repository's pull requests, one pull request's detail, and opening, editing, closing and
-//! reopening it. Merging is `merge.rs`.
+//! reopening it. Merging is `merge.rs`; the merge state and the draft toggle, which only GitBucket's
+//! web pages offer, are `web.rs`.
 //!
 //! `GET /repos/o/r/pulls` reads `state` (`open`, `closed`, `all`), `sort`, `direction`, `author`,
 //! `assigned`, `mentioned`, `labels`, `milestone` and `page` (`IssueSearchCondition`); it has no
@@ -10,11 +11,12 @@
 
 pub(crate) mod merge;
 pub(crate) mod units;
+pub(crate) mod web;
 
 use reqwest::Method;
 use review_core::{
-    NewPullRequest, PullRequestDetail, PullRequestEdit, PullRequestSummary, Result, StateFilter,
-    http,
+    NewPullRequest, PullRequestDetail, PullRequestEdit, PullRequestState, PullRequestSummary,
+    Result, StateFilter, http,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -92,13 +94,19 @@ pub(crate) async fn fetch(
     Ok(dto)
 }
 
+/// The API's detail with the merge state of an open pull request from the merge guide
+/// ([`web::merge_status`]), which the API never reports.
 pub(crate) async fn detail(
     client: &GitBucketClient,
     key: &str,
     number: u64,
 ) -> Result<PullRequestDetail> {
     let repo = RepoKey::parse(key)?;
-    Ok(mapping::detail(fetch(client, &repo, number).await?, key))
+    let mut detail = mapping::detail(fetch(client, &repo, number).await?, key);
+    if detail.summary.state == PullRequestState::Open {
+        detail.merge_status = web::merge_status(client, &repo, number).await;
+    }
+    Ok(detail)
 }
 
 /// `POST /pulls` with `title, head, base, body, draft` (`CreateAPullRequest`); a head in another

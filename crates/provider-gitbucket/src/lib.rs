@@ -1,14 +1,20 @@
 //! GitBucket provider (self-hosted only), built on GitBucket's GitHub-shaped REST API v3. We support
 //! GitBucket 4.48.0 and later.
 //!
-//! What the API offers works: pull request lists, detail, opening, editing, merging (merge commit,
-//! squash, rebase), closing and reopening, general comments with edit and delete, labels, commit
-//! statuses as checks, linked issues and pull requests, branches and git. What it lacks is refused
-//! with [`ProviderError::Unsupported`] and hidden by the [`Capabilities`] flags: votes, reviewers,
-//! comments on diff lines, replies, resolving, the draft toggle, auto-merge, CI jobs and logs.
+//! What the API offers works through it: pull request lists, detail, opening, editing, merging
+//! (merge commit, squash, rebase), closing and reopening, general comments with edit and delete,
+//! labels, commit statuses as checks, linked issues and pull requests, branches and git. Where the
+//! API has no endpoint, GitBucket's own web pages and forms do it, with a web session the
+//! connection's password signs in (`web/`): comments on diff lines with replies, edit and delete
+//! (`line_comments.rs`), the merge state before a merge and marking a draft ready
+//! (`pull_requests/web.rs`). Without a password the [`Capabilities`] keep those writes off and
+//! point to the password (`needs_password`); line comments of a public repository still show.
+//! What neither offers is refused with [`ProviderError::Unsupported`] and hidden: votes,
+//! reviewers, resolving, marking a pull request a draft after opening, auto-merge, CI jobs and logs.
 //!
-//! Not overridden on purpose: `revision` keeps the trait's detail plus threads (two requests, the
-//! cheapest GitBucket has: no request names comments and the pull request together);
+//! Not overridden on purpose: `revision` keeps the trait's detail plus threads (the API's detail
+//! and comments, the merge guide and the conversation page, about 0.15 s each on a local 4.48.0:
+//! no cheaper request names comments, line comments and the merge state);
 //! `merge_policy` reports every strategy as not reported, since GitBucket's API names no
 //! repository merge options; `diff_stats` reports nothing, since no request names line counts.
 //!
@@ -26,6 +32,7 @@ mod comments;
 mod dto;
 mod images;
 mod labels;
+mod line_comments;
 mod linked;
 mod mapping;
 mod pull_requests;
@@ -40,11 +47,11 @@ use review_core::http::image::{Body, Validators};
 use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
-    AccessProblem, AccessReport, Branch, Capabilities, Connection, GitRemote, ItemRef, Label,
-    LinkedItem, MergeOptions, MergeStrategy, NewPullRequest, NewThread, PipelineJob, PipelineRun,
-    Provider, ProviderError, PullRequestDetail, PullRequestEdit, RepositoryInfo, Result,
-    ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, SignInFailure, ThreadComment,
-    ThreadStatus, UserIdentity,
+    AccessProblem, AccessReport, Branch, Capabilities, Connection, DraftToggle, GitRemote, ItemRef,
+    Label, LinkedItem, MergeOptions, MergeStrategy, NewPullRequest, NewThread, PipelineJob,
+    PipelineRun, Provider, ProviderError, PullRequestDetail, PullRequestEdit, RepositoryInfo,
+    Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, SignInFailure,
+    ThreadComment, ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -59,6 +66,10 @@ pub struct GitBucketProvider {
 impl GitBucketProvider {
     /// `http` is the shared, pooled client (see [`review_core::http::build_client`]); auth goes on each request.
     pub fn new(connection: Connection, http: reqwest::Client) -> Self {
+        let client = GitBucketClient::new(connection, http);
+        let can_use_web = line_comments::can_use_web(&client);
+        let has_token = client.has_token();
+        let has_web_session = can_use_web && client.connection().password().is_some();
         let capabilities = Capabilities {
             votes: Vec::new(),
             merge_strategies: vec![
@@ -69,12 +80,17 @@ impl GitBucketProvider {
             has_label_catalog: true,
             // No logs at all; the value only matters for platforms that serve them.
             running_logs: RunningLogs::WhenFinished,
-            line_comments: false,
+            line_comments: has_web_session,
             thread_status: false,
             reviewers: false,
-            draft_toggle: false,
+            draft_toggle: if has_web_session {
+                DraftToggle::PublishOnly
+            } else {
+                DraftToggle::None
+            },
+            needs_password: has_token && can_use_web && !has_web_session,
         };
-        Self { client: GitBucketClient::new(connection, http), capabilities }
+        Self { client, capabilities }
     }
 }
 
@@ -145,8 +161,8 @@ impl Provider for GitBucketProvider {
         pull_requests::reopen(&self.client, repo, number).await
     }
 
-    async fn set_draft(&self, _repo: &str, _number: u64, _is_draft: bool) -> Result<()> {
-        unsupported("GitBucket sets the draft state only when a pull request is opened.")
+    async fn set_draft(&self, repo: &str, number: u64, is_draft: bool) -> Result<()> {
+        pull_requests::web::set_draft(&self.client, repo, number, is_draft).await
     }
 
     async fn set_vote(
@@ -182,12 +198,12 @@ impl Provider for GitBucketProvider {
 
     async fn reply(
         &self,
-        _repo: &str,
-        _number: u64,
-        _thread_id: &str,
-        _body: &str,
+        repo: &str,
+        number: u64,
+        thread_id: &str,
+        body: &str,
     ) -> Result<ThreadComment> {
-        Err(comments::refuse_reply())
+        comments::reply(&self.client, repo, number, thread_id, body).await
     }
 
     async fn set_thread_status(
@@ -201,7 +217,7 @@ impl Provider for GitBucketProvider {
     }
 
     fn comment_actions(&self, thread: &ReviewThread) -> CommentActions {
-        comments::actions(thread)
+        comments::actions(thread, self.capabilities.line_comments)
     }
 
     fn thread_page_suffix(&self, thread: &ReviewThread) -> Option<String> {
@@ -211,12 +227,12 @@ impl Provider for GitBucketProvider {
     async fn edit_comment(
         &self,
         repo: &str,
-        _number: u64,
+        number: u64,
         thread_id: &str,
         comment_id: &str,
         body: &str,
     ) -> Result<ThreadComment> {
-        comments::edit(&self.client, repo, thread_id, comment_id, body).await
+        comments::edit(&self.client, repo, number, thread_id, comment_id, body).await
     }
 
     async fn delete_comment(

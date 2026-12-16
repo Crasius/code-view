@@ -19,6 +19,7 @@ use review_core::setup::{
 use review_core::{ProviderError, Result};
 
 use crate::client::GitBucketClient;
+use crate::web::session::{SIGN_IN_PATH, refused_problem};
 use crate::{repositories, web};
 
 /// Where to make a token on the host at `base_url`: the account's Applications page when the login
@@ -55,14 +56,24 @@ fn applications_page(base: &str, login: &str) -> String {
 pub(crate) async fn inspect(client: &GitBucketClient) -> Result<AccessReport> {
     let user = client.me().await?;
     let write = "Needs write access to the repository; only a write could prove it.";
-    let checks = vec![
-        FeatureCheck::new(Feature::ReadPullRequests, Access::Granted, "Signed in."),
-        FeatureCheck::new(Feature::Vote, Access::Limited, "GitBucket has no approvals or votes."),
+    let comment = if client.connection().password().is_some() {
+        FeatureCheck::new(
+            Feature::Comment,
+            Access::Unverified,
+            "General comments, and comments on diff lines through GitBucket's pages with your \
+             password; GitBucket resolves nothing.",
+        )
+    } else {
         FeatureCheck::new(
             Feature::Comment,
             Access::Limited,
-            "General comments only: GitBucket has no comments on diff lines and no resolving.",
-        ),
+            "General comments only: comments on diff lines need your GitBucket password.",
+        )
+    };
+    let checks = vec![
+        FeatureCheck::new(Feature::ReadPullRequests, Access::Granted, "Signed in."),
+        FeatureCheck::new(Feature::Vote, Access::Limited, "GitBucket has no approvals or votes."),
+        comment,
         FeatureCheck::new(Feature::Labels, Access::Unverified, write),
         FeatureCheck::new(Feature::Merge, Access::Unverified, write),
         FeatureCheck::new(
@@ -364,6 +375,12 @@ fn unrecognized(web_root: &str, login: &str, was_made: bool) -> SignInFailure {
 
 /// A 401 read by its body (module doc); a 403 as on every platform.
 pub(crate) fn explain(client: &GitBucketClient, error: &ProviderError) -> Option<AccessProblem> {
+    if let ProviderError::Status { path, .. } = error
+        && path == SIGN_IN_PATH
+    {
+        let offers_single_sign_on = client.session().refused_on_single_sign_on();
+        return Some(refused_problem(client.web_root(), offers_single_sign_on));
+    }
     let ProviderError::Status { status: 401, body, .. } = error else {
         return generic_denial(error);
     };

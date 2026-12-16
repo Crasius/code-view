@@ -1,0 +1,88 @@
+<div class="issue-comment-box" style="background-color:  #d8f5cd ;">
+  <div class="box-content" style="border: 1px solid  #95c97e ;padding:0">
+    <div id="merge-pull-request">
+      
+      <div style="padding:15px">
+        
+          
+          
+            <div class="merge-indicator merge-indicator-success"><span class="octicon octicon-check"></span></div>
+
+            
+              
+                <span class="strong">This branch has no conflicts with the base branch.</span>
+                <div class="small">
+                  Only those with write access to this repository can merge pull requests.
+                </div>
+              
+            
+          
+        
+      
+      </div>
+      
+    </div>
+    <div id="confirm-merge-form" style="display: none; padding: 12px;">
+      <form method="POST" action="/root/pub/pull/1/merge" validate="true">
+        <div class="strong">
+          Merge pull request #1 from root/two
+        </div>
+        <span id="error-message" class="error"></span>
+        <textarea name="message" style="height: 80px; margin-top: 8px; margin-bottom: 8px;" class="form-control">Two commits</textarea>
+        <div>
+          <div>
+            <input type="button" class="btn btn-default" value="Cancel" id="cancel-merge-pull-request"/>
+            <input type="submit" class="btn btn-success" value="Confirm merge"/>
+            <input type="hidden" name="strategy" value="merge-commit"/>
+            <input type="hidden" name="isDraft" value="false" />
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+
+$(function(){
+  $('#ready-for-review').click(function(){
+    $.post('/root/pub/pull/1/update_draft', function(data, status){
+      location.reload();
+    })
+  });
+});
+
+$(function(){
+  $('.show-command-line').click(function(){
+    $('#command-line').toggle();
+    return false;
+  });
+  function setToggleAllChecksLabel(){
+    $("#toggle-all-checks").text($('.build-statuses-list').is(":visible") ? "Hide all checks" : "Show all checks");
+  }
+  setToggleAllChecksLabel();
+  $('#toggle-all-checks').click(function(){
+    $('.build-statuses-list').toggle();
+    setToggleAllChecksLabel();
+  })
+
+  $('#merge-pull-request-button').click(function(){
+    $('#merge-pull-request').hide();
+    $('#confirm-merge-form').show();
+  });
+  $('#cancel-merge-pull-request').click(function(){
+    $('#merge-pull-request').show();
+    $('#confirm-merge-form').hide();
+  });
+
+  
+
+  $('.merge-strategy').click(function(){
+    $('input#merge-pull-request-button').val($(this).find('strong').text());
+    $('input[name=strategy]').val($(this).data('value'));
+
+  });
+});
+</script>
+
+
