@@ -294,7 +294,7 @@ fn in_vote_order(reviewers: &[Reviewer]) -> Vec<&Reviewer> {
 /// are the assignees, who vote on nothing, so it names them only.
 pub(super) fn approvals_text(number: &str, votes: Votes<'_>, kind: ProviderKind) -> String {
     let ordered = in_vote_order(votes.reviewers);
-    if kind == ProviderKind::GitBucket {
+    if kind.reviewers_are_assignees() {
         let names = ordered.iter().map(|reviewer| reviewer.identity.display_name.clone());
         return std::iter::once(format!("Assignees of {number}"))
             .chain(names)

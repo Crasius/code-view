@@ -1,4 +1,5 @@
-//! A repository list's person filter: "Created by" or "Reviewed by", and whom. It narrows the
+//! A repository list's person filter: "Created by" or "Reviewed by" ("Assigned to" where the
+//! platform's reviewers are its assignees, GitBucket), and whom. It narrows the
 //! rows already loaded instead of asking the host again: a repository's listing is one request
 //! per state tab, so another request per person would cost a round trip for every pick, and the
 //! loaded rows already name their author and their reviewers.
@@ -37,14 +38,18 @@ use cv_base::theme::style;
 use cv_services::self_review::is_same_person;
 use cv_widgets::tabs::Segment;
 use review_core::listing::ReviewedBy;
-use review_core::{PullRequestSummary, UserIdentity};
+use review_core::{ProviderKind, PullRequestSummary, UserIdentity};
 use review_store::{ListFilters, ListPerson, PersonRole};
 
-/// The roles, in the open list's segment and in the button's text.
-const ROLES: [Segment<'static, PersonRole>; 2] = [
-    Segment::new(PersonRole::CreatedBy, "Created by"),
-    Segment::new(PersonRole::ReviewedBy, "Reviewed by"),
-];
+/// The roles, in the open list's segment and in the button's text, as the platform `kind` names
+/// them: its reviewers are its assignees on GitBucket, which has no reviews.
+fn roles(kind: ProviderKind) -> [Segment<'static, PersonRole>; 2] {
+    let reviewed = if kind.reviewers_are_assignees() { "Assigned to" } else { "Reviewed by" };
+    [
+        Segment::new(PersonRole::CreatedBy, "Created by"),
+        Segment::new(PersonRole::ReviewedBy, reviewed),
+    ]
+}
 /// The choice that filters nothing.
 const ANYONE: &str = "Anyone";
 /// The choice for the signed-in user.
@@ -54,23 +59,25 @@ const ME: &str = "Me";
 pub(crate) const WIDTH: f32 = style::SPACE_M + picker::BUTTON_WIDTH;
 
 /// The person filter's button and, while open, its list: "Anyone", "Me" (`me`, the connection's
-/// user, when known) and the `known` people, built only while the list is open. True when the
-/// user changed the role or the person.
+/// user, when known) and the `known` people, built only while the list is open, in the words of
+/// the repository's platform `kind`. True when the user changed the role or the person.
 pub(crate) fn show(
     ui: &mut egui::Ui,
     filters: &mut ListFilters,
     me: Option<&UserIdentity>,
     known: impl FnOnce() -> Vec<UserIdentity>,
+    kind: ProviderKind,
 ) -> bool {
     ui.add_space(style::SPACE_M);
-    picker::show(ui, filters, me, known)
+    picker::show(ui, filters, me, known, kind)
 }
 
-fn role_label(role: PersonRole) -> &'static str {
-    ROLES
+fn role_label(role: PersonRole, kind: ProviderKind) -> &'static str {
+    let roles = roles(kind);
+    roles
         .iter()
         .find(|segment| segment.value == role)
-        .map_or(ROLES[0].label, |segment| segment.label)
+        .map_or(roles[0].label, |segment| segment.label)
 }
 
 fn person_label(person: Option<&ListPerson>) -> &str {
@@ -82,9 +89,10 @@ fn person_label(person: Option<&ListPerson>) -> &str {
 }
 
 /// What the button says while a person is chosen: "Created by Ada Lovelace", "Reviewed by Me".
-fn summary(filters: &ListFilters) -> Option<String> {
+fn summary(filters: &ListFilters, kind: ProviderKind) -> Option<String> {
     let person = filters.repository_person.as_ref()?;
-    Some(format!("{} {}", role_label(filters.repository_role), person_label(Some(person))))
+    let role = role_label(filters.repository_role, kind);
+    Some(format!("{role} {}", person_label(Some(person))))
 }
 
 fn someone(identity: UserIdentity) -> ListPerson {

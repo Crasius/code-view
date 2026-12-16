@@ -10,6 +10,7 @@ use cv_runtime::route::Navigator;
 use cv_services::Services;
 use cv_shell::breadcrumbs;
 use cv_widgets::buttons;
+use review_core::ProviderKind;
 
 /// The room both arrows take.
 fn width() -> f32 {
@@ -65,8 +66,13 @@ fn shortcut(step: Step) -> &'static str {
 /// "Repositories", or "Pull request #7, Files tab" for a pull request.
 fn place_name(place: &Place, services: &Services) -> String {
     let page = breadcrumbs::crumb_text(&place.route, services);
-    match place.tab {
-        Some(tab) => format!("{page}, {} tab", tab.name()),
-        None => page,
-    }
+    let Some(tab) = place.tab else {
+        return page;
+    };
+    let kind = place
+        .route
+        .connection_id()
+        .and_then(|id| services.connection(id))
+        .map_or(ProviderKind::GitHub, |connection| connection.kind);
+    format!("{page}, {} tab", tab.name(kind))
 }

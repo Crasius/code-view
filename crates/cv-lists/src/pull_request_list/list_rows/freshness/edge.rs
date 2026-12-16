@@ -68,13 +68,20 @@ pub(crate) fn of<'a>(
 }
 
 /// Where the edge goes: the row, its id, whether it is the card's last (its corner is round), its
-/// card's fade and its number in words.
+/// card's fade, its number in words and its platform, whose words the edge speaks.
 pub(crate) struct Place<'a> {
     pub rect: Rect,
     pub id: Id,
     pub is_last: bool,
     pub opacity: f32,
     pub number: &'a str,
+    pub kind: ProviderKind,
+}
+
+/// What a row's status shows besides its checks: the reviewers' approvals, or the assignees where
+/// they are the platform's reviewers (GitBucket), who approve nothing.
+fn people(kind: ProviderKind) -> (&'static str, &'static str) {
+    if kind.reviewers_are_assignees() { ("assignees", "assignees") } else { ("votes", "approvals") }
 }
 
 /// Paints `edge` on the row's inner left; true when its failure's Retry was clicked.
@@ -92,12 +99,13 @@ pub(crate) fn paint(ui: &Ui, place: &Place<'_>, edge: Edge<'_>) -> bool {
     let mut painter = ui.painter_at(strip);
     painter.multiply_opacity(place.opacity);
     let number = place.number;
+    let (changes, people) = people(place.kind);
     let (words, sense) = match edge {
         Edge::Fresh => return false,
         Edge::Changed => {
             painter.rect_filled(strip, 0.0, palette.accent);
             (
-                format!("{number} changed since you last looked: new commits, votes or state"),
+                format!("{number} changed since you last looked: new commits, {changes} or state"),
                 Sense::hover(),
             )
         }
@@ -112,7 +120,7 @@ pub(crate) fn paint(ui: &Ui, place: &Place<'_>, edge: Edge<'_>) -> bool {
             light::paint_waiting(&painter, (strip, Axis::Vertical), palette.border_strong);
             (
                 format!(
-                    "{number} waits for {} to accept requests again; its checks and approvals \
+                    "{number} waits for {} to accept requests again; its checks and {people} \
                      update on their own",
                     kind.label()
                 ),
@@ -121,7 +129,7 @@ pub(crate) fn paint(ui: &Ui, place: &Place<'_>, edge: Edge<'_>) -> bool {
         }
         Edge::Updating => {
             light::paint_updating(ui, &painter, (strip, Axis::Vertical), &palette);
-            (format!("Updating the checks and approvals of {number}"), Sense::hover())
+            (format!("Updating the checks and {people} of {number}"), Sense::hover())
         }
         Edge::Failed(message) => {
             painter.rect_filled(strip, 0.0, palette.warning);

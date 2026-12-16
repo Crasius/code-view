@@ -49,8 +49,8 @@ pub enum NewReviewer {
 }
 
 impl LifecycleAction {
-    /// The write's name in "`<name>` failed: `<reason>`".
-    pub(crate) fn name(&self) -> &'static str {
+    /// The write's name in "`<name>` failed: `<reason>`" on a pull request of `kind`.
+    pub(crate) fn name(&self, kind: ProviderKind) -> &'static str {
         match self {
             LifecycleAction::Vote { vote: ReviewVote::None, .. } => "Vote reset",
             LifecycleAction::Vote { .. } => "Vote",
@@ -58,7 +58,7 @@ impl LifecycleAction {
             LifecycleAction::SetDraft(false) => "Publish",
             LifecycleAction::Close => "Close",
             LifecycleAction::Reopen => "Reopen",
-            LifecycleAction::AddReviewer(_) => "Adding the reviewer",
+            LifecycleAction::AddReviewer(_) => self_review::people(kind).add_write,
             LifecycleAction::Edit(_) => "Saving the pull request",
         }
     }
@@ -120,7 +120,8 @@ impl LifecycleAction {
             }
             LifecycleAction::AddReviewer(NewReviewer::Named(user)) => {
                 let effect = (key, Effect::ReviewerAdded(Added::Named(user.clone())));
-                actions.run(services, "Reviewer added.", refresh, effect, async move {
+                let added = self_review::people(session.kind).added;
+                actions.run(services, added, refresh, effect, async move {
                     provider.add_reviewer(&repository, number, &user).await
                 })
             }
@@ -135,9 +136,9 @@ impl LifecycleAction {
                 let reading = services.identities.reading(&session.key.connection_id);
                 let future = self_review::add_me(provider, reading, repository, number);
                 let effect = (key, Effect::ReviewerAdded(Added::Me));
-                let ticket = actions.run(services, self_review::DONE, refresh, effect, async {
-                    future.await.map(|_| ())
-                });
+                let done = self_review::people(session.kind).add_me_done;
+                let ticket = actions
+                    .run(services, done, refresh, effect, async { future.await.map(|_| ()) });
                 if let Some(ticket) = ticket {
                     ctx.data_mut(|data| data.insert_temp(self_review_id(session), ticket));
                 }

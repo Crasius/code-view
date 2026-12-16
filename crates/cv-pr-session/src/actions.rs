@@ -92,7 +92,7 @@ impl Write {
     fn name(&self, kind: ProviderKind) -> &'static str {
         match self {
             Write::Merge(_) => "Merge",
-            Write::Lifecycle(action) => action.name(),
+            Write::Lifecycle(action) => action.name(kind),
             Write::AutoComplete(AutoCompleteWrite::Set { .. }) => auto_complete::set_label(kind),
             Write::AutoComplete(AutoCompleteWrite::Cancel) => auto_complete::cancel_label(kind),
         }

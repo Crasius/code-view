@@ -8,7 +8,7 @@ use egui::epaint::{CircleShape, TextShape};
 use egui::{Pos2, Rect, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use review_core::UserIdentity;
+use review_core::{ProviderKind, UserIdentity};
 use review_store::{ListFilters, ListPerson, PersonRole, ThemePreference};
 
 use super::column::{BLOCK_GAP, ROW_AVATAR, SEARCH};
@@ -48,7 +48,7 @@ fn picker(width: f32) -> Harness<'static, ListFilters> {
         })
         .build_ui_state(
             move |ui, filters: &mut ListFilters| {
-                super::picker::show(ui, filters, Some(&me), || known.clone());
+                super::picker::show(ui, filters, Some(&me), || known.clone(), ProviderKind::GitHub);
             },
             filters,
         );

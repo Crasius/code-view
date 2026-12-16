@@ -36,6 +36,24 @@ impl ProviderKind {
             ProviderKind::GitBucket => None,
         }
     }
+
+    /// True when the platform runs CI of its own: pipelines with jobs, logs and reruns. GitBucket
+    /// has none; its only checks are the commit statuses an outside CI (Jenkins and the like)
+    /// posts, so the app calls them checks and never names pipelines there.
+    pub fn has_pipelines(self) -> bool {
+        self != ProviderKind::GitBucket
+    }
+
+    /// True when the platform's reviewers are its assignees (GitBucket, which has no reviews), so
+    /// the app names them assignees.
+    pub fn reviewers_are_assignees(self) -> bool {
+        self == ProviderKind::GitBucket
+    }
+
+    /// True when review threads can be resolved on the platform; GitBucket resolves none.
+    pub fn resolves_threads(self) -> bool {
+        self != ProviderKind::GitBucket
+    }
 }
 
 /// One account on one host.

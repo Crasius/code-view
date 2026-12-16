@@ -52,7 +52,8 @@ fn applications_page(base: &str, login: &str) -> String {
     format!("{base}/{}/_application", urlencoding::encode(login))
 }
 
-/// Signs in with `GET /user` and reports what GitBucket offers; only reads.
+/// Signs in with `GET /user` and reports what GitBucket offers; only reads. GitBucket has no
+/// votes, so the report leaves them out, and its checks are commit statuses.
 pub(crate) async fn inspect(client: &GitBucketClient) -> Result<AccessReport> {
     let user = client.me().await?;
     let write = "Needs write access to the repository; only a write could prove it.";
@@ -61,7 +62,7 @@ pub(crate) async fn inspect(client: &GitBucketClient) -> Result<AccessReport> {
             Feature::Comment,
             Access::Unverified,
             "General comments, and comments on diff lines through GitBucket's pages with your \
-             password; GitBucket resolves nothing.",
+             password.",
         )
     } else {
         FeatureCheck::new(
@@ -72,14 +73,13 @@ pub(crate) async fn inspect(client: &GitBucketClient) -> Result<AccessReport> {
     };
     let checks = vec![
         FeatureCheck::new(Feature::ReadPullRequests, Access::Granted, "Signed in."),
-        FeatureCheck::new(Feature::Vote, Access::Limited, "GitBucket has no approvals or votes."),
         comment,
         FeatureCheck::new(Feature::Labels, Access::Unverified, write),
         FeatureCheck::new(Feature::Merge, Access::Unverified, write),
         FeatureCheck::new(
             Feature::Pipelines,
-            Access::Limited,
-            "Commit statuses only: GitBucket has no CI jobs or logs.",
+            Access::Granted,
+            "The commit statuses your CI reports to GitBucket.",
         ),
         FeatureCheck::new(
             Feature::GitClone,

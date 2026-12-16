@@ -12,9 +12,10 @@
 use cv_base::theme::{self, icons, style};
 use cv_widgets::tabs;
 use egui::{Align2, Margin, Rangef, Response, TextEdit, Ui, WidgetInfo, pos2, vec2};
+use review_core::ProviderKind;
 use review_store::PersonRole;
 
-use super::ROLES;
+use super::roles;
 
 /// The frame's padding around the column and the gap between its blocks.
 pub(super) const BLOCK_GAP: f32 = style::SPACE_S;
@@ -55,9 +56,9 @@ impl Slots {
 
 /// "Created by | Reviewed by" across the column, the two halves equally wide; true when the role
 /// changed.
-pub(super) fn role_segment(ui: &mut Ui, role: &mut PersonRole) -> bool {
+pub(super) fn role_segment(ui: &mut Ui, role: &mut PersonRole, kind: ProviderKind) -> bool {
     let width = ui.available_width();
-    tabs::segments_filled(ui, role, &ROLES, width)
+    tabs::segments_filled(ui, role, &roles(kind), width)
 }
 
 /// The search field across the column: the magnifier in the leading slot, the text from where the

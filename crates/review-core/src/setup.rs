@@ -5,6 +5,7 @@
 //! [`crate::Provider::discover_scopes`] and [`crate::Provider::explain_denial`]. Every probe
 //! behind them is a read; checking a token never changes anything on the platform.
 
+use crate::connection::ProviderKind;
 use crate::error::ProviderError;
 use crate::model::UserIdentity;
 
@@ -31,14 +32,18 @@ impl Feature {
         Feature::GitClone,
     ];
 
-    pub fn label(self) -> &'static str {
+    /// The checklist's name of the feature on the platform `kind`, which names only what the
+    /// platform has: GitBucket resolves no threads and has only status checks.
+    pub fn label(self, kind: ProviderKind) -> &'static str {
         match self {
             Feature::ReadPullRequests => "Read pull requests",
             Feature::Vote => "Approve and vote",
-            Feature::Comment => "Comment and resolve threads",
+            Feature::Comment if kind.resolves_threads() => "Comment and resolve threads",
+            Feature::Comment => "Comment",
             Feature::Labels => "Edit labels",
             Feature::Merge => "Merge and close",
-            Feature::Pipelines => "Pipelines and logs",
+            Feature::Pipelines if kind.has_pipelines() => "Pipelines and logs",
+            Feature::Pipelines => "Status checks",
             Feature::GitClone => "Fetch code over git",
         }
     }
@@ -78,7 +83,8 @@ pub struct AccessReport {
     pub scopes: Vec<String>,
     /// Expiry date as the platform reports it (`2026-12-31`), when known.
     pub expires_at: Option<String>,
-    /// One entry per [`Feature`], in [`Feature::ALL`] order.
+    /// One entry per [`Feature`] the platform has, in [`Feature::ALL`] order: a platform without
+    /// votes (GitBucket) leaves [`Feature::Vote`] out.
     pub checks: Vec<FeatureCheck>,
     /// Extra hints that are not a single feature (organization approval, SSO, refresh).
     pub notes: Vec<String>,

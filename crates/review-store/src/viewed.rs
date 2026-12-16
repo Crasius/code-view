@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 
+use review_core::ProviderKind;
 use serde::{Deserialize, Serialize};
 
 use crate::flat_layout::{self, FlatLayout};
@@ -50,12 +51,15 @@ pub enum PullRequestTab {
 }
 
 impl PullRequestTab {
-    pub fn name(self) -> &'static str {
+    /// The tab's name on a pull request of `kind`: the pipelines are "Checks" where the platform
+    /// runs no CI of its own and lists only commit statuses (GitBucket).
+    pub fn name(self, kind: ProviderKind) -> &'static str {
         match self {
             PullRequestTab::Overview => "Overview",
             PullRequestTab::Files => "Files",
             PullRequestTab::Commits => "Commits",
-            PullRequestTab::Pipelines => "Pipelines",
+            PullRequestTab::Pipelines if kind.has_pipelines() => "Pipelines",
+            PullRequestTab::Pipelines => "Checks",
         }
     }
 }

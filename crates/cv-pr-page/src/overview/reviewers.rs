@@ -1,14 +1,14 @@
 mod add_me;
 
 use egui::{RichText, TextEdit, TextStyle, TextWrapMode, Ui, WidgetText};
-use review_core::{PullRequestState, ReviewVote, Reviewer};
+use review_core::{Credential, PullRequestState, ReviewVote, Reviewer};
 
 use cv_base::theme::{self, icons};
 use cv_pr_session::actions::{ActionRunner, Refresh, Ticket};
 use cv_pr_session::lifecycle::{LifecycleAction, NewReviewer};
 use cv_pr_session::session::PullRequestSession;
 use cv_services::Services;
-use cv_services::self_review;
+use cv_services::self_review::{self, People};
 use cv_services::writes::Effect;
 use cv_widgets::{avatar, badges, buttons, glyph, row, skeleton, states};
 
@@ -19,7 +19,9 @@ const FIELD_MIN_WIDTH: f32 = 96.0;
 const AVATAR_SIZE: f32 = 28.0;
 
 /// Reviewer list with votes where the platform has them, plus add/remove when a token is
-/// configured and the platform changes reviewers (GitBucket only with the connection's password).
+/// configured and the platform changes reviewers. GitBucket's reviewers are its assignees, named
+/// so ([`People`]), without the required and optional groups it lacks; it changes them only with
+/// the connection's password, and without it the card leads to the password field.
 #[derive(Default)]
 pub(crate) struct ReviewerEditor {
     new_reviewer: String,
@@ -54,6 +56,7 @@ impl ReviewerEditor {
         add_clicked: bool,
     ) {
         let palette = theme::palette(ui.ctx());
+        let words = self_review::people(session.kind);
         self.settle(session, actions);
         let can_change = session.has_token && session.capabilities.reviewers;
         // GitBucket's assignees vote on nothing: their rows name them only.
@@ -75,8 +78,10 @@ impl ReviewerEditor {
         let reviewers = &detail.summary.reviewers;
         let pending = self.adding.as_ref().map(|adding| adding.name.as_str());
         if reviewers.is_empty() && pending.is_none() {
-            ui.label(RichText::new("No reviewers.").color(palette.text_secondary));
+            ui.label(RichText::new(words.none).color(palette.text_secondary));
         }
+        // Assignees are neither required nor optional: one list without a heading.
+        let has_groups = !session.kind.reviewers_are_assignees();
         let (required, optional): (Vec<&Reviewer>, Vec<&Reviewer>) =
             reviewers.iter().partition(|reviewer| reviewer.is_required);
         let mut removed = None;
@@ -86,16 +91,18 @@ impl ReviewerEditor {
             if group.is_empty() && pending.is_none() {
                 continue;
             }
-            ui.label(
-                RichText::new(title).size(theme::style::SMALL_SIZE).color(palette.text_secondary),
-            );
+            if has_groups {
+                let heading = RichText::new(title).size(theme::style::SMALL_SIZE);
+                ui.label(heading.color(palette.text_secondary));
+            }
+            let row = Row { words, can_edit: can_change, has_votes };
             for reviewer in group {
-                if reviewer_row(ui, reviewer, can_change, has_votes) {
+                if reviewer_row(ui, reviewer, &row) {
                     removed = Some(reviewer.identity.id.clone());
                 }
             }
             if let Some(name) = pending {
-                skeleton_row(ui, name, can_change, has_votes);
+                skeleton_row(ui, name, &row);
             }
             ui.add_space(theme::style::SPACE_S);
         }
@@ -104,12 +111,14 @@ impl ReviewerEditor {
             let repository = session.key.repository_key.clone();
             let number = session.key.number;
             let effect = (&session.key, Effect::ReviewerRemoved(reviewer_id.clone()));
-            actions.run(services, "Reviewer removed.", Refresh::PullRequest, effect, async move {
+            actions.run(services, words.removed, Refresh::PullRequest, effect, async move {
                 provider.remove_reviewer(&repository, number, &reviewer_id).await
             });
         }
         if session.capabilities.reviewers {
             self.add_row(ui, session, services, actions, add_clicked, add_me.as_ref());
+        } else if session.capabilities.needs_password {
+            password_hint(ui, session, words);
         }
     }
 
@@ -158,7 +167,8 @@ impl ReviewerEditor {
         };
         // The gap between field and button, item spacing included.
         let gap = theme::style::SPACE_M;
-        let field = ui.available_width() - buttons::icon_button_width(ui, self_review::LABEL) - gap;
+        let words = self_review::people(session.kind);
+        let field = ui.available_width() - buttons::icon_button_width(ui, words.add_me) - gap;
         let mut clicked = false;
         if !session.has_token {
             clicked = add_me::without_token(ui, session, add_me);
@@ -180,7 +190,7 @@ impl ReviewerEditor {
             && ui.input_mut(|input| input.consume_shortcut(&self_review::KEY));
         if let Some(message) = &add_me.failure {
             ui.add_space(theme::style::SPACE_XS);
-            states::error(ui, &format!("Could not add you as a reviewer: {message}"));
+            states::error(ui, &format!("{}: {message}", words.add_me_failed));
         }
         if (clicked || pressed) && self.adding.is_none() {
             let add = LifecycleAction::AddReviewer(NewReviewer::Me);
@@ -203,15 +213,16 @@ impl ReviewerEditor {
         actions: &mut ActionRunner,
         add_clicked: bool,
     ) {
+        let words = self_review::people(session.kind);
         let field = ui
             .add(
                 TextEdit::singleline(&mut self.new_reviewer)
-                    .hint_text("Add reviewer")
+                    .hint_text(words.add)
                     .min_size(egui::vec2(0.0, theme::style::CONTROL_HEIGHT))
                     .align(egui::Align2::LEFT_CENTER)
                     .desired_width(f32::INFINITY),
             )
-            .on_hover_text("A login or an e-mail address; Enter adds the reviewer.");
+            .on_hover_text(words.add_hint);
         // Esc leaves the field and drops what was typed.
         if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.new_reviewer.clear();
@@ -235,8 +246,43 @@ impl ReviewerEditor {
     }
 }
 
-/// Returns true when the remove button was clicked. `has_votes`: the vote shows under the name.
-fn reviewer_row(ui: &mut Ui, reviewer: &Reviewer, can_edit: bool, has_votes: bool) -> bool {
+/// How the card draws its rows: in the platform's words, with a remove button where the user
+/// may change them, and the vote under the name where the platform has votes.
+struct Row {
+    words: &'static People,
+    can_edit: bool,
+    has_votes: bool,
+}
+
+/// Without the password the platform's own pages need for changing them (GitBucket), the card
+/// says so under its list and leads to the connection's sign-in step at the password field.
+fn password_hint(ui: &mut Ui, session: &PullRequestSession, words: &People) {
+    let palette = theme::palette(ui.ctx());
+    let text = format!(
+        "Changing {} needs your {} password.",
+        words.title.to_lowercase(),
+        session.kind.label()
+    );
+    ui.add_space(theme::style::SPACE_XS);
+    let line = RichText::new(text).size(theme::style::SMALL_SIZE).color(palette.text_secondary);
+    ui.add(egui::Label::new(line).wrap());
+    ui.add_space(theme::style::SPACE_XS);
+    let add = ui.horizontal(|ui| {
+        buttons::subtle(ui, icons::KEY, "Add password")
+            .on_hover_text("Open the connection's sign-in step at the password")
+    });
+    if add.inner.clicked() {
+        cv_runtime::intents::request_credential_fix(
+            ui.ctx(),
+            &session.key.connection_id,
+            Credential::Password,
+        );
+    }
+}
+
+/// Returns true when the remove button was clicked.
+fn reviewer_row(ui: &mut Ui, reviewer: &Reviewer, row: &Row) -> bool {
+    let Row { words, can_edit, has_votes } = *row;
     let mut is_removed = false;
     let row = row_frame(ui, can_edit, |ui, text_width| {
         avatar::voted(ui, &reviewer.identity, AVATAR_SIZE, reviewer.vote);
@@ -256,7 +302,7 @@ fn reviewer_row(ui: &mut Ui, reviewer: &Reviewer, can_edit: bool, has_votes: boo
         });
         if can_edit {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                is_removed = buttons::icon(ui, icons::X, "Remove reviewer").clicked();
+                is_removed = buttons::icon(ui, icons::X, words.remove).clicked();
             });
         }
     });
@@ -267,14 +313,15 @@ fn reviewer_row(ui: &mut Ui, reviewer: &Reviewer, can_edit: bool, has_votes: boo
         egui::Sense::hover(),
     )
     .widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::ListItem, true, format!("Reviewer {name}"))
+        egui::WidgetInfo::labeled(egui::Role::ListItem, true, format!("{} {name}", words.one))
     });
     is_removed
 }
 
 /// The row of a reviewer being added, as [`reviewer_row`] will draw them without a vote: the
 /// avatar's circle and a bar as wide as each text line, in the same places.
-fn skeleton_row(ui: &mut Ui, name: &str, can_edit: bool, has_votes: bool) {
+fn skeleton_row(ui: &mut Ui, name: &str, row: &Row) {
+    let Row { words, can_edit, has_votes } = *row;
     let row = row_frame(ui, can_edit, |ui, text_width| {
         skeleton::circle(ui, AVATAR_SIZE);
         row::centered_lines(ui, |ui| {
@@ -287,7 +334,7 @@ fn skeleton_row(ui: &mut Ui, name: &str, can_edit: bool, has_votes: bool) {
         });
     });
     let id = ui.scope_id().with("reviewer_row_skeleton");
-    skeleton::announce(&ui.interact(row, id, egui::Sense::hover()), "Adding reviewer");
+    skeleton::announce(&ui.interact(row, id, egui::Sense::hover()), words.adding);
 }
 
 /// A reviewer row's frame, as tall as the name with its vote below it so the avatar centers on

@@ -193,7 +193,7 @@ impl ChecksTable {
         let (frame, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().rect_filled(frame, style::RADIUS_CARD, palette.surface);
         let header = Rect::from_min_size(frame.min, vec2(width, HEADER_HEIGHT));
-        paint_heading(ui, header);
+        paint_heading(ui, header, input.platform);
 
         let body = Rect::from_min_max(pos2(frame.left(), header.bottom()), frame.max);
         let mut body_ui = ui.new_child(UiBuilder::new().id_salt("checks_body").max_rect(body));
@@ -323,6 +323,7 @@ impl ChecksTable {
         let click = match (check.job, has_log) {
             (Some(_), true) => "Click to open its log",
             (Some(_), false) => "No log yet; click to see its state",
+            (None, _) if !check.run.has_jobs => "Click to open the check",
             (None, _) => "Click to open the run",
         };
         tooltip.push(click.to_owned());
@@ -421,8 +422,9 @@ fn rerun_failed_button(ui: &mut Ui, input: &TableInput<'_>, count: usize) -> Opt
     Some(if input.has_token { TableAction::RerunFailed } else { TableAction::AddToken })
 }
 
-/// The table's heading row: the column names on a subtle band with the card's top corners.
-fn paint_heading(ui: &Ui, header: Rect) {
+/// The table's heading row: the column names on a subtle band with the card's top corners. The
+/// bars are a run's stages, or the status alone where the platform has only status checks.
+fn paint_heading(ui: &Ui, header: Rect, platform: ProviderKind) {
     let palette = theme::palette(ui.ctx());
     let top = egui::CornerRadius { nw: style::RADIUS_CARD, ne: style::RADIUS_CARD, sw: 0, se: 0 };
     ui.painter().rect_filled(header, top, palette.surface_subtle);
@@ -439,7 +441,8 @@ fn paint_heading(ui: &Ui, header: Rect) {
         );
     };
     heading(columns.name, "Name", Align2::LEFT_CENTER);
-    heading(columns.stages, "Stages", Align2::LEFT_CENTER);
+    let bars = if platform.has_pipelines() { "Stages" } else { "Status" };
+    heading(columns.stages, bars, Align2::LEFT_CENTER);
     if let Some(source) = columns.source {
         heading(source, "Source", Align2::LEFT_CENTER);
     }

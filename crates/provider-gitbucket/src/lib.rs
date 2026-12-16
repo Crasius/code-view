@@ -9,11 +9,13 @@
 //! (`line_comments.rs`), the merge state before a merge and marking a draft ready
 //! (`pull_requests/web.rs`), adding and removing assignees (`pull_requests/assignees.rs`).
 //! GitBucket has no reviews: its assignees are the reviewers, without votes, read through the API
-//! with or without a password. Without a password the [`Capabilities`] keep those writes off
-//! (`needs_password`, which the line comments, the draft and the merge state point to; the
-//! assignees just show read only); line comments of a public repository still show. What neither
-//! offers is refused with [`ProviderError::Unsupported`] and hidden: votes, resolving, marking a
-//! pull request a draft after opening, auto-merge, CI jobs and logs.
+//! with or without a password, and the app names them assignees
+//! (`ProviderKind::reviewers_are_assignees`). Without a password the [`Capabilities`] keep those
+//! writes off (`needs_password`, which the line comments, the draft, the merge state and the
+//! assignees, read only then, point to); line comments of a public repository still show. What
+//! neither offers is refused with [`ProviderError::Unsupported`] and hidden: votes, resolving,
+//! marking a pull request a draft after opening, auto-merge, CI jobs and logs. Its commit statuses
+//! are the only checks, so the app calls the tab "Checks" (`ProviderKind::has_pipelines`).
 //!
 //! Not overridden on purpose: `revision` keeps the trait's detail plus threads (the API's detail
 //! and comments, the merge guide and the conversation page, about 0.15 s each on a local 4.48.0:

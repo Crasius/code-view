@@ -4,8 +4,8 @@ use cv_base::theme::{self, icons};
 use cv_services::Services;
 use cv_widgets::{avatar, buttons, states};
 use egui::{Frame, Margin, RichText, Stroke, Ui};
-use review_core::AccessReport;
 use review_core::setup::Access;
+use review_core::{AccessReport, ProviderKind};
 
 use super::{Check, Fix, Step, Wizard, failed_callout, footer};
 use crate::onboarding::parts::{self, Tone};
@@ -35,7 +35,7 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
             signed_in(ui, report);
             ui.add_space(theme::style::SPACE_L);
             let fix = report_callout(ui, report, &host_label, &fix_url);
-            checklist(ui, report, &host_label, &fix_url);
+            checklist(ui, report, wizard.kind, (&host_label, &fix_url));
             fix
         }
         (Check::Running { .. }, None) => {
@@ -153,8 +153,14 @@ fn report_callout(
     fix
 }
 
-/// Every check with its access and fix, then the report's notes.
-fn checklist(ui: &mut Ui, report: &AccessReport, host_label: &str, fix_url: &str) {
+/// Every check with its access and fix, named as the platform `kind` has it, then the report's
+/// notes.
+fn checklist(
+    ui: &mut Ui,
+    report: &AccessReport,
+    kind: ProviderKind,
+    (host_label, fix_url): (&str, &str),
+) {
     let palette = theme::palette(ui.ctx());
     Frame::new()
         .stroke(Stroke::new(1.0, palette.border))
@@ -166,7 +172,7 @@ fn checklist(ui: &mut Ui, report: &AccessReport, host_label: &str, fix_url: &str
                 if index > 0 {
                     parts::divider(ui);
                 }
-                parts::access_row(ui, check, fix_url, host_label);
+                parts::access_row(ui, check, kind, (fix_url, host_label));
             }
         });
     for note in &report.notes {

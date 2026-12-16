@@ -14,7 +14,7 @@
 use cv_base::theme::{icons, style};
 use cv_widgets::buttons;
 use cv_widgets::tabs;
-use review_core::{PullRequestScope, StateFilter, UserIdentity};
+use review_core::{ProviderKind, PullRequestScope, StateFilter, UserIdentity};
 use review_store::ListFilters;
 
 use super::queries::sources::WayOut;
@@ -122,6 +122,8 @@ pub(crate) struct Known<'a, R, P> {
     pub me: Option<&'a UserIdentity>,
     /// The people a repository's rows name, besides `me`.
     pub people: P,
+    /// A repository's platform, whose words the person filter speaks.
+    pub kind: ProviderKind,
 }
 
 /// The overview's state tabs and role and repository pickers, the repository one `repository_width` wide,
@@ -151,7 +153,7 @@ pub(crate) fn show<R, P>(
                 filters.repository_state = REPOSITORY_TABS[index].0;
             }
             asks.filters_changed =
-                person::show(ui, filters, known.me, known.people) || picked.is_some();
+                person::show(ui, filters, known.me, known.people, known.kind) || picked.is_some();
         }
         ListSource::Overview => {
             let selected =

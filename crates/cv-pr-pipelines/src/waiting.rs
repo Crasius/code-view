@@ -61,17 +61,18 @@ fn rate_limit_wait(ui: &mut Ui, session: &PullRequestSession, services: &Service
         ));
     }
     let resumes_in = countdown(limit.resumes_in);
+    let what = if session.kind.has_pipelines() { "pipelines" } else { "checks" };
     let detail = if is_probing {
         format!(
-            "One request is on its way to see whether {platform} accepts requests again. If not, the pipelines load on their own in {resumes_in}."
+            "One request is on its way to see whether {platform} accepts requests again. If not, the {what} load on their own in {resumes_in}."
         )
     } else if session.has_token {
         format!(
-            "{platform} asked this connection to slow down. The pipelines load on their own in {resumes_in}."
+            "{platform} asked this connection to slow down. The {what} load on their own in {resumes_in}."
         )
     } else {
         format!(
-            "{platform} allows a connection without a token only a few requests an hour. The pipelines load on their own in {resumes_in}; a token raises the limit."
+            "{platform} allows a connection without a token only a few requests an hour. The {what} load on their own in {resumes_in}; a token raises the limit."
         )
     };
     let actions: Vec<Action<'_>> = choices.iter().map(|(action, _)| *action).collect();
@@ -160,7 +161,9 @@ pub(crate) fn status_only(
         .collect();
     let detail =
         format!("This check reports only a status. Its details are on {}.", platform.label());
-    if states::message_with_actions(ui, icons::INFO, "No job details", &detail, &actions).is_some()
+    // A platform without CI of its own has no jobs to miss.
+    let title = if platform.has_pipelines() { "No job details" } else { "Status only" };
+    if states::message_with_actions(ui, icons::INFO, title, &detail, &actions).is_some()
         && let Some(url) = web_url
     {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
