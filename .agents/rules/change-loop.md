@@ -11,7 +11,8 @@ Every change lives in its own worktree. The main checkout stays clean on `main`:
 | Tidy | `worktree.sh status`, `path <task>`, `list`, `drop <task>`, `sweep [--dry-run]` |
 
 - `land` merges by itself: with a pipeline through a merge request on its green pipeline, else after the scoped gate.
-- For a new or changed merge request, use `git-mr-description`. Pipe the title on line one and the Markdown body below it to `land.sh <task> --mr`. This replaces the title and body together. Use `--keep-mr` if both still fit a changed head. A retry of the same head needs neither.
+- Keep open PRs/MRs current on every push, including drafts. Use `git-mr-description` with any client.
+- For `land.sh <task> --mr`, pipe the title then the Markdown body. Use `--keep-mr` if the live request still fits. Same head and text on retry need neither.
 - Exit 0 means landed (`--publish`: published only), 1 stopped before delivery, 3 lock wait, 4 landed with a leftover (fix it, then `sweep`), 5 held or waiting for review.
 - `--hold` keeps a task from merging after its green pipeline, for a check in the review environment or when the owner asked to accept the feature first. `land.sh <task> --go` merges it then (after the owner's go, when they asked for one).
 - Done means the owner's running copy (deploy or installed build) is the new build and the change was exercised live (worktree build, review environment of a held task, or the deployed build). A failure after the merge is fixed forward in a new task.
@@ -30,7 +31,7 @@ Every change lives in its own worktree. The main checkout stays clean on `main`:
 - `new` refuses while the main checkout has tracked changes and prints how to move them.
 - A slot keeps its build folders between tasks, so the next build is incremental. Never copy or link build folders between slots: build output holds absolute paths.
 - All worktrees share one stash; a bare `git stash` mixes tasks and is never used.
-- For an intermediate push to an open request, add `--publish` to land. It syncs the request without waiting for CI or asking GitLab to merge.
+- `land.sh <task> --publish` can sync an open request without waiting for CI or asking GitLab to merge.
 - The check keeps its state in `tmp/check/`. An unchanged tree answers at once, and every step runs even after one failed. The step log holds the output; a rerun of an unchanged tree shows none.
 - Without a pipeline, `land` runs the scoped gate (changed projects and their dependents) once.
 - A slow check is a defect: its step is scoped to the changed files, keeps its cache, or runs in CI.

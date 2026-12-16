@@ -26,7 +26,7 @@
 # branch, run only for these subcommands. Escape: the shell comment `# main-ok: <owner's reason>`.
 # git counts only as the command word of a segment (after X=y, shell keywords and
 # wrappers such as sudo, env, time, xargs). Heredoc bodies are data and are skipped,
-# unless a shell on that line reads them; `sh -c <script>` scripts are scanned. A backslash
+# unless a shell on that line reads them; `sh -c` and PowerShell `-Command` scripts are scanned. A backslash
 # before a path character stays literal, so Windows paths resolve.
 # POSIX sh and awk only, one process chain per call; works from any working directory.
 # pre-shell.sh sources this file with HOOKS_SOURCED=1 and hooks_dir set, and calls history_guard with the payload.
@@ -36,7 +36,7 @@ history_guard() {
 # Pass one event to pre-shell without a second parser. Standalone use stays silent on success.
 mr_event=
 case $1 in
-  *git*|*gh*pr*create*|*gh*pr*edit*|*glab*mr*create*|*glab*mr*update*) ;;
+  *[gG][iI][tT]*|*gh*pr*create*|*gh*pr*edit*|*glab*mr*create*|*glab*mr*update*) ;;
   *) return 0 ;;
 esac
 
@@ -217,10 +217,6 @@ function base_name(t,    b) {
   return b
 }
 
-function is_shell(t) {
-  return base_name(t) ~ /^(sh|bash|dash|zsh|ksh|ash)$/
-}
-
 function is_known_ref(b,    cmd, line) {
   if (!REFS_LOADED) {
     REFS_LOADED = 1
@@ -329,14 +325,22 @@ function segment(    k, i, r, a, w, text, help) {
   if (NT == 0) return
   k = command_start()
   if (k == 0) return
-  if (is_shell(T[k])) {
+  w = base_name(T[k])
+  if (w == "pwsh" || w == "powershell") {
+    # A host may pass argv with a single script argument. Never scan arguments to a file as code.
+    for (a = k + 1; a < NT; a++) {
+      if (tolower(T[a]) ~ /^-(f|file)$/) return
+      if (tolower(T[a]) ~ /^-(c|command)$/) { Q[++QN] = T[a + 1]; return }
+    }
+    return
+  }
+  if (w ~ /^(sh|bash|dash|zsh|ksh|ash)$/) {
     # `sh -c <script>` runs the script; a bare shell reads heredoc or piped input.
     for (a = k + 1; a < NT; a++)
       if (T[a] ~ /^-[A-Za-z]*c[A-Za-z]*$/) { Q[++QN] = T[a + 1]; return }
     LINE_SHELL = 1
     return
   }
-  w = base_name(T[k])
   if (w ~ /^(cd|chdir|pushd|set-location|sl|push-location)$/) {
     for (a = k + 1; a <= NT; a++) {
       if (T[a] ~ /^-(path|literalpath)$/) continue

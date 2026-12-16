@@ -28,13 +28,23 @@ history_guard "$payload"
 [ $? -ne 2 ] || denied=1
 [ -z "$denied" ] || exit 2
 
-# The next model turn can use the guide before drafting. Skip local and direct land commits.
+# PreToolUse cannot know the result. Give the next turn a question about the live request
+# without assuming the command succeeded, creating a request or choosing a client.
 # Only fixed text goes into the reminder. No shell argument can become an instruction.
 context=
-if [ -n "$mr_event" ] &&
-   { [ "$mr_event" != commit ] || [ -f "$hooks_dir/../../.gitlab-ci.yml" ] || [ -d "$hooks_dir/../../.github" ]; }; then
-  context='For a new or updated PR/MR, read .agents/skills/git-mr-description/SKILL.md. Check the title, short description and visuals against the full branch diff.'
-fi
+case $mr_event in
+  commit)
+    if [ -f "$hooks_dir/../../.gitlab-ci.yml" ] || [ -d "$hooks_dir/../../.github" ]; then
+      context='For a PR/MR, read .agents/skills/git-mr-description/SKILL.md. Which decisions need explanation and which changes need real screenshots?'
+    fi ;;
+  push|publish)
+    if [ "$mr_event" = push ]; then
+      context='If the push succeeds and the branch has an open PR/MR (even a draft), check it now.'
+    else
+      context='If the PR/MR edit or creation succeeds, verify the published result.'
+    fi
+    context="$context Compare the live title, description and screenshots with the full branch diff. What would a reviewer miss? If the scope changed, reframe the title and give each decision room. Show changed workflows with real captures. Update only what needs it. See .agents/skills/git-mr-description/SKILL.md." ;;
+esac
 
 [ -z "$context" ] || printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$context"
 exit 0
