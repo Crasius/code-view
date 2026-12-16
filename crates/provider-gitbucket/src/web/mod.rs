@@ -100,6 +100,12 @@ impl Visit {
         }
     }
 
+    /// Whether the sign-in page, asked for without cookies, offers single sign-on; false when it
+    /// did not answer.
+    pub(crate) async fn offers_single_sign_on(&mut self) -> bool {
+        self.get("/signin").await.is_ok_and(|page| offers_single_sign_on(&page.body))
+    }
+
     /// Signs in with GitBucket's form (module doc), on a new visit only.
     pub(crate) async fn sign_in(&mut self, user_name: &str, password: &str) -> Result<SignIn> {
         let page = self.get("/signin").await?;
@@ -120,10 +126,18 @@ pub(crate) struct SignIn {
 }
 
 /// Whether the sign-in page offers single sign-on: GitBucket's `OpenID` Connect button, whose
-/// form posts to `/signin/oidc`.
+/// form posts to `{path}/signin/oidc` (recorded on 4.48.0 and master with Keycloak).
 pub(crate) fn offers_single_sign_on(page: &str) -> bool {
     page.contains("/signin/oidc\"")
 }
+
+/// Why a password may not open the images of an account on a server that offers single sign-on,
+/// leading with the browser: an account made by single sign-on has no GitBucket password unless
+/// its owner set one, and such a password skips the identity provider's second factor, so Code
+/// View never suggests setting one (measured on 4.48.0 and master with Keycloak).
+pub(crate) const SINGLE_SIGN_ON_IMAGES: &str = "If you sign in through single sign-on, open these \
+     images in the browser: such accounts have no GitBucket password unless one was set under \
+     Account settings, and that one signs in without your identity provider's second factor.";
 
 /// Whether the sign-in `answer` opened a session: a redirect to anywhere but the sign-in page
 /// (module doc).

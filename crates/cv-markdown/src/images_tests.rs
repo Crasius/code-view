@@ -212,7 +212,7 @@ fn a_private_image_offers_the_token_fix_on_a_card_of_the_usual_size() {
 fn a_failed_image_reads_its_whole_reason() {
     let text = "![shot](shot.png)\n\nBelow".to_owned();
     let mut harness = harness(text, None, [420.0, 400.0]);
-    let reason = "Needs your password: the host shows this image to signed-in browsers only";
+    let reason = "Signed-in browsers only: open it in the browser, or add your password";
     let needs = ImageFailure { remedy: Remedy::Password, ..failure(reason, "git.example.com") };
     harness.state().source.set("shot.png", ImageState::Failed(Arc::new(needs)));
     harness.run_steps(3);

@@ -294,4 +294,8 @@ impl Provider for GitBucketProvider {
     ) -> std::result::Result<String, SignInFailure> {
         setup::create_token(&self.client, user_name, password).await
     }
+
+    async fn check_password(&self, password: &str) -> std::result::Result<(), SignInFailure> {
+        setup::check_password(&self.client, password).await
+    }
 }

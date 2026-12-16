@@ -29,7 +29,7 @@ use super::guides;
 use super::host::{self, Hosting, ResolvedHost};
 use super::parts;
 use chrome::{Fix, failed_callout, footer, vault_message};
-use gitbucket::OneStep;
+use gitbucket::{OneStep, Polled};
 
 /// Pause after the last keystroke before a pasted or typed token is checked.
 const CHECK_DELAY: Duration = Duration::from_millis(600);
@@ -374,10 +374,16 @@ impl Wizard {
         }
         if self.one_step.is_running() {
             let token_page = self.resolved().ok().map(|host| self.fix_url(&host));
-            if self.one_step.poll(token_page) {
-                self.cli_token = None;
-                self.token_input.clear();
-                self.wants_check = true;
+            match self.one_step.poll(token_page) {
+                Polled::Token => {
+                    self.cli_token = None;
+                    self.token_input.clear();
+                    self.wants_check = true;
+                }
+                // Opened for the password: a proved one moves on like a checked token.
+                Polled::Password if self.report().is_some() => self.step = Step::Access,
+                Polled::Password => self.wants_check = true,
+                Polled::Nothing => {}
             }
         }
         if let Check::Running { token, task } = &mut self.check {
@@ -475,18 +481,22 @@ impl Wizard {
     }
 
     /// The password the connection is saved with: GitBucket's only, when kept; the one the
-    /// one-step sign-in proved, or typed alone when the step opened for it, or else the stored one.
+    /// one-step sign-in or the password check proved, or else the stored one. A typed password
+    /// GitBucket did not accept is never saved: a refused one would only fail every image again.
     fn password(&self) -> Option<String> {
         if self.kind != ProviderKind::GitBucket || !self.keeps_password {
             return None;
-        }
-        if self.for_password && !self.password_input.is_empty() {
-            return Some(self.password_input.clone());
         }
         if let Some(password) = &self.one_step.password {
             return Some(password.clone());
         }
         self.existing.as_ref().and_then(|connection| connection.password().map(str::to_owned))
+    }
+
+    /// A password is typed that no sign-in or check proved yet.
+    fn typed_password_is_unproven(&self) -> bool {
+        !self.password_input.is_empty()
+            && self.one_step.password.as_deref() != Some(self.password_input.as_str())
     }
 
     /// GitBucket's step offers the one-step sign-in with username and password; opened for the
@@ -623,13 +633,6 @@ impl Wizard {
         self.start_check(services);
     }
 
-    /// GitBucket's one-step sign-in with the typed username and password ([`OneStep::start`]).
-    fn start_password_sign_in(&mut self, services: &Services) {
-        if let Some(draft) = self.draft(services) {
-            self.one_step.start(services, &draft, self.password_input.clone());
-        }
-    }
-
     fn start_cli(&mut self, services: &Services, login: CliLogin) {
         let task = services.background.spawn(login.clone().fetch_token());
         self.cli_error = None;
@@ -718,10 +721,10 @@ mod tests {
         assert_eq!(checked("ghp_new", "ghp_new").step, Step::Access);
     }
 
-    /// GitBucket's password: one the sign-in proved, or one typed for the password alone, replaces
-    /// the stored one, which stays otherwise; a typed password the sign-in did not prove (refused,
-    /// or never tried) is not saved; unticking "Keep the password" saves none; other platforms save
-    /// none.
+    /// GitBucket's password: one the sign-in proved, or one typed for the password alone that its
+    /// check proved, replaces the stored one, which stays otherwise; a typed password nothing
+    /// proved (refused, or never tried) is not saved; unticking "Keep the password" saves none;
+    /// other platforms save none.
     #[test]
     fn the_saved_password_is_gitbuckets_typed_or_stored() {
         let stored = review_core::Connection {
@@ -742,7 +745,9 @@ mod tests {
         wizard.one_step.password = None;
         wizard.for_password = true;
         wizard.password_input = "typed pass".to_owned();
-        assert_eq!(wizard.password().as_deref(), Some("typed pass"));
+        assert_eq!(wizard.password().as_deref(), Some("stored"), "typed alone, unchecked");
+        wizard.one_step.password = Some("typed pass".to_owned());
+        assert_eq!(wizard.password().as_deref(), Some("typed pass"), "typed alone, checked");
         wizard.keeps_password = false;
         assert_eq!(wizard.password(), None, "not kept: neither typed nor stored");
         wizard.password_input.clear();
