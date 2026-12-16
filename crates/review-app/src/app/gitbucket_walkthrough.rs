@@ -36,7 +36,7 @@ use super::ReviewApp;
 use super::scripted_platforms::{Origin, origin};
 use super::walkthrough::{
     app_with, files_tab, has, hover_until_add_comment, open_in_tree, press, press_button,
-    press_role, reads_whole, reads_whole_at, saved_paths, shows, type_into, wait_for_diff,
+    press_role, pump, reads_whole, reads_whole_at, saved_paths, shows, type_into, wait_for_diff,
     wait_until,
 };
 use cv_runtime::route::{PullRequestKey, Route};
@@ -247,6 +247,25 @@ fn a_line_comment_posts_and_shows_on_its_line() {
     wait_until(&mut harness, "the thread in the diff", |harness| {
         harness.query_by_label(LINE_COMMENT).is_some_and(|node| diff.contains_rect(node.rect()))
     });
+
+    // A second comment on the same line joins the thread there, as GitBucket groups them: one
+    // card shows both, while the post is on its way and after the threads load again.
+    hover_until_add_comment(&mut harness, diff, &[0.75]);
+    harness.click_at(harness.get_by_label("Add comment").rect());
+    wait_until(&mut harness, "the second composer", |harness| {
+        harness.query_by_label_contains("Comment on line").is_some()
+    });
+    type_into(&mut harness, "Leave a comment", JOINED);
+    press_button(&mut harness, "Comment");
+    let one_card = |harness: &Harness<'_, ReviewApp>| {
+        let cards = harness.query_all_by_label(LINE_COMMENT).count();
+        assert!(cards <= 1, "one card for the line's thread, not {cards}");
+        cards == 1 && has(harness, JOINED)
+    };
+    wait_until(&mut harness, "both comments in one card", one_card);
+    pump(&mut harness, 2.0);
+    assert!(one_card(&harness), "still one card once the threads loaded again");
+    assert_eq!(calls.comments.lock().unwrap().len(), 2);
 }
 
 /// With the password, the card tells GitBucket's merge state, and a draft offers "Publish" but
@@ -414,6 +433,7 @@ const NOT_CHECKED: &str = "Merge state needs your password";
 const NOT_CHECKED_DETAIL: &str = "GitBucket shows it only on its pages";
 const PASSWORD_LINE: &str = "Line comments need your GitBucket password.";
 const LINE_COMMENT: &str = "Should this name stay public?";
+const JOINED: &str = "It is linked from the docs.";
 const NEEDS: &str = "Signed-in browsers only: open it in the browser, or add your password";
 const PASSWORD_HINT: &str = "Your GitBucket password";
 
@@ -583,14 +603,29 @@ impl Script for GitBucketScript {
         let Some(anchor) = &thread.anchor else {
             return Ok(general_comment("5", &thread.body));
         };
-        // As GitBucket's provider reads a comment on a line: a reply, no resolving.
+        // As GitBucket's provider answers: a comment on a line that has a thread joins it (GitBucket
+        // groups them by line) and comes back as that thread; a reply, no resolving.
+        let mut threads = self.calls.line_threads.lock().unwrap();
+        let id = (6 + threads.iter().map(|line| line.comments.len()).sum::<usize>()).to_string();
+        let new = general_comment(&id, &thread.body).comments.remove(0);
+        let same_line = |line: &&mut ReviewThread| {
+            line.anchor.as_ref().is_some_and(|on| {
+                (&on.path, on.old_line, on.new_line)
+                    == (&anchor.path, anchor.old_line, anchor.new_line)
+            })
+        };
+        if let Some(line) = threads.iter_mut().find(same_line) {
+            line.comments.push(new);
+            return Ok(line.clone());
+        }
         let line = ReviewThread {
-            id: "line:6".to_owned(),
+            id: format!("line:{id}"),
             anchor: Some(anchor.clone()),
             can_reply: true,
-            ..general_comment("6", &thread.body)
+            comments: vec![new],
+            ..general_comment(&id, &thread.body)
         };
-        self.calls.line_threads.lock().unwrap().push(line.clone());
+        threads.push(line.clone());
         Ok(line)
     }
 

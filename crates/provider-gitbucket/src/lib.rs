@@ -217,7 +217,7 @@ impl Provider for GitBucketProvider {
     }
 
     fn comment_actions(&self, thread: &ReviewThread) -> CommentActions {
-        comments::actions(thread)
+        comments::actions(thread, self.capabilities.line_comments)
     }
 
     fn thread_page_suffix(&self, thread: &ReviewThread) -> Option<String> {

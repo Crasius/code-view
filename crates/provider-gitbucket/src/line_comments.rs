@@ -1,6 +1,7 @@
 //! Comments on a pull request's diff lines, which GitBucket's API lacks: read from the
 //! conversation page ([`conversation`]) and written with the forms its diff uses (measured on
-//! 4.48.0, the prefix instance and master), with the connection's web session ([`WebSession`]).
+//! 4.48.0, the prefix instance and master), with the connection's web session
+//! ([`crate::web::session::WebSession`]).
 //!
 //! - Reading: the page lists the line comments of the pull request's commits grouped as GitBucket
 //!   shows them, by file and original line, and the comments on a whole commit. Each group is a
@@ -133,7 +134,8 @@ async fn thread(
     Ok(ReviewThread {
         id,
         status: ThreadStatus::Active,
-        can_reply: anchor.is_some() && !is_outdated,
+        // Replies are forms, which need the password; a public page reads without it.
+        can_reply: anchor.is_some() && !is_outdated && client.connection().password().is_some(),
         anchor,
         is_outdated,
         origin: None,

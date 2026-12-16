@@ -175,10 +175,11 @@ fn is_web_thread(thread_id: &str) -> bool {
     thread_id.starts_with(LINE_PREFIX) || thread_id.starts_with(COMMIT_PREFIX)
 }
 
-/// Edit and delete for the comments this provider listed; nothing for threads the app made up
-/// while a post is on its way.
-pub(crate) fn actions(thread: &ReviewThread) -> CommentActions {
-    if thread.id.starts_with(THREAD_PREFIX) || is_web_thread(&thread.id) {
+/// Edit and delete for the comments this provider listed (line comments only with the password
+/// their forms need, `has_web_session`); nothing for threads the app made up while a post is on
+/// its way.
+pub(crate) fn actions(thread: &ReviewThread, has_web_session: bool) -> CommentActions {
+    if thread.id.starts_with(THREAD_PREFIX) || (has_web_session && is_web_thread(&thread.id)) {
         CommentActions::EDIT_AND_DELETE
     } else {
         CommentActions::NONE

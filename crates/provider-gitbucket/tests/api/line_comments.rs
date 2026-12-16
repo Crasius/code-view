@@ -157,6 +157,29 @@ async fn line_comments_read_from_the_page_with_the_session() {
     );
 }
 
+/// A public repository's page reads without a session, so its line comments show without the
+/// password; replies, edits and deletes are its forms, which need it, and are not offered.
+#[tokio::test]
+async fn a_public_page_shows_line_comments_without_a_password() {
+    let server = MockServer::start().await;
+    accounts(&server, "octo").await;
+    sign_in(&server, 0).await;
+    pull_request(&server).await;
+    Mock::given(method("GET"))
+        .and(path(web("/pull/1")))
+        .respond_with(html(support::page("web/pull_anonymous_4.48.0")))
+        .mount(&server)
+        .await;
+    let provider = support::with_password(&server, None);
+
+    let threads = provider.threads(REPO, 1).await.expect("threads");
+    assert_eq!(threads.len(), 3, "{threads:?}");
+    for thread in &threads {
+        assert!(thread.anchor.is_some() && !thread.can_reply, "{thread:?}");
+        assert_eq!(provider.comment_actions(thread), review_core::provider::CommentActions::NONE);
+    }
+}
+
 /// The user's own comments show their own Markdown, read once from their editor and kept while
 /// the page shows them unchanged.
 #[tokio::test]
