@@ -10,10 +10,11 @@
 //! | overview | `reach:{what}:{s}`, then the `found:{key}:{what}:{s}` it names | `repositories.rs` (`reachable`), then `GET /repos/{key}/pulls` each |
 //!
 //! `{s}` is the state filter, `{what}` the role: `all`, `created` (`author={login}`) or `review`
-//! (`assigned={login}`: GitBucket's assignees are its reviewers, so a review request is an assignment, as
-//! `PullRequestScope::ReviewRequested` reads where a platform has none). A role needs the login,
-//! so its units need a token and fail alone without one. The repository page's "Reviewed by"
-//! adds nothing: GitBucket has no reviews, the page narrows its rows on the client.
+//! (`assigned={login}`: GitBucket's assignees are its reviewers, so a review request is an
+//! assignment, as `PullRequestScope::ReviewRequested` reads where a platform has none). A role
+//! needs the login, so its units need a token and fail alone without one. The repository page's
+//! "Reviewed by" asks nothing more: the page narrows its rows on the client to that person's
+//! assignments.
 //!
 //! - The reach answers no rows and names one `found:` unit per repository it reaches, at most
 //!   [`MAX_REPOSITORIES`] (ours); its answer is full, so a repository it no longer reaches leaves

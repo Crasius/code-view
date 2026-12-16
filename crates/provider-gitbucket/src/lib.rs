@@ -9,8 +9,9 @@
 //! (`line_comments.rs`), the merge state before a merge and marking a draft ready
 //! (`pull_requests/web.rs`), adding and removing assignees (`pull_requests/assignees.rs`).
 //! GitBucket has no reviews: its assignees are the reviewers, without votes, read through the API
-//! with or without a password. Without a password the [`Capabilities`] keep those writes off and point to the
-//! password (`needs_password`); line comments of a public repository still show. What neither
+//! with or without a password. Without a password the [`Capabilities`] keep those writes off
+//! (`needs_password`, which the line comments, the draft and the merge state point to; the
+//! assignees just show read only); line comments of a public repository still show. What neither
 //! offers is refused with [`ProviderError::Unsupported`] and hidden: votes, resolving, marking a
 //! pull request a draft after opening, auto-merge, CI jobs and logs.
 //!
