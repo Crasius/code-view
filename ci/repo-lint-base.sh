@@ -3,9 +3,10 @@
 # Only RL002 depends on a base revision: the length allowlist may not grow against it
 # (tools/repo-lint/README.md). Every other rule checks the whole tree in every run.
 # A merge request or pull request compares with its base: LINT_BASE (GitHub's pull request base),
-# else GitLab's merge request diff base. Every other pipeline (a push to main, a tag, a run by hand)
-# compares with every version of the allowlist on the first-parent line of HEAD: the commit before
-# the push alone would let a raise through that an earlier red or cancelled push brought in.
+# else GitLab's merge request diff base. Main's fallback child pipeline (a push to main that no green
+# merge request pipeline tested, ci/main-gate.sh) compares with every version of the allowlist on
+# the first-parent line of HEAD: the commit before the push alone would let a raise through that an
+# earlier red or cancelled push brought in.
 # The first run checks everything; the others only the allowlist. repo-lint exits 2 on a base it
 # cannot read. Needs the full history (GIT_DEPTH 0 in ci/checks.yml, lint; fetch-depth 0 on GitHub).
 set -eu

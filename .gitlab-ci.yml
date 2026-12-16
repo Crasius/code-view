@@ -1,18 +1,17 @@
 # Code View CI/CD on the project's GitLab instance (docs/release.md, Pipelines).
-# The one runner is shared and busy, so a pipeline runs only what verifies something not yet
-# verified.
-# Merge requests: lint (scripts/check-rust.sh) and test (the tests the change needs,
-# scripts/affected-tests.sh) side by side on Linux when a cargo input changed (.rust-inputs,
-# ci/checks.yml), supply-chain when the dependency set changed, the Linux x64 release build when a
-# release input changed (.release-inputs), and a secret scan always. The other platforms' builds
-# wait for a manual start.
-# main: every push runs the checks with every test and writes the build caches. No release build:
-# the tag builds its own.
+# Every input is compiled once (docs/decisions.md, D-0004): the one runner is shared and busy, so a
+# pipeline runs only what verifies something not yet verified.
+# Merge requests are the one gate: lint, every test and the heap measurements side by side on Linux
+# when a cargo input changed (.rust-inputs, ci/checks.yml), supply-chain when the dependency set
+# changed, and a secret scan always. They write the build caches the next merge requests read.
+# A push to main compiles nothing: main-gate checks that the pushed tree is the tree a green merge
+# request pipeline tested (ci/main-gate.sh); a push it cannot match to one gets the full checks in a
+# child pipeline.
 # A scheduled pipeline runs supply-chain alone: advisories appear without a commit.
-# A protected tag vX.Y.Z runs the checks and the release build of every platform, checks each build
-# against the attestation of GitHub's release of the same tag and publishes one attested archive per
-# platform to Creative Downloads (cdl). The instance's only runner is Linux amd64, so the macOS,
-# Windows and Linux arm64 builds are cross-builds.
+# A protected tag vX.Y.Z builds nothing: GitHub's release workflow builds and attests the five
+# platforms, and creative-downloads publishes GitHub's attested archives to Creative Downloads (cdl).
+# A run by hand (web, API) offers the five release builds for a manual start, the reproducibility
+# audit against GitHub's bytes (docs/release.md, Cross-forge test); no release uses them.
 
 workflow:
   # A new push to a merge request or a branch cancels its running pipeline, jobs that started
@@ -25,17 +24,11 @@ workflow:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       when: never
     - if: $CI_COMMIT_TAG
-    # Before main's rule, so that a schedule writes no cache.
     - if: $CI_PIPELINE_SOURCE == "schedule"
     # A branch with an open merge request runs as the merge request pipeline, not twice.
     - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
       when: never
-    # The pipelines of the protected branch main alone write the build caches: a push and a run by
-    # hand. Every other pipeline only restores them (CACHE_POLICY in ci/checks.yml; docs/release.md,
-    # Build cache).
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
-      variables:
-        CACHE_POLICY: pull-push
     - if: $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
 
 stages: [test, build, release]
@@ -52,81 +45,54 @@ include:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/ && $CI_COMMIT_REF_PROTECTED == "true"
 
 # ---------------- test ----------------
-# The check jobs are in ci/checks.yml.
+# The check jobs are in ci/checks.yml; they run in merge requests and in main-checks' fallback.
+
+# A push to main: the tested tree, not a new test run. main-gate compares the pushed commit's tree
+# with its second parent's (the merge request head) and asks GitLab whether that merge request was
+# merged as this commit on a green pipeline of that head (ci/main-gate.sh). It writes the child
+# pipeline main-checks runs: one job that names the merge request pipeline when it matched, the
+# full checks of ci/checks.yml when it could not (a direct push, a merge of no merge request, an
+# API that refused the job token). A tree that differs from the head's fails here, loudly.
+# A dynamic child pipeline because only a job can find that out; rules are decided before any job
+# runs. The zigbuild image brings git, curl and python3; GIT_DEPTH 2 reaches the parents.
+main-gate:
+  stage: test
+  image: $ZIGBUILD_IMAGE
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    GIT_DEPTH: "2"
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - sh ci/main-gate.sh main-checks.yml
+  artifacts:
+    expire_in: 7 days
+    paths: [main-checks.yml]
+
+main-checks:
+  stage: test
+  needs: [main-gate]
+  rules: !reference [main-gate, rules]
+  trigger:
+    include:
+      - artifact: main-checks.yml
+        job: main-gate
+    # main's pipeline takes the child's result.
+    strategy: depend
 
 # ---------------- build ----------------
-# After the test stage, so that a red commit spends no build time. Every platform on a tag and by
-# hand; a merge request builds Linux x64 by itself only when what a release build adds to the checks
-# changed (.release-inputs), and offers every platform for a manual start when a cargo or release
-# input changed; a push to main builds nothing, since the release tag's pipeline builds and
-# publishes its own (docs/release.md, Cut a release).
-# What a release build checks beyond lint and test: the dependency set and its licenses
-# (cargo-about stops on a license outside ci/about.toml), the release profile, the build scripts,
-# the files ci/build-release.sh reads and the code only a release build compiles. A code change
-# compiles in lint and test already; build-linux-x64 waits for a manual start then (8 to 13
-# minutes, measured 2026-11-22 to 24).
-.release-inputs:
-  # The manifests (versions, the release profile), the lockfile, the toolchain and cargo's
-  # configuration.
-  - Cargo.toml
-  - Cargo.lock
-  - crates/*/Cargo.toml
-  - tools/*/Cargo.toml
-  - rust-toolchain.toml
-  - .cargo/**/*
-  # Build scripts and what they read: review-app's icon (Windows resource; the macOS bundle's
-  # .icns, the window icons main.rs embeds).
-  - crates/*/build.rs
-  - crates/review-app/assets/icon/**/*
-  # Shipped code under cfg(not(debug_assertions)), which no debug build compiles:
-  # `git grep -l debug_assertions -- 'crates/*.rs'` minus the test-only files.
-  - crates/review-app/src/main.rs
-  - crates/review-app/src/app.rs
-  # The pipeline and the release scripts with what they read: the macOS bundle, the notices'
-  # licenses and the example that prints the grammars' notices.
-  - .gitlab-ci.yml
-  - ci/checks.yml
-  - ci/build-release.sh
-  - ci/release-env.sh
-  - ci/release-job.sh
-  - ci/package-release.sh
-  - ci/notices.sh
-  - scripts/bundle-macos.sh
-  - ci/install-build-deps.sh
-  - ci/about.*
-  - crates/cv-base/assets/Phosphor-LICENSE-MIT.txt
-  - crates/review-grammars/grammars/csharp-license.txt
-  - crates/review-grammars/examples/grammar_notices.rs
-  # GitHub's release workflow builds the same commit and attests its files (docs/release.md); the
-  # cross-forge test decides which platforms have equal bytes (ci/release-env.sh, REPRODUCED).
-  - .github/workflows/release.yml
-  - ci/github-build.sh
-  - ci/release-manifest.sh
-  - ci/release-guard.sh
-  # Every build checks that CHANGELOG.md has the version's section; both release jobs print it.
-  - ci/release-notes.sh
-  # Job creative-downloads checks GitLab's builds against GitHub's attestation and publishes.
-  - ci/verify-release.sh
-
+# The reproducibility audit: GitLab's own release build of each platform, by hand in a pipeline run
+# by hand (glab ci run -b main), to compare its bytes with GitHub's (docs/release.md, Cross-forge
+# test). No release reads them: GitHub builds and attests every release (creative-downloads).
 # The one build entry point of both forges (ci/release-job.sh): it sets what the bytes depend on,
 # stops when ci/checks.yml disagrees, and refuses a tag outside the fixed root path. The artifacts
-# are dist/<platform>/ and dist/release/ with the archive, which the release stage checks against
-# GitHub's attestation, and its checksum fragment.
+# are dist/<platform>/ and dist/release/ with the archive and its checksum fragment.
 .release-build:
   stage: build
   extends: .rust
   rules:
-    - if: $CI_COMMIT_TAG || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        paths: !reference [.rust-inputs]
-        compare_to: refs/heads/main
-      when: manual
-      allow_failure: true
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        paths: !reference [.release-inputs]
-        compare_to: refs/heads/main
+    - if: $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
       when: manual
       allow_failure: true
   script:
@@ -137,12 +103,6 @@ include:
 
 build-linux-x64:
   extends: .release-build
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        paths: !reference [.release-inputs]
-        compare_to: refs/heads/main
-    - !reference [.release-build, rules]
   variables:
     PLATFORM: linux-x64
 
@@ -167,16 +127,17 @@ build-windows-arm64:
     PLATFORM: windows-arm64
 
 # ---------------- release ----------------
-# Waits for GitHub's release of the same tag, checks every build against its attestation, and
-# publishes one attested archive per platform (docs/release.md, Cut a release). The zigbuild image
-# brings curl, tar, unzip, sha256sum, git and python3, which the installers, the checks and the
-# release notes need. The timeout (ours) holds the wait for GitHub (wait_minutes in
-# ci/verify-release.sh) and the upload.
+# The tag pipeline's only job. Waits for GitHub's release of the same tag, downloads its archives,
+# checks each against GitHub's attestation (ci/verify-release.sh writes dist/publish/<platform>/ and
+# provenance.json) and publishes them (docs/release.md, Cut a release). It needs no job: the tag's
+# commit was tested in its merge request. The zigbuild image brings curl, tar, unzip, sha256sum,
+# git and python3, which the installers, the checks and the release notes need. The timeout (ours)
+# holds the wait for GitHub (wait_minutes in ci/verify-release.sh) and the upload.
 creative-downloads:
   stage: release
   extends: [.cdl, .release-tag]
   image: $ZIGBUILD_IMAGE
-  needs: [lint, test, secret-scan, supply-chain, build-linux-x64, build-linux-arm64, build-macos, build-windows-x64, build-windows-arm64]
+  needs: []
   interruptible: false
   resource_group: creative-downloads
   timeout: 45 minutes
