@@ -21,7 +21,8 @@
 //! asks once more. Without a password, or with one GitBucket refused, the image comes back as
 //! [`Body::NeedsPassword`]. The token goes to the API root only, the cookie only to the web root
 //! and only on the first request (never across a redirect), and both only where credentials may
-//! travel ([`image::may_carry_credentials`]: https, or this computer).
+//! travel ([`image::may_carry_credentials`]: https, or this computer). A server reached over
+//! plain http on another machine gets its images asked anonymously; a private one says why.
 //!
 //! [`session`]: crate::session
 
@@ -35,6 +36,10 @@ use review_core::{ProviderError, Result};
 
 use crate::client::GitBucketClient;
 use crate::session::{Cookie, Session, refused_problem};
+
+/// Why a private image of a server reached over plain http does not load.
+const PLAIN_HTTP: &str = "GitBucket shows this image to signed-in browsers only, and Code View \
+                          sends the token and password for images over https only";
 
 /// The connection's credentials for one image request.
 struct OwnHost<'a> {
@@ -87,6 +92,17 @@ pub(crate) async fn fetch(
         ProviderError::Local(format!("'{url}' is not a valid address: {error}"))
     })?;
     let url = rebased_attachment(&web, repo, &asked).unwrap_or(asked);
+    let own = OwnHost { web: &web, token: None, cookie: None };
+    if !own.is_own(&url) {
+        return image::fetch(url.as_str(), accept, limit, known, &own).await;
+    }
+    if !image::may_carry_credentials(&url) {
+        let body = image::fetch(url.as_str(), accept, limit, known, &own).await?;
+        return match body {
+            Body::Private => Err(ProviderError::Unsupported(PLAIN_HTTP.to_owned())),
+            other => Ok(other),
+        };
+    }
     let token = client.connection().token();
     if token.is_some()
         && let Some(api) = raw_api_url(&web, &url)
@@ -97,10 +113,6 @@ pub(crate) async fn fetch(
             other => return other,
         }
     }
-    let own = OwnHost { web: &web, token: None, cookie: None };
-    if !own.is_own(&url) || !image::may_carry_credentials(&url) {
-        return image::fetch(url.as_str(), accept, limit, known, &own).await;
-    }
     let current = client.session().current().await;
     let first = with_cookie(&web, &url, current.as_ref(), limit, known).await?;
     if !matches!(first, Body::Private) || token.is_none() {
@@ -109,7 +121,9 @@ pub(crate) async fn fetch(
     match client.session().renew(client, current.as_ref()).await? {
         Session::SignedIn(cookie) => with_cookie(&web, &url, Some(&cookie), limit, known).await,
         Session::NoPassword => Ok(Body::NeedsPassword { refused: None }),
-        Session::Refused => Ok(Body::NeedsPassword { refused: Some(Box::new(refused_problem())) }),
+        Session::Refused => {
+            Ok(Body::NeedsPassword { refused: Some(Box::new(refused_problem(client.web_root()))) })
+        }
     }
 }
 

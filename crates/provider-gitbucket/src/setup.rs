@@ -17,7 +17,6 @@ use review_core::setup::{
 use review_core::{ProviderError, Result};
 
 use crate::client::GitBucketClient;
-use crate::dto::GroupDto;
 use crate::repositories;
 
 /// Where to make a token on the host at `base_url`: the account's Applications page when the login
@@ -87,17 +86,14 @@ pub(crate) async fn inspect(client: &GitBucketClient) -> Result<AccessReport> {
 
 /// The user's own account, every organization the host lists (`GET /organizations`, the groups
 /// the user sees in GitBucket), then every other user whose private repositories the user reaches
-/// (collaborations, found as [`repositories::everything`] finds them), each kind by name.
+/// (collaborations, found by [`repositories::walk`]), each kind by name.
 pub(crate) async fn discover(client: &GitBucketClient) -> Result<Vec<ScopeCandidate>> {
-    let login = client.login().await?;
-    let (mut groups, reached) = tokio::try_join!(
-        client.get_json::<Vec<GroupDto>>("/organizations"),
-        repositories::everything(client),
-    )?;
+    let repositories::Walk { repositories: reached, login, mut groups, .. } =
+        repositories::walk(client).await?;
     groups.sort_by_key(|group| group.login.to_lowercase());
     let mut collaborations: Vec<String> = Vec::new();
     for repository in reached.iter().filter(|repository| repository.private) {
-        let owner = repository.full_name.split('/').next().unwrap_or_default();
+        let owner = repositories::owner_of(repository);
         let is_known = owner.eq_ignore_ascii_case(&login)
             || groups.iter().any(|group| group.login.eq_ignore_ascii_case(owner))
             || collaborations.iter().any(|known| known.eq_ignore_ascii_case(owner));

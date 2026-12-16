@@ -140,8 +140,9 @@ async fn roles_filter_by_the_login() {
 }
 
 /// Without chosen owners the overview walks every owner the host names (no route lists a user's
-/// collaborations), each repository once, closest first: the user's own, other private ones (a
-/// group's, `root/x` that the user collaborates on), then other public ones.
+/// collaborations) and reaches, each once and closest first, the user's own repositories, those of
+/// the user's groups and other private ones (`root/x`, a collaboration); another owner's public
+/// repository is left to the repository search.
 #[tokio::test]
 async fn the_overview_finds_own_group_and_collaboration_repositories() {
     let (server, provider) = support::start().await;
@@ -151,6 +152,10 @@ async fn the_overview_finds_own_group_and_collaboration_repositories() {
                 "html_url": format!("https://example.com/{full_name}"), "default_branch": "main" })
     };
     api("GET", "/organizations")
+        .respond_with(ok_json(json!([{ "login": "acme", "description": "Acme" }])))
+        .mount(&server)
+        .await;
+    api("GET", &format!("/users/{LOGIN}/orgs"))
         .respond_with(ok_json(json!([{ "login": "acme", "description": "Acme" }])))
         .mount(&server)
         .await;
@@ -180,9 +185,8 @@ async fn the_overview_finds_own_group_and_collaboration_repositories() {
         [
             "found:octo/tools:created:open",
             "found:acme/app:created:open",
-            "found:root/x:created:open",
             "found:acme/site:created:open",
-            "found:root/demo:created:open",
+            "found:root/x:created:open",
         ]
     );
     assert_eq!(rows(answer).rows, [] as [review_core::PullRequestSummary; 0]);
@@ -195,6 +199,8 @@ async fn the_overview_finds_own_group_and_collaboration_repositories() {
         .map(|repository| repository.key)
         .collect();
     assert_eq!(listed, ["root/x"], "a collaboration is found by name");
+    let public = provider.list_repositories(Some("demo")).await.expect("listed");
+    assert_eq!(public.len(), 1, "the search finds another owner's public repository too");
 
     let scopes: Vec<(String, ScopeKind)> = provider
         .discover_scopes()

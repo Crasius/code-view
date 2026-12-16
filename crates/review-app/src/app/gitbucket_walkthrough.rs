@@ -8,7 +8,8 @@
 //! menu, no auto-merge on the blocked pull request and no "Add comment" on diff lines; while a
 //! general comment posts, the labels can be edited, the header offers "Close" and the merge button
 //! merges. Pull request 3 embeds an attachment GitBucket shows to signed-in browsers only: with no
-//! password saved, its card offers "Add password", which leads to the password field.
+//! password saved, its card offers "Add password", which leads to the password field. Pull request
+//! 4 embeds two whose sign-in GitBucket refused: the access banner says so once.
 //! `cargo test -p review-app --bin CodeView app::gitbucket_walkthrough`
 
 use std::sync::{Arc, LazyLock, Mutex};
@@ -20,9 +21,9 @@ use egui_kittest::kittest::{AccessKitNode, NodeT, Queryable};
 use review_core::http::image::{Body, Validators};
 use review_core::listing::ListAsk;
 use review_core::{
-    Capabilities, Connection, GitRemote, MergeOptions, MergeStatus, MergeStrategy, NewThread,
-    ProviderKind, PullRequestDetail, PullRequestSummary, Result, ReviewThread, RunningLogs,
-    ThreadComment, ThreadStatus,
+    AccessProblem, Capabilities, Connection, GitRemote, MergeOptions, MergeStatus, MergeStrategy,
+    NewThread, ProblemAction, ProviderKind, PullRequestDetail, PullRequestSummary, Result,
+    ReviewThread, RunningLogs, ThreadComment, ThreadStatus,
 };
 
 use super::ReviewApp;
@@ -34,7 +35,7 @@ use super::walkthrough::{
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_services::self_review;
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{ScratchDir, samples};
+use cv_testkit::{Clicks, ScratchDir, samples};
 
 const CONNECTION: &str = "gb";
 const BASE_URL: &str = "https://git.example.com/gitbucket";
@@ -42,6 +43,12 @@ const REPOSITORY: &str = "acme/site";
 const COMMENT: &str = "Please keep the old name working.";
 const ATTACHMENT: &str =
     "https://git.example.com/gitbucket/acme/site/_attached/179741190734233a55d3pUq";
+/// Two attachments whose sign-in GitBucket refused.
+const REFUSED: [&str; 2] = [
+    "https://git.example.com/gitbucket/acme/site/_attached/1797412251781Kz1tof5Zyr",
+    "https://git.example.com/gitbucket/acme/site/_attached/1797412704352oTUkKiqjIE",
+];
+const REFUSED_TITLE: &str = "GitBucket refused the password saved for this connection.";
 
 /// What GitBucket's API can do, as the provider declares it.
 static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
@@ -193,6 +200,32 @@ fn a_private_attachment_leads_to_the_password_field() {
     });
 }
 
+/// A password GitBucket refused while two images signed in: the access banner says so once, with
+/// GitBucket's sign-in page as a way on; both cards name the refusal, and "Add password" opens the
+/// connection's sign-in step.
+#[test]
+fn a_refused_password_is_reported_once_with_its_fix() {
+    let scratch = ScratchDir::new("gitbucket-refused");
+    let (mut harness, _calls) = start(&scratch);
+    open(&mut harness, 4);
+    let banner = format!("Acme GitBucket: {REFUSED_TITLE}");
+    wait_until(&mut harness, "both cards and the banner", |harness| {
+        harness.query_all_by_label(&format!("{REFUSED_TITLE} · git.example.com")).count() == 2
+            && has(harness, &banner)
+    });
+    assert_eq!(harness.state().services.providers.issues().all().len(), 1, "one problem");
+    let ways = harness.query_all_by_role_and_label(Role::Button, "Sign in on GitBucket").count();
+    assert_eq!(ways, 1, "one banner for both images");
+
+    let add = harness.get_all_by_role_and_label(Role::Button, "Add password").next();
+    harness.click_at(add.expect("the first card's Add password").rect());
+    wait_until(&mut harness, "the sign-in step", |harness| {
+        harness.state().route == Route::Settings
+            && has(harness, "Fix the sign-in of Acme GitBucket")
+            && shows(harness, "Password (optional)")
+    });
+}
+
 fn start(scratch: &ScratchDir) -> (Harness<'static, ReviewApp>, Arc<Calls>) {
     let calls = Arc::new(Calls::default());
     let script_calls = calls.clone();
@@ -279,6 +312,11 @@ impl Script for GitBucketScript {
             summary: summary(number),
             description: if number == 3 {
                 format!("The new page:\n\n![shot]({ATTACHMENT})")
+            } else if number == 4 {
+                format!(
+                    "Before:\n\n![before]({})\n\nAfter:\n\n![after]({})",
+                    REFUSED[0], REFUSED[1]
+                )
             } else {
                 "Renames the page and keeps the old route.".to_owned()
             },
@@ -313,7 +351,8 @@ impl Script for GitBucketScript {
         Ok(())
     }
 
-    /// GitBucket's provider without a password, for an attachment only a session may see.
+    /// GitBucket's provider for attachments only a session may see: with a password it refused,
+    /// or without one.
     async fn fetch_image(
         &self,
         _repo: &str,
@@ -321,6 +360,20 @@ impl Script for GitBucketScript {
         _limit: u64,
         _known: &Validators,
     ) -> Result<Body> {
+        if REFUSED.contains(&url) {
+            let problem = AccessProblem {
+                status: 401,
+                title: REFUSED_TITLE.to_owned(),
+                fix: "Enter your current GitBucket password in the connection's sign-in step."
+                    .to_owned(),
+                actions: vec![ProblemAction {
+                    label: "Sign in on GitBucket".to_owned(),
+                    url: format!("{BASE_URL}/signin"),
+                    organization: None,
+                }],
+            };
+            return Ok(Body::NeedsPassword { refused: Some(Box::new(problem)) });
+        }
         assert_eq!(url, ATTACHMENT, "the attachment as written");
         Ok(Body::NeedsPassword { refused: None })
     }

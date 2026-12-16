@@ -1,6 +1,6 @@
 //! Images: repository files through the API with the token, attachments and avatars through a web
 //! session the provider signs in for with the connection's password. Answers recorded from
-//! GitBucket 4.48.0 (`tmp/gitbucket-facts.md` of the main checkout, Images).
+//! GitBucket 4.48.0, as the provider's `images` and `session` modules describe them.
 
 use std::time::Duration;
 

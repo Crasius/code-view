@@ -120,8 +120,9 @@ fn signed_in(answer: &FormAnswer, web_root: &str) -> Option<String> {
     (!pairs.is_empty()).then(|| pairs.join("; "))
 }
 
-/// Why the saved password opened no session, for the image's card and the access banner.
-pub(crate) fn refused_problem() -> review_core::AccessProblem {
+/// Why the saved password opened no session, for the image's card and the access banner, with
+/// GitBucket's sign-in page on `web_root` to try the password in the browser.
+pub(crate) fn refused_problem(web_root: &str) -> review_core::AccessProblem {
     review_core::AccessProblem {
         status: 401,
         title: "GitBucket refused the password saved for this connection.".to_owned(),
@@ -129,7 +130,11 @@ pub(crate) fn refused_problem() -> review_core::AccessProblem {
               attached in private repositories need it. Accounts that sign in through single \
               sign-on have no GitBucket password; open such images in the browser."
             .to_owned(),
-        actions: Vec::new(),
+        actions: vec![review_core::ProblemAction {
+            label: "Sign in on GitBucket".to_owned(),
+            url: format!("{web_root}/signin"),
+            organization: None,
+        }],
     }
 }
 

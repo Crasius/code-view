@@ -4,6 +4,7 @@
 //! connection only reaches the store when the user saves on the last step.
 
 mod access_step;
+mod chrome;
 mod scope_step;
 mod start_steps;
 mod token_step;
@@ -25,6 +26,7 @@ use super::cli::{CliLogin, CliTools};
 use super::guides;
 use super::host::{self, Hosting, ResolvedHost};
 use super::parts;
+use chrome::{Fix, failed_callout, footer};
 
 /// Pause after the last keystroke before a pasted or typed token is checked.
 const CHECK_DELAY: Duration = Duration::from_millis(600);
@@ -288,7 +290,7 @@ impl Wizard {
         ui.horizontal(|ui| {
             let title = match &self.existing {
                 Some(connection) if self.problem.is_some() => {
-                    format!("Fix the token of {}", connection.name)
+                    format!("Fix the sign-in of {}", connection.name)
                 }
                 Some(connection) => format!("Edit {}", connection.name),
                 None if self.is_first_run => "Welcome to Code View".to_owned(),
@@ -664,63 +666,11 @@ impl Wizard {
     }
 }
 
-/// What the user asked for to fix the token.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fix {
-    /// Check the same token again.
-    Recheck,
-    /// Back to the token step with an empty field.
-    NewToken,
-}
-
-/// Why the check failed: the problem's title and fix over the error, else the error alone, with a
-/// new token, a paste button when `offers_paste` (the token step leaves it out: its field is right
-/// there) and a retry.
-fn failed_callout(
-    ui: &mut Ui,
-    failure: &Failure,
-    fix_url: &str,
-    offers_paste: bool,
-) -> Option<Fix> {
-    let (title, body) = match &failure.problem {
-        Some(problem) => (problem.title.as_str(), format!("{}\n{}", problem.fix, failure.message)),
-        None => ("The token could not be checked", failure.message.clone()),
-    };
-    let mut fix = None;
-    parts::callout(ui, parts::Tone::Error, title, &body, |ui| {
-        parts::open_button(ui, true, "Create a new token", fix_url);
-        if offers_paste
-            && buttons::secondary_icon(ui, icons::CLIPBOARD_TEXT, "Paste a new token").clicked()
-        {
-            fix = Some(Fix::NewToken);
-        }
-        if buttons::secondary_icon(ui, icons::ARROW_CLOCKWISE, "Try again").clicked() {
-            fix = Some(Fix::Recheck);
-        }
-    });
-    fix
-}
-
-/// Back on the left, the step's actions on the right.
-fn footer(ui: &mut Ui, back: Option<&mut bool>, add_actions: impl FnOnce(&mut Ui)) {
-    ui.add_space(theme::style::SPACE_XL);
-    parts::divider(ui);
-    ui.add_space(theme::style::SPACE_M);
-    ui.horizontal(|ui| {
-        if let Some(back) = back
-            && buttons::secondary_icon(ui, icons::ARROW_LEFT, "Back").clicked()
-        {
-            *back = true;
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), add_actions);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use review_core::{AccessReport, ProviderKind, UserIdentity};
 
-    use super::{Check, CliTools, Step, Wizard};
+    use super::{Check, CliTools, EditStart, Step, Wizard};
     use cv_runtime::background::Task;
 
     /// The wizard at the sign-in step with `typed` in the token field, while the token `checked`
@@ -743,6 +693,32 @@ mod tests {
     #[test]
     fn a_working_token_moves_on_to_its_access() {
         assert_eq!(checked("ghp_new", "ghp_new").step, Step::Access);
+    }
+
+    /// GitBucket's password: a typed one replaces the stored one, which stays otherwise and goes on
+    /// "Forget"; other platforms save none.
+    #[test]
+    fn the_saved_password_is_gitbuckets_typed_or_stored() {
+        let stored = review_core::Connection {
+            id: "gb-1".to_owned(),
+            name: "Team".to_owned(),
+            kind: ProviderKind::GitBucket,
+            base_url: "https://git.example.com".to_owned(),
+            organizations: Vec::new(),
+            token: Some("token".to_owned()),
+            password: Some("stored".to_owned()),
+        };
+        let mut wizard = Wizard::edit(&stored, CliTools::default(), EditStart::Token);
+        assert_eq!(wizard.password().as_deref(), Some("stored"));
+        wizard.password_input = "typed pass".to_owned();
+        assert_eq!(wizard.password().as_deref(), Some("typed pass"));
+        wizard.password_input.clear();
+        wizard.drops_password = true;
+        assert_eq!(wizard.password(), None);
+
+        let github = review_core::Connection { kind: ProviderKind::GitHub, ..stored };
+        let wizard = Wizard::edit(&github, CliTools::default(), EditStart::Token);
+        assert_eq!(wizard.password(), None);
     }
 
     #[test]

@@ -1,17 +1,22 @@
 //! The signed-in user, the repositories a connection reaches, git remotes and branches.
 //!
-//! Which repositories a connection reaches ([`reachable`]), read in `ApiRepositoryControllerBase`
-//! and measured on 4.48.0 with a second user who collaborates on another user's private
-//! repository: `GET /user/repos` and `GET /user/orgs` answer 404 (fixed in 4.49, where
-//! `/user/repos` still names the user's own repositories only), `GET /repositories` names public
-//! repositories only (`getPublicRepositories`), and `GET /users/{owner}/repos` (the same query as
+//! Which repositories a connection reaches, read in `ApiRepositoryControllerBase` and measured on
+//! 4.48.0 with a second user who collaborates on another user's private repository:
+//! `GET /user/repos` and `GET /user/orgs` answer 404 (fixed in 4.49, where `/user/repos` still
+//! names the user's own repositories only), `GET /repositories` names public repositories only
+//! (`getPublicRepositories`), and `GET /users/{owner}/repos` (the same query as
 //! `/orgs/{owner}/repos`) names every repository of one owner, user or group, that the caller may
-//! see: public ones, and private ones of its own, of its groups and those it collaborates on. No
-//! route lists a user's collaborations across owners. So a connection with chosen owners lists
-//! each owner's; one without walks every owner the host names (`GET /users` and
-//! `GET /organizations`), at most [`MAX_OWNERS`], the user first, and orders what it finds by how
-//! close it is: the user's own, then other private ones (groups, collaborations), then other public
-//! ones. An anonymous connection lists the public repositories.
+//! see: public ones, and private ones of its own, of its groups and those it collaborates on (an
+//! administrator sees all). No route lists a user's collaborations across owners.
+//!
+//! So a connection with chosen owners lists each owner's. One without walks every owner the host
+//! names ([`walk`]: `GET /users`, `GET /organizations`, the user's groups from
+//! `GET /users/{login}/orgs`, then one listing per owner, at most [`MAX_OWNERS`], the user and the
+//! groups first): about as many requests as the host has accounts, up to 103. The overview's reach
+//! ([`reachable`]) keeps what the user is a member of: the user's own repositories, those of the
+//! user's groups, and other private ones (collaborations); the repository search ([`list`]) also
+//! keeps other public ones. Both put the closest first. An anonymous connection lists the public
+//! repositories.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -34,62 +39,108 @@ pub(crate) async fn current_user(client: &GitBucketClient) -> Result<UserIdentit
     client.me().await
 }
 
-/// The reachable repositories whose key contains `search` (without regard to case).
+/// The repositories the user sees whose key contains `search` (without regard to case).
 pub(crate) async fn list(
     client: &GitBucketClient,
     search: Option<&str>,
 ) -> Result<Vec<RepositoryInfo>> {
     let needle = search.map(str::trim).filter(|term| !term.is_empty()).map(str::to_lowercase);
-    let repositories = reachable(client).await?;
+    let repositories = match chosen(client).await {
+        Some(repositories) => repositories?,
+        None => walk(client).await?.repositories,
+    };
     let matching = repositories.into_iter().filter(|repository| {
         needle.as_deref().is_none_or(|needle| repository.full_name.to_lowercase().contains(needle))
     });
     Ok(matching.take(MAX_REPOSITORIES).map(mapping::repository).collect())
 }
 
-/// Every repository the connection reaches (module doc), each once.
+/// The repositories the overview reaches (module doc), each once.
 pub(crate) async fn reachable(client: &GitBucketClient) -> Result<Vec<RepositoryDto>> {
-    let chosen: Vec<String> = chosen_owners(client).collect();
-    if !chosen.is_empty() {
-        return repositories_of(client, &chosen).await;
+    if let Some(repositories) = chosen(client).await {
+        return repositories;
     }
-    if !client.has_token() {
-        return client.get_json("/repositories").await;
-    }
-    everything(client).await
+    let walk = walk(client).await?;
+    let members =
+        walk.repositories.iter().filter(|repository| walk.closeness(repository) < OTHER_PUBLIC);
+    Ok(members.cloned().collect())
 }
 
-/// Every repository of every owner the host names that the user sees, closest first (module doc).
-pub(crate) async fn everything(client: &GitBucketClient) -> Result<Vec<RepositoryDto>> {
+/// The repositories of the chosen owners, or the public ones without a token; `None` when the
+/// connection walks every owner.
+async fn chosen(client: &GitBucketClient) -> Option<Result<Vec<RepositoryDto>>> {
+    let chosen: Vec<String> = chosen_owners(client).collect();
+    if !chosen.is_empty() {
+        return Some(repositories_of(client, &chosen).await);
+    }
+    if !client.has_token() {
+        return Some(client.get_json("/repositories").await);
+    }
+    None
+}
+
+/// [`Walk::closeness`] of another owner's public repository.
+const OTHER_PUBLIC: u8 = 3;
+
+/// What a walk over every owner found.
+pub(crate) struct Walk {
+    /// Every repository the user sees, closest first, each once.
+    pub repositories: Vec<RepositoryDto>,
+    pub login: String,
+    /// Every group the host names.
+    pub groups: Vec<GroupDto>,
+    /// The groups the user is a member of.
+    member_of: Vec<String>,
+}
+
+impl Walk {
+    /// 0 for the user's own repository, 1 for one of the user's groups, 2 for another private one
+    /// (a collaboration), [`OTHER_PUBLIC`] for another public one.
+    fn closeness(&self, repository: &RepositoryDto) -> u8 {
+        let owner = owner_of(repository);
+        if owner.eq_ignore_ascii_case(&self.login) {
+            0
+        } else if self.member_of.iter().any(|group| group.eq_ignore_ascii_case(owner)) {
+            1
+        } else if repository.private {
+            2
+        } else {
+            OTHER_PUBLIC
+        }
+    }
+}
+
+pub(crate) fn owner_of(repository: &RepositoryDto) -> &str {
+    repository.full_name.split('/').next().unwrap_or_default()
+}
+
+/// Every repository of every owner the host names that the user sees (module doc).
+pub(crate) async fn walk(client: &GitBucketClient) -> Result<Walk> {
     let login = client.login().await?;
-    let (groups, users) = tokio::try_join!(
+    let member_path = format!("/users/{}/orgs", urlencoding::encode(&login));
+    let (groups, users, member_of) = tokio::try_join!(
         client.get_json::<Vec<GroupDto>>("/organizations"),
         client.get_json::<Vec<UserDto>>("/users"),
+        client.get_json::<Vec<GroupDto>>(&member_path),
     )?;
+    let member_of: Vec<String> = member_of.into_iter().map(|group| group.login).collect();
     let mut owners = vec![login.clone()];
-    for owner in
-        groups.into_iter().map(|group| group.login).chain(users.into_iter().map(|user| user.login))
-    {
+    let names = member_of.iter().cloned().chain(groups.iter().map(|group| group.login.clone()));
+    for owner in names.chain(users.into_iter().map(|user| user.login)) {
         if !owners.iter().any(|known| known.eq_ignore_ascii_case(&owner)) {
             owners.push(owner);
         }
     }
     owners.truncate(MAX_OWNERS);
-    let mut repositories = repositories_of(client, &owners).await?;
-    repositories.sort_by_key(|repository| closeness(repository, &login));
-    Ok(repositories)
-}
-
-/// 0 for the user's own repository, 1 for another private one, 2 for another public one.
-fn closeness(repository: &RepositoryDto, login: &str) -> u8 {
-    let owner = repository.full_name.split('/').next().unwrap_or_default();
-    if owner.eq_ignore_ascii_case(login) {
-        0
-    } else if repository.private {
-        1
-    } else {
-        2
-    }
+    let repositories = repositories_of(client, &owners).await?;
+    let mut walk = Walk { repositories: Vec::new(), login, groups, member_of };
+    let mut ranked: Vec<(u8, RepositoryDto)> = repositories
+        .into_iter()
+        .map(|repository| (walk.closeness(&repository), repository))
+        .collect();
+    ranked.sort_by_key(|(closeness, _)| *closeness);
+    walk.repositories = ranked.into_iter().map(|(_, repository)| repository).collect();
+    Ok(walk)
 }
 
 /// The repositories of `owners` the caller sees, in their order, each once.

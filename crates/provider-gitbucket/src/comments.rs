@@ -12,8 +12,8 @@
 //! comment 200). An HTTP client rejects the first as malformed, waits past the second as an
 //! informational answer, and a status shared with a refusal (401, 403, 404), a rate limit (429) or a
 //! server error (5xx) would read as one. So that one answer says nothing and stays out of the shared
-//! status handling: the `DELETE` is sent bare (no request budget, no rate-limit pause, no retry),
-//! its outcome dropped, and `GET /issues/comments/{id}` decides: 404 means deleted, the comment
+//! status handling: the `DELETE` is sent bare ([`http::send_bare`]: no request budget, no
+//! rate-limit pause, no retry), its outcome dropped, and `GET /issues/comments/{id}` decides: 404 means deleted, the comment
 //! still there means it was not. The read goes out when the `DELETE` answered in any form, or
 //! after [`CONFIRM_AFTER`] without an answer; a comment still there while the `DELETE` has not
 //! answered is read once more after it did or after [`DELETE_WAIT`].
@@ -108,7 +108,7 @@ pub(crate) async fn delete(
 ) -> Result<()> {
     client.require_token("Deleting comments")?;
     let path = comment_path(key, thread_id, comment_id)?;
-    let sent = client.rest(Method::DELETE, &path).timeout(DELETE_WAIT).send();
+    let sent = http::send_bare(client.rest(Method::DELETE, &path).timeout(DELETE_WAIT));
     tokio::pin!(sent);
     let answered = tokio::time::timeout(CONFIRM_AFTER, &mut sent).await.is_ok();
     if is_gone(client, &path).await? {
