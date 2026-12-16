@@ -460,10 +460,14 @@ fn password_section(wizard: &mut Wizard, ui: &mut Ui, host_label: &str) {
 
 /// GitBucket's password: a refused one's problem with GitBucket's own pages, the field, and
 /// whether the connection keeps it for images. Opened for the password, the part from `top` on
-/// scrolls into view and the field takes focus.
+/// scrolls into view and the field takes focus. A newer refusal of a typed password stands in for
+/// the saved one's problem, which would say the same.
 fn password_input(wizard: &mut Wizard, ui: &mut Ui, top: f32) {
-    if let Some(problem) =
-        wizard.problem.as_ref().filter(|problem| problem.credential == Credential::Password)
+    if let Some(problem) = wizard
+        .problem
+        .as_ref()
+        .filter(|problem| problem.credential == Credential::Password)
+        .filter(|_| wizard.one_step.failure.is_none())
     {
         parts::callout(ui, Tone::Error, &problem.title, &problem.fix, |ui| {
             for action in &problem.actions {

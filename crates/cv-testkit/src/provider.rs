@@ -310,6 +310,17 @@ pub trait Script: Send + Sync {
             actions: Vec::new(),
         })
     }
+
+    async fn check_password(
+        &self,
+        _password: &str,
+    ) -> std::result::Result<(), setup::SignInFailure> {
+        Err(setup::SignInFailure {
+            title: "The scripted host checks no password.".to_owned(),
+            fix: String::new(),
+            actions: Vec::new(),
+        })
+    }
 }
 
 /// `Arc::new(Scripted(script))` is the `Arc<dyn Provider>` a `ProviderFactory` hands out.
@@ -546,6 +557,13 @@ impl<S: Script> Provider for Scripted<S> {
         password: &str,
     ) -> std::result::Result<String, setup::SignInFailure> {
         self.0.create_token(user_name, password).await
+    }
+
+    async fn check_password(
+        &self,
+        password: &str,
+    ) -> std::result::Result<(), setup::SignInFailure> {
+        self.0.check_password(password).await
     }
 }
 

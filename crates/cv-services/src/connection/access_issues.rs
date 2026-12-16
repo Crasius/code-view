@@ -394,6 +394,14 @@ impl Provider for WatchedProvider {
         let provider = self.current();
         http::for_connection(&self.connection_id, provider.create_token(user_name, password)).await
     }
+
+    async fn check_password(
+        &self,
+        password: &str,
+    ) -> std::result::Result<(), review_core::SignInFailure> {
+        let provider = self.current();
+        http::for_connection(&self.connection_id, provider.check_password(password)).await
+    }
 }
 
 #[cfg(test)]

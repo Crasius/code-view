@@ -10,8 +10,8 @@
 //! posts, the labels can be edited, the header offers "Close" and the merge button merges. The
 //! merge card says GitBucket checks a merge only when merging, and a refused merge shows on the
 //! button. Pull request 3 embeds an attachment GitBucket shows to signed-in browsers only: with
-//! no password saved, its card says why in full and offers "Add password", which opens the sign-in
-//! step at the password field. Pull request 4 embeds two whose sign-in GitBucket refused: the
+//! no password saved, its card says why in full, leading with the browser, and offers "Add
+//! password", which opens the sign-in step at the password field. Pull request 4 embeds two whose sign-in GitBucket refused: the
 //! access banner says so once, and its fix opens the step at the password too.
 //! `cargo test -p review-app --bin CodeView app::gitbucket_walkthrough`
 
@@ -220,7 +220,7 @@ fn a_private_attachment_leads_to_the_password_field() {
     let (mut harness, _calls) = start_sized(&scratch, MIN_SIZE);
     open(&mut harness, 3);
     wait_until(&mut harness, "the attachment's card", |harness| {
-        has(harness, "Needs your password: the host shows this image to signed-in browsers only")
+        has(harness, "Signed-in browsers only: open it in the browser, or add your password")
     });
     assert!(button(&harness, "Open in browser"), "the browser is a way on");
     let card = harness
@@ -307,7 +307,7 @@ const BODY_SIZE: f32 = cv_base::theme::style::BODY_SIZE;
 const SMALL_SIZE: f32 = cv_base::theme::style::SMALL_SIZE;
 const NOT_CHECKED: &str = "Checked when merging";
 const NOT_CHECKED_DETAIL: &str = "GitBucket reports conflicts only when asked to merge";
-const NEEDS: &str = "Needs your password: the host shows this image to signed-in browsers only";
+const NEEDS: &str = "Signed-in browsers only: open it in the browser, or add your password";
 const PASSWORD_HINT: &str = "Your GitBucket password";
 
 /// The sign-in step's password field has the keyboard and lies whole in the window, below the

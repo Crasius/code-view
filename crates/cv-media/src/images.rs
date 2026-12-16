@@ -633,9 +633,10 @@ async fn fetch_remote(
 const PRIVATE: &str = "Sign-in needed: this image is private";
 
 /// The reason of an image the platform shows to a signed-in browser only, when the connection has
-/// no password to sign in with.
+/// no password to sign in with. The browser leads: an account that signs in through single sign-on
+/// has no password to add (GitBucket with an `OpenID` Connect provider, measured).
 const NEEDS_PASSWORD: &str =
-    "Needs your password: the host shows this image to signed-in browsers only";
+    "Signed-in browsers only: open it in the browser, or add your password";
 
 fn too_large(limit: u64) -> String {
     format!("Larger than {} MB", limit / (1024 * 1024))
