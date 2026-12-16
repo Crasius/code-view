@@ -236,6 +236,10 @@ fn to_sign_in_step(harness: &mut Harness<'_, ReviewApp>, uri: &str) {
     wait_until(harness, "the welcome screen", |harness| {
         harness.query_by_label_contains("Your own GitBucket server").is_some()
     });
+    assert!(
+        harness.query_by_label_contains("GitBucket (Experimental)").is_some(),
+        "GitBucket's row says its support is experimental"
+    );
     harness.click_at(harness.get_by_label_contains("Your own GitBucket server").rect());
     type_into(harness, "https://git.example.com/gitbucket", uri);
     press_button(harness, "Continue");

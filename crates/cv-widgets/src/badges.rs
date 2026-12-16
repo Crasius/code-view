@@ -21,6 +21,24 @@ fn pill_font() -> FontId {
     FontId::proportional(style::SMALL_SIZE)
 }
 
+/// A chip like [`pill`] painted with its left edge's middle at `left_center`, for rows that
+/// lay out by hand. Returns its rect; the row names it for screen readers.
+pub fn paint_pill_at(
+    painter: &egui::Painter,
+    left_center: egui::Pos2,
+    text: &str,
+    fill: Color32,
+    text_color: Color32,
+) -> egui::Rect {
+    let galley = painter.layout_no_wrap(text.to_owned(), pill_font(), text_color);
+    let size = galley.size() + PILL_PADDING * 2.0;
+    let rect = egui::Rect::from_min_size(left_center - egui::vec2(0.0, size.y / 2.0), size);
+    painter.rect_filled(rect, style::RADIUS_CHIP, fill);
+    let top = theme::fonts::optical_top(painter, &galley, rect.center().y);
+    painter.galley(egui::pos2(rect.min.x + PILL_PADDING.x, top), galley, text_color);
+    rect
+}
+
 /// The chip around `galley`, named `text` for screen readers.
 fn paint_pill(
     ui: &mut Ui,

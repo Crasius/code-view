@@ -2,6 +2,19 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.18 (2026-12-16)
+
+### New
+
+- Code View now connects to GitBucket servers (4.48.0 or later), as an experimental platform. Add your server with its address, then sign in with your GitBucket username and password: Code View creates a personal access token named "Code View" on GitBucket for you. You can also create a token yourself; the link leads straight to your account's Applications page.
+- On GitBucket you can review pull requests with their diff, description, labels and checks, write, edit and delete comments, open, close and reopen pull requests, and merge them as a merge commit, squash or rebase. What GitBucket does not offer, such as comments on diff lines, approvals, reviewers or auto-merge, does not appear.
+- Images attached to comments in private GitBucket repositories load when you keep your GitBucket password with the connection. Accounts that sign in through single sign-on open such images in the browser.
+
+### Improved
+
+- A card for an image that cannot load uses the full width and shows its whole reason instead of cutting it off.
+- The merge status line on a pull request's Overview keeps its headline whole in the smallest window and moves its detail to a line of its own.
+
 ## 0.1.17 (2026-12-16)
 
 ### New

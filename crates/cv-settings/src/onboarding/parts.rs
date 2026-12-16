@@ -121,11 +121,13 @@ pub(crate) enum Mark {
     Chevron,
 }
 
-/// A full-width list row: icon, title, detail, and its `mark`.
+/// A full-width list row: icon, title (with `badge` beside it, e.g. "Experimental"), detail, and
+/// its `mark`.
 pub(crate) fn choice_row(
     ui: &mut Ui,
     icon: &str,
     title: &str,
+    badge: Option<&str>,
     detail: &str,
     is_selected: bool,
     mark: Mark,
@@ -159,13 +161,22 @@ pub(crate) fn choice_row(
         palette.accent,
         true,
     );
-    painter.text(
+    let title_rect = painter.text(
         egui::pos2(rect.left() + 52.0, rect.center().y - 9.0),
         egui::Align2::LEFT_CENTER,
         title,
         theme::fonts::semibold_font(theme::style::BODY_SIZE),
         palette.text,
     );
+    if let Some(badge) = badge {
+        cv_widgets::badges::paint_pill_at(
+            painter,
+            egui::pos2(title_rect.right() + theme::style::SPACE_S, title_rect.center().y),
+            badge,
+            palette.warning_surface,
+            palette.warning_text,
+        );
+    }
     painter.text(
         egui::pos2(rect.left() + 52.0, rect.center().y + 10.0),
         egui::Align2::LEFT_CENTER,
@@ -173,26 +184,17 @@ pub(crate) fn choice_row(
         egui::FontId::proportional(theme::style::SMALL_SIZE),
         palette.text_secondary,
     );
-    let mark_center = egui::pos2(rect.right() - 24.0, rect.center().y);
-    if mark == Mark::Chevron {
-        painter.text(
-            mark_center,
-            egui::Align2::CENTER_CENTER,
-            icons::CARET_RIGHT,
-            egui::FontId::proportional(16.0),
-            palette.text_secondary,
-        );
-    } else {
-        painter.circle_stroke(
-            mark_center,
-            8.0,
-            Stroke::new(1.5, if is_selected { palette.accent } else { palette.text_secondary }),
-        );
-        if is_selected {
-            painter.circle_filled(mark_center, 4.5, palette.accent);
-        }
-    }
-    let label = format!("{title}. {detail}");
+    paint_mark(
+        painter,
+        &palette,
+        egui::pos2(rect.right() - 24.0, rect.center().y),
+        mark,
+        is_selected,
+    );
+    let label = match badge {
+        Some(badge) => format!("{title} ({badge}). {detail}"),
+        None => format!("{title}. {detail}"),
+    };
     response.widget_info(|| match mark {
         Mark::Radio => {
             egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_selected, &label)
@@ -201,6 +203,34 @@ pub(crate) fn choice_row(
     });
     focus::ring(ui, &response, rect);
     response
+}
+
+/// A choice row's `mark` centred on `center`.
+fn paint_mark(
+    painter: &egui::Painter,
+    palette: &Palette,
+    center: egui::Pos2,
+    mark: Mark,
+    is_selected: bool,
+) {
+    if mark == Mark::Chevron {
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            icons::CARET_RIGHT,
+            egui::FontId::proportional(16.0),
+            palette.text_secondary,
+        );
+    } else {
+        painter.circle_stroke(
+            center,
+            8.0,
+            Stroke::new(1.5, if is_selected { palette.accent } else { palette.text_secondary }),
+        );
+        if is_selected {
+            painter.circle_filled(center, 4.5, palette.accent);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

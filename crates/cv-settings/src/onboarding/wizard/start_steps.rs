@@ -10,11 +10,12 @@ use super::{Step, Wizard, footer};
 use crate::onboarding::host::{self, Hosting};
 use crate::onboarding::parts;
 
-const PLATFORMS: [(ProviderKind, &str); 4] = [
-    (ProviderKind::AzureDevOps, "Azure DevOps Services or Azure DevOps Server"),
-    (ProviderKind::GitBucket, "Your own GitBucket server"),
-    (ProviderKind::GitHub, "GitHub.com or GitHub Enterprise Server"),
-    (ProviderKind::GitLab, "GitLab.com or self-managed GitLab"),
+/// Each platform with its hosts, and a badge where its support is still experimental.
+const PLATFORMS: [(ProviderKind, &str, Option<&str>); 4] = [
+    (ProviderKind::AzureDevOps, "Azure DevOps Services or Azure DevOps Server", None),
+    (ProviderKind::GitBucket, "Your own GitBucket server", Some("Experimental")),
+    (ProviderKind::GitHub, "GitHub.com or GitHub Enterprise Server", None),
+    (ProviderKind::GitLab, "GitLab.com or self-managed GitLab", None),
 ];
 
 pub(crate) fn platform(wizard: &mut Wizard, ui: &mut Ui) {
@@ -23,12 +24,13 @@ pub(crate) fn platform(wizard: &mut Wizard, ui: &mut Ui) {
         "Where do your pull requests live?",
         "You can add more connections later, one per account and host.",
     );
-    for (kind, detail) in PLATFORMS {
+    for (kind, detail, badge) in PLATFORMS {
         let is_selected = wizard.existing.is_some() && wizard.kind == kind;
         if parts::choice_row(
             ui,
             provider_icon::glyph(kind),
             kind.label(),
+            badge,
             detail,
             is_selected,
             parts::Mark::Chevron,
@@ -48,7 +50,8 @@ pub(crate) fn host(wizard: &mut Wizard, ui: &mut Ui) {
     for (hosting, title, detail) in host::hostings(kind).into_iter().flatten() {
         let icon = if hosting == Hosting::Cloud { icons::LINK } else { icons::FOLDER };
         let is_selected = wizard.hosting == hosting;
-        if parts::choice_row(ui, icon, title, detail, is_selected, parts::Mark::Radio).clicked()
+        if parts::choice_row(ui, icon, title, None, detail, is_selected, parts::Mark::Radio)
+            .clicked()
             && !is_selected
         {
             wizard.hosting = hosting;
