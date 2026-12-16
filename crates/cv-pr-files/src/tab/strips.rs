@@ -1,12 +1,20 @@
-//! The quiet strip above a diff on a connection whose comments on diff lines need the password it
-//! lacks (GitBucket's web pages): it says so and leads to the password field. "Not now" (its x)
+//! The strips above a text diff: what a whitespace-only change changed, with the switch that hides
+//! such changes, and the quiet line for a connection whose comments on diff lines need the password
+//! it lacks (GitBucket's web pages), which leads to the password field. Its "Not now" (an x)
 //! hides it for every pull request of that connection until the app restarts, so it never nags.
 //!
 //! Bound: one flag per dismissed connection id in egui's temporary memory, none at idle.
 
 use egui::{Id, Label, RichText, Sense, Ui, vec2};
+use review_core::Credential;
+use review_git::FileDiff;
 
+use super::choices::toggle_ignore_whitespace;
 use cv_base::theme::{self, icons, style};
+use cv_pr_diff::whitespace_notice;
+use cv_pr_session::session::PullRequestSession;
+use cv_runtime::intents;
+use cv_services::Services;
 use cv_widgets::{buttons, glyph};
 
 /// One line of text and the actions, as the whitespace banner: the diff below never moves.
@@ -16,13 +24,31 @@ const TEXT: &str = "Line comments need your GitBucket password.";
 const ADD_LABEL: &str = "Add password";
 const LATER_LABEL: &str = "Not now";
 
+/// The strips `diff` calls for, each acting on its own click.
+pub(crate) fn show(
+    ui: &mut Ui,
+    session: &PullRequestSession,
+    services: &mut Services,
+    diff: &FileDiff,
+) {
+    if let Some(summary) = diff.whitespace()
+        && whitespace_notice::banner(ui, summary, services.settings.ignore_whitespace)
+    {
+        toggle_ignore_whitespace(services);
+    }
+    let connection_id = &session.key.connection_id;
+    if session.lines_need_password() && password(ui, connection_id) {
+        intents::request_credential_fix(ui.ctx(), connection_id, Credential::Password);
+    }
+}
+
 fn dismissed_id(connection_id: &str) -> Id {
     Id::unique(("password_hint_dismissed", connection_id))
 }
 
-/// The strip, unless it was dismissed for `connection_id` in this run: `true` when "Add password"
-/// was clicked.
-pub(crate) fn show(ui: &mut Ui, connection_id: &str) -> bool {
+/// The password strip, unless it was dismissed for `connection_id` in this run: `true` when "Add
+/// password" was clicked.
+fn password(ui: &mut Ui, connection_id: &str) -> bool {
     let dismissed = dismissed_id(connection_id);
     if ui.ctx().data(|data| data.get_temp::<bool>(dismissed).unwrap_or(false)) {
         return false;

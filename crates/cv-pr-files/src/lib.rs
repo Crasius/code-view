@@ -14,7 +14,6 @@
 mod diff_selection_check;
 mod focus_strip;
 mod origin_view;
-mod password_hint;
 mod prefetch;
 mod tab;
 
@@ -23,7 +22,7 @@ pub use self::tab::probe;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use review_core::{Credential, DiffSide, ProviderKind};
+use review_core::{DiffSide, ProviderKind};
 use review_git::{ChangedFile, FileDiff};
 use review_store::{DiffLayout, FileFilters, FilesStart, PullRequestTab};
 
@@ -41,11 +40,11 @@ use self::tab::review::stepping::{self, Stepping};
 use self::tab::review::viewed::{ViewedMarks, ViewedToggle};
 use self::tab::start::{self, Start};
 use self::tab::summary_pane::SummaryPane;
-use self::tab::{choices, layout, rendered};
+use self::tab::{choices, layout, rendered, strips};
 use cv_code::diff_rows::Layout;
 use cv_editor::markdown_editor;
 use cv_pr_diff::diff_view::{ChangePosition, DiffEvent, DiffInputs, DiffView, LineRequest};
-use cv_pr_diff::{find, whitespace_notice};
+use cv_pr_diff::find;
 use cv_pr_rendered::file_header::{self, HeaderAction};
 use cv_pr_rendered::preview::Preview;
 use cv_pr_session::actions::ActionRunner;
@@ -54,7 +53,6 @@ use cv_pr_session::web_link;
 use cv_pr_summary::SummaryEvent;
 use cv_pr_threads::{Jump, ThreadsUi};
 use cv_pr_tree::{FileFilter, FileTree, TreeEvent};
-use cv_runtime::intents;
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 
@@ -533,15 +531,7 @@ impl FilesTab {
         self.diffs.ensure_contents(file, env.session, env.services);
         markdown_editor::FileContext { path: file.path.clone(), diff: diff.clone() }
             .publish(ui.ctx());
-        if let Some(summary) = diff.whitespace()
-            && whitespace_notice::banner(ui, summary, env.services.settings.ignore_whitespace)
-        {
-            toggle_ignore_whitespace(env.services);
-        }
-        let connection_id = &env.session.key.connection_id;
-        if env.session.lines_need_password() && password_hint::show(ui, connection_id) {
-            intents::request_credential_fix(ui.ctx(), connection_id, Credential::Password);
-        }
+        strips::show(ui, env.session, env.services, &diff);
         let event = self.show_diff_view(ui, env, file, &diff, layout);
         self.apply_diff_event(event, env, file);
     }

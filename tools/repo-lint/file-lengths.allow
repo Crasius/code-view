@@ -6,6 +6,6 @@
 # A file moved with `git mv` keeps its cap under the new path (RL002 follows git's rename).
 906 crates/cv-pr-diff/src/diff_view.rs
 965 crates/cv-pr-rendered/src/markdown_diff.rs
-746 crates/cv-pr-files/src/lib.rs
+742 crates/cv-pr-files/src/lib.rs
 837 crates/cv-pr-summary/src/lib.rs
 701 crates/cv-pr-pipelines/src/lib.rs
