@@ -158,6 +158,7 @@ impl ThreadsUi {
         self.now = ctx.input(|input| input.time);
         self.context.platform = session.kind;
         self.context.can_write = session.has_token;
+        self.context.has_thread_status = session.capabilities.thread_status;
         self.context.provider = Some(session.provider.clone());
         self.context.author_id =
             session.detail.ready().map(|detail| detail.summary.author.id.clone());

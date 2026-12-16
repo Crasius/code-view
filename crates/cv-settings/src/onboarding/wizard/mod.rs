@@ -18,7 +18,7 @@ use cv_services::Services;
 use cv_widgets::buttons;
 use egui::{Align, Layout, RichText, Ui};
 use review_core::{
-    AccessProblem, AccessReport, Connection, ProviderKind, ScopeCandidate, TokenGuide,
+    AccessProblem, AccessReport, Connection, Credential, ProviderKind, ScopeCandidate, TokenGuide,
 };
 use review_store::VaultProblem;
 
@@ -56,8 +56,10 @@ pub(crate) enum EditStart {
     Token,
     /// Re-run the access check with the stored token.
     Recheck,
-    /// A request was denied at runtime; show why next to the token options.
-    Fix(Option<AccessProblem>),
+    /// A request was denied at runtime; show why next to the token options. The credential asked
+    /// for (or the one the problem names) decides where the sign-in step opens: GitBucket's
+    /// password brings its field into view.
+    Fix(Option<AccessProblem>, Credential),
 }
 
 pub(crate) enum WizardOutcome {
@@ -124,6 +126,10 @@ pub(crate) struct Wizard {
     password_input: String,
     /// The stored password goes when the connection is saved.
     drops_password: bool,
+    /// The wizard opened for GitBucket's password, which is then the main way, not the token.
+    for_password: bool,
+    /// Until the password field is in view and has focus, after opening for it.
+    wants_password_focus: bool,
     cli_tools: CliTools,
     cli_token: Option<(CliLogin, String)>,
     cli_fetch: Option<(CliLogin, Task<Result<String, String>>)>,
@@ -160,6 +166,8 @@ impl Wizard {
             token_edited_at: None,
             password_input: String::new(),
             drops_password: false,
+            for_password: false,
+            wants_password_focus: false,
             cli_tools,
             cli_token: None,
             cli_fetch: None,
@@ -196,16 +204,27 @@ impl Wizard {
             (_, Hosting::Cloud) => String::new(),
             (_, Hosting::SelfHosted) => connection.base_url().to_owned(),
         };
-        let (step, problem, wants_check) = match start {
-            EditStart::Token => (Step::Token, None, false),
-            EditStart::Recheck => (Step::Access, None, connection.token().is_some()),
-            EditStart::Fix(problem) => (Step::Token, problem, false),
+        let (step, problem, wants_check, credential) = match start {
+            EditStart::Token => (Step::Token, None, false, Credential::Token),
+            EditStart::Recheck => {
+                (Step::Access, None, connection.token().is_some(), Credential::Token)
+            }
+            EditStart::Fix(problem, asked) => {
+                let named = problem.as_ref().map_or(asked, |problem| problem.credential);
+                let credential =
+                    if asked == Credential::Password { Credential::Password } else { named };
+                (Step::Token, problem, false, credential)
+            }
         };
+        let for_password =
+            credential == Credential::Password && connection.kind == ProviderKind::GitBucket;
         Self {
             existing: Some(connection.clone()),
             step,
             problem,
             wants_check,
+            for_password,
+            wants_password_focus: for_password,
             kind: connection.kind,
             hosting,
             host_input,
@@ -451,6 +470,11 @@ impl Wizard {
             return Some(self.password_input.clone());
         }
         self.existing.as_ref().and_then(|connection| connection.password().map(str::to_owned))
+    }
+
+    /// The runtime problem when it is about the token; a refused password is not.
+    fn token_problem(&self) -> Option<&AccessProblem> {
+        self.problem.as_ref().filter(|problem| problem.credential == Credential::Token)
     }
 
     fn report(&self) -> Option<&AccessReport> {

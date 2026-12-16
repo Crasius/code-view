@@ -6,8 +6,8 @@ use cv_base::theme::{self, icons};
 use cv_services::Services;
 use cv_widgets::{badges, buttons, checkbox, glyph, states};
 use egui::{RichText, TextEdit, Ui};
-use review_core::ProviderKind;
 use review_core::setup::TokenRecipe;
+use review_core::{Credential, ProviderKind};
 
 use super::{Check, Fix, Step, Wizard, failed_callout, footer};
 use crate::onboarding::cli::CliLogin;
@@ -83,7 +83,8 @@ fn problem_or_stored(wizard: &Wizard, ui: &mut Ui, host_label: &str, fix_url: &s
             && wizard.token_input.trim().is_empty()
             && wizard.cli_token.is_none();
     let mut wants_recheck = false;
-    if let Some(problem) = &wizard.problem {
+    // A refused password is told at its field ([`password_field`]); the token is fine.
+    if let Some(problem) = wizard.token_problem() {
         parts::callout(ui, Tone::Error, &problem.title, &problem.fix, |ui| {
             for action in &problem.actions {
                 parts::open_button(ui, true, &action.label, &action.url);
@@ -122,8 +123,9 @@ fn recipes(wizard: &mut Wizard, ui: &mut Ui, cli_login: Option<&CliLogin>, host_
     let Some(guide) = wizard.guide() else {
         return;
     };
-    // With a CLI sign-in or a fix on offer, that stays the one primary action.
-    let is_primary = cli_login.is_none() && wizard.problem.is_none();
+    // With a CLI sign-in or a fix on offer, that stays the one primary action; opened for the
+    // password, the token page is no main way either.
+    let is_primary = cli_login.is_none() && wizard.problem.is_none() && !wizard.for_password;
     recipe(
         wizard,
         ui,
@@ -331,9 +333,21 @@ fn token_field(wizard: &mut Wizard, ui: &mut Ui, vault_summary: &str) {
     ui.add_space(theme::style::SPACE_S);
 }
 
-/// GitBucket's optional password: what it is for, the field, and forgetting a stored one.
+/// GitBucket's optional password: what it is for, a refused one's problem with GitBucket's own
+/// pages, the field, and forgetting a stored one. Opened for the password, the section scrolls
+/// into view and the field takes focus.
 fn password_field(wizard: &mut Wizard, ui: &mut Ui) {
+    let top = ui.cursor().top();
     parts::section(ui, "Password (optional)");
+    if let Some(problem) =
+        wizard.problem.as_ref().filter(|problem| problem.credential == Credential::Password)
+    {
+        parts::callout(ui, Tone::Error, &problem.title, &problem.fix, |ui| {
+            for action in &problem.actions {
+                parts::open_button(ui, false, &action.label, &action.url);
+            }
+        });
+    }
     parts::small(
         ui,
         "Only for images that GitBucket shows to signed-in browsers: those attached in private \
@@ -356,6 +370,19 @@ fn password_field(wizard: &mut Wizard, ui: &mut Ui) {
     );
     if response.changed() && !wizard.password_input.is_empty() {
         wizard.drops_password = false;
+    }
+    if wizard.wants_password_focus {
+        // Asked again each frame until it holds: egui clamps a scroll to the content it measured
+        // the frame before, which may still be the page the wizard replaced.
+        response.request_focus();
+        let section =
+            egui::Rect::from_x_y_ranges(response.rect.x_range(), top..=response.rect.bottom());
+        ui.scroll_to_rect(section, Some(egui::Align::Center));
+        if response.has_focus() && ui.clip_rect().contains_rect(response.rect) {
+            wizard.wants_password_focus = false;
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
     if stored
         && !wizard.drops_password

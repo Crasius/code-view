@@ -123,7 +123,10 @@ fn retry_asks_its_owner_once() {
 fn fix_token_opens_the_connection_setup() {
     let mut harness = harness(ToastAction::fix_token("gh").into());
     click(&mut harness, "Fix token");
-    assert_eq!(intents::take_fix_request(&harness.ctx).as_deref(), Some("gh"));
+    assert_eq!(
+        intents::take_fix_request(&harness.ctx).map(|request| request.connection_id).as_deref(),
+        Some("gh")
+    );
 }
 
 #[test]

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cv_markdown::{self as markdown, FileBase, ImageRequest, ImageSource};
-use cv_media::image_state::ImageState;
+use cv_media::image_state::{ImageState, Remedy};
 use cv_media::images::{Fetch, ImageStore, Owner, Target};
 use cv_media::picture::Picture;
 use cv_runtime::intents;
@@ -26,7 +26,7 @@ use cv_runtime::links::pull_request_link;
 use cv_runtime::route::PullRequestKey;
 use cv_services::Services;
 use egui::Context;
-use review_core::{Provider, ProviderKind};
+use review_core::{Credential, Provider, ProviderKind};
 use review_git::GitMirror;
 
 use crate::session::PullRequestSession;
@@ -334,8 +334,10 @@ impl ImageSource for PullRequestImages {
         self.store.picture(self.target(image)?.key)
     }
 
-    fn fix_access(&self, ctx: &Context) {
-        intents::request_fix(ctx, &self.owner.connection_id);
+    fn fix_access(&self, ctx: &Context, remedy: Remedy) {
+        let credential =
+            if remedy == Remedy::Password { Credential::Password } else { Credential::Token };
+        intents::request_credential_fix(ctx, &self.owner.connection_id, credential);
     }
 }
 

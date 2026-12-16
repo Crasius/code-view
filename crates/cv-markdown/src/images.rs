@@ -11,9 +11,9 @@
 //! "Copy image" in its context menu, and Ctrl+C (Cmd+C) or the button in the lightbox, put the
 //! image on the clipboard at its full resolution ([`image_clipboard`]).
 //! Animations play while they are on screen ([`Picture`]); videos play in place ([`video`]). A
-//! failed image becomes a compact card with the reason and Retry / Open in browser, and Fix token
-//! for a private image the connection does not reach, or Add password for one its platform shows to
-//! a signed-in browser only (GitBucket).
+//! failed image becomes a compact card across the text width with Retry / Open in browser, and Fix
+//! token for a private image the connection does not reach, or Add password for one its platform
+//! shows to a signed-in browser only (GitBucket); its reason wraps under the name, never cut.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -22,7 +22,7 @@ use cv_base::theme::{self, Palette, icons, motion, style as tokens};
 use cv_media::image_clipboard;
 use cv_media::image_state::{ImageFailure, ImageState, Remedy};
 use cv_media::picture::Picture;
-use cv_widgets::{buttons, glyph};
+use cv_widgets::buttons;
 use egui::{
     Align, Align2, Color32, Context, CursorIcon, FontId, Id, Layout, Rect, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
@@ -42,8 +42,8 @@ pub use lightbox::show_lightbox;
 const PLACEHOLDER: Vec2 = vec2(480.0, 160.0);
 /// The same for a status badge (shields.io and friends), which is much smaller.
 const BADGE_PLACEHOLDER: Vec2 = vec2(88.0, 20.0);
-pub(super) const CARD_HEIGHT: f32 = 56.0;
-const CARD_MAX_WIDTH: f32 = 560.0;
+/// A failure card's image glyph, in a slot of its own width left of the text.
+const CARD_ICON: f32 = icons::SIZE_SMALL + 4.0;
 /// Images this share of a screen above or below the view load ahead of being scrolled to.
 pub(super) const PRELOAD_SCREENS: f32 = 0.5;
 
@@ -101,8 +101,9 @@ pub trait ImageSource: Send + Sync {
     /// The loaded image, for the lightbox to keep while it shows it.
     fn picture(&self, image: &ImageRequest<'_>) -> Option<Picture>;
     /// Opens the setup of the connection the images load through, at its sign-in step, for a
-    /// private image it does not reach ([`Remedy::SignIn`], [`Remedy::Password`]).
-    fn fix_access(&self, ctx: &Context);
+    /// private image it does not reach: at the token for [`Remedy::SignIn`], at the password for
+    /// [`Remedy::Password`].
+    fn fix_access(&self, ctx: &Context, remedy: Remedy);
 }
 
 /// Makes `source` load the images of every Markdown text drawn this frame. The context keeps only
@@ -201,10 +202,16 @@ fn current_state(
 }
 
 /// The room an image in `state` takes.
-fn layout_size(spec: &ImageSpec, state: &ImageState, max_width: f32, scale: f32) -> Vec2 {
+fn layout_size(
+    ctx: &Context,
+    spec: &ImageSpec,
+    state: &ImageState,
+    max_width: f32,
+    scale: f32,
+) -> Vec2 {
     let placeholder = if is_badge(&spec.src) { BADGE_PLACEHOLDER } else { PLACEHOLDER } * scale;
     match state {
-        ImageState::Failed(_) => vec2(max_width.min(CARD_MAX_WIDTH * scale), CARD_HEIGHT * scale),
+        ImageState::Failed(failure) => vec2(max_width, CardLayout::height(ctx, failure, max_width)),
         ImageState::Waiting { size } => display_size(spec, *size, max_width, placeholder),
         ImageState::Ready { size, .. } => display_size(spec, Some(*size), max_width, placeholder),
     }
@@ -221,7 +228,7 @@ pub(super) fn measure(
     let source = current_source(ctx);
     let base = base.and_then(|base| base_of(ctx, base));
     let request = ImageRequest { src: &spec.src, base: base.as_deref(), video: spec.is_video() };
-    layout_size(spec, &current_state(ctx, source.as_deref(), &request), max_width, scale)
+    layout_size(ctx, spec, &current_state(ctx, source.as_deref(), &request), max_width, scale)
 }
 
 /// Lays out and draws one image at the cursor.
@@ -232,7 +239,7 @@ pub(super) fn show(ui: &mut Ui, shown: &Shown<'_>) {
     let video = shown.spec.is_video();
     let request = ImageRequest { src: &shown.spec.src, base: base.as_deref(), video };
     let mut state = current_state(&ctx, source.as_deref(), &request);
-    let size = layout_size(shown.spec, &state, shown.max_width, shown.scale);
+    let size = layout_size(&ctx, shown.spec, &state, shown.max_width, shown.scale);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     keep_anchor(ui, shown.id, rect, shown.anchor);
     let ahead = ui.clip_rect().expand2(vec2(0.0, ui.clip_rect().height() * PRELOAD_SCREENS));
@@ -455,6 +462,54 @@ fn hover_hint(shown: &Shown<'_>, is_ready: bool) -> Option<String> {
     }
 }
 
+/// Where a failure card puts its parts: a first row with the glyph, the image's name and the ways
+/// on (as tall as a subtle button), and the reason under the name, wrapped to the card's width.
+/// The card takes the text's whole width, so the reason reads in full; its height follows the
+/// wrapped reason, measured the same way before the card is laid out and when it is drawn.
+struct CardLayout;
+
+impl CardLayout {
+    /// Above the first row: the buttons there carry their own inner padding.
+    const TOP: f32 = tokens::SPACE_S;
+    const BOTTOM: f32 = tokens::SPACE_M;
+    const SIDE: f32 = tokens::SPACE_M;
+
+    /// "Not found (404) · x.test": the reason and where the image was asked from.
+    fn detail(failure: &ImageFailure) -> String {
+        if failure.place.is_empty() {
+            failure.reason.clone()
+        } else {
+            format!("{} · {}", failure.reason, failure.place)
+        }
+    }
+
+    fn detail_font() -> FontId {
+        FontId::proportional(tokens::SMALL_SIZE)
+    }
+
+    /// The left edge of the name and the reason, from the card's inner left edge.
+    fn text_inset() -> f32 {
+        CARD_ICON + tokens::SPACE_S
+    }
+
+    /// The width the reason wraps at in a card `width` wide.
+    fn detail_width(width: f32) -> f32 {
+        (width - 2.0 * Self::SIDE - Self::text_inset()).max(1.0)
+    }
+
+    fn height(ctx: &Context, failure: &ImageFailure, width: f32) -> f32 {
+        let detail = ctx.fonts_mut(|fonts| {
+            fonts.layout(
+                Self::detail(failure),
+                Self::detail_font(),
+                Color32::PLACEHOLDER,
+                Self::detail_width(width),
+            )
+        });
+        Self::TOP + buttons::SUBTLE_HEIGHT + detail.size().y + Self::BOTTOM
+    }
+}
+
 /// A compact card in the image's place: what it is, where from, why it is missing, and the ways on.
 fn failure_card(
     ui: &mut Ui,
@@ -472,19 +527,25 @@ fn failure_card(
     let web_url = source
         .and_then(|source| source.web_url(request))
         .or_else(|| is_url(&shown.spec.src).then(|| shown.spec.src.clone()));
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(tokens::SPACE_M, tokens::SPACE_S)))
-            .layout(Layout::left_to_right(Align::Center)),
+    let inner = Rect::from_min_max(
+        pos2(rect.left() + CardLayout::SIDE, rect.top() + CardLayout::TOP),
+        pos2(rect.right() - CardLayout::SIDE, rect.bottom() - CardLayout::BOTTOM),
     );
-    child.spacing_mut().item_spacing.x = tokens::SPACE_S;
-    glyph::decorative(
-        &mut child,
-        egui::RichText::new(kind_icon(shown.spec))
-            .font(icons::rest_font(palette, icons::SIZE_SMALL + 4.0))
-            .color(palette.warning),
+    let first_row = Rect::from_min_size(inner.min, vec2(inner.width(), buttons::SUBTLE_HEIGHT));
+    let mut row = ui.new_child(
+        UiBuilder::new().max_rect(first_row).layout(Layout::left_to_right(Align::Center)),
     );
-    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    row.spacing_mut().item_spacing.x = tokens::SPACE_S;
+    let (glyph_slot, _) =
+        row.allocate_exact_size(vec2(CARD_ICON, buttons::SUBTLE_HEIGHT), Sense::hover());
+    row.painter().text(
+        glyph_slot.center(),
+        Align2::CENTER_CENTER,
+        kind_icon(shown.spec),
+        icons::rest_font(palette, CARD_ICON),
+        palette.warning,
+    );
+    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if let Some(url) = &web_url
             && buttons::icon(ui, icons::ARROW_SQUARE_OUT, "Open in browser").clicked()
         {
@@ -506,7 +567,7 @@ fn failure_card(
                         .on_hover_text("Open the connection setup to give the token access")
                         .clicked()
                 {
-                    source.fix_access(ui.ctx());
+                    source.fix_access(ui.ctx(), failure.remedy);
                 }
             }
             Remedy::Password => {
@@ -515,7 +576,7 @@ fn failure_card(
                         .on_hover_text("Open the connection's sign-in step to save your password")
                         .clicked()
                 {
-                    source.fix_access(ui.ctx());
+                    source.fix_access(ui.ctx(), failure.remedy);
                 }
             }
             Remedy::None => {}
@@ -527,23 +588,23 @@ fn failure_card(
             source.retry(request);
             ui.ctx().request_repaint();
         }
-        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             let title = egui::RichText::new(display_name(shown.spec))
                 .font(theme::fonts::semibold_font(tokens::SMALL_SIZE + 1.0))
                 .color(palette.text);
             ui.add(egui::Label::new(title).truncate());
-            let detail = if failure.place.is_empty() {
-                failure.reason.clone()
-            } else {
-                format!("{} · {}", failure.reason, failure.place)
-            };
-            let detail = egui::RichText::new(detail)
-                .font(FontId::proportional(tokens::SMALL_SIZE))
-                .color(palette.text_secondary);
-            ui.add(egui::Label::new(detail).truncate());
         });
     });
+    let detail_rect = Rect::from_min_max(
+        pos2(inner.left() + CardLayout::text_inset(), first_row.bottom()),
+        inner.max,
+    );
+    let mut detail_ui =
+        ui.new_child(UiBuilder::new().max_rect(detail_rect).layout(Layout::top_down(Align::Min)));
+    let detail = egui::RichText::new(CardLayout::detail(failure))
+        .font(CardLayout::detail_font())
+        .color(palette.text_secondary);
+    detail_ui.add(egui::Label::new(detail).wrap());
 }
 
 /// What an image is called: its alt text, else its file name.

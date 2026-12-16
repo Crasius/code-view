@@ -1,4 +1,5 @@
-//! One conversation as a card: a header with the status menu, line range, people and link; the
+//! One conversation as a card: a header with the status menu (where the platform resolves
+//! threads), line range, people and link; the
 //! comments separated by hairlines; posts on their way; and the reply box. Resolved (or
 //! collapsed) threads shrink to one line. Used inline in the diff and in the overview, where the
 //! code the thread is about sits under the header ([`code_context`]).
@@ -230,7 +231,10 @@ fn header(
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                if let Some(status) = status_menu(ui, thread, threads) {
+                // A platform that resolves no threads (GitBucket) has no status to show.
+                if threads.context.has_thread_status
+                    && let Some(status) = status_menu(ui, thread, threads)
+                {
                     *event = Some(ThreadEvent::SetStatus { thread_id: thread.id.clone(), status });
                 }
                 if thread.is_outdated {
@@ -543,6 +547,47 @@ mod tests {
             harness.run_steps(2);
             let offered = harness.query_by_label("Copy link to thread").is_some();
             assert_eq!(offered, has_provider, "with a provider: {has_provider}");
+        }
+    }
+
+    /// GitBucket resolves no threads: its cards, open or collapsed, name no status, while a
+    /// platform that resolves them shows "Active".
+    #[test]
+    fn a_platform_without_thread_status_shows_no_status() {
+        let thread = samples::thread(
+            "issue-comment:7",
+            ThreadStatus::Active,
+            None,
+            vec![comment("7", &jonas(), 3, "Ship it once the build passes.")],
+        );
+        for has_status in [true, false] {
+            for is_collapsed in [false, true] {
+                let mut threads = ThreadsUi::for_tests(ProviderKind::GitBucket);
+                threads.context.can_write = true;
+                threads.context.has_thread_status = has_status;
+                threads.set_collapsed(&thread.id, is_collapsed);
+                let shown = thread.clone();
+                let mut harness = Harness::builder()
+                    .with_size([900.0, 600.0])
+                    .with_context_setup(cv_base::theme::fonts::install)
+                    .build_ui_state(
+                        move |ui, threads: &mut ThreadsUi| {
+                            cv_base::theme::activate(
+                                ui.ctx(),
+                                review_store::ThemePreference::Light,
+                            );
+                            show(ui, &shown, threads, &CardOptions { show_location: true });
+                        },
+                        threads,
+                    );
+                harness.run_steps(2);
+                let names_status = harness.query_by_label("Status: Active").is_some()
+                    || harness.query_by_label("Active").is_some();
+                assert_eq!(
+                    names_status, has_status,
+                    "with status: {has_status}, collapsed: {is_collapsed}"
+                );
+            }
         }
     }
 

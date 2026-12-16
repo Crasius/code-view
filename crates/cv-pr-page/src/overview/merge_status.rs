@@ -1,7 +1,9 @@
 //! The merge-status card at the top of the overview: one line on the pipelines (expandable to
-//! the list of pipelines with their stages), merge conflicts, the auto-complete set on it (who
+//! the list of pipelines with their stages), merge conflicts (GitBucket checks them only on a
+//! merge: the line says so and leads to its page), the auto-complete set on it (who
 //! set it and the strategy; the merge button cancels it), and approvals. Each line that asks
-//! for something offers the way to do it. The pipelines start collapsed; whether they are open is
+//! for something offers the way to do it; a line too narrow for its detail beside the headline
+//! shows it under the headline, wrapped. The pipelines start collapsed; whether they are open is
 //! one setting for every pull request, kept across restarts. While a run is unfinished, the card
 //! follows it live, as the Pipelines tab does.
 
@@ -22,8 +24,6 @@ use cv_widgets::{badges, buttons, elide, glyph, merge_strategy_icon, row, skelet
 const STATUS_ICON: f32 = 22.0;
 /// The padding around a status line's content.
 const LINE_MARGIN: egui::Margin = egui::Margin::same(style::SPACE_L as i8);
-/// A status line's detail keeps this much room when the headline is long ("1 of 3…").
-const DETAIL_MIN_WIDTH: f32 = 64.0;
 const SOURCE_WIDTH: f32 = 130.0;
 const BARS_WIDTH: f32 = 150.0;
 const DURATION_WIDTH: f32 = 72.0;
@@ -108,8 +108,14 @@ fn separator(ui: &mut Ui) {
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, palette.border));
 }
 
-/// One status line: icon, text, quiet detail and an optional action at the right. `content`
+/// One status line: icon, text, quiet detail and an optional action at the right. `right`
 /// draws the right side (right to left) and returns what was clicked.
+///
+/// The actions come first, then the detail beside the headline where both fit; else the detail
+/// goes under the headline, whole. When even the headline does not fit beside the actions (a
+/// narrow window), the actions take a row of their own under the text. Their width is measured
+/// as they are drawn; the frame before's sets the layout, and a change lays the frame out again
+/// before it shows.
 fn status_line<R>(
     ui: &mut Ui,
     icon: (&str, egui::Color32),
@@ -119,34 +125,38 @@ fn status_line<R>(
 ) -> Option<R> {
     let palette = theme::palette(ui.ctx());
     let mut picked = None;
+    let mut right = Some(right);
+    let detail_text = |detail: &str| {
+        egui::RichText::new(detail).size(style::SMALL_SIZE).color(palette.text_secondary)
+    };
     egui::Frame::new().inner_margin(LINE_MARGIN).show(ui, |ui| {
+        let gap = style::SPACE_M;
+        let font = theme::fonts::semibold_font(style::BODY_SIZE);
+        let leading = STATUS_ICON + elide::text_width(ui, text, &font) + 2.0 * gap;
+        let id = ui.next_auto_id().with("status_line_actions");
+        let known: Option<f32> = ui.data(|data| data.get_temp(id));
+        let are_actions_below = known.is_some_and(|width| leading + width > ui.available_width());
+        let mut actions = 0.0;
+        let mut is_detail_below = false;
         ui.horizontal(|ui| {
             ui.set_min_height(style::CONTROL_HEIGHT - style::SPACE_S);
-            ui.spacing_mut().item_spacing.x = style::SPACE_M;
-            let font = theme::fonts::semibold_font(style::BODY_SIZE);
-            // The action first, then the detail in what the headline leaves; when even the
-            // headline does not fit, both are cut (each shows in full on hover).
-            let headline = elide::text_width(ui, text, &font);
+            ui.spacing_mut().item_spacing.x = gap;
             row::with_trailing(
                 ui,
                 egui::Align::Center,
                 |ui| {
-                    picked = right(ui);
+                    if !are_actions_below && let Some(right) = right.take() {
+                        picked = right(ui);
+                        actions = ui.min_rect().width();
+                    }
                     if let Some(detail) = detail {
-                        let leading = STATUS_ICON + headline + 2.0 * ui.spacing().item_spacing.x;
-                        ui.scope(|ui| {
-                            ui.set_max_width(
-                                (ui.available_width() - leading).max(DETAIL_MIN_WIDTH),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(detail)
-                                        .size(style::SMALL_SIZE)
-                                        .color(palette.text_secondary),
-                                )
-                                .truncate(),
-                            );
-                        });
+                        let small = FontId::proportional(style::SMALL_SIZE);
+                        let width = elide::text_width(ui, detail, &small);
+                        if width <= ui.available_width() - leading {
+                            ui.label(detail_text(detail));
+                        } else {
+                            is_detail_below = true;
+                        }
                     }
                 },
                 |ui| {
@@ -155,6 +165,26 @@ fn status_line<R>(
                 },
             );
         });
+        if let Some(detail) = detail.filter(|_| is_detail_below) {
+            ui.horizontal(|ui| {
+                ui.add_space(STATUS_ICON + gap);
+                ui.add(egui::Label::new(detail_text(detail)).wrap());
+            });
+        }
+        if let Some(right) = right.take() {
+            ui.add_space(style::SPACE_S);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    picked = right(ui);
+                    actions = ui.min_rect().width();
+                });
+            });
+        }
+        if known != Some(actions) {
+            ui.data_mut(|data| data.insert_temp(id, actions));
+            ui.ctx().request_discard("a status line's actions were measured");
+        }
     });
     picked
 }
@@ -456,6 +486,16 @@ fn conflicts_line(
             (icons::PROHIBIT, palette.warning),
             "Merging is blocked",
             Some(blocked_reason(session.kind)),
+            with_type(merge_type, open),
+        ),
+        // GitBucket's API never reports mergeability (`mergeable` is always null): it checks
+        // conflicts and its protected branch rules only when asked to merge, and its own page
+        // shows both. A Refresh would never tell more.
+        MergeStatus::Unknown if session.kind == ProviderKind::GitBucket => status_line(
+            ui,
+            (icons::INFO, palette.text_secondary),
+            "Checked when merging",
+            Some("GitBucket checks conflicts and protected branch rules only then"),
             with_type(merge_type, open),
         ),
         MergeStatus::Unknown => status_line(

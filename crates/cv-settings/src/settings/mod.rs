@@ -137,16 +137,17 @@ impl SettingsPage {
             self.wizard = Some(Wizard::for_cloud(request.kind, request.organization, tools));
             return true;
         }
-        let Some(connection_id) = intents::take_fix_request(ctx) else {
+        let Some(request) = intents::take_fix_request(ctx) else {
             return false;
         };
-        let Some(connection) = services.connection(&connection_id).cloned() else {
+        let Some(connection) = services.connection(&request.connection_id).cloned() else {
             return false;
         };
-        let problem = services.providers.issues().get(&connection_id);
+        let problem = services.providers.issues().get(&request.connection_id);
         self.navigation.open(Category::Connections);
-        self.connections.expand(&connection_id);
-        self.wizard = Some(Wizard::edit(&connection, tools, EditStart::Fix(problem)));
+        self.connections.expand(&request.connection_id);
+        let start = EditStart::Fix(problem, request.credential);
+        self.wizard = Some(Wizard::edit(&connection, tools, start));
         true
     }
 

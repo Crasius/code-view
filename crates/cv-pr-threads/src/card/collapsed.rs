@@ -43,10 +43,13 @@ pub(super) fn collapsed(
             // The whole bar is the button: its text must not take the press for selecting.
             ui.style_mut().interaction.selectable_labels = false;
             ui.spacing_mut().item_spacing.x = 8.0;
+            // A platform that resolves no threads (GitBucket) has no status to name.
             let (icon, color, label) = if is_resolved {
                 (icons::CHECK, palette.success, "Resolved")
-            } else {
+            } else if threads.context.has_thread_status {
                 (icons::CHAT_CIRCLE_TEXT, palette.accent, "Active")
+            } else {
+                (icons::CHAT_CIRCLE_TEXT, palette.accent, "Comment")
             };
             glyph::decorative(
                 ui,
