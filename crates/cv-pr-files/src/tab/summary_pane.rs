@@ -68,7 +68,7 @@ impl SummaryPane {
             font_size: settings.code_font_size,
             thread_counts,
             threads: &threads,
-            can_comment: session.has_token,
+            can_comment: session.can_comment_on_lines(),
             can_comment_outside_hunks: session.kind != ProviderKind::GitHub,
             can_load: commits.is_some(),
             is_filtered: tree.filter != FileFilter::default(),

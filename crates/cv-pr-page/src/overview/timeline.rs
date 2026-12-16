@@ -46,7 +46,7 @@ pub(crate) fn show(
         return None;
     };
     ui.multiply_opacity(opacity);
-    let (filter, show_system) = filter_bar(ui, threads);
+    let (filter, show_system) = filter_bar(ui, threads, session.capabilities.thread_status);
     ui.add_space(style::SPACE_S);
 
     let visible: Vec<_> = threads
@@ -83,10 +83,15 @@ pub(crate) fn show(
 }
 
 /// "Discussion" with the All/Active/Resolved filter and "Show updates", both kept for the
-/// session; returns the filter and whether system updates show.
-fn filter_bar(ui: &mut Ui, threads: &[ReviewThread]) -> (Filter, bool) {
+/// session; returns the filter and whether system updates show. `has_status`: the platform
+/// resolves threads; without (GitBucket) every comment stays active and the filter is left out.
+fn filter_bar(ui: &mut Ui, threads: &[ReviewThread], has_status: bool) -> (Filter, bool) {
     let filter_id = ui.scope_id().with("timeline_filter");
-    let mut filter = ui.ctx().data(|data| data.get_temp(filter_id)).unwrap_or(Filter::All);
+    let mut filter = ui
+        .ctx()
+        .data(|data| data.get_temp(filter_id))
+        .filter(|_| has_status)
+        .unwrap_or(Filter::All);
     let mut show_system =
         ui.ctx().data(|data| data.get_temp(filter_id.with("system"))).unwrap_or(false);
     let count = |status| {
@@ -98,18 +103,20 @@ fn filter_bar(ui: &mut Ui, threads: &[ReviewThread]) -> (Filter, bool) {
             RichText::new("Discussion").font(theme::fonts::semibold_font(style::SECTION_SIZE)),
         );
         ui.add_space(style::SPACE_M);
-        let all = format!("All {}", active + resolved);
-        let active_label = format!("Active {active}");
-        let resolved_label = format!("Resolved {resolved}");
-        tabs::segments(
-            ui,
-            &mut filter,
-            &[
-                Segment::new(Filter::All, &all),
-                Segment::new(Filter::Active, &active_label),
-                Segment::new(Filter::Resolved, &resolved_label),
-            ],
-        );
+        if has_status {
+            let all = format!("All {}", active + resolved);
+            let active_label = format!("Active {active}");
+            let resolved_label = format!("Resolved {resolved}");
+            tabs::segments(
+                ui,
+                &mut filter,
+                &[
+                    Segment::new(Filter::All, &all),
+                    Segment::new(Filter::Active, &active_label),
+                    Segment::new(Filter::Resolved, &resolved_label),
+                ],
+            );
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             checkbox::checkbox(ui, &mut show_system, "Show updates");
         });

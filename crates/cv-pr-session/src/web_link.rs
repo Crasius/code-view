@@ -40,7 +40,7 @@ pub fn for_pull_request(session: &PullRequestSession) -> Option<WebLink> {
 }
 
 /// A repository file at `commit` as the browser shows a file itself (an image opens as the
-/// image): GitHub's and GitLab's raw view, Azure DevOps' file view.
+/// image): GitHub's, GitLab's and GitBucket's raw view, Azure DevOps' file view.
 pub(crate) fn raw_file_url(
     kind: ProviderKind,
     pull_request_url: &str,
@@ -53,6 +53,7 @@ pub(crate) fn raw_file_url(
         ProviderKind::GitHub => format!("{repository}/blob/{commit}/{path}?raw=true"),
         ProviderKind::GitLab => format!("{repository}/-/raw/{commit}/{path}"),
         ProviderKind::AzureDevOps => format!("{repository}?path=%2F{path}&version=GC{commit}"),
+        ProviderKind::GitBucket => format!("{repository}/raw/{commit}/{path}"),
     })
 }
 
@@ -67,7 +68,9 @@ pub fn line_url(
     let repository = repository_root(kind, pull_request_url)?;
     let path = encode_path(path);
     Some(match kind {
-        ProviderKind::GitHub => format!("{repository}/blob/{commit}/{path}#L{line}"),
+        ProviderKind::GitHub | ProviderKind::GitBucket => {
+            format!("{repository}/blob/{commit}/{path}#L{line}")
+        }
         ProviderKind::GitLab => format!("{repository}/-/blob/{commit}/{path}#L{line}"),
         ProviderKind::AzureDevOps => format!(
             "{repository}?path=%2F{path}&version=GC{commit}&line={line}&lineEnd={line}\
@@ -83,7 +86,7 @@ fn file_url(
     commit: &str,
 ) -> Option<String> {
     match kind {
-        ProviderKind::GitHub => {
+        ProviderKind::GitHub | ProviderKind::GitBucket => {
             let repository = repository_root(kind, pull_request_url)?;
             Some(format!("{repository}/blob/{commit}/{}", encode_path(path)))
         }
@@ -120,6 +123,10 @@ mod tests {
         assert_eq!(
             line(ProviderKind::GitLab, "https://gitlab.com/g/p/-/merge_requests/7").as_deref(),
             Some("https://gitlab.com/g/p/-/blob/abc/src/a%20b.rs#L12")
+        );
+        assert_eq!(
+            line(ProviderKind::GitBucket, "https://git.example.com/gb/acme/site/pull/4").as_deref(),
+            Some("https://git.example.com/gb/acme/site/blob/abc/src/a%20b.rs#L12")
         );
         assert_eq!(
             line(ProviderKind::AzureDevOps, "https://dev.azure.com/o/p/_git/r/pullrequest/4")
@@ -191,6 +198,16 @@ mod tests {
             )
             .as_deref(),
             Some("https://gitlab.com/group/project/-/raw/def/img/x.svg")
+        );
+        assert_eq!(
+            raw_file_url(
+                ProviderKind::GitBucket,
+                "https://git.example.com/gitbucket/acme/site/pull/3",
+                "img/x.png",
+                "c0"
+            )
+            .as_deref(),
+            Some("https://git.example.com/gitbucket/acme/site/raw/c0/img/x.png")
         );
         assert_eq!(
             raw_file_url(

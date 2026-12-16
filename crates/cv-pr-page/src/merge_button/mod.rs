@@ -520,7 +520,9 @@ impl MergeButton {
         if auto_complete::offers_branch_deletion(mode, kind) {
             self.source_branch_choice(ui, page, services);
         }
-        if auto_complete::is_waiting(detail, session.runs.ready().map(AsRef::as_ref), kind) {
+        if auto_complete::is_offered(kind)
+            && auto_complete::is_waiting(detail, session.runs.ready().map(AsRef::as_ref), kind)
+        {
             let mut wants_auto = self.wants_auto.unwrap_or(true);
             if checkbox::checkbox(ui, &mut wants_auto, auto_complete::choice_label(kind)).changed()
             {
@@ -635,7 +637,7 @@ fn scope(session: &PullRequestSession) -> Scope<'_> {
 fn complete_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::AzureDevOps => "Complete",
-        ProviderKind::GitHub | ProviderKind::GitLab => "Merge",
+        ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => "Merge",
     }
 }
 

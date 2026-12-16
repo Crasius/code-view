@@ -29,7 +29,9 @@ impl Reason {
     pub fn explain(self, kind: ProviderKind) -> Option<String> {
         let auto = match kind {
             ProviderKind::AzureDevOps => "Set by this pull request's auto-complete",
-            ProviderKind::GitHub => "Set by this pull request's auto-merge",
+            ProviderKind::GitHub | ProviderKind::GitBucket => {
+                "Set by this pull request's auto-merge"
+            }
             ProviderKind::GitLab => "Set by this merge request's auto-merge",
         };
         match self {
@@ -87,12 +89,18 @@ pub fn preselect(
 /// its semi-linear method a merge commit with semi-linear history.
 pub fn name(strategy: MergeStrategy, kind: ProviderKind) -> &'static str {
     match (strategy, kind) {
-        (MergeStrategy::Merge, ProviderKind::GitHub) => "Create a merge commit",
+        (MergeStrategy::Merge, ProviderKind::GitHub | ProviderKind::GitBucket) => {
+            "Create a merge commit"
+        }
         (MergeStrategy::Merge, ProviderKind::GitLab) => "Merge commit",
         (MergeStrategy::Merge, ProviderKind::AzureDevOps) => "Merge (no fast-forward)",
-        (MergeStrategy::Squash, ProviderKind::GitHub) => "Squash and merge",
+        (MergeStrategy::Squash, ProviderKind::GitHub | ProviderKind::GitBucket) => {
+            "Squash and merge"
+        }
         (MergeStrategy::Squash, _) => "Squash commit",
-        (MergeStrategy::Rebase, ProviderKind::GitHub) => "Rebase and merge",
+        (MergeStrategy::Rebase, ProviderKind::GitHub | ProviderKind::GitBucket) => {
+            "Rebase and merge"
+        }
         (MergeStrategy::Rebase, ProviderKind::GitLab) => "Fast-forward merge",
         (MergeStrategy::Rebase, ProviderKind::AzureDevOps) => "Rebase and fast-forward",
         (MergeStrategy::SemiLinear, ProviderKind::GitLab) => "Merge commit, semi-linear history",
@@ -106,7 +114,9 @@ pub fn button_label(strategy: MergeStrategy, kind: ProviderKind) -> &'static str
         (MergeStrategy::Merge, _) => "Merge commit",
         (MergeStrategy::Squash, ProviderKind::AzureDevOps) => "Squash merge",
         (MergeStrategy::Squash, _) => "Squash and merge",
-        (MergeStrategy::Rebase, ProviderKind::GitHub) => "Rebase and merge",
+        (MergeStrategy::Rebase, ProviderKind::GitHub | ProviderKind::GitBucket) => {
+            "Rebase and merge"
+        }
         (MergeStrategy::Rebase, ProviderKind::GitLab) => "Fast-forward merge",
         (MergeStrategy::Rebase, ProviderKind::AzureDevOps) => "Rebase and fast-forward",
         (MergeStrategy::SemiLinear, _) => "Semi-linear merge",
@@ -119,7 +129,9 @@ pub fn confirm_label(strategy: MergeStrategy, kind: ProviderKind) -> String {
         (MergeStrategy::Merge, _) => "merge",
         (MergeStrategy::Squash, ProviderKind::AzureDevOps) => "squash merge",
         (MergeStrategy::Squash, _) => "squash and merge",
-        (MergeStrategy::Rebase, ProviderKind::GitHub) => "rebase and merge",
+        (MergeStrategy::Rebase, ProviderKind::GitHub | ProviderKind::GitBucket) => {
+            "rebase and merge"
+        }
         (MergeStrategy::Rebase, ProviderKind::GitLab) => "fast-forward",
         (MergeStrategy::Rebase, ProviderKind::AzureDevOps) => "rebase and fast-forward",
         (MergeStrategy::SemiLinear, _) => "merge semi-linear",

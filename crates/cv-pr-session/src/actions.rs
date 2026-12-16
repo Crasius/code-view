@@ -370,7 +370,7 @@ impl ActionRunner {
 fn merge_settings(kind: ProviderKind, url: String) -> ToastAction {
     let label = match kind {
         ProviderKind::AzureDevOps => "Branch policies",
-        ProviderKind::GitHub => "Repository settings",
+        ProviderKind::GitHub | ProviderKind::GitBucket => "Repository settings",
         ProviderKind::GitLab => "Merge request settings",
     };
     ToastAction::new(icons::GEAR, label, move |ctx| {

@@ -569,7 +569,7 @@ impl FilesTab {
             layout,
             font_size: settings.code_font_size,
             wrap: settings.wrap_lines,
-            can_comment: env.session.has_token,
+            can_comment: env.session.can_comment_on_lines(),
             can_comment_outside_hunks: env.session.kind != ProviderKind::GitHub,
             path: &file.path,
             old_path: file.old_path.as_deref(),
