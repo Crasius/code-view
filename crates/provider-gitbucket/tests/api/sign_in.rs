@@ -255,7 +255,7 @@ async fn a_wrong_password_fails_once_before_the_sign_in_form() {
     assert!(all.iter().all(|request| request.method.as_str() == "GET"), "nothing was posted");
 }
 
-/// An account made by single sign-on (OpenID Connect with Keycloak, a TOTP second factor) and the
+/// An account made by single sign-on (`OpenID` Connect with Keycloak, a TOTP second factor) and the
 /// password the user knows from the identity provider: GitBucket refuses it like a wrong one, and
 /// the sign-in pages recorded from 4.48.0 and master with single sign-on on make the failure lead
 /// with the token page, which signs a browser in through single sign-on and returns to it.
