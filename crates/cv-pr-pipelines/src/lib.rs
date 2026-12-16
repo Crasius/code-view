@@ -214,22 +214,7 @@ impl PipelinesTab {
             }
         };
         if runs.is_empty() {
-            let (title, detail) = if session.kind.has_pipelines() {
-                (
-                    "No pipelines",
-                    "No pipeline runs or status checks were reported for the latest commit.",
-                )
-            } else {
-                ("No status checks", "No status checks were reported for the latest commit.")
-            };
-            let picked = states::message_with_actions(
-                ui,
-                icons::ROCKET_LAUNCH,
-                title,
-                detail,
-                &[Action::secondary(icons::ARROW_CLOCKWISE, "Refresh")],
-            );
-            if picked.is_some() {
+            if waiting::no_runs(ui, session.kind) {
                 session.reload_runs(services);
             }
             return;

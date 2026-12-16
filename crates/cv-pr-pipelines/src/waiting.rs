@@ -1,6 +1,7 @@
 //! What the tab shows while its runs or stages are on the way: a skeleton in the shape of what
 //! comes, or, while a rate limit holds the requests back, how long it lasts and the ways forward.
-//! Also what a run page shows in place of stages that did not load, or that the run has none of.
+//! Also what a run page shows in place of stages that did not load, or that the run has none of,
+//! and what the tab shows for a commit without any run or check.
 
 use cv_base::theme::{icons, style};
 use cv_pr_session::session::PullRequestSession;
@@ -146,6 +147,17 @@ pub(crate) fn placeholder(
     if !rate_limit_wait(ui, session, services) {
         skeleton(ui);
     }
+}
+
+/// The tab for a commit without any run or check. True when the user asked for the runs again.
+pub(crate) fn no_runs(ui: &mut Ui, platform: ProviderKind) -> bool {
+    let (title, detail) = if platform.has_pipelines() {
+        ("No pipelines", "No pipeline runs or status checks were reported for the latest commit.")
+    } else {
+        ("No status checks", "No status checks were reported for the latest commit.")
+    };
+    let refresh = [Action::secondary(icons::ARROW_CLOCKWISE, "Refresh")];
+    states::message_with_actions(ui, icons::ROCKET_LAUNCH, title, detail, &refresh).is_some()
 }
 
 /// A check that reports only a status: where its details are.
