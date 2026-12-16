@@ -2,6 +2,22 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.19 (2026-12-16)
+
+GitBucket support is still experimental.
+
+### New
+
+- **Comments on changed lines on GitBucket.** Read, write, reply to, edit and delete comments on diff lines, as in GitBucket's own pull request page. GitBucket's API has no line comments, so Code View uses GitBucket's web pages for them, signed in with the password you keep with the connection. Line comments of public repositories show without it.
+- **Draft to ready on GitBucket.** Mark a draft pull request ready for review. GitBucket cannot turn a pull request back into a draft.
+- **Merge state on GitBucket.** The Overview shows whether a pull request merges cleanly, has conflicts or is blocked by required statuses, read from GitBucket's merge page with your password.
+- **Assignees on GitBucket.** GitBucket has assignees instead of reviewers. Code View shows them in the pull request list and on the pull request page, and adds or removes them there with your password. The "Reviewed by" filter finds a person's assigned pull requests.
+
+### Improved
+
+- On GitBucket the pipelines tab is called "Checks" and shows the commit statuses your CI reports, since GitBucket has no pipelines of its own. Texts that spoke of pipelines, reviewers or votes now name what GitBucket has.
+- Where something on GitBucket needs your password, Code View says so in place and offers "Add password".
+
 ## 0.1.18 (2026-12-16)
 
 ### New
