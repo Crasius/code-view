@@ -1,7 +1,7 @@
 //! Users, labels, repositories and pull requests → core types.
 //!
 //! GitBucket's pull request JSON is GitHub-shaped with fewer facts: no reviews, so its assignees
-//! stand in as the reviewers, every one without a vote (`assignees.rs` adds and removes them); no
+//! stand in as the reviewers, every one without a vote (`pull_requests/assignees.rs` adds and removes them); no
 //! line counts, `mergeable` always `null` (the merge state comes from the web page's merge guide,
 //! `pull_requests/web.rs`) and no `closed_at` (a merged pull request's `merged_at` stands in; a
 //! closed one has none).

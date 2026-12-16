@@ -558,9 +558,7 @@ impl GitBucketScript {
     fn has_password(&self) -> bool {
         self.capabilities.line_comments
     }
-}
 
-impl GitBucketScript {
     /// Pull request `number` as GitBucket's provider reads it: every assignee a reviewer without a
     /// vote.
     fn summary(&self, number: u64) -> PullRequestSummary {

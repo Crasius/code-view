@@ -1,6 +1,6 @@
 //! One repository's pull requests, one pull request's detail, and opening, editing, closing and
 //! reopening it. Merging is `merge.rs`; the merge state and the draft toggle, which only GitBucket's
-//! web pages offer, are `web.rs`.
+//! web pages offer, are `web.rs`, and so are the assignees' changes (`assignees.rs`).
 //!
 //! `GET /repos/o/r/pulls` reads `state` (`open`, `closed`, `all`), `sort`, `direction`, `author`,
 //! `assigned`, `mentioned`, `labels`, `milestone` and `page` (`IssueSearchCondition`); it has no
@@ -9,6 +9,7 @@
 //! pull request with new activity. A pull request updated while the walk pages moves to the front
 //! and may be read twice (kept once) or, rarely, skipped until the next load (not covered).
 
+pub(crate) mod assignees;
 pub(crate) mod merge;
 pub(crate) mod units;
 pub(crate) mod web;

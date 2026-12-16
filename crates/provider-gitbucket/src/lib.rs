@@ -7,9 +7,9 @@
 //! API has no endpoint, GitBucket's own web pages and forms do it, with a web session the
 //! connection's password signs in (`web/`): comments on diff lines with replies, edit and delete
 //! (`line_comments.rs`), the merge state before a merge and marking a draft ready
-//! (`pull_requests/web.rs`), adding and removing assignees (`assignees.rs`). GitBucket has no
-//! reviews: its assignees are the reviewers, without votes, read through the API with or without
-//! a password. Without a password the [`Capabilities`] keep those writes off and point to the
+//! (`pull_requests/web.rs`), adding and removing assignees (`pull_requests/assignees.rs`).
+//! GitBucket has no reviews: its assignees are the reviewers, without votes, read through the API
+//! with or without a password. Without a password the [`Capabilities`] keep those writes off and point to the
 //! password (`needs_password`); line comments of a public repository still show. What neither
 //! offers is refused with [`ProviderError::Unsupported`] and hidden: votes, resolving, marking a
 //! pull request a draft after opening, auto-merge, CI jobs and logs.
@@ -33,7 +33,6 @@
 
 #![forbid(unsafe_code)]
 
-mod assignees;
 mod client;
 mod comments;
 mod dto;
@@ -63,7 +62,7 @@ use review_core::{
 use tokio::io::AsyncWrite;
 
 use crate::client::GitBucketClient;
-use crate::pull_requests::{merge, units};
+use crate::pull_requests::{assignees, merge, units};
 
 pub struct GitBucketProvider {
     client: GitBucketClient,
