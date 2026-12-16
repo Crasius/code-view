@@ -29,7 +29,7 @@ The workspace is one binary and its libraries, in layers: a crate uses only doma
 | Crates | What they hold |
 |---|---|
 | `review-core` | The pull request model, the `Provider` trait, the HTTP client |
-| `provider-github`, `provider-gitlab`, `provider-azure` | One host each: its API calls and their mapping to the model |
+| `provider-github`, `provider-gitlab`, `provider-azure`, `provider-gitbucket` | One host each: its API calls and their mapping to the model |
 | `review-git`, `review-store`, `review-agent`, `review-grammars` | Git mirrors and diffs, the data folders and the token vault, the assistant's agent CLIs, the syntax grammars |
 | `cv-base` to `cv-pr-page` | The UI, from the platform layer and widgets up to the pull request page |
 | `review-app` | The `CodeView` binary: the window and the title bar |

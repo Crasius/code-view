@@ -207,7 +207,7 @@ keyring or a real host. None of this has run on a Linux desktop yet:
 
 - Saving, reading and deleting tokens in GNOME Keyring, KWallet and KeePassXC; the unlock prompt;
   the message without a keyring; `secret-tool` showing the items.
-- HTTPS through rustls against GitHub, GitLab and Azure DevOps, and a company CA from the system
+- HTTPS through rustls against GitHub, GitLab, Azure DevOps and GitBucket, and a company CA from the system
   store.
 - The fonts the desktop reports (Cantarell-VF's weight axis, Ubuntu's variable font), the symbol
   fallback, the reduced-motion setting, the XDG Downloads folder, `xdg-open`.

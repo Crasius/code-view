@@ -1,6 +1,6 @@
 # Code View
 
-A low-footprint pull request review desktop app for Azure DevOps, GitHub and GitLab. The code diff viewer is the first-class feature.
+A low-footprint pull request review desktop app for Azure DevOps, GitHub, GitLab and GitBucket. The code diff viewer is the first-class feature.
 
 ## Start here
 - Open work: `docs/queue.md`; rulings: `docs/decisions.md`.

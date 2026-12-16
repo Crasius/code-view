@@ -27,7 +27,7 @@ The layer table. A crate depends only on its domain crates and on `cv-*` crates 
 | domain | `review-store` | Data folders (`AppPaths`), settings, connections, token vault, retention | core |
 | domain | `review-agent` | The pull request assistant: drives the signed-in `claude` and `codex` CLIs in their machine modes | core |
 | domain | `review-grammars` | The syntax grammars: bat's set (two-face) with ours (C#, PowerShell), merged and dumped at build time | none |
-| domain | `provider-github`, `provider-gitlab`, `provider-azure` | One provider each: DTOs, mapping to core types, API calls | core |
+| domain | `provider-github`, `provider-gitlab`, `provider-azure`, `provider-gitbucket` | One provider each: DTOs, mapping to core types, API calls | core |
 | 0 | `cv-base` | Platform FFI, theme, frame metrics, pointer, window activity; the `#[global_allocator]` | store |
 | 1 | `cv-widgets` | The atom widgets, `progress_log`, `numbers` | core, git, store |
 | 1 | `cv-testkit` | Test support (`Watchdog`, `assert_hermetic`, loopback `http_client`, `PROCESS_SLOTS`, `poll_until`, `samples`, `provider::Script`, `frame_bench`) | core, store |
