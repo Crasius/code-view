@@ -267,9 +267,14 @@ fn password_hint(ui: &mut Ui, session: &PullRequestSession, words: &People) {
     let line = RichText::new(text).size(theme::style::SMALL_SIZE).color(palette.text_secondary);
     ui.add(egui::Label::new(line).wrap());
     ui.add_space(theme::style::SPACE_XS);
+    // Right-aligned like the merge card's "Add password": a subtle button's inner padding would
+    // set its icon off the text's left edge.
     let add = ui.horizontal(|ui| {
-        buttons::subtle(ui, icons::KEY, "Add password")
-            .on_hover_text("Open the connection's sign-in step at the password")
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            buttons::subtle(ui, icons::KEY, "Add password")
+                .on_hover_text("Open the connection's sign-in step at the password")
+        })
+        .inner
     });
     if add.inner.clicked() {
         cv_runtime::intents::request_credential_fix(

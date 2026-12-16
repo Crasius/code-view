@@ -218,7 +218,7 @@ pub(crate) fn paint_approvals(
     // Slot 0 is the leftmost; the last slot ends at the column's right edge.
     let center_at = |slot: usize| pos2(slot_x(right, slots - 1 - slot), row.y);
     for (slot, reviewer) in ordered.iter().take(shown).enumerate() {
-        paint_reviewer(painter, palette, ring, center_at(slot), reviewer);
+        paint_reviewer(painter, palette, ring, center_at(slot), reviewer, row.kind);
     }
     if folded > 0 {
         let center = center_at(shown);
@@ -262,10 +262,12 @@ fn paint_reviewer(
     ring: Color32,
     center: Pos2,
     reviewer: &Reviewer,
+    kind: ProviderKind,
 ) {
     painter.circle_filled(center, REVIEWER_REACH, ring);
     let (identity, vote) = (&reviewer.identity, reviewer.vote);
-    if vote == ReviewVote::None {
+    // Muted means "has not voted yet"; assignees (GitBucket) never vote, so they show in full.
+    if vote == ReviewVote::None && !kind.reviewers_are_assignees() {
         let mut muted = painter.clone();
         muted.multiply_opacity(MUTED);
         avatar::paint(&muted, center, REVIEWER_SIZE, identity);
