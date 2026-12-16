@@ -1386,6 +1386,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "provider-azure",
+ "provider-gitbucket",
  "provider-github",
  "provider-gitlab",
  "review-agent",

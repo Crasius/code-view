@@ -22,13 +22,11 @@ mod dto;
 mod labels;
 mod linked;
 mod mapping;
-mod merge;
 mod pull_requests;
 mod repo_key;
 mod repositories;
 pub mod setup;
 mod statuses;
-mod units;
 
 use async_trait::async_trait;
 use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
@@ -43,6 +41,7 @@ use review_core::{
 use tokio::io::AsyncWrite;
 
 use crate::client::GitBucketClient;
+use crate::pull_requests::{merge, units};
 
 pub struct GitBucketProvider {
     client: GitBucketClient,

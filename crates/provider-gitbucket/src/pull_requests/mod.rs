@@ -8,6 +8,9 @@
 //! pull request with new activity. A pull request updated while the walk pages moves to the front
 //! and may be read twice (kept once) or, rarely, skipped until the next load (not covered).
 
+pub(crate) mod merge;
+pub(crate) mod units;
+
 use reqwest::Method;
 use review_core::{
     NewPullRequest, PullRequestDetail, PullRequestEdit, PullRequestSummary, Result, StateFilter,
