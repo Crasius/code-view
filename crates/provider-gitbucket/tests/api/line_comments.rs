@@ -240,15 +240,29 @@ fn anchor(new_line: Option<u32>) -> ThreadAnchor {
 
 /// A new comment, a reply, an edit and a delete through GitBucket's forms, each with the session
 /// (4.48.0 has no CSRF token); the new comment carries its line as GitBucket's diff saves it.
+/// The page as GitBucket shows it after the new comment 4: in the thread already on its line.
+fn page_with_new_comment() -> String {
+    let page = support::page("web/pull_4.48.0");
+    let created_box = support::page("web/comment_created_4.48.0");
+    let at = page
+        .find(r#"      <div class="commit-comment-box inline-comment" id="discussion_r8""#)
+        .expect("comment 8 on the page");
+    let (before, after) = page.split_at(at);
+    format!("{before}{created_box}{after}")
+}
+
 #[tokio::test]
 async fn line_comments_are_written_with_the_forms() {
     let server = MockServer::start().await;
     accounts(&server, "root").await;
     sign_in(&server, 1).await;
     pull_request(&server).await;
-    private_page(&server, "/pull/1", support::page("web/pull_4.48.0")).await;
+    private_page(&server, "/pull/1", page_with_new_comment()).await;
+    // Root's own comment 5 in that thread shows its Markdown.
+    private_page(&server, "/commit_comments/_data/5", support::page("web/comment_editor_4.48.0"))
+        .await;
     let lines: Vec<String> = (1..=30).map(|line| format!("line {line}")).collect();
-    let file = format!("{}\n", lines.join("\n")).replace("line 5\n", "line five\n");
+    let file = format!("{}\n", lines.join("\n"));
     Mock::given(method("GET"))
         .and(path(format!("{API}/repos/{REPO}/raw/{HEAD}/notes.txt")))
         .respond_with(ResponseTemplate::new(200).set_body_raw(file, "text/plain"))
@@ -280,11 +294,13 @@ async fn line_comments_are_written_with_the_forms() {
         .await;
     let provider = support::with_password(&server, Some(PASSWORD));
 
-    let new = NewThread { body: "Why **five**?".to_owned(), anchor: Some(anchor(Some(5))) };
+    let new = NewThread { body: "Why **six**?".to_owned(), anchor: Some(anchor(Some(6))) };
     let thread = provider.create_thread(REPO, 1, &new).await.expect("created");
-    assert_eq!(thread.id, "line:4", "the id of GitBucket's answer");
-    assert_eq!(thread.comments[0].body, "Why **five**?");
-    assert_eq!(thread.anchor.as_ref().and_then(|anchor| anchor.new_line), Some(5));
+    assert_eq!(thread.id, "line:5", "the thread GitBucket put it in");
+    let ids: Vec<&str> = thread.comments.iter().map(|comment| comment.id.as_str()).collect();
+    assert_eq!(ids, ["5", "4", "8"], "the new comment among those on its line");
+    assert_eq!(thread.comments[1].body, "Why **six**?", "the Markdown as written");
+    assert_eq!(thread.anchor.as_ref().and_then(|anchor| anchor.new_line), Some(6));
 
     let reply = provider.reply(REPO, 1, "line:5", "Agreed").await.expect("replied");
     assert_eq!(reply.id, "4");
@@ -292,15 +308,15 @@ async fn line_comments_are_written_with_the_forms() {
     let posts = requests(&server, "POST", &web(&created)).await;
     let first = form(&posts[0]);
     assert_eq!(field(&first, "fileName"), Some("notes.txt"));
-    assert_eq!(field(&first, "content"), Some("Why **five**?"));
+    assert_eq!(field(&first, "content"), Some("Why **six**?"));
     assert_eq!(field(&first, "issueId"), Some("1"));
-    assert_eq!(field(&first, "newLineNumber"), Some("5"));
+    assert_eq!(field(&first, "newLineNumber"), Some("6"));
     assert_eq!(field(&first, "oldLineNumber"), None, "an added line");
     let saved: Value =
         serde_json::from_str(field(&first, "diff").expect("the saved line")).unwrap();
     assert_eq!(
         saved,
-        serde_json::json!([{"oldLine": null, "newLine": "5", "type": "insert", "text": "line five"}])
+        serde_json::json!([{"oldLine": null, "newLine": "6", "type": "insert", "text": "line 6"}])
     );
     let second = form(&posts[1]);
     assert_eq!(

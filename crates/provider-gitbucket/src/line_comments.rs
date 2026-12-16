@@ -200,7 +200,9 @@ async fn own_source(
     Ok(source)
 }
 
-/// A comment on the line `anchor` names (its last line for a range), on the head commit.
+/// A comment on the line `anchor` names (its last line for a range), on the head commit, and the
+/// thread it is in: GitBucket groups it with the comments already on that line, so the page is
+/// read again for the thread as it shows it.
 pub(crate) async fn create(
     client: &GitBucketClient,
     key: &str,
@@ -219,20 +221,18 @@ pub(crate) async fn create(
         is_current: true,
     };
     let comment = post(client, &repo, &pull, &place, body).await?;
-    Ok(ReviewThread {
-        id: format!("{LINE_PREFIX}{}", comment.id),
-        status: ThreadStatus::Active,
-        anchor: Some(self::anchor(&place)),
-        is_outdated: false,
-        origin: None,
-        is_system: false,
-        can_reply: true,
-        can_resolve: false,
-        comments: vec![comment],
-    })
+    let id = format!("{LINE_PREFIX}{}", comment.id);
+    let read = read(client, &repo, number).await?.ok_or_else(|| gone(&id))?;
+    let page = read
+        .threads
+        .into_iter()
+        .find(|thread| thread.comments.iter().any(|shown| shown.id.to_string() == comment.id))
+        .ok_or_else(|| gone(&id))?;
+    thread(client, &repo, page, read.offset).await
 }
 
-/// A new comment on the current line of thread `thread_id` (module doc).
+/// A new comment on the current line of thread `thread_id` (module doc), found by any of its
+/// comments: a thread whose first comment was deleted keeps its place.
 pub(crate) async fn reply(
     client: &GitBucketClient,
     key: &str,
@@ -242,7 +242,7 @@ pub(crate) async fn reply(
 ) -> Result<ThreadComment> {
     client.require_token("Replying")?;
     require_password(client)?;
-    let first_id = id_in(thread_id, LINE_PREFIX)?;
+    let named = id_in(thread_id, LINE_PREFIX)?;
     let repo = RepoKey::parse(key)?;
     let read = read(client, &repo, number).await?.ok_or_else(|| {
         ProviderError::Unsupported(
@@ -253,7 +253,7 @@ pub(crate) async fn reply(
     let thread = read
         .threads
         .into_iter()
-        .find(|thread| thread.comments.first().is_some_and(|comment| comment.id == first_id))
+        .find(|thread| thread.comments.iter().any(|comment| comment.id == named))
         .ok_or_else(|| gone(thread_id))?;
     let place = thread
         .comments
