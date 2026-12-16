@@ -18,7 +18,11 @@
 //! and comments, the merge guide and the conversation page, about 0.15 s each on a local 4.48.0:
 //! no cheaper request names comments, line comments and the merge state);
 //! `merge_policy` reports every strategy as not reported, since GitBucket's API names no
-//! repository merge options; `diff_stats` reports nothing, since no request names line counts.
+//! repository merge options; `diff_stats` reports nothing: the API names no line counts, and the
+//! web's whole patch (`/{o}/{r}/patch/{base}...{head}`, measured on 4.48.0) counts a renamed file
+//! as deleted and added (+105 −110 where git's rename detection and the Files tab count +7 −12)
+//! and costs the whole diff (7.6 MB, 0.8-1.5 s for 40,000 changed lines), so the lines come from
+//! git (`cv_services::diff_stats`).
 //!
 //! Images (`images.rs`): repository files load through the API with the token; attachments and
 //! avatars, which GitBucket serves to a browser session only, through a sign-in with the
