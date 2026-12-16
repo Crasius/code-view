@@ -180,6 +180,7 @@ fn connection(id: &str) -> Connection {
         base_url: "http://127.0.0.1:9".to_owned(),
         organizations: Vec::new(),
         token: Some(TOKEN.to_owned()),
+        password: None,
     }
 }
 

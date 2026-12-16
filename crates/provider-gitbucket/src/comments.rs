@@ -7,12 +7,16 @@
 //! out) and takes no paging. The user's own comments can be edited (`PATCH`) and deleted.
 //!
 //! Deleting: GitBucket deletes the comment but answers the `DELETE` with the comment's id as its
-//! HTTP status (`HTTP/1.1 002 002` for comment 2), which an HTTP client rejects as malformed below
-//! 100, waits past as an informational answer from 100 to 199, and reads as a refusal at 401, 403
-//! or 404. So the `DELETE`'s answer says nothing: it is sent with a short timeout of its own and
-//! its outcome is dropped, and `GET /issues/comments/{id}` decides: 404 means deleted, the
-//! comment still there means it was not. Not worked around: a comment whose id is 429 answers
-//! like a rate limit, and the request budget pauses this host's requests for its default wait.
+//! HTTP status and reason (measured on 4.48.0: `HTTP/1.1 001 001` with headers for comment 1,
+//! `HTTP/1.1 157 157` and nothing else, the connection left open, for comment 157, `200 OK` for
+//! comment 200). An HTTP client rejects the first as malformed, waits past the second as an
+//! informational answer, and a status shared with a refusal (401, 403, 404), a rate limit (429) or a
+//! server error (5xx) would read as one. So that one answer says nothing and stays out of the shared
+//! status handling: the `DELETE` is sent bare (no request budget, no rate-limit pause, no retry),
+//! its outcome dropped, and `GET /issues/comments/{id}` decides: 404 means deleted, the comment
+//! still there means it was not. The read goes out when the `DELETE` answered in any form, or
+//! after [`CONFIRM_AFTER`] without an answer; a comment still there while the `DELETE` has not
+//! answered is read once more after it did or after [`DELETE_WAIT`].
 
 // RS-DONT-04: reads the host's answers, so indexing is checked here.
 #![warn(clippy::string_slice, clippy::indexing_slicing)]
@@ -33,8 +37,12 @@ use crate::repo_key::RepoKey;
 
 const THREAD_PREFIX: &str = "comment:";
 
-/// How long the `DELETE` may take before the confirming read decides: our own number, far above
-/// a delete's time on a local host, and the bound of an answer the client waits past.
+/// How long the confirming read waits for the `DELETE`'s answer before it goes out without it: our
+/// own number, far above a delete's few milliseconds on a local host.
+const CONFIRM_AFTER: Duration = Duration::from_millis(500);
+
+/// How long a `DELETE` that has not answered yet may take when the first read still found the
+/// comment: our own number, and the `DELETE`'s own timeout.
 const DELETE_WAIT: Duration = Duration::from_secs(10);
 
 pub(crate) async fn threads(
@@ -100,15 +108,30 @@ pub(crate) async fn delete(
 ) -> Result<()> {
     client.require_token("Deleting comments")?;
     let path = comment_path(key, thread_id, comment_id)?;
-    let sent = http::unit(client.rest(Method::DELETE, &path).timeout(DELETE_WAIT)).await;
-    drop(sent);
-    match http::unit(client.rest(Method::GET, &path)).await {
-        Err(ProviderError::Status { status: 404, .. }) => Ok(()),
-        Ok(()) => Err(ProviderError::Status {
-            status: 403,
-            path,
-            body: r#"{"message":"GitBucket kept the comment: only its author or a repository owner can delete it."}"#.to_owned(),
-        }),
+    let sent = client.rest(Method::DELETE, &path).timeout(DELETE_WAIT).send();
+    tokio::pin!(sent);
+    let answered = tokio::time::timeout(CONFIRM_AFTER, &mut sent).await.is_ok();
+    if is_gone(client, &path).await? {
+        return Ok(());
+    }
+    if !answered {
+        drop(sent.await);
+        if is_gone(client, &path).await? {
+            return Ok(());
+        }
+    }
+    Err(ProviderError::Status {
+        status: 403,
+        path,
+        body: r#"{"message":"GitBucket kept the comment: only its author or a repository owner can delete it."}"#.to_owned(),
+    })
+}
+
+/// Whether `GET path` answers 404: the comment is gone.
+async fn is_gone(client: &GitBucketClient, path: &str) -> Result<bool> {
+    match http::unit(client.rest(Method::GET, path)).await {
+        Ok(()) => Ok(false),
+        Err(ProviderError::Status { status: 404, .. }) => Ok(true),
         Err(error) => Err(error),
     }
 }

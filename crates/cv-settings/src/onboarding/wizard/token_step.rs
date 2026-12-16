@@ -6,6 +6,7 @@ use cv_base::theme::{self, icons};
 use cv_services::Services;
 use cv_widgets::{badges, buttons, checkbox, glyph, states};
 use egui::{RichText, TextEdit, Ui};
+use review_core::ProviderKind;
 use review_core::setup::TokenRecipe;
 
 use super::{Check, Fix, Step, Wizard, failed_callout, footer};
@@ -49,6 +50,9 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
     }
     token_field(wizard, ui, services.paths.token_vault().summary());
     check_state(wizard, ui, services, &host_label, &fix_url);
+    if wizard.kind == ProviderKind::GitBucket {
+        password_field(wizard, ui);
+    }
 
     let mut goes_back = false;
     footer(ui, Some(&mut goes_back), |ui| {
@@ -324,6 +328,42 @@ fn token_field(wizard: &mut Wizard, ui: &mut Ui, vault_summary: &str) {
         }
     });
     parts::small(ui, vault_summary);
+    ui.add_space(theme::style::SPACE_S);
+}
+
+/// GitBucket's optional password: what it is for, the field, and forgetting a stored one.
+fn password_field(wizard: &mut Wizard, ui: &mut Ui) {
+    parts::section(ui, "Password (optional)");
+    parts::small(
+        ui,
+        "Only for images that GitBucket shows to signed-in browsers: those attached in private \
+         repositories, and every image on a server without anonymous access. Code View signs in \
+         with it on GitBucket's own sign-in page. It rests where the token rests.",
+    );
+    ui.add_space(theme::style::SPACE_XS);
+    let stored = wizard.existing.as_ref().is_some_and(|connection| connection.password().is_some());
+    let hint = if stored && !wizard.drops_password {
+        "Type a new password to replace the stored one"
+    } else {
+        "Your GitBucket password"
+    };
+    let response = ui.add(
+        TextEdit::singleline(&mut wizard.password_input)
+            .id_salt("onboarding_password")
+            .password(true)
+            .hint_text(hint)
+            .desired_width(ui.available_width()),
+    );
+    if response.changed() && !wizard.password_input.is_empty() {
+        wizard.drops_password = false;
+    }
+    if stored
+        && !wizard.drops_password
+        && wizard.password_input.is_empty()
+        && buttons::subtle(ui, icons::TRASH, "Forget the stored password").clicked()
+    {
+        wizard.drops_password = true;
+    }
     ui.add_space(theme::style::SPACE_S);
 }
 

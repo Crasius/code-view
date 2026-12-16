@@ -359,6 +359,7 @@ pub(crate) fn test_connection(base_url: &str, token: Option<&str>) -> Connection
         base_url: base_url.to_owned(),
         organizations: Vec::new(),
         token: token.map(str::to_owned),
+        password: None,
     }
 }
 

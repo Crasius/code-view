@@ -3,6 +3,7 @@
 
 use provider_gitbucket::GitBucketProvider;
 use review_core::listing::{ListAsk, UnitAnswer, UnitRequest, UnitRows};
+use review_core::setup::ScopeKind;
 use review_core::{Provider, ProviderError, PullRequestScope, PullRequestState, StateFilter};
 use serde_json::{Value, json};
 use wiremock::matchers::query_param;
@@ -138,28 +139,37 @@ async fn roles_filter_by_the_login() {
     assert_eq!(logins, 1, "the login is asked once and kept");
 }
 
-/// Without chosen owners the overview reaches the user's own repositories and those of the user's
-/// groups (4.48 has no `/user/repos`), each repository once, as found units of the role.
+/// Without chosen owners the overview walks every owner the host names (no route lists a user's
+/// collaborations), each repository once, closest first: the user's own, other private ones (a
+/// group's, `root/x` that the user collaborates on), then other public ones.
 #[tokio::test]
-async fn the_overview_finds_the_users_and_groups_repositories() {
+async fn the_overview_finds_own_group_and_collaboration_repositories() {
     let (server, provider) = support::start().await;
     user(&server).await;
-    let repository = |full_name: &str| {
-        json!({ "name": full_name.rsplit('/').next(), "full_name": full_name,
+    let repository = |full_name: &str, private: bool| {
+        json!({ "name": full_name.rsplit('/').next(), "full_name": full_name, "private": private,
                 "html_url": format!("https://example.com/{full_name}"), "default_branch": "main" })
     };
-    api("GET", "/users/octo/orgs")
+    api("GET", "/organizations")
         .respond_with(ok_json(json!([{ "login": "acme", "description": "Acme" }])))
         .mount(&server)
         .await;
-    api("GET", "/users/octo/repos")
-        .respond_with(ok_json(json!([repository("octo/tools"), repository("acme/app")])))
+    api("GET", "/users")
+        .respond_with(ok_json(json!([{ "id": 1, "login": "root" }, { "id": 2, "login": LOGIN }, { "id": 3, "login": "bob" }])))
         .mount(&server)
         .await;
-    api("GET", "/users/acme/repos")
-        .respond_with(ok_json(json!([repository("acme/app"), repository("acme/site")])))
-        .mount(&server)
-        .await;
+    let owners = [
+        ("octo", json!([repository("octo/tools", true), repository("acme/app", true)])),
+        ("acme", json!([repository("acme/app", true), repository("acme/site", false)])),
+        ("root", json!([repository("root/x", true), repository("root/demo", false)])),
+        ("bob", json!([])),
+    ];
+    for (owner, repositories) in owners {
+        api("GET", &format!("/users/{owner}/repos"))
+            .respond_with(ok_json(repositories))
+            .mount(&server)
+            .await;
+    }
 
     let answers =
         load(&provider, &ask(PullRequestScope::CreatedByMe, StateFilter::Open, None)).await;
@@ -170,10 +180,38 @@ async fn the_overview_finds_the_users_and_groups_repositories() {
         [
             "found:octo/tools:created:open",
             "found:acme/app:created:open",
-            "found:acme/site:created:open"
+            "found:root/x:created:open",
+            "found:acme/site:created:open",
+            "found:root/demo:created:open",
         ]
     );
     assert_eq!(rows(answer).rows, [] as [review_core::PullRequestSummary; 0]);
+
+    let listed: Vec<String> = provider
+        .list_repositories(Some("x"))
+        .await
+        .expect("listed")
+        .into_iter()
+        .map(|repository| repository.key)
+        .collect();
+    assert_eq!(listed, ["root/x"], "a collaboration is found by name");
+
+    let scopes: Vec<(String, ScopeKind)> = provider
+        .discover_scopes()
+        .await
+        .expect("discovered")
+        .into_iter()
+        .map(|scope| (scope.key, scope.kind))
+        .collect();
+    assert_eq!(
+        scopes,
+        [
+            (LOGIN.to_owned(), ScopeKind::Account),
+            ("acme".to_owned(), ScopeKind::Organization),
+            ("root".to_owned(), ScopeKind::User),
+        ],
+        "the owner of a collaboration is offered; owners of public repositories only are not"
+    );
 }
 
 /// A role needs the login, so without a token its unit fails alone and sends nothing.

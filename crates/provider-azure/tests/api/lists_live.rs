@@ -31,6 +31,7 @@ async fn a_public_organization_needs_a_token_and_its_project_lists() {
         base_url: base.to_owned(),
         organizations: vec![ORGANIZATION.to_owned()],
         token: None,
+        password: None,
     };
     let provider = AzureDevOpsProvider::new(connection, http::build_client());
 

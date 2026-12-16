@@ -111,7 +111,7 @@ calls `platform::…` only.
 
 | Area | macOS | Where |
 |---|---|---|
-| Access tokens | Login Keychain, one generic password per connection (service "Code View", account = connection id). The connections file keeps the marker `keychain`; removing a connection deletes its item. A connections file copied from Windows asks for the token again. | `crates/review-store/src/platform/macos.rs` |
+| Access tokens | Login Keychain, one generic password per connection (service "Code View", account = connection id), and for a GitBucket connection with a saved web password a second one (account = connection id + `:password`). The connections file keeps the marker `keychain`; removing a connection deletes its items. A connections file copied from Windows asks for the token again. | `crates/review-store/src/platform/macos.rs` |
 | Data folders | `~/Library/Application Support/ReviewApp` (settings, connections), `~/Library/Caches/ReviewApp` (repositories, logs) | same |
 | Browser extension | Host manifests `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/de.crasius.codeview.json` and `~/Library/Application Support/Microsoft Edge/NativeMessagingHosts/de.crasius.codeview.json`; the unpacked extension in `~/Library/Caches/ReviewApp/browser/extension/`; a later start hands its link over the socket `~/Library/Caches/ReviewApp/ipc/codeview.sock`, whose folder only the owner may enter (mode 0700). Details: [browser-extension.md](browser-extension.md) | `crates/cv-shell/src/browser/`, `crates/cv-shell/src/single_instance/platform/unix.rs`, `crates/review-store/src/paths.rs` |
 | Housekeeping priority | Background quality of service (`pthread_set_qos_class_self_np`) | same |

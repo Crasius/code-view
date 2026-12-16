@@ -315,6 +315,7 @@ mod tests {
             base_url: azure_services(),
             organizations: vec!["contoso".into()],
             token: Some(token.into()),
+            password: None,
         };
         services.connections.upsert(connection).expect("the test profile keeps tokens");
         services
@@ -427,6 +428,7 @@ mod tests {
                     base_url: azure_services(),
                     organizations: vec![organization],
                     token: Some((*sign_in).into()),
+                    password: None,
                 }
             });
             let github = Connection {
@@ -437,6 +439,7 @@ mod tests {
                 base_url: "http://127.0.0.1:9".into(),
                 organizations: Vec::new(),
                 token: Some("personal-access-token".into()),
+                password: None,
             };
             for connection in azure.chain([github]) {
                 services.connections.upsert(connection).expect("the test profile keeps tokens");

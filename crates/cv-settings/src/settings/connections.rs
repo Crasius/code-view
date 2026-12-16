@@ -325,6 +325,7 @@ mod tests {
             base_url: kind.default_base_url().expect("a cloud platform").to_owned(),
             organizations: Vec::new(),
             token: token.map(str::to_owned),
+            password: None,
         }
     }
 

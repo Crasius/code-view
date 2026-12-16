@@ -10,25 +10,30 @@
 //! Not overridden on purpose: `revision` keeps the trait's detail plus threads (two requests, the
 //! cheapest GitBucket has: no request names comments and the pull request together);
 //! `merge_policy` reports every strategy as not reported, since GitBucket's API names no
-//! repository merge options; `diff_stats` reports nothing, since no request names line counts;
-//! `fetch_image` asks anonymously, since GitBucket reads the token on `/api/*` only, so its
-//! `/_attached` images never see it.
+//! repository merge options; `diff_stats` reports nothing, since no request names line counts.
+//!
+//! Images (`images.rs`): repository files load through the API with the token; attachments and
+//! avatars, which GitBucket serves to a browser session only, through a sign-in with the
+//! connection's optional password (`session.rs`).
 
 #![forbid(unsafe_code)]
 
 mod client;
 mod comments;
 mod dto;
+mod images;
 mod labels;
 mod linked;
 mod mapping;
 mod pull_requests;
 mod repo_key;
 mod repositories;
+mod session;
 pub mod setup;
 mod statuses;
 
 use async_trait::async_trait;
+use review_core::http::image::{Body, Validators};
 use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
@@ -255,6 +260,16 @@ impl Provider for GitBucketProvider {
         _sink: &mut (dyn AsyncWrite + Unpin + Send),
     ) -> Result<()> {
         unsupported("GitBucket has no CI logs; open the status's link for its details.")
+    }
+
+    async fn fetch_image(
+        &self,
+        repo: &str,
+        url: &str,
+        limit: u64,
+        known: &Validators,
+    ) -> Result<Body> {
+        images::fetch(&self.client, repo, url, limit, known).await
     }
 
     async fn inspect_access(&self) -> Result<AccessReport> {

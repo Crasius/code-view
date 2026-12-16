@@ -118,6 +118,10 @@ pub(crate) struct Wizard {
     token_input: String,
     reveals_token: bool,
     token_edited_at: Option<Instant>,
+    /// GitBucket's web sign-in password as typed; empty keeps the stored one.
+    password_input: String,
+    /// The stored password goes when the connection is saved.
+    drops_password: bool,
     cli_tools: CliTools,
     cli_token: Option<(CliLogin, String)>,
     cli_fetch: Option<(CliLogin, Task<Result<String, String>>)>,
@@ -152,6 +156,8 @@ impl Wizard {
             token_input: String::new(),
             reveals_token: false,
             token_edited_at: None,
+            password_input: String::new(),
+            drops_password: false,
             cli_tools,
             cli_token: None,
             cli_fetch: None,
@@ -434,6 +440,17 @@ impl Wizard {
         self.existing.as_ref().and_then(|connection| connection.token().map(str::to_owned))
     }
 
+    /// The password the connection is saved with: GitBucket's only, typed or else the stored one.
+    fn password(&self) -> Option<String> {
+        if self.kind != ProviderKind::GitBucket || self.drops_password {
+            return None;
+        }
+        if !self.password_input.is_empty() {
+            return Some(self.password_input.clone());
+        }
+        self.existing.as_ref().and_then(|connection| connection.password().map(str::to_owned))
+    }
+
     fn report(&self) -> Option<&AccessReport> {
         match &self.check {
             Check::Done { token, report } if Some(token.as_str()) == self.token().as_deref() => {
@@ -462,6 +479,7 @@ impl Wizard {
             base_url: host.base_url.clone(),
             organizations: self.organizations(&host),
             token: self.token(),
+            password: self.password(),
         })
     }
 
@@ -519,6 +537,8 @@ impl Wizard {
 
     fn reset_token(&mut self) {
         self.token_input.clear();
+        self.password_input.clear();
+        self.drops_password = false;
         self.cli_token = None;
         self.cli_error = None;
         self.check = Check::Idle;

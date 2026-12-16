@@ -37,6 +37,7 @@ pub(crate) mod tests {
             base_url: "http://127.0.0.1:9".into(),
             organizations: Vec::new(),
             token: None,
+            password: None,
         };
         Arc::new(provider_github::GitHubProvider::new(connection, reqwest::Client::new()))
     }

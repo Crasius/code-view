@@ -4,6 +4,9 @@
 //! without them. Bodies are read up to a size limit and never buffered beyond it. Errors name the
 //! host and path, never the query (signed addresses carry their signature there).
 //!
+//! Platforms that serve some images to a browser session only (GitBucket) sign in through their own
+//! web form with [`post_sign_in`] and pass the session cookie in their [`Authorize`].
+//!
 //! A caller that keeps a copy passes its [`Validators`]: every hop asks with `If-None-Match` and
 //! `If-Modified-Since`, and a `304` comes back as [`Body::NotModified`] without a body. Hosts that
 //! do not support them answer 200 as before.
@@ -15,12 +18,13 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 use reqwest::header::{
     ACCEPT, CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH,
-    LAST_MODIFIED, LOCATION,
+    LAST_MODIFIED, LOCATION, SET_COOKIE,
 };
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 
 use super::{budget, traffic};
 use crate::error::{ProviderError, Result};
+use crate::setup::AccessProblem;
 
 /// What a browser sends for an `<img>`: formats the app decodes first, anything else last.
 pub const IMAGE_ACCEPT: &str = "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5";
@@ -107,6 +111,12 @@ pub enum Body {
     /// One of the platform's own hosts refused the image (401, 403) or answered with a web page
     /// (its sign-in page): the image is private and the credentials sent, if any, do not reach it.
     Private,
+    /// The platform shows the image to a signed-in browser only (GitBucket's attachments) and the
+    /// connection could not sign in: it has no password (`refused` is `None`), or the host refused
+    /// the one saved (`refused` says so and how to fix it).
+    NeedsPassword {
+        refused: Option<Box<AccessProblem>>,
+    },
 }
 
 /// Fetches `url` (http or https only) with `accept`, at most `limit` bytes of body; with `known`
@@ -155,8 +165,44 @@ pub async fn fetch(
     )))
 }
 
+/// What a web sign-in form answered, unfollowed.
+#[derive(Debug, Clone)]
+pub struct FormAnswer {
+    pub status: u16,
+    /// The `Location` header as sent.
+    pub location: Option<String>,
+    /// Every `Set-Cookie` header as sent.
+    pub set_cookies: Vec<String>,
+}
+
+/// Posts `form` (a platform's web sign-in: user name and password) to `url` and hands back the
+/// answer without following it: the redirect is the answer. Like every request it goes through the
+/// host's budget. Refused before anything is sent where credentials may not travel
+/// ([`may_carry_credentials`]). Errors never name the form.
+pub async fn post_sign_in(url: &str, form: &[(&str, &str)]) -> Result<FormAnswer> {
+    let url = web_url(url)?;
+    if !may_carry_credentials(&url) {
+        return Err(ProviderError::Unsupported(
+            "Passwords are sent over https only, or to this computer.".to_owned(),
+        ));
+    }
+    let (client, request) = client().post(url.clone()).form(form).build_split();
+    let response = budget::execute_with(&client, request?, |status| {
+        status.is_success() || status.is_redirection()
+    })
+    .await
+    .map_err(|error| redact(error, &url))?;
+    let headers = response.headers();
+    let text = |value: &reqwest::header::HeaderValue| value.to_str().ok().map(str::to_owned);
+    Ok(FormAnswer {
+        status: response.status().as_u16(),
+        location: headers.get(LOCATION).and_then(text),
+        set_cookies: headers.get_all(SET_COOKIE).iter().filter_map(text).collect(),
+    })
+}
+
 /// Credentials travel over https only; plain http only on the loopback interface (local servers).
-fn may_carry_credentials(url: &Url) -> bool {
+pub fn may_carry_credentials(url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
     let is_loopback = host.eq_ignore_ascii_case("localhost")
         || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback());

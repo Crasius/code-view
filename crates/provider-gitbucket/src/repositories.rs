@@ -1,26 +1,34 @@
 //! The signed-in user, the repositories a connection reaches, git remotes and branches.
 //!
-//! Which repositories a connection reaches ([`reachable`]): GitBucket 4.48.0 answers
-//! `GET /user/repos` and `GET /user/orgs` with 404 (fixed in 4.49), and `GET /repositories` lists
-//! public repositories only (`getPublicRepositories`). `GET /users/{owner}/repos` lists the
-//! repositories of one owner, user or group alike, that the caller may see (the same query as
-//! `/orgs/{owner}/repos`). So a connection with chosen owners lists each owner's; one without lists
-//! the user's own and those of each group `GET /users/{login}/orgs` names; an anonymous one lists
-//! the public repositories. Not reached that way: another user's private repository the user
-//! collaborates on, which no API listing names; it is still opened by its key.
+//! Which repositories a connection reaches ([`reachable`]), read in `ApiRepositoryControllerBase`
+//! and measured on 4.48.0 with a second user who collaborates on another user's private
+//! repository: `GET /user/repos` and `GET /user/orgs` answer 404 (fixed in 4.49, where
+//! `/user/repos` still names the user's own repositories only), `GET /repositories` names public
+//! repositories only (`getPublicRepositories`), and `GET /users/{owner}/repos` (the same query as
+//! `/orgs/{owner}/repos`) names every repository of one owner, user or group, that the caller may
+//! see: public ones, and private ones of its own, of its groups and those it collaborates on. No
+//! route lists a user's collaborations across owners. So a connection with chosen owners lists
+//! each owner's; one without walks every owner the host names (`GET /users` and
+//! `GET /organizations`), at most [`MAX_OWNERS`], the user first, and orders what it finds by how
+//! close it is: the user's own, then other private ones (groups, collaborations), then other public
+//! ones. An anonymous connection lists the public repositories.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use review_core::{BRANCH_LIMIT, Branch, GitRemote, RepositoryInfo, Result, UserIdentity};
 
 use crate::client::GitBucketClient;
-use crate::dto::{BranchDto, GroupDto, RepositoryDto};
+use crate::dto::{BranchDto, GroupDto, RepositoryDto, UserDto};
 use crate::mapping;
 use crate::repo_key::RepoKey;
 
 /// Repositories [`list`] answers at most (the trait's bound) and the reach finds at most: our
 /// own number, in the hosts' order (most recent activity first, owner by owner).
 pub(crate) const MAX_REPOSITORIES: usize = 100;
+
+/// Owners a walk over every owner asks at most, one request each: our own number. The user and the
+/// groups come first, so a cut leaves out other users only.
+pub(crate) const MAX_OWNERS: usize = 100;
 
 pub(crate) async fn current_user(client: &GitBucketClient) -> Result<UserIdentity> {
     client.me().await
@@ -41,17 +49,54 @@ pub(crate) async fn list(
 
 /// Every repository the connection reaches (module doc), each once.
 pub(crate) async fn reachable(client: &GitBucketClient) -> Result<Vec<RepositoryDto>> {
-    let mut owners: Vec<String> = chosen_owners(client).collect();
-    if owners.is_empty() {
-        if !client.has_token() {
-            return client.get_json("/repositories").await;
-        }
-        let login = client.login().await?;
-        let groups: Vec<GroupDto> =
-            client.get_json(&format!("/users/{}/orgs", urlencoding::encode(&login))).await?;
-        owners =
-            std::iter::once(login).chain(groups.into_iter().map(|group| group.login)).collect();
+    let chosen: Vec<String> = chosen_owners(client).collect();
+    if !chosen.is_empty() {
+        return repositories_of(client, &chosen).await;
     }
+    if !client.has_token() {
+        return client.get_json("/repositories").await;
+    }
+    everything(client).await
+}
+
+/// Every repository of every owner the host names that the user sees, closest first (module doc).
+pub(crate) async fn everything(client: &GitBucketClient) -> Result<Vec<RepositoryDto>> {
+    let login = client.login().await?;
+    let (groups, users) = tokio::try_join!(
+        client.get_json::<Vec<GroupDto>>("/organizations"),
+        client.get_json::<Vec<UserDto>>("/users"),
+    )?;
+    let mut owners = vec![login.clone()];
+    for owner in
+        groups.into_iter().map(|group| group.login).chain(users.into_iter().map(|user| user.login))
+    {
+        if !owners.iter().any(|known| known.eq_ignore_ascii_case(&owner)) {
+            owners.push(owner);
+        }
+    }
+    owners.truncate(MAX_OWNERS);
+    let mut repositories = repositories_of(client, &owners).await?;
+    repositories.sort_by_key(|repository| closeness(repository, &login));
+    Ok(repositories)
+}
+
+/// 0 for the user's own repository, 1 for another private one, 2 for another public one.
+fn closeness(repository: &RepositoryDto, login: &str) -> u8 {
+    let owner = repository.full_name.split('/').next().unwrap_or_default();
+    if owner.eq_ignore_ascii_case(login) {
+        0
+    } else if repository.private {
+        1
+    } else {
+        2
+    }
+}
+
+/// The repositories of `owners` the caller sees, in their order, each once.
+async fn repositories_of(
+    client: &GitBucketClient,
+    owners: &[String],
+) -> Result<Vec<RepositoryDto>> {
     let paths: Vec<String> =
         owners.iter().map(|owner| format!("/users/{}/repos", urlencoding::encode(owner))).collect();
     let lists = futures_util::future::join_all(

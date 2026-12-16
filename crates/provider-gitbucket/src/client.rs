@@ -12,7 +12,8 @@
 //! - Kept in memory, never saved: the signed-in user once `GET /user` answered (the login builds
 //!   the git header and the role filters), and the head commit of every pull request a listing or
 //!   a detail named, by repository and number, so a list row's checks cost one request
-//!   ([`HEADS_LIMIT`] entries at most; idle it holds the heads of the rows listed last).
+//!   ([`HEADS_LIMIT`] entries at most; idle it holds the heads of the rows listed last), and the
+//!   web session images may need ([`WebSession`], one cookie).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -24,6 +25,7 @@ use serde::de::DeserializeOwned;
 
 use crate::dto::UserDto;
 use crate::mapping;
+use crate::session::WebSession;
 
 /// GitBucket's fixed page size of every paged listing (`PullRequestService.PullRequestLimit`).
 pub(crate) const PAGE_SIZE: usize = 25;
@@ -45,6 +47,7 @@ pub(crate) struct GitBucketClient {
     api_root: String,
     user: Mutex<Option<UserIdentity>>,
     heads: Mutex<HashMap<(String, u64), String>>,
+    session: WebSession,
 }
 
 impl GitBucketClient {
@@ -56,6 +59,7 @@ impl GitBucketClient {
             api_root,
             user: Mutex::new(None),
             heads: Mutex::new(HashMap::new()),
+            session: WebSession::default(),
         }
     }
 
@@ -66,6 +70,11 @@ impl GitBucketClient {
     /// The web root without a trailing slash.
     pub(crate) fn web_root(&self) -> &str {
         self.connection.base_url()
+    }
+
+    /// The web session for images only a signed-in browser may see.
+    pub(crate) fn session(&self) -> &WebSession {
+        &self.session
     }
 
     pub(crate) fn has_token(&self) -> bool {

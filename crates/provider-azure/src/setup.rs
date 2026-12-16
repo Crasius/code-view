@@ -424,6 +424,7 @@ mod tests {
             base_url: base_url.to_owned(),
             organizations: vec!["fabrikam".into()],
             token: Some(token.to_owned()),
+            password: None,
         };
         Client::new(connection, reqwest::Client::new())
     }

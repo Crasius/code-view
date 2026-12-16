@@ -17,6 +17,11 @@ struct StoredConnection {
     /// The token as the store's [`TokenVault`] protects it. Absent for anonymous connections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     protected_token: Option<String>,
+    /// The web sign-in password ([`Connection::password`]) as the vault protects it, under its own
+    /// vault entry ([`password_account`]). Absent when none is saved, and in files written before
+    /// it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protected_password: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -88,7 +93,8 @@ impl ConnectionStore {
         self.connections.retain(|connection| connection.id != id);
         self.save().inspect_err(|_| self.connections = before)?;
         self.revision += 1;
-        self.vault.forget(id)
+        self.vault.forget(id)?;
+        self.vault.forget(&password_account(id))
     }
 
     fn save(&self) -> io::Result<()> {
@@ -115,11 +121,21 @@ impl ConnectionStore {
     }
 }
 
+/// The vault entry of the password of the connection `id`: one of its own beside the token's.
+fn password_account(id: &str) -> String {
+    format!("{id}:password")
+}
+
 fn into_connection(stored: StoredConnection, vault: TokenVault) -> io::Result<Connection> {
     let token = stored
         .protected_token
         .as_deref()
         .map(|protected| vault.unprotect(&stored.id, protected))
+        .transpose()?;
+    let password = stored
+        .protected_password
+        .as_deref()
+        .map(|protected| vault.unprotect(&password_account(&stored.id), protected))
         .transpose()?;
     Ok(Connection {
         id: stored.id,
@@ -128,16 +144,15 @@ fn into_connection(stored: StoredConnection, vault: TokenVault) -> io::Result<Co
         base_url: stored.base_url,
         organizations: stored.organizations,
         token,
+        password,
     })
 }
 
 fn to_stored(connection: &Connection, vault: TokenVault) -> io::Result<StoredConnection> {
-    let protected_token = if let Some(token) = connection.token() {
-        Some(vault.protect(&connection.id, token)?)
-    } else {
-        // A connection that lost its token leaves nothing behind in the system's store either.
-        vault.forget(&connection.id)?;
-        None
+    // A connection that lost its token or password leaves nothing behind in the system's store.
+    let protect = |account: &str, secret: Option<&str>| match secret {
+        Some(secret) => vault.protect(account, secret).map(Some),
+        None => vault.forget(account).map(|()| None),
     };
     Ok(StoredConnection {
         id: connection.id.clone(),
@@ -145,7 +160,8 @@ fn to_stored(connection: &Connection, vault: TokenVault) -> io::Result<StoredCon
         kind: connection.kind,
         base_url: connection.base_url.clone(),
         organizations: connection.organizations.clone(),
-        protected_token,
+        protected_token: protect(&connection.id, connection.token())?,
+        protected_password: protect(&password_account(&connection.id), connection.password())?,
     })
 }
 
@@ -163,6 +179,7 @@ mod tests {
             base_url: "https://github.com".into(),
             organizations: vec!["acme".into()],
             token: Some("sample-secret".into()),
+            password: None,
         }
     }
 
@@ -245,6 +262,45 @@ mod tests {
 
         store.remove("gh-1").unwrap();
         assert_eq!(store.revision(), 3, "a removed connection");
+    }
+
+    /// A file written before passwords existed loads as it was, without one; a saved password
+    /// round-trips and never shows in the file of the system's store.
+    #[test]
+    fn passwords_load_from_old_files_and_round_trip() {
+        let root = TestDir::new("passwords");
+        let file = root.path().join("connections.json");
+        let old = r#"{"connections":[{"id":"gb-1","name":"Team","kind":"GitBucket","base_url":"https://git.example.com","organizations":[],"protected_token":"in-file:sample-secret"}]}"#;
+        std::fs::write(&file, old).unwrap();
+        let mut store = ConnectionStore::load(file.clone(), TokenVault::File).unwrap();
+        let loaded = store.find("gb-1").unwrap().clone();
+        assert_eq!((loaded.token(), loaded.password()), (Some("sample-secret"), None));
+
+        store.upsert(Connection { password: Some("hunter2".into()), ..loaded.clone() }).unwrap();
+        let reloaded = ConnectionStore::load(file.clone(), TokenVault::File).unwrap();
+        assert_eq!(reloaded.find("gb-1").unwrap().password(), Some("hunter2"));
+
+        store.upsert(Connection { password: None, ..loaded }).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("hunter2"), "a cleared password");
+        assert_eq!(
+            ConnectionStore::load(file, TokenVault::File).unwrap().find("gb-1").unwrap().password(),
+            None
+        );
+    }
+
+    /// On Windows the system's store protects the password in the file, never in plain text.
+    #[test]
+    #[cfg_attr(not(windows), ignore = "writes to the system's token store; run with --ignored")]
+    fn passwords_rest_in_the_system_store() {
+        let dir = TestDir::new("password-system");
+        let file = dir.path().join("connections.json");
+        let mut store = ConnectionStore::load(file.clone(), TokenVault::System).unwrap();
+        let connection = Connection { password: Some("sample-password".into()), ..work("gb-9") };
+        store.upsert(connection).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("sample-password"));
+        let reloaded = ConnectionStore::load(file, TokenVault::System).unwrap();
+        assert_eq!(reloaded.find("gb-9").unwrap().password(), Some("sample-password"));
+        store.remove("gb-9").unwrap();
     }
 
     #[test]

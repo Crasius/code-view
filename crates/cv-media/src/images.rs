@@ -341,7 +341,7 @@ fn settle(inner: &Mutex<Inner>, target: &Target, result: Result<Loaded, ImageFai
                 entry.phase = Phase::Ready(picture);
             }
             Err(failure) => {
-                if failure.remedy == Remedy::SignIn
+                if matches!(failure.remedy, Remedy::SignIn | Remedy::Password)
                     && let Fetch::Remote { owner: Some(owner), .. } = &target.fetch
                 {
                     denied = Some(owner.connection_id.clone());
@@ -621,12 +621,21 @@ async fn fetch_remote(
             remedy: Remedy::SignIn,
             ..FetchFailure::new(PRIVATE.to_owned(), true)
         }),
+        Ok(Body::NeedsPassword { refused }) => {
+            let reason = refused.map_or_else(|| NEEDS_PASSWORD.to_owned(), |problem| problem.title);
+            Err(FetchFailure { remedy: Remedy::Password, ..FetchFailure::new(reason, true) })
+        }
         Err(error) => Err(FetchFailure::new(reason_of(&error), can_retry(&error))),
     }
 }
 
 /// The reason of an image the platform keeps behind a sign-in the connection does not have.
 const PRIVATE: &str = "Sign-in needed: this image is private";
+
+/// The reason of an image the platform shows to a signed-in browser only, when the connection has
+/// no password to sign in with.
+const NEEDS_PASSWORD: &str =
+    "Needs your password: the host shows this image to signed-in browsers only";
 
 fn too_large(limit: u64) -> String {
     format!("Larger than {} MB", limit / (1024 * 1024))

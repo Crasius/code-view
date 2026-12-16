@@ -35,6 +35,7 @@ pub fn unconnected_cloud_link(url: &str) -> Option<AddRequest> {
             base_url: kind.default_base_url()?.to_owned(),
             organizations: Vec::new(),
             token: None,
+            password: None,
         };
         let key = resolve(url, std::slice::from_ref(&cloud))?;
         let organization = (kind == ProviderKind::AzureDevOps)

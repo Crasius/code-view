@@ -86,7 +86,13 @@ async fn read_ahead(target: &Target) -> Option<remote::Image> {
     };
     match body {
         Ok(Body::Image(image)) => Some(image),
-        Ok(Body::NotModified { .. } | Body::TooLarge(_) | Body::Private) | Err(_) => None,
+        Ok(
+            Body::NotModified { .. }
+            | Body::TooLarge(_)
+            | Body::Private
+            | Body::NeedsPassword { .. },
+        )
+        | Err(_) => None,
     }
 }
 

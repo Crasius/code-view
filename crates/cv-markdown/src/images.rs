@@ -12,7 +12,8 @@
 //! image on the clipboard at its full resolution ([`image_clipboard`]).
 //! Animations play while they are on screen ([`Picture`]); videos play in place ([`video`]). A
 //! failed image becomes a compact card with the reason and Retry / Open in browser, and Fix token
-//! for a private image the connection does not reach.
+//! for a private image the connection does not reach, or Add password for one its platform shows to
+//! a signed-in browser only (GitBucket).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -99,8 +100,8 @@ pub trait ImageSource: Send + Sync {
     fn web_url(&self, image: &ImageRequest<'_>) -> Option<String>;
     /// The loaded image, for the lightbox to keep while it shows it.
     fn picture(&self, image: &ImageRequest<'_>) -> Option<Picture>;
-    /// Opens the setup of the connection the images load through, for a private image it does not
-    /// reach ([`Remedy::SignIn`]).
+    /// Opens the setup of the connection the images load through, at its sign-in step, for a
+    /// private image it does not reach ([`Remedy::SignIn`], [`Remedy::Password`]).
     fn fix_access(&self, ctx: &Context);
 }
 
@@ -503,6 +504,15 @@ fn failure_card(
                 if let Some(source) = source
                     && buttons::subtle(ui, icons::KEY, "Fix token")
                         .on_hover_text("Open the connection setup to give the token access")
+                        .clicked()
+                {
+                    source.fix_access(ui.ctx());
+                }
+            }
+            Remedy::Password => {
+                if let Some(source) = source
+                    && buttons::subtle(ui, icons::KEY, "Add password")
+                        .on_hover_text("Open the connection's sign-in step to save your password")
                         .clicked()
                 {
                     source.fix_access(ui.ctx());

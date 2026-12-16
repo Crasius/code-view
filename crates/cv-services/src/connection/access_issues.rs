@@ -362,7 +362,8 @@ impl Provider for WatchedProvider {
         http::for_connection(&self.connection_id, self.current().discover_scopes()).await
     }
 
-    /// Counted, but a refused image is no token problem: it never raises the access banner.
+    /// Counted, but a refused image is no token problem: it never raises the access banner. A
+    /// password the platform refused while signing in for an image does, once per connection.
     async fn fetch_image(
         &self,
         repo: &str,
@@ -372,7 +373,13 @@ impl Provider for WatchedProvider {
     ) -> Result<http::image::Body> {
         let provider = self.current();
         let fetch = provider.fetch_image(repo, url, limit, known);
-        http::for_connection(&self.connection_id, fetch).await
+        let body = http::for_connection(&self.connection_id, fetch).await;
+        if let Ok(http::image::Body::NeedsPassword { refused: Some(problem) }) = &body
+            && self.is_current(&provider)
+        {
+            self.issues.record(&self.connection_id, (**problem).clone());
+        }
+        body
     }
 
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
@@ -385,6 +392,7 @@ mod tests {
     use cv_testkit::provider::{Hold, Script, Scripted, UnitAnswers, unit};
     use cv_testkit::samples;
     use provider_github::GitHubProvider;
+    use review_core::http::image::Validators;
     use review_core::listing::{Keep, UnitRows};
     use review_core::{Connection, ProviderKind, RerunKind};
     use wiremock::matchers::{method, path};
@@ -571,6 +579,45 @@ mod tests {
 
         watched.current_user().await.expect_err("refused again");
         assert_eq!(issues.get("watched").map(|problem| problem.status), Some(401));
+    }
+
+    /// Answers every image with the password problem it holds.
+    struct NeedsPassword(Option<AccessProblem>);
+
+    #[async_trait]
+    impl Script for NeedsPassword {
+        async fn fetch_image(
+            &self,
+            _repo: &str,
+            _url: &str,
+            _limit: u64,
+            _known: &http::image::Validators,
+        ) -> Result<http::image::Body> {
+            let refused = self.0.clone().map(Box::new);
+            Ok(http::image::Body::NeedsPassword { refused })
+        }
+    }
+
+    /// A password the platform refused for an image raises the banner once with its fix; an image
+    /// that only needs a password not saved yet says so on its card alone.
+    #[tokio::test]
+    async fn a_refused_password_raises_the_banner_and_a_missing_one_does_not() {
+        let problem = AccessProblem {
+            status: 401,
+            title: "GitBucket refused the password saved for this connection.".to_owned(),
+            fix: "Enter your current password.".to_owned(),
+            actions: Vec::new(),
+        };
+        let none = Validators::NONE;
+        for (refused, recorded) in [(None, None), (Some(problem.clone()), Some(problem))] {
+            let issues = AccessIssues::default();
+            let provider: Arc<dyn Provider> = Arc::new(Scripted(NeedsPassword(refused)));
+            let watched = WatchedProvider::new(provider, "watched".to_owned(), issues.clone());
+            let body =
+                watched.fetch_image("acme/app", "https://git.example.com/a", 10, &none).await;
+            assert!(matches!(body, Ok(http::image::Body::NeedsPassword { .. })), "{body:?}");
+            assert_eq!(issues.get("watched"), recorded);
+        }
     }
 
     /// The live-update probe must be the platform's cheap request, not the default that reads the

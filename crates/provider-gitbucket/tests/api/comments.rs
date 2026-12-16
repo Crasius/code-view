@@ -1,13 +1,18 @@
 //! General comments: each a thread, edited with `PATCH`, and deleted with a `DELETE` whose answer
 //! says nothing (GitBucket answers with the comment id as the status), confirmed by a read.
 
+use std::time::{Duration, Instant};
+
+use review_core::http::{self, Api};
 use review_core::provider::CommentActions;
 use review_core::{NewThread, Provider, ProviderError, ThreadAnchor};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use wiremock::ResponseTemplate;
 use wiremock::matchers::body_json;
 
-use crate::support::{self, REPO, fixture, ok_json, rest};
+use crate::support::{self, REPO, TOKEN, fixture, ok_json, rest};
 
 fn comment(id: u64, body: &str, updated_at: &str) -> Value {
     let mut comment = fixture("comment");
@@ -107,5 +112,103 @@ async fn a_delete_is_decided_by_reading_the_comment_back() {
         .mount(&server)
         .await;
     let kept = provider.delete_comment(REPO, 1, "comment:5", "5").await.expect_err("kept");
+    assert_eq!(kept.status(), Some(403), "{kept:?}");
+}
+
+/// The status line and headers GitBucket 4.48.0 answers the `DELETE` of comment `id` with
+/// (recorded): its id as status and reason, and for an id from 100 to 199 nothing more.
+fn delete_answer(id: u64) -> String {
+    if (100..200).contains(&id) {
+        return format!("HTTP/1.1 {id} {id}\r\n\r\n");
+    }
+    format!(
+        "HTTP/1.1 {id:03} {id:03}\r\nDate: Wed, 16 Dec 2026 09:18:41 GMT\r\n\
+         Set-Cookie: JSESSIONID=node0l1.node0; Path=/gitbucket; HttpOnly\r\n\
+         Content-Type: application/json\r\nContent-Length: 0\r\n\r\n"
+    )
+}
+
+/// A loopback GitBucket that answers a `DELETE` of a comment as [`delete_answer`] and leaves the
+/// connection open, a refused `DELETE` (`refuses`) with a plain 401, and a `GET` of the comment
+/// with 404 once deleted or the comment when refused. wiremock cannot send these status lines.
+async fn raw_host(refuses: bool) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a loopback port");
+    let address = listener.local_addr().expect("bound");
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(serve(socket, refuses));
+        }
+    });
+    format!("http://{address}/gitbucket")
+}
+
+async fn serve(mut socket: TcpStream, refuses: bool) {
+    let mut buffer = Vec::new();
+    loop {
+        let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else {
+            let mut chunk = [0; 1024];
+            match socket.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+            }
+            continue;
+        };
+        let head = String::from_utf8_lossy(&buffer[..end]).into_owned();
+        buffer.drain(..end + 4);
+        let mut words = head.split_whitespace();
+        let (verb, target) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+        let id: u64 = target.rsplit('/').next().and_then(|id| id.parse().ok()).unwrap_or_default();
+        let answer = match (verb, refuses) {
+            ("DELETE", false) => delete_answer(id),
+            ("DELETE", true) => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_owned(),
+            (_, false) => {
+                let body = r#"{"message":"Not Found"}"#;
+                format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            }
+            (_, true) => {
+                let body = comment(id, "Still here", "2026-12-16T08:13:16Z").to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            }
+        };
+        if socket.write_all(answer.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Whatever status GitBucket's `DELETE` names (malformed below 100, informational from 100, a
+/// refusal's, a rate limit's, a server error's), the read after it decides at once, and the
+/// answer touches neither the request budget nor a retry.
+#[tokio::test]
+async fn a_delete_whatever_its_status_is_confirmed_at_once() {
+    let web_root = raw_host(false).await;
+    let origin = web_root.trim_end_matches("/gitbucket").to_owned();
+    let provider = support::start_on(support::connection(&web_root, Some(TOKEN), None));
+    for id in [2, 150, 401, 429, 503] {
+        let started = Instant::now();
+        let deleted =
+            provider.delete_comment(REPO, 1, &format!("comment:{id}"), &id.to_string()).await;
+        assert!(deleted.is_ok(), "comment {id}: {deleted:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "comment {id}: {:?}",
+            started.elapsed()
+        );
+        assert!(http::pause_of(&origin, Api::Rest).is_none(), "comment {id} paused the host");
+    }
+}
+
+/// A refused `DELETE` leaves the comment, and the read says so.
+#[tokio::test]
+async fn a_refused_delete_is_reported_by_the_read() {
+    let web_root = raw_host(true).await;
+    let provider = support::start_on(support::connection(&web_root, Some(TOKEN), None));
+    let kept = provider.delete_comment(REPO, 1, "comment:7", "7").await.expect_err("kept");
     assert_eq!(kept.status(), Some(403), "{kept:?}");
 }

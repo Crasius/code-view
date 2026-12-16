@@ -29,13 +29,36 @@ pub(crate) fn provider(
     owners: &[&str],
 ) -> GitBucketProvider {
     let connection = Connection {
+        organizations: owners.iter().map(|owner| (*owner).to_owned()).collect(),
+        ..connection(&web_root(server), token, None)
+    };
+    start_on(connection)
+}
+
+/// A provider on `server` signed in with [`TOKEN`] and, for images, with `password`.
+pub(crate) fn with_password(server: &MockServer, password: Option<&str>) -> GitBucketProvider {
+    start_on(connection(&web_root(server), Some(TOKEN), password))
+}
+
+/// The connection to the host at `base_url`.
+pub(crate) fn connection(
+    base_url: &str,
+    token: Option<&str>,
+    password: Option<&str>,
+) -> Connection {
+    Connection {
         id: "mock".to_owned(),
         name: "Mock GitBucket".to_owned(),
         kind: ProviderKind::GitBucket,
-        base_url: web_root(server),
-        organizations: owners.iter().map(|owner| (*owner).to_owned()).collect(),
+        base_url: base_url.to_owned(),
+        organizations: Vec::new(),
         token: token.map(str::to_owned),
-    };
+        password: password.map(str::to_owned),
+    }
+}
+
+/// The provider of `connection`.
+pub(crate) fn start_on(connection: Connection) -> GitBucketProvider {
     // review-core keeps rate-limit pauses per origin for the whole process, and wiremock hands a
     // finished test's port out again: the origin starts unpaused.
     http::resume(&connection.base_url);

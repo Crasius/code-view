@@ -185,7 +185,7 @@ If text still looks wrong, find out whether the GL driver is the cause:
 
 | Area | Linux | Where |
 |---|---|---|
-| Access tokens | Secret Service item per connection (see above); actionable message and "Save without the token" when none answers | `crates/review-store/src/platform/linux.rs`, `crates/cv-settings/src/onboarding/wizard/` |
+| Access tokens | Secret Service item per connection (see above), and a second one (account = connection id + `:password`) for a GitBucket connection's saved web password; actionable message and "Save without the token" when none answers | `crates/review-store/src/platform/linux.rs`, `crates/cv-settings/src/onboarding/wizard/` |
 | Data folders | `$XDG_CONFIG_HOME/ReviewApp` (settings, connections), `$XDG_CACHE_HOME/ReviewApp` (repositories, logs) | `crates/review-store/src/platform/linux.rs` |
 | Browser extension | Host manifests `~/.config/google-chrome/NativeMessagingHosts/de.crasius.codeview.json` and `~/.config/microsoft-edge/NativeMessagingHosts/de.crasius.codeview.json`; the unpacked extension in `$XDG_CACHE_HOME/ReviewApp/browser/extension/`; a later start hands its link over the socket `$XDG_CACHE_HOME/ReviewApp/ipc/codeview.sock`, whose folder only the owner may enter (mode 0700). Details: [browser-extension.md](browser-extension.md) | `crates/cv-shell/src/browser/`, `crates/cv-shell/src/single_instance/platform/unix.rs`, `crates/review-store/src/paths.rs` |
 | TLS | rustls + aws-lc-rs + platform verifier | `crates/review-core/Cargo.toml` |

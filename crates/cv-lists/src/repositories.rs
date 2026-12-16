@@ -600,6 +600,7 @@ mod tests {
             base_url: kind.default_base_url().expect("a cloud platform").into(),
             organizations: Vec::new(),
             token: None,
+            password: None,
         };
         let connections = vec![
             connection("az", "Platform/Payments-Service", ProviderKind::AzureDevOps),

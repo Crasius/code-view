@@ -310,6 +310,7 @@ mod tests {
             base_url: base.to_owned(),
             organizations: vec!["fabrikam".to_owned()],
             token: token.map(str::to_owned),
+            password: None,
         };
         Client::new(connection, reqwest::Client::new())
     }

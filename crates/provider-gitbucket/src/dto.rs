@@ -28,6 +28,8 @@ pub(crate) struct RepositoryDto {
     pub description: Option<String>,
     pub html_url: String,
     pub default_branch: Option<String>,
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

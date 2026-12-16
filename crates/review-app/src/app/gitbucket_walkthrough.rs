@@ -7,7 +7,8 @@
 //! "Add me as reviewer", no Resolve and no Active/Resolved filter, no draft entries in the header
 //! menu, no auto-merge on the blocked pull request and no "Add comment" on diff lines; while a
 //! general comment posts, the labels can be edited, the header offers "Close" and the merge button
-//! merges.
+//! merges. Pull request 3 embeds an attachment GitBucket shows to signed-in browsers only: with no
+//! password saved, its card offers "Add password", which leads to the password field.
 //! `cargo test -p review-app --bin CodeView app::gitbucket_walkthrough`
 
 use std::sync::{Arc, LazyLock, Mutex};
@@ -15,7 +16,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use async_trait::async_trait;
 use egui::{Role, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{AccessKitNode, NodeT, Queryable};
+use review_core::http::image::{Body, Validators};
 use review_core::listing::ListAsk;
 use review_core::{
     Capabilities, Connection, GitRemote, MergeOptions, MergeStatus, MergeStrategy, NewThread,
@@ -38,6 +40,8 @@ const CONNECTION: &str = "gb";
 const BASE_URL: &str = "https://git.example.com/gitbucket";
 const REPOSITORY: &str = "acme/site";
 const COMMENT: &str = "Please keep the old name working.";
+const ATTACHMENT: &str =
+    "https://git.example.com/gitbucket/acme/site/_attached/179741190734233a55d3pUq";
 
 /// What GitBucket's API can do, as the provider declares it.
 static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
@@ -156,6 +160,39 @@ fn gitbucket_diff_lines_offer_no_comment() {
     }
 }
 
+/// A private attachment with no password saved: its card says why, keeps the browser as a way
+/// on, and "Add password" opens the connection's sign-in step, whose password field takes one.
+#[test]
+fn a_private_attachment_leads_to_the_password_field() {
+    let scratch = ScratchDir::new("gitbucket-image");
+    let (mut harness, _calls) = start(&scratch);
+    open(&mut harness, 3);
+    wait_until(&mut harness, "the attachment's card", |harness| {
+        has(harness, "Needs your password: the host shows this image to signed-in browsers only")
+    });
+    assert!(button(&harness, "Open in browser"), "the browser is a way on");
+
+    press(&mut harness, "Add password");
+    wait_until(&mut harness, "the sign-in step", |harness| {
+        harness.state().route == Route::Settings && shows(harness, "Password (optional)")
+    });
+    // A password field shows dots, never what was typed.
+    let typed = "correct horse";
+    let is_field = |node: &AccessKitNode<'_>| node.placeholder() == Some("Your GitBucket password");
+    harness.get_by(is_field).focus();
+    harness.step();
+    let field = harness.get_by(is_field);
+    let id = field.accesskit_node().id();
+    field.type_text(typed);
+    wait_until(&mut harness, "the typed password, masked", |harness| {
+        harness.query_by(|node| node.id() == id).is_some_and(|field| {
+            field.value().is_some_and(|shown| {
+                shown.chars().count() == typed.chars().count() && !shown.contains("horse")
+            })
+        })
+    });
+}
+
 fn start(scratch: &ScratchDir) -> (Harness<'static, ReviewApp>, Arc<Calls>) {
     let calls = Arc::new(Calls::default());
     let script_calls = calls.clone();
@@ -240,7 +277,11 @@ impl Script for GitBucketScript {
     async fn pull_request(&self, _repo: &str, number: u64) -> Result<PullRequestDetail> {
         Ok(PullRequestDetail {
             summary: summary(number),
-            description: "Renames the page and keeps the old route.".to_owned(),
+            description: if number == 3 {
+                format!("The new page:\n\n![shot]({ATTACHMENT})")
+            } else {
+                "Renames the page and keeps the old route.".to_owned()
+            },
             target_sha: self.origin.target.clone(),
             head_sha: self.origin.head.clone(),
             merge_status: if number == 1 { MergeStatus::Mergeable } else { MergeStatus::Blocked },
@@ -270,5 +311,17 @@ impl Script for GitBucketScript {
     async fn merge(&self, _repo: &str, _number: u64, options: &MergeOptions) -> Result<()> {
         self.calls.merges.lock().unwrap().push(options.clone());
         Ok(())
+    }
+
+    /// GitBucket's provider without a password, for an attachment only a session may see.
+    async fn fetch_image(
+        &self,
+        _repo: &str,
+        url: &str,
+        _limit: u64,
+        _known: &Validators,
+    ) -> Result<Body> {
+        assert_eq!(url, ATTACHMENT, "the attachment as written");
+        Ok(Body::NeedsPassword { refused: None })
     }
 }

@@ -127,6 +127,8 @@ impl AccessReport {
 pub enum ScopeKind {
     /// The signed-in user's own namespace.
     Account,
+    /// Another user's namespace whose repositories the token reaches (a collaboration).
+    User,
     Organization,
     Group,
     /// An Azure DevOps Server project collection.
@@ -137,6 +139,7 @@ impl ScopeKind {
     pub fn label(self) -> &'static str {
         match self {
             ScopeKind::Account => "Your account",
+            ScopeKind::User => "User",
             ScopeKind::Organization => "Organization",
             ScopeKind::Group => "Group",
             ScopeKind::Collection => "Collection",

@@ -360,6 +360,7 @@ mod tests {
             base_url: "https://gitlab.example.com/".into(),
             organizations: Vec::new(),
             token: Some(String::new()),
+            password: None,
         };
         let client = ApiClient::new(&connection, reqwest::Client::new());
         let request = client.request(Method::GET, "/user").build().expect("request");

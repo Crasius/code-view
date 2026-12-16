@@ -58,6 +58,9 @@ pub enum Remedy {
     None,
     /// The image is private and the connection does not reach it: the card offers to fix its token.
     SignIn,
+    /// The platform shows the image to a signed-in browser only and the connection has no password,
+    /// or one the platform refused (GitBucket): the card offers to add the password.
+    Password,
     /// A video that needs ffmpeg, which is not installed: the card offers its install command.
     InstallFfmpeg,
 }

@@ -40,6 +40,7 @@ fn github(token: Option<&str>) -> Connection {
         base_url: ProviderKind::GitHub.default_base_url().expect("a cloud platform").into(),
         organizations: vec!["acme".into()],
         token: token.map(str::to_owned),
+        password: None,
     }
 }
 

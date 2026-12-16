@@ -193,6 +193,7 @@ mod tests {
                 base_url: "https://api.github.com".to_owned(),
                 organizations: Vec::new(),
                 token: Some("mock-only".to_owned()),
+                password: None,
             },
             origin: "https://api.github.com".to_owned(),
             api: Api::GraphQl,
