@@ -1,6 +1,6 @@
 //! The merge-status card at the top of the overview: one line on the pipelines (expandable to
-//! the list of pipelines with their stages), merge conflicts (GitBucket reports them only on a
-//! merge: the line says so and leads to its page), the auto-complete set on it (who
+//! the list of pipelines with their stages), merge conflicts (GitBucket reports them only on its
+//! pages: without the connection's password the line leads to it), the auto-complete set on it (who
 //! set it and the strategy; the merge button cancels it), and approvals. Each line that asks
 //! for something offers the way to do it; a line too narrow for its detail beside the headline
 //! shows it under the headline, wrapped, and leaves out the merge type before it cuts the
@@ -48,6 +48,8 @@ pub(crate) enum MergeStatusAction {
     Refresh,
     Approve,
     OpenOnPlatform,
+    /// The connection's sign-in step at the password, which the merge state needs.
+    AddPassword,
 }
 
 pub(crate) struct CardInput<'a> {
@@ -465,15 +467,18 @@ fn conflicts_line(
             Some(blocked_reason(session.kind)),
             with_type(merge_type, open),
         ),
-        // GitBucket's API never reports mergeability (`mergeable` is always null): a conflict
-        // shows only when a merge is asked for, and its own page shows the state. A Refresh would
-        // never tell more.
-        MergeStatus::Unknown if session.kind == ProviderKind::GitBucket => status_line(
+        // GitBucket tells the merge state only on its pages, which need the connection's
+        // password: a Refresh would never tell more, the password would.
+        MergeStatus::Unknown if session.capabilities.needs_password => status_line(
             ui,
-            (icons::INFO, palette.text_secondary),
-            "Checked when merging",
-            Some("GitBucket reports conflicts only when asked to merge"),
-            with_type(merge_type, open),
+            (icons::KEY, palette.text_secondary),
+            "Merge state needs your password",
+            Some("GitBucket shows it only on its pages"),
+            with_type(merge_type, |ui: &mut Ui, _| {
+                buttons::subtle(ui, icons::KEY, "Add password")
+                    .clicked()
+                    .then_some(MergeStatusAction::AddPassword)
+            }),
         ),
         MergeStatus::Unknown => status_line(
             ui,

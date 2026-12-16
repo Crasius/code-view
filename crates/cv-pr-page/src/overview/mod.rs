@@ -263,6 +263,11 @@ impl OverviewTab {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&detail.summary.web_url));
                 }
             }
+            Some(MergeStatusAction::AddPassword) => cv_runtime::intents::request_credential_fix(
+                ui.ctx(),
+                &session.key.connection_id,
+                review_core::Credential::Password,
+            ),
             None => {}
         }
     }
