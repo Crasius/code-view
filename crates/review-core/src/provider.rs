@@ -395,4 +395,20 @@ pub trait Provider: Send + Sync {
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         setup::generic_denial(error)
     }
+
+    /// A new personal access token, made with the account's `user_name` and `password` on the
+    /// platform's own web pages the way a browser makes one (GitBucket, which has no sign-in tool).
+    /// Writes one token to the account; the password itself is kept nowhere. The default offers
+    /// none.
+    async fn create_token(
+        &self,
+        _user_name: &str,
+        _password: &str,
+    ) -> std::result::Result<String, setup::SignInFailure> {
+        Err(setup::SignInFailure {
+            title: "This platform makes no token from a password.".to_owned(),
+            fix: "Create a token on its token page and paste it here.".to_owned(),
+            actions: Vec::new(),
+        })
+    }
 }

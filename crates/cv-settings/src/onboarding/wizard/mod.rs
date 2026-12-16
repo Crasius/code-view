@@ -18,7 +18,8 @@ use cv_services::Services;
 use cv_widgets::buttons;
 use egui::{Align, Layout, RichText, Ui};
 use review_core::{
-    AccessProblem, AccessReport, Connection, Credential, ProviderKind, ScopeCandidate, TokenGuide,
+    AccessProblem, AccessReport, Connection, Credential, ProviderKind, ScopeCandidate,
+    SignInFailure, TokenGuide,
 };
 use review_store::VaultProblem;
 
@@ -122,10 +123,19 @@ pub(crate) struct Wizard {
     token_input: String,
     reveals_token: bool,
     token_edited_at: Option<Instant>,
+    /// GitBucket's username for the one-step sign-in; also names its token page.
+    user_name_input: String,
     /// GitBucket's web sign-in password as typed; empty keeps the stored one.
     password_input: String,
-    /// The stored password goes when the connection is saved.
-    drops_password: bool,
+    /// The connection keeps the password for images (typed or stored); off, none is saved and a
+    /// stored one goes.
+    keeps_password: bool,
+    /// GitBucket's one-step sign-in while it makes a token.
+    password_sign_in: Option<Task<Result<String, SignInFailure>>>,
+    /// Why the last one-step sign-in made no token.
+    sign_in_failure: Option<SignInFailure>,
+    /// The token the one-step sign-in made.
+    created_token: Option<String>,
     /// The wizard opened for GitBucket's password, which is then the main way, not the token.
     for_password: bool,
     /// Until the password field is in view and has focus, after opening for it.
@@ -164,8 +174,12 @@ impl Wizard {
             token_input: String::new(),
             reveals_token: false,
             token_edited_at: None,
+            user_name_input: String::new(),
             password_input: String::new(),
-            drops_password: false,
+            keeps_password: true,
+            password_sign_in: None,
+            sign_in_failure: None,
+            created_token: None,
             for_password: false,
             wants_password_focus: false,
             cli_tools,
@@ -372,6 +386,7 @@ impl Wizard {
                 TaskPoll::Lost => self.cli_fetch = None,
             }
         }
+        self.poll_password_sign_in();
         if let Check::Running { token, task } = &mut self.check {
             let next = match task.poll() {
                 TaskPoll::Pending => None,
@@ -409,6 +424,36 @@ impl Wizard {
         }
     }
 
+    /// Takes the token GitBucket's one-step sign-in made, which is then checked like a pasted
+    /// one, or why it made none.
+    fn poll_password_sign_in(&mut self) {
+        if let Some(task) = &mut self.password_sign_in {
+            match task.poll() {
+                TaskPoll::Pending => {}
+                TaskPoll::Done(Ok(token)) => {
+                    self.created_token = Some(token);
+                    self.cli_token = None;
+                    self.sign_in_failure = None;
+                    self.password_sign_in = None;
+                    self.token_input.clear();
+                    self.wants_check = true;
+                }
+                TaskPoll::Done(Err(failure)) => {
+                    self.sign_in_failure = Some(failure);
+                    self.password_sign_in = None;
+                }
+                TaskPoll::Lost => {
+                    self.sign_in_failure = Some(SignInFailure {
+                        title: "The sign-in stopped unexpectedly.".to_owned(),
+                        fix: "Sign in again, or create a token on the token page.".to_owned(),
+                        actions: Vec::new(),
+                    });
+                    self.password_sign_in = None;
+                }
+            }
+        }
+    }
+
     fn start_pending_check(&mut self, ctx: &egui::Context, services: &mut Services) {
         if let Some(edited_at) = self.token_edited_at {
             if let Some(left) = CHECK_DELAY.checked_sub(edited_at.elapsed())
@@ -440,7 +485,8 @@ impl Wizard {
     fn guide_at(&self, host: &ResolvedHost) -> TokenGuide {
         let owner = self.selected.first().map(String::as_str);
         let organization = host.organization.as_deref().or(owner);
-        let login = self.report().and_then(|report| report.user.login.as_deref());
+        let typed = Some(self.user_name_input.trim()).filter(|name| !name.is_empty());
+        let login = self.report().and_then(|report| report.user.login.as_deref()).or(typed);
         guides::token_guide(self.kind, &host.base_url, organization, login)
     }
 
@@ -449,9 +495,13 @@ impl Wizard {
         self.guide_at(host).recommended.create_url
     }
 
-    /// The token the next check uses: CLI sign-in, then pasted text, then the stored one.
+    /// The token the next check uses: CLI sign-in or the one the one-step sign-in made, then
+    /// pasted text, then the stored one.
     fn token(&self) -> Option<String> {
         if let Some((_, token)) = &self.cli_token {
+            return Some(token.clone());
+        }
+        if let Some(token) = &self.created_token {
             return Some(token.clone());
         }
         let pasted = self.token_input.trim();
@@ -461,15 +511,22 @@ impl Wizard {
         self.existing.as_ref().and_then(|connection| connection.token().map(str::to_owned))
     }
 
-    /// The password the connection is saved with: GitBucket's only, typed or else the stored one.
+    /// The password the connection is saved with: GitBucket's only, when kept, typed or else the
+    /// stored one.
     fn password(&self) -> Option<String> {
-        if self.kind != ProviderKind::GitBucket || self.drops_password {
+        if self.kind != ProviderKind::GitBucket || !self.keeps_password {
             return None;
         }
         if !self.password_input.is_empty() {
             return Some(self.password_input.clone());
         }
         self.existing.as_ref().and_then(|connection| connection.password().map(str::to_owned))
+    }
+
+    /// GitBucket's step offers the one-step sign-in with username and password; opened for the
+    /// password alone (the token is fine), it does not.
+    fn signs_in_with_password(&self) -> bool {
+        self.kind == ProviderKind::GitBucket && !self.for_password
     }
 
     /// The runtime problem when it is about the token; a refused password is not.
@@ -564,7 +621,10 @@ impl Wizard {
     fn reset_token(&mut self) {
         self.token_input.clear();
         self.password_input.clear();
-        self.drops_password = false;
+        self.keeps_password = true;
+        self.password_sign_in = None;
+        self.sign_in_failure = None;
+        self.created_token = None;
         self.cli_token = None;
         self.cli_error = None;
         self.check = Check::Idle;
@@ -597,6 +657,22 @@ impl Wizard {
     fn recheck(&mut self, services: &mut Services) {
         self.check = Check::Idle;
         self.start_check(services);
+    }
+
+    /// GitBucket's one-step sign-in with the typed username and password: a token made on its own
+    /// pages ([`review_core::Provider::create_token`]), checked like a pasted one once it is there.
+    fn start_password_sign_in(&mut self, services: &Services) {
+        let Some(draft) = self.draft(services) else {
+            return;
+        };
+        let provider = services.providers.build_uncached(&draft);
+        let user_name = self.user_name_input.trim().to_owned();
+        let password = self.password_input.clone();
+        let task = services
+            .background
+            .spawn(async move { provider.create_token(&user_name, &password).await });
+        self.sign_in_failure = None;
+        self.password_sign_in = Some(task);
     }
 
     fn start_cli(&mut self, services: &Services, login: CliLogin) {
@@ -719,8 +795,8 @@ mod tests {
         assert_eq!(checked("ghp_new", "ghp_new").step, Step::Access);
     }
 
-    /// GitBucket's password: a typed one replaces the stored one, which stays otherwise and goes on
-    /// "Forget"; other platforms save none.
+    /// GitBucket's password: a typed one replaces the stored one, which stays otherwise; unticking
+    /// "Keep the password" saves none; other platforms save none.
     #[test]
     fn the_saved_password_is_gitbuckets_typed_or_stored() {
         let stored = review_core::Connection {
@@ -736,8 +812,9 @@ mod tests {
         assert_eq!(wizard.password().as_deref(), Some("stored"));
         wizard.password_input = "typed pass".to_owned();
         assert_eq!(wizard.password().as_deref(), Some("typed pass"));
+        wizard.keeps_password = false;
+        assert_eq!(wizard.password(), None, "not kept: neither typed nor stored");
         wizard.password_input.clear();
-        wizard.drops_password = true;
         assert_eq!(wizard.password(), None);
 
         let github = review_core::Connection { kind: ProviderKind::GitHub, ..stored };

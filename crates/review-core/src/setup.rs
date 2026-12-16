@@ -201,6 +201,15 @@ pub struct ProblemAction {
     pub organization: Option<String>,
 }
 
+/// Why no token came from a password ([`crate::Provider::create_token`]): one line, what to do
+/// instead, and the pages that do it (the token page at least, where a token is made by hand).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInFailure {
+    pub title: String,
+    pub fix: String,
+    pub actions: Vec<ProblemAction>,
+}
+
 /// One way to create a token, with the exact settings to choose on the platform's page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenRecipe {

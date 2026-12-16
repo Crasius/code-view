@@ -298,6 +298,18 @@ pub trait Script: Send + Sync {
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         setup::generic_denial(error)
     }
+
+    async fn create_token(
+        &self,
+        _user_name: &str,
+        _password: &str,
+    ) -> std::result::Result<String, setup::SignInFailure> {
+        Err(setup::SignInFailure {
+            title: "The scripted host makes no token from a password.".to_owned(),
+            fix: String::new(),
+            actions: Vec::new(),
+        })
+    }
 }
 
 /// `Arc::new(Scripted(script))` is the `Arc<dyn Provider>` a `ProviderFactory` hands out.
@@ -526,6 +538,14 @@ impl<S: Script> Provider for Scripted<S> {
 
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         self.0.explain_denial(error)
+    }
+
+    async fn create_token(
+        &self,
+        user_name: &str,
+        password: &str,
+    ) -> std::result::Result<String, setup::SignInFailure> {
+        self.0.create_token(user_name, password).await
     }
 }
 

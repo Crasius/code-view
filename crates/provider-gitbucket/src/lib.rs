@@ -31,6 +31,7 @@ mod repositories;
 mod session;
 pub mod setup;
 mod statuses;
+mod web;
 
 use async_trait::async_trait;
 use review_core::http::image::{Body, Validators};
@@ -40,8 +41,8 @@ use review_core::{
     AccessProblem, AccessReport, Branch, Capabilities, Connection, GitRemote, ItemRef, Label,
     LinkedItem, MergeOptions, MergeStrategy, NewPullRequest, NewThread, PipelineJob, PipelineRun,
     Provider, ProviderError, PullRequestDetail, PullRequestEdit, RepositoryInfo, Result,
-    ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus,
-    UserIdentity,
+    ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, SignInFailure, ThreadComment,
+    ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -282,5 +283,13 @@ impl Provider for GitBucketProvider {
 
     fn explain_denial(&self, error: &ProviderError) -> Option<AccessProblem> {
         setup::explain(&self.client, error)
+    }
+
+    async fn create_token(
+        &self,
+        user_name: &str,
+        password: &str,
+    ) -> std::result::Result<String, SignInFailure> {
+        setup::create_token(&self.client, user_name, password).await
     }
 }

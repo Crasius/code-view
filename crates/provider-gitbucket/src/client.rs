@@ -151,6 +151,23 @@ impl GitBucketClient {
         Ok(user)
     }
 
+    /// The account `user_name` and `password` sign in as: `GET /user` with Basic auth, which
+    /// GitBucket's API checks like its sign-in form (an LDAP login answers with the account's own
+    /// name). A refused password is a 401 `Bad credentials`, as for an unknown user.
+    pub(crate) async fn user_with_password(
+        &self,
+        user_name: &str,
+        password: &str,
+    ) -> Result<UserIdentity> {
+        let request = self
+            .http
+            .get(format!("{}/user", self.api_root))
+            .header(ACCEPT, "application/json")
+            .basic_auth(user_name, Some(password));
+        let dto: UserDto = http::json(request).await?;
+        Ok(mapping::user(dto))
+    }
+
     /// The signed-in user's login ([`Self::me`]).
     pub(crate) async fn login(&self) -> Result<String> {
         self.me().await?.login.ok_or_else(|| ProviderError::Decode("the user has no login".into()))
