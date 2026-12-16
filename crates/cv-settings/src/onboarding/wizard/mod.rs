@@ -1,10 +1,12 @@
 //! The connection wizard: platform → host → sign-in → access check → organizations.
 //!
-//! Every network call here is a read (sign-in, permission probes, discovery). The draft
+//! Every network call here is a read (sign-in, permission probes, discovery), but for GitBucket's
+//! one-step sign-in, which creates one token on the user's account when asked to. The draft
 //! connection only reaches the store when the user saves on the last step.
 
 mod access_step;
 mod chrome;
+mod gitbucket;
 mod scope_step;
 mod start_steps;
 mod token_step;
@@ -18,8 +20,7 @@ use cv_services::Services;
 use cv_widgets::buttons;
 use egui::{Align, Layout, RichText, Ui};
 use review_core::{
-    AccessProblem, AccessReport, Connection, Credential, ProviderKind, ScopeCandidate,
-    SignInFailure, TokenGuide,
+    AccessProblem, AccessReport, Connection, Credential, ProviderKind, ScopeCandidate, TokenGuide,
 };
 use review_store::VaultProblem;
 
@@ -27,7 +28,8 @@ use super::cli::{CliLogin, CliTools};
 use super::guides;
 use super::host::{self, Hosting, ResolvedHost};
 use super::parts;
-use chrome::{Fix, failed_callout, footer};
+use chrome::{Fix, failed_callout, footer, vault_message};
+use gitbucket::OneStep;
 
 /// Pause after the last keystroke before a pasted or typed token is checked.
 const CHECK_DELAY: Duration = Duration::from_millis(600);
@@ -101,13 +103,6 @@ enum VaultCheck {
     Problem(VaultProblem),
 }
 
-/// What the user chose in the keyring message.
-#[derive(Default)]
-struct VaultChoice {
-    wants_recheck: bool,
-    wants_tokenless_save: bool,
-}
-
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent flags of separate wizard steps (first run, token reveal, scope choice, custom name); none of them combine into a state"
@@ -123,19 +118,13 @@ pub(crate) struct Wizard {
     token_input: String,
     reveals_token: bool,
     token_edited_at: Option<Instant>,
-    /// GitBucket's username for the one-step sign-in; also names its token page.
-    user_name_input: String,
+    /// GitBucket's one-step sign-in.
+    one_step: OneStep,
     /// GitBucket's web sign-in password as typed; empty keeps the stored one.
     password_input: String,
     /// The connection keeps the password for images (typed or stored); off, none is saved and a
     /// stored one goes.
     keeps_password: bool,
-    /// GitBucket's one-step sign-in while it makes a token.
-    password_sign_in: Option<Task<Result<String, SignInFailure>>>,
-    /// Why the last one-step sign-in made no token.
-    sign_in_failure: Option<SignInFailure>,
-    /// The token the one-step sign-in made.
-    created_token: Option<String>,
     /// The wizard opened for GitBucket's password, which is then the main way, not the token.
     for_password: bool,
     /// Until the password field is in view and has focus, after opening for it.
@@ -174,12 +163,9 @@ impl Wizard {
             token_input: String::new(),
             reveals_token: false,
             token_edited_at: None,
-            user_name_input: String::new(),
+            one_step: OneStep::default(),
             password_input: String::new(),
             keeps_password: true,
-            password_sign_in: None,
-            sign_in_failure: None,
-            created_token: None,
             for_password: false,
             wants_password_focus: false,
             cli_tools,
@@ -386,7 +372,14 @@ impl Wizard {
                 TaskPoll::Lost => self.cli_fetch = None,
             }
         }
-        self.poll_password_sign_in();
+        if self.one_step.is_running() {
+            let token_page = self.resolved().ok().map(|host| self.fix_url(&host));
+            if self.one_step.poll(token_page) {
+                self.cli_token = None;
+                self.token_input.clear();
+                self.wants_check = true;
+            }
+        }
         if let Check::Running { token, task } = &mut self.check {
             let next = match task.poll() {
                 TaskPoll::Pending => None,
@@ -424,36 +417,6 @@ impl Wizard {
         }
     }
 
-    /// Takes the token GitBucket's one-step sign-in made, which is then checked like a pasted
-    /// one, or why it made none.
-    fn poll_password_sign_in(&mut self) {
-        if let Some(task) = &mut self.password_sign_in {
-            match task.poll() {
-                TaskPoll::Pending => {}
-                TaskPoll::Done(Ok(token)) => {
-                    self.created_token = Some(token);
-                    self.cli_token = None;
-                    self.sign_in_failure = None;
-                    self.password_sign_in = None;
-                    self.token_input.clear();
-                    self.wants_check = true;
-                }
-                TaskPoll::Done(Err(failure)) => {
-                    self.sign_in_failure = Some(failure);
-                    self.password_sign_in = None;
-                }
-                TaskPoll::Lost => {
-                    self.sign_in_failure = Some(SignInFailure {
-                        title: "The sign-in stopped unexpectedly.".to_owned(),
-                        fix: "Sign in again, or create a token on the token page.".to_owned(),
-                        actions: Vec::new(),
-                    });
-                    self.password_sign_in = None;
-                }
-            }
-        }
-    }
-
     fn start_pending_check(&mut self, ctx: &egui::Context, services: &mut Services) {
         if let Some(edited_at) = self.token_edited_at {
             if let Some(left) = CHECK_DELAY.checked_sub(edited_at.elapsed())
@@ -485,7 +448,7 @@ impl Wizard {
     fn guide_at(&self, host: &ResolvedHost) -> TokenGuide {
         let owner = self.selected.first().map(String::as_str);
         let organization = host.organization.as_deref().or(owner);
-        let typed = Some(self.user_name_input.trim()).filter(|name| !name.is_empty());
+        let typed = self.one_step.typed_user();
         let login = self.report().and_then(|report| report.user.login.as_deref()).or(typed);
         guides::token_guide(self.kind, &host.base_url, organization, login)
     }
@@ -501,7 +464,7 @@ impl Wizard {
         if let Some((_, token)) = &self.cli_token {
             return Some(token.clone());
         }
-        if let Some(token) = &self.created_token {
+        if let Some(token) = &self.one_step.token {
             return Some(token.clone());
         }
         let pasted = self.token_input.trim();
@@ -622,9 +585,7 @@ impl Wizard {
         self.token_input.clear();
         self.password_input.clear();
         self.keeps_password = true;
-        self.password_sign_in = None;
-        self.sign_in_failure = None;
-        self.created_token = None;
+        self.one_step = OneStep::default();
         self.cli_token = None;
         self.cli_error = None;
         self.check = Check::Idle;
@@ -659,20 +620,11 @@ impl Wizard {
         self.start_check(services);
     }
 
-    /// GitBucket's one-step sign-in with the typed username and password: a token made on its own
-    /// pages ([`review_core::Provider::create_token`]), checked like a pasted one once it is there.
+    /// GitBucket's one-step sign-in with the typed username and password ([`OneStep::start`]).
     fn start_password_sign_in(&mut self, services: &Services) {
-        let Some(draft) = self.draft(services) else {
-            return;
-        };
-        let provider = services.providers.build_uncached(&draft);
-        let user_name = self.user_name_input.trim().to_owned();
-        let password = self.password_input.clone();
-        let task = services
-            .background
-            .spawn(async move { provider.create_token(&user_name, &password).await });
-        self.sign_in_failure = None;
-        self.password_sign_in = Some(task);
+        if let Some(draft) = self.draft(services) {
+            self.one_step.start(services, &draft, self.password_input.clone());
+        }
     }
 
     fn start_cli(&mut self, services: &Services, login: CliLogin) {
@@ -731,38 +683,6 @@ impl Wizard {
                 None
             }
         }
-    }
-
-    /// The token store's problem with its fix: the commands to copy, the setup guide, a new check
-    /// and, where a connection is about to be saved, saving it without the token.
-    fn vault_message(&self, ui: &mut Ui, offers_tokenless_save: bool) -> VaultChoice {
-        let mut choice = VaultChoice::default();
-        let VaultCheck::Problem(problem) = &self.vault else {
-            return choice;
-        };
-        let body = if problem.commands.is_empty() {
-            problem.fix.clone()
-        } else {
-            format!("{}\n\n{}", problem.fix, problem.commands.join("\n"))
-        };
-        parts::callout(ui, parts::Tone::Warning, &problem.title, &body, |ui| {
-            parts::open_button(ui, false, "Open the setup guide", problem.help_url);
-            if !problem.commands.is_empty()
-                && buttons::secondary_icon(ui, icons::COPY, "Copy commands").clicked()
-            {
-                ui.ctx().copy_text(problem.commands.join("\n"));
-            }
-            if buttons::secondary_icon(ui, icons::ARROW_CLOCKWISE, "Check again").clicked() {
-                choice.wants_recheck = true;
-            }
-            if offers_tokenless_save
-                && buttons::secondary_icon(ui, icons::FLOPPY_DISK, "Save without the token")
-                    .clicked()
-            {
-                choice.wants_tokenless_save = true;
-            }
-        });
-        choice
     }
 }
 
@@ -832,7 +752,7 @@ mod tests {
         wizard.host_input = "https://git.example.com/gitbucket".to_owned();
         let host = wizard.resolved().expect("a GitBucket host");
         assert_eq!(wizard.fix_url(&host), "https://git.example.com/gitbucket");
-        wizard.user_name_input = " ada ".to_owned();
+        wizard.one_step.user_name = " ada ".to_owned();
         assert_eq!(wizard.fix_url(&host), "https://git.example.com/gitbucket/ada/_application");
     }
 

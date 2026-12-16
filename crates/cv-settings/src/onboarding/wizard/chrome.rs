@@ -1,10 +1,11 @@
-//! The pieces every wizard step shares: the failed check's callout and the step footer.
+//! The pieces every wizard step shares: the failed check's callout, the token store's message
+//! and the step footer.
 
 use cv_base::theme::{self, icons};
 use cv_widgets::buttons;
 use egui::{Align, Layout, Ui};
 
-use super::Failure;
+use super::{Failure, VaultCheck};
 use crate::onboarding::parts;
 
 /// What the user asked for to fix the token.
@@ -57,4 +58,46 @@ pub(super) fn footer(ui: &mut Ui, back: Option<&mut bool>, add_actions: impl FnO
         }
         ui.with_layout(Layout::right_to_left(Align::Center), add_actions);
     });
+}
+
+/// What the user chose in the keyring message.
+#[derive(Default)]
+pub(super) struct VaultChoice {
+    pub(super) wants_recheck: bool,
+    pub(super) wants_tokenless_save: bool,
+}
+
+/// The token store's problem with its fix: the commands to copy, the setup guide, a new check
+/// and, where a connection is about to be saved, saving it without the token.
+pub(super) fn vault_message(
+    ui: &mut Ui,
+    vault: &VaultCheck,
+    offers_tokenless_save: bool,
+) -> VaultChoice {
+    let mut choice = VaultChoice::default();
+    let VaultCheck::Problem(problem) = vault else {
+        return choice;
+    };
+    let body = if problem.commands.is_empty() {
+        problem.fix.clone()
+    } else {
+        format!("{}\n\n{}", problem.fix, problem.commands.join("\n"))
+    };
+    parts::callout(ui, parts::Tone::Warning, &problem.title, &body, |ui| {
+        parts::open_button(ui, false, "Open the setup guide", problem.help_url);
+        if !problem.commands.is_empty()
+            && buttons::secondary_icon(ui, icons::COPY, "Copy commands").clicked()
+        {
+            ui.ctx().copy_text(problem.commands.join("\n"));
+        }
+        if buttons::secondary_icon(ui, icons::ARROW_CLOCKWISE, "Check again").clicked() {
+            choice.wants_recheck = true;
+        }
+        if offers_tokenless_save
+            && buttons::secondary_icon(ui, icons::FLOPPY_DISK, "Save without the token").clicked()
+        {
+            choice.wants_tokenless_save = true;
+        }
+    });
+    choice
 }

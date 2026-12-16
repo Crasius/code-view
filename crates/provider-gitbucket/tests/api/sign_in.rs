@@ -14,9 +14,10 @@ const PASSWORD: &str = "s3cret pass";
 /// `root:s3cret pass` as Basic auth sends it.
 const BASIC: &str = "Basic cm9vdDpzM2NyZXQgcGFzcw==";
 /// The token the recorded Applications page shows, replaced.
-const TOKEN: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c";
+const TOKEN: &str = "recorded-token-replaced";
 
-/// The cookies and CSRF tokens of one recorded visit; `None` tokens for 4.48.0, which has none.
+/// The cookies and CSRF tokens of one recorded visit, shortened so that the secret scan reads no
+/// token in them; `None` tokens for 4.48.0, which has none.
 struct Visit {
     version: &'static str,
     page_session: &'static str,
@@ -27,19 +28,19 @@ struct Visit {
 
 const V448: Visit = Visit {
     version: "4.48.0",
-    page_session: "JSESSIONID=node01evcp1ogelhyg1gpo1rp17mi5f564.node0",
+    page_session: "JSESSIONID=node0page448.node0",
     page_csrf: None,
     // 4.48.0 signs the sign-in page's session in.
-    session: "JSESSIONID=node01evcp1ogelhyg1gpo1rp17mi5f564.node0",
+    session: "JSESSIONID=node0page448.node0",
     csrf: None,
 };
 
 const MASTER: Visit = Visit {
     version: "master",
-    page_session: "JSESSIONID=node018ybez8usmfu5gbtoheout1xv0.node0",
-    page_csrf: Some("205af2039753f5d484ce06f7f0119b25f78b6d0a"),
-    session: "JSESSIONID=node0y2uze4yj43ks12t1kltxafuj41.node0",
-    csrf: Some("a10939cefdcb38fc3d0844e65c447c93313f7cab"),
+    page_session: "JSESSIONID=node0page.node0",
+    page_csrf: Some("page-csrf"),
+    session: "JSESSIONID=node0session.node0",
+    csrf: Some("session-csrf"),
 };
 
 impl Visit {

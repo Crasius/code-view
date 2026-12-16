@@ -50,7 +50,7 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
 
     parts::section(ui, "Paste the token");
     // Before the token is pasted: saving it will need the store this message is about.
-    if wizard.vault_message(ui, false).wants_recheck {
+    if super::vault_message(ui, &wizard.vault, false).wants_recheck {
         wizard.vault = super::VaultCheck::Idle;
     }
     token_field(wizard, ui, services.paths.token_vault().summary());
@@ -180,20 +180,20 @@ fn password_sign_in(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services, h
     );
     ui.add_space(RECIPE_GAP);
     let user_name = ui.add(
-        TextEdit::singleline(&mut wizard.user_name_input)
+        TextEdit::singleline(&mut wizard.one_step.user_name)
             .id_salt("onboarding_user_name")
             .hint_text("Your GitBucket username")
             .desired_width(ui.available_width()),
     );
     if user_name.changed() {
-        wizard.sign_in_failure = None;
+        wizard.one_step.failure = None;
     }
     ui.add_space(theme::style::SPACE_XS);
     let top = ui.cursor().top();
     password_input(wizard, ui, top);
     ui.add_space(RECIPE_GAP);
-    let is_running = wizard.password_sign_in.is_some();
-    let is_used = wizard.created_token.is_some();
+    let is_running = wizard.one_step.is_running();
+    let is_used = wizard.one_step.token.is_some();
     if is_running {
         states::loading(ui, &format!("Signing in to {host_label}…"));
     } else if is_used {
@@ -203,7 +203,7 @@ fn password_sign_in(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services, h
         glyph::speak_as(&label, &note);
     } else {
         let is_ready =
-            !wizard.user_name_input.trim().is_empty() && !wizard.password_input.is_empty();
+            !wizard.one_step.user_name.trim().is_empty() && !wizard.password_input.is_empty();
         let button = ui.add_enabled_ui(is_ready, |ui| {
             buttons::primary_icon(ui, icons::KEY, "Sign in and create token")
         });
@@ -211,7 +211,7 @@ fn password_sign_in(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services, h
             wizard.start_password_sign_in(services);
         }
     }
-    if let Some(failure) = &wizard.sign_in_failure {
+    if let Some(failure) = &wizard.one_step.failure {
         ui.add_space(RECIPE_GAP);
         parts::callout(ui, Tone::Error, &failure.title, &failure.fix, |ui| {
             for action in &failure.actions {
@@ -362,7 +362,7 @@ fn setting_row(ui: &mut Ui, reason: &str, add_name: impl FnOnce(&mut Ui)) {
 
 /// The token input, then `vault_summary`: where the token will rest.
 fn token_field(wizard: &mut Wizard, ui: &mut Ui, vault_summary: &str) {
-    let used = match (&wizard.cli_token, &wizard.created_token) {
+    let used = match (&wizard.cli_token, &wizard.one_step.token) {
         (Some((login, _)), _) => Some(format!(
             "Using your {} sign-in. Paste a token instead to replace it.",
             login.tool_name()
@@ -395,7 +395,7 @@ fn token_field(wizard: &mut Wizard, ui: &mut Ui, vault_summary: &str) {
         );
         if response.changed() {
             wizard.cli_token = None;
-            wizard.created_token = None;
+            wizard.one_step.token = None;
             wizard.problem = None;
             wizard.token_edited_at = Some(Instant::now());
         }
@@ -416,18 +416,11 @@ fn token_field(wizard: &mut Wizard, ui: &mut Ui, vault_summary: &str) {
     ui.add_space(theme::style::SPACE_S);
 }
 
-/// GitBucket's password alone, when the step opened for it (the token is fine): what it is for,
-/// then [`password_input`], scrolled into view with the focus.
+/// GitBucket's password alone, when the step opened for it (the token is fine): [`password_input`],
+/// scrolled into view with the focus.
 fn password_section(wizard: &mut Wizard, ui: &mut Ui) {
     let top = ui.cursor().top();
     parts::section(ui, "Password (optional)");
-    parts::small(
-        ui,
-        "Only for images that GitBucket shows to signed-in browsers: those attached in private \
-         repositories, and every image on a server without anonymous access. Code View signs in \
-         with it on GitBucket's own sign-in page. It rests where the token rests.",
-    );
-    ui.add_space(theme::style::SPACE_XS);
     password_input(wizard, ui, top);
     ui.add_space(theme::style::SPACE_S);
 }
@@ -459,7 +452,7 @@ fn password_input(wizard: &mut Wizard, ui: &mut Ui, top: f32) {
             .desired_width(ui.available_width()),
     );
     if response.changed() {
-        wizard.sign_in_failure = None;
+        wizard.one_step.failure = None;
     }
     if wizard.wants_password_focus {
         // Asked again each frame until it holds: egui clamps a scroll to the content it measured
@@ -477,8 +470,9 @@ fn password_input(wizard: &mut Wizard, ui: &mut Ui, top: f32) {
     ui.add_space(theme::style::SPACE_XS);
     setting_row(
         ui,
-        "GitBucket shows images attached in private repositories to signed-in browsers only. \
-         Code View signs in with the password to load them; it rests where the token rests.",
+        "Images attached in private repositories, and every image on a server without anonymous \
+         access, load only for signed-in browsers: Code View signs in with the password on \
+         GitBucket's own sign-in page to load them. It rests where the token rests.",
         |ui| {
             checkbox::checkbox(
                 ui,

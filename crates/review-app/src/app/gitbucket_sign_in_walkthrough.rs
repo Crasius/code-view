@@ -26,9 +26,9 @@ const PASSWORD: &str = "correct horse";
 /// `ada:correct horse` as Basic auth sends it.
 const BASIC: &str = "Basic YWRhOmNvcnJlY3QgaG9yc2U=";
 /// The token the mock's Applications page shows once; it only ever reaches the mock.
-const MADE_TOKEN: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c";
-const PAGE_CSRF: &str = "205af2039753f5d484ce06f7f0119b25f78b6d0a";
-const SESSION_CSRF: &str = "a10939cefdcb38fc3d0844e65c447c93313f7cab";
+const MADE_TOKEN: &str = "made-by-sign-in";
+const PAGE_CSRF: &str = "page-csrf";
+const SESSION_CSRF: &str = "session-csrf";
 const SIGN_IN: &str = "Sign in and create token";
 const PASSWORD_HINT: &str = "Your GitBucket password";
 const KEEP: &str = "Keep the password for images in private repositories";
@@ -284,7 +284,7 @@ fn forged() -> ResponseTemplate {
 
 /// The sign-in form of GitBucket's sign-in page, as master renders it.
 const SIGN_IN_PAGE: &str = r#"<form action="/signin" method="POST" validate="true" autocomplete="off">
-<input type="hidden" name="org.scalatra.CsrfTokenSupport.key" value="205af2039753f5d484ce06f7f0119b25f78b6d0a"/>
+<input type="hidden" name="org.scalatra.CsrfTokenSupport.key" value="page-csrf"/>
 <input type="text" name="userName" id="userName" class="form-control" autofocus value=""/>
 <input type="password" name="password" id="password" class="form-control" value=""/>
 </form>"#;

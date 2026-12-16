@@ -25,7 +25,7 @@ use serde::de::DeserializeOwned;
 
 use crate::dto::UserDto;
 use crate::mapping;
-use crate::session::WebSession;
+use crate::web::session::WebSession;
 
 /// GitBucket's fixed page size of every paged listing (`PullRequestService.PullRequestLimit`).
 pub(crate) const PAGE_SIZE: usize = 25;

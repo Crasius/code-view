@@ -20,11 +20,15 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
     };
     let host_label = host.display();
     let fix_url = wizard.fix_url(&host);
-    parts::headline(
-        ui,
-        "What this token can do",
-        &format!("Checked with read-only requests. Nothing on {host_label} was changed."),
-    );
+    // GitBucket's one-step sign-in made the token there; the check itself only read.
+    let detail = if wizard.one_step.token.is_some() {
+        format!(
+            "Checked with read-only requests. On {host_label}, Code View only created this token."
+        )
+    } else {
+        format!("Checked with read-only requests. Nothing on {host_label} was changed.")
+    };
+    parts::headline(ui, "What this token can do", &detail);
 
     let fix = match (&wizard.check, wizard.report()) {
         (_, Some(report)) => {
@@ -71,6 +75,7 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
         Some(Fix::NewToken) => {
             wizard.token_input.clear();
             wizard.cli_token = None;
+            wizard.one_step.token = None;
         }
         Some(Fix::Recheck) => wizard.recheck(services),
         None => {}

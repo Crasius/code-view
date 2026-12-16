@@ -1,5 +1,5 @@
 //! The web session that images only a signed-in browser may see need ([`crate::images`]), made
-//! through GitBucket's own sign-in form with the connection's password ([`crate::web`], which
+//! through GitBucket's own sign-in form with the connection's password ([`super`], which
 //! also sends the CSRF token GitBucket after 4.48.0 asks for).
 //!
 //! - The signed-in session is the visit's cookies (the session id, on master also the CSRF token);
@@ -18,8 +18,8 @@
 use review_core::{ProviderError, Result};
 use tokio::sync::Mutex;
 
+use super::Visit;
 use crate::client::GitBucketClient;
-use crate::web::Visit;
 
 /// The session cookie as the `Cookie` header carries it, and which sign-in made it.
 #[derive(Clone)]

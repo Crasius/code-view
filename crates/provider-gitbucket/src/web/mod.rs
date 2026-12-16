@@ -1,5 +1,5 @@
 //! GitBucket's own web pages and forms, visited as a browser visits them: the sign-in that opens
-//! the session images need ([`crate::session`]) and the Applications page where the one-step
+//! the session images need ([`session`]) and the Applications page where the one-step
 //! sign-in makes a token ([`crate::setup::create_token`]).
 //!
 //! - A visit keeps its cookies like a browser: by name, a later `Set-Cookie` replacing an earlier
@@ -20,6 +20,8 @@
 //!   the sign-in's answer sets the new one. 4.48.0 sets no such cookie, so no header goes out.
 //! - Every sign-in is a new visit: GitBucket fills a refused password into the next sign-in page of
 //!   the same session, and a new visit asks for that page without cookies.
+
+pub(crate) mod session;
 
 use reqwest::Url;
 use review_core::Result;

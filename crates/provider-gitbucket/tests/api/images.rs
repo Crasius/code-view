@@ -283,16 +283,17 @@ async fn a_sign_in_without_a_new_cookie_keeps_the_pages_session() {
     assert!(is_png(&fetch(&provider, &attachment_url(&server)).await));
 }
 
-/// GitBucket after 4.48.0 (master, recorded): the sign-in page sets the CSRF token as the cookie
-/// `XSRF-TOKEN`, a sign-in without it in `X-XSRF-TOKEN` is refused with 403, and the sign-in
-/// replaces session and token; the image goes with the new session.
+/// GitBucket after 4.48.0 (master, recorded; the values shortened so that the secret scan reads
+/// no token in them): the sign-in page sets the CSRF token as the cookie `XSRF-TOKEN`, a sign-in
+/// without it in `X-XSRF-TOKEN` is refused with 403, and the sign-in replaces session and token;
+/// the image goes with the new session.
 #[tokio::test]
 async fn a_sign_in_sends_the_csrf_token_the_server_set() {
     let server = MockServer::start().await;
     user(&server).await;
     let provider = support::with_password(&server, Some(PASSWORD));
-    let page_session = "JSESSIONID=node018ybez8usmfu5gbtoheout1xv0.node0";
-    let page_token = "205af2039753f5d484ce06f7f0119b25f78b6d0a";
+    let page_session = "JSESSIONID=node0page.node0";
+    let page_token = "page-csrf";
     Mock::given(method("GET"))
         .and(path("/gitbucket/signin"))
         .respond_with(
@@ -309,8 +310,8 @@ async fn a_sign_in_sends_the_csrf_token_the_server_set() {
         )
         .mount(&server)
         .await;
-    let session = "JSESSIONID=node0y2uze4yj43ks12t1kltxafuj41.node0";
-    let token = "a10939cefdcb38fc3d0844e65c447c93313f7cab";
+    let session = "JSESSIONID=node0session.node0";
+    let token = "session-csrf";
     Mock::given(method("POST"))
         .and(path("/gitbucket/signin"))
         .and(header("cookie", format!("{page_session}; XSRF-TOKEN={page_token}").as_str()))
