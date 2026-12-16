@@ -121,8 +121,9 @@ pub(crate) async fn fetch(
     match client.session().renew(client, current.as_ref()).await? {
         Session::SignedIn(cookie) => with_cookie(&web, &url, Some(&cookie), limit, known).await,
         Session::NoPassword => Ok(Body::NeedsPassword { refused: None }),
-        Session::Refused => {
-            Ok(Body::NeedsPassword { refused: Some(Box::new(refused_problem(client.web_root()))) })
+        Session::Refused { offers_single_sign_on } => {
+            let problem = refused_problem(client.web_root(), offers_single_sign_on);
+            Ok(Body::NeedsPassword { refused: Some(Box::new(problem)) })
         }
     }
 }

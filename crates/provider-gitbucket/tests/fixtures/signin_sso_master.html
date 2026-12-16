@@ -1,0 +1,158 @@
+
+
+<!DOCTYPE html>
+<html prefix="og: http://ogp.me/ns#" lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="csrf-param" content="org.scalatra.CsrfTokenSupport.key" />
+    <meta name="csrf-token" content="42c64c730f54c435dea4c15f56c3b81d6e6d0a85" />
+    <title>Sign in</title>
+    <meta property="og:title" content="Sign in" />
+    <meta property="og:type" content="object" />
+    <meta property="og:url" content="http://localhost:18085/signin" />
+    
+      <meta property="og:image" content="http://localhost:18085/assets/common/images/gitbucket_ogp.png" />
+    
+    
+    <link rel="icon" href="/assets/common/images/gitbucket.png?20261216125908" type="image/vnd.microsoft.icon" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link href="/assets/vendors/google-fonts/css/source-sans-pro.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/bootstrap-3.4.1/css/bootstrap.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/octicons-4.4.0/octicons.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/bootstrap-datetimepicker-4.17.44/css/bootstrap-datetimepicker.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/colorpicker/css/bootstrap-colorpicker.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/color-themes-for-google-code-prettify/github-v2.min.css?20261216125908" type="text/css" rel="stylesheet"/>
+    <link href="/assets/vendors/facebox/facebox.css?20261216125908" rel="stylesheet"/>
+    <link href="/assets/vendors/AdminLTE-2.4.2/css/AdminLTE.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/AdminLTE-2.4.2/css/skins/skin-blue.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/font-awesome-4.7.0/css/font-awesome.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/jquery-ui/jquery-ui.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/jquery-ui/jquery-ui.structure.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/jquery-ui/jquery-ui.theme.min.css?20261216125908" rel="stylesheet">
+    <link href="/assets/common/css/gitbucket.css?20261216125908" rel="stylesheet">
+    <link href="/assets/vendors/tipped/tipped.css?20261216125908" rel="stylesheet">
+    <script src="/assets/vendors/jquery/jquery-3.5.1.min.js?20261216125908"></script>
+    <script src="/assets/vendors/jquery-ui/jquery-ui.min.js?20261216125908"></script>
+    <script src="/assets/vendors/dropzone/dropzone.min.js?20261216125908"></script>
+    <script src="/assets/common/js/validation.js?20261216125908"></script>
+    <script src="/assets/common/js/gitbucket.js?20261216125908"></script>
+    <script src="/assets/vendors/bootstrap-3.4.1/js/bootstrap.min.js?20261216125908"></script>
+    <script src="/assets/vendors/bootstrap3-typeahead/bootstrap3-typeahead.min.js?20261216125908"></script>
+    <script src="/assets/vendors/bootstrap-datetimepicker-4.17.44/js/moment.min.js?20261216125908"></script>
+    <script src="/assets/vendors/bootstrap-datetimepicker-4.17.44/js/bootstrap-datetimepicker.min.js?20261216125908"></script>
+    <script src="/assets/vendors/colorpicker/js/bootstrap-colorpicker.min.js?20261216125908"></script>
+    <script src="/assets/vendors/google-code-prettify/prettify.js?20261216125908"></script>
+    <script src="/assets/vendors/elastic/jquery.elastic.source.js?20261216125908"></script>
+    <script src="/assets/vendors/facebox/facebox.js?20261216125908"></script>
+    <script src="/assets/vendors/jquery-hotkeys/jquery.hotkeys.js?20261216125908"></script>
+    <script src="/assets/vendors/jquery-textcomplete-1.8.4/jquery.textcomplete.min.js?20261216125908"></script>
+    <script src="/assets/vendors/tipped/tipped.min.js?20261216125908"></script>
+    
+    <script src="/assets/vendors/AdminLTE-2.4.2/js/adminlte.min.js?20261216125908" type="text/javascript"></script>
+    
+  </head>
+  <body class="skin-blue page-load  ">
+    <div class="wrapper">
+      <header class="main-header">
+        <a href="/" class="logo">
+          <span class="logo-mini"><img src="/assets/common/images/gitbucket.svg?20261216125908" alt="GitBucket" /></span>
+          <span class="logo-lg">
+            <img src="/assets/common/images/gitbucket.svg?20261216125908" alt="GitBucket" />
+            <span class="header-title strong">GitBucket</span>
+          </span>
+        </a>
+        <nav class="navbar navbar-static-top" role="navigation">
+          <!-- Sidebar toggle button-->
+          
+          
+            <form id="search" action="/search" method="GET" class="pc navbar-form navbar-left" role="search">
+              <div class="form-group">
+                <input type="text" name="query" id="navbar-search-input" class="form-control" placeholder="Find a repository" aria-label="Search"/>
+              </div>
+            </form>
+            <ul class="pc nav navbar-nav">
+              <li><a href="/dashboard/pulls">Pull requests</a></li>
+              <li><a href="/dashboard/issues">Issues</a></li>
+              
+                
+                  <li><a href="/gist">Snippets</a></li>
+                
+              
+            </ul>
+          
+          <div class="navbar-custom-menu">
+            <ul class="nav navbar-nav">
+              
+                <li>
+                  <a href="/signin?redirect=%2Fsignin" class="pull-right" id="signin">Sign in</a>
+                </li>
+              
+            </ul>
+          </div>
+        </nav>
+      </header>
+      
+  <div class="content-wrapper main-center">
+    <div class="content body">
+      <div class="signin-form">
+        
+          
+        
+        
+
+        
+<div class="panel panel-default">
+  <div class="panel-heading strong">Sign in</div>
+  <ul class="list-group list-group-flush">
+    
+      <li class="list-group-item">
+        <form action="/signin/oidc" method="POST">
+          <input type="hidden" name="org.scalatra.CsrfTokenSupport.key" value="42c64c730f54c435dea4c15f56c3b81d6e6d0a85"/>
+          <input type="hidden" name="hash"/>
+          <input type="submit" class="btn btn-success" value="Sign in with OpenID Connect"
+          onClick="this.form.hash.value = window.location.hash;"/>
+        </form>
+      </li>
+    
+    <li class="list-group-item">
+      <form action="/signin" method="POST" validate="true" autocomplete="off">
+        <input type="hidden" name="org.scalatra.CsrfTokenSupport.key" value="42c64c730f54c435dea4c15f56c3b81d6e6d0a85"/>
+        <div class="form-group">
+          <label for="userName">Username:</label>
+          <span id="error-userName" class="error"></span>
+          <input type="text" name="userName" id="userName" class="form-control" autofocus value=""/>
+        </div>
+        <div class="form-group">
+          <label for="password">Password:</label>
+          <span id="error-password" class="error"></span>
+          <input type="password" name="password" id="password" class="form-control" value=""/>
+          
+        </div>
+        <input type="hidden" name="hash"/>
+        <div>
+          <input type="submit" class="btn btn-success btn-block" value="Sign in" onClick="this.form.hash.value = window.location.hash;"/>
+        </div>
+      </form>
+    </li>
+  </ul>
+</div>
+
+
+      </div>
+    </div>
+  </div>
+
+    </div>
+    <script>
+      $(function(){
+        
+        
+      });
+    </script>
+    
+    
+  </body>
+</html>
+

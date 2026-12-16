@@ -255,22 +255,80 @@ async fn a_wrong_password_fails_once_before_the_sign_in_form() {
     assert!(all.iter().all(|request| request.method.as_str() == "GET"), "nothing was posted");
 }
 
-/// A server with single sign-on (its sign-in page posts to `/signin/oidc`, as master's
-/// `signinform.scala.html` renders it with `OpenID` Connect on) says why a password may fail.
+/// An account made by single sign-on (OpenID Connect with Keycloak, a TOTP second factor) and the
+/// password the user knows from the identity provider: GitBucket refuses it like a wrong one, and
+/// the sign-in pages recorded from 4.48.0 and master with single sign-on on make the failure lead
+/// with the token page, which signs a browser in through single sign-on and returns to it.
 #[tokio::test]
-async fn a_refusal_on_a_single_sign_on_server_says_why() {
-    let server = MockServer::start().await;
-    basic_user(&server).await;
-    let page = support::page("signin_master").replacen(
-        "<form action=\"/signin\"",
-        "<form action=\"/signin/oidc\" method=\"POST\"><input type=\"submit\" value=\"Sign in \
-         with OpenID Connect\"/></form>\n<form action=\"/signin\"",
-        1,
-    );
-    sign_in_page(&server, &MASTER, page).await;
-    let failure = create(&server, "ada", PASSWORD).await.expect_err("refused");
-    assert!(failure.fix.contains("single sign-on"), "{}", failure.fix);
-    assert_eq!(failure.actions[0].url, format!("{}/gitbucket/ada/_application", server.uri()));
+async fn a_refusal_on_a_single_sign_on_server_leads_to_the_token_page() {
+    for visit in [&V448, &MASTER] {
+        let server = MockServer::start().await;
+        basic_user(&server).await;
+        sign_in_page(&server, visit, support::page(&format!("signin_sso_{}", visit.version))).await;
+        let failure =
+            create(&server, "ssouser", "identity provider pass").await.expect_err("refused");
+        assert_eq!(failure.title, "GitBucket refused this username or password.");
+        assert_eq!(
+            failure.fix,
+            "If you sign in to GitBucket through single sign-on, open the token page, sign in \
+             there and paste the token you create below; otherwise check both and sign in again.",
+            "{}",
+            visit.version
+        );
+        assert_eq!(failure.actions.len(), 1);
+        assert_eq!(failure.actions[0].label, "Open token page");
+        assert_eq!(
+            failure.actions[0].url,
+            format!("{}/gitbucket/ssouser/_application", server.uri())
+        );
+        assert_eq!(count(&server, "POST", "/signin").await, 0, "no web form saw the password");
+    }
+}
+
+/// The password check for images, when the wizard opens for the password alone: one Basic
+/// `GET /user` as the token's login, nothing posted. A refusal on a single sign-on server leads
+/// with the browser and names the cost of a GitBucket password (it skips the second factor);
+/// elsewhere it asks for the current password. Both offer GitBucket's sign-in page.
+#[tokio::test]
+async fn the_password_check_proves_or_refuses_with_one_request() {
+    for (page, offers_single_sign_on) in
+        [("signin_4.48.0", false), ("signin_sso_4.48.0", true), ("signin_sso_master", true)]
+    {
+        let server = MockServer::start().await;
+        support::user(&server).await;
+        sign_in_page(&server, &V448, support::page(page)).await;
+        // `octo:s3cret pass`, the token's login with the right password.
+        Mock::given(method("GET"))
+            .and(path(format!("{API}/user")))
+            .and(header("authorization", "Basic b2N0bzpzM2NyZXQgcGFzcw=="))
+            .respond_with(support::ok_json(support::fixture("user")))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{API}/user")))
+            .respond_with(ResponseTemplate::new(401).set_body_raw(
+                r#"{ "message": "Bad credentials" }"#,
+                "application/json; charset=utf-8",
+            ))
+            .with_priority(10)
+            .mount(&server)
+            .await;
+        let provider = support::provider(&server, Some(support::TOKEN), &[]);
+        assert_eq!(provider.check_password(PASSWORD).await, Ok(()), "{page}");
+
+        let failure = provider.check_password("wrong").await.expect_err("refused");
+        assert_eq!(failure.title, "GitBucket refused this password.");
+        assert_eq!(failure.fix.contains("single sign-on"), offers_single_sign_on, "{page}");
+        if offers_single_sign_on {
+            assert!(failure.fix.starts_with(
+                "If you sign in through single sign-on, open these images in the browser"
+            ));
+            assert!(failure.fix.contains("without your identity provider's second factor"));
+        }
+        assert_eq!(failure.actions[0].url, format!("{}/gitbucket/signin", server.uri()));
+        let all = requests(&server).await;
+        assert!(all.iter().all(|request| request.method.as_str() == "GET"), "nothing was posted");
+    }
 }
 
 /// The token form answered but the page shows no `generated-token` element: no token is guessed,

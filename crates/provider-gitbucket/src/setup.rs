@@ -238,35 +238,83 @@ fn failure(web_root: &str, login: &str, title: &str, fix: &str) -> SignInFailure
 }
 
 /// A wrong password or an unknown user (GitBucket tells them apart nowhere). A server that offers
-/// single sign-on says why a correct password may still fail: accounts made by it have none. The
-/// sign-in page is asked for without cookies, so it shows no refused password.
+/// single sign-on leads with the token page: an account made by it has no GitBucket password
+/// unless its owner set one, and the token page signs it in through single sign-on first (a
+/// browser without a session is sent to the sign-in page and back). The sign-in page is asked for
+/// without cookies, so it shows no refused password.
 async fn refused(web_root: &str, user_name: &str) -> SignInFailure {
-    let offers_single_sign_on = web::Visit::new(web_root)
-        .get("/signin")
-        .await
-        .is_ok_and(|page| web::offers_single_sign_on(&page.body));
+    let offers_single_sign_on = web::Visit::new(web_root).offers_single_sign_on().await;
     refused_by_form(web_root, user_name, offers_single_sign_on)
 }
 
 fn refused_by_form(web_root: &str, user_name: &str, offers_single_sign_on: bool) -> SignInFailure {
-    if offers_single_sign_on {
-        failure(
-            web_root,
-            user_name,
-            "GitBucket refused this username or password.",
-            "This server also signs in through single sign-on, and accounts made that way have \
-             no GitBucket password: create a token on the token page and paste it below. \
-             Otherwise check both and sign in again.",
-        )
+    let fix = if offers_single_sign_on {
+        "If you sign in to GitBucket through single sign-on, open the token page, sign in there \
+         and paste the token you create below; otherwise check both and sign in again."
     } else {
-        failure(
+        "Check both and sign in again, or create a token on the token page and paste it below."
+    };
+    failure(web_root, user_name, "GitBucket refused this username or password.", fix)
+}
+
+/// Proves `password` for the token's account before the connection keeps it for images: `GET
+/// /user` with Basic auth as the login the token names, which GitBucket checks like its sign-in
+/// form. Reads only. A refusal on a server that offers single sign-on leads with the browser
+/// ([`web::SINGLE_SIGN_ON_IMAGES`]).
+pub(crate) async fn check_password(
+    client: &GitBucketClient,
+    password: &str,
+) -> std::result::Result<(), SignInFailure> {
+    let web_root = client.web_root();
+    let may_send = Url::parse(web_root).is_ok_and(|url| image::may_carry_credentials(&url));
+    if !may_send {
+        return Err(sign_in_page_failure(
             web_root,
-            user_name,
-            "GitBucket refused this username or password.",
-            "Check both and sign in again, or create a token on the token page and paste it \
-             below.",
-        )
+            "Code View sends passwords over https only, or to this computer.",
+            "Open such images in the browser.",
+        ));
     }
+    let login = match client.login().await {
+        Ok(login) => login,
+        Err(error) => return Err(password_check_failed(web_root, &error)),
+    };
+    match client.user_with_password(&login, password).await {
+        Ok(_) => Ok(()),
+        Err(ProviderError::Status { status: 401, .. }) => {
+            let fix = if web::Visit::new(web_root).offers_single_sign_on().await {
+                format!(
+                    "{} Otherwise type your current GitBucket password.",
+                    web::SINGLE_SIGN_ON_IMAGES
+                )
+            } else {
+                "Type your current GitBucket password.".to_owned()
+            };
+            Err(sign_in_page_failure(web_root, "GitBucket refused this password.", &fix))
+        }
+        Err(error) => Err(password_check_failed(web_root, &error)),
+    }
+}
+
+/// A failure of [`check_password`] with GitBucket's sign-in page as the way to try the password.
+fn sign_in_page_failure(web_root: &str, title: &str, fix: &str) -> SignInFailure {
+    SignInFailure {
+        title: title.to_owned(),
+        fix: fix.to_owned(),
+        actions: vec![ProblemAction {
+            label: "Sign in on GitBucket".to_owned(),
+            url: format!("{web_root}/signin"),
+            organization: None,
+        }],
+    }
+}
+
+/// [`check_password`] did not get GitBucket's answer to the password.
+fn password_check_failed(web_root: &str, error: &ProviderError) -> SignInFailure {
+    let title = match error {
+        ProviderError::Network(_) => format!("GitBucket did not answer: {error}"),
+        _ => format!("GitBucket could not check the password: {error}"),
+    };
+    sign_in_page_failure(web_root, &title, "Check the password again in a moment.")
 }
 
 /// A request of [`create_token`] after the password check that failed with `error`.

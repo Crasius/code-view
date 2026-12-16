@@ -56,11 +56,24 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
     token_field(wizard, ui, services.paths.token_vault().summary());
     check_state(wizard, ui, services, &host_label, &fix_url);
     if wizard.kind == ProviderKind::GitBucket && wizard.for_password {
-        password_section(wizard, ui);
+        password_section(wizard, ui, &host_label);
     }
 
+    // Opened for the password, a typed one is checked before anything moves on: an unchecked one
+    // would not be saved.
+    let checks_password = wizard.for_password && wizard.typed_password_is_unproven();
     let mut goes_back = false;
     footer(ui, Some(&mut goes_back), |ui| {
+        if checks_password {
+            let is_busy = wizard.one_step.is_running();
+            let check = ui.add_enabled_ui(!is_busy, |ui| {
+                buttons::primary_icon(ui, icons::KEY, "Check password")
+            });
+            if check.inner.clicked() {
+                wizard.start_password_check(services);
+            }
+            return;
+        }
         let has_token = wizard.token().is_some();
         let is_busy = matches!(wizard.check, Check::Running { .. });
         let check = ui.add_enabled_ui(has_token && !is_busy, |ui| {
@@ -417,11 +430,27 @@ fn token_field(wizard: &mut Wizard, ui: &mut Ui, vault_summary: &str) {
 }
 
 /// GitBucket's password alone, when the step opened for it (the token is fine): [`password_input`],
-/// scrolled into view with the focus.
-fn password_section(wizard: &mut Wizard, ui: &mut Ui) {
+/// scrolled into view with the focus, and the check of a typed one ("Check password" in the
+/// footer): in flight, accepted, or GitBucket's refusal with its way on.
+fn password_section(wizard: &mut Wizard, ui: &mut Ui, host_label: &str) {
     let top = ui.cursor().top();
     parts::section(ui, "Password (optional)");
     password_input(wizard, ui, top);
+    if wizard.one_step.is_running() {
+        states::loading(ui, &format!("Checking the password with {host_label}…"));
+    } else if let Some(failure) = &wizard.one_step.failure {
+        parts::callout(ui, Tone::Error, &failure.title, &failure.fix, |ui| {
+            for action in &failure.actions {
+                parts::open_button(ui, false, &action.label, &action.url);
+            }
+        });
+    } else if !wizard.password_input.is_empty() && !wizard.typed_password_is_unproven() {
+        let palette = theme::palette(ui.ctx());
+        let note = format!("{host_label} accepted the password");
+        let label =
+            ui.label(RichText::new(format!("{}  {note}", icons::CHECK)).color(palette.success));
+        glyph::speak_as(&label, &note);
+    }
     ui.add_space(theme::style::SPACE_S);
 }
 
@@ -453,6 +482,10 @@ fn password_input(wizard: &mut Wizard, ui: &mut Ui, top: f32) {
     );
     if response.changed() {
         wizard.one_step.failure = None;
+        if wizard.for_password {
+            // Another password than the one checked: it is checked again before it is kept.
+            wizard.one_step.password = None;
+        }
     }
     if wizard.wants_password_focus {
         // Asked again each frame until it holds: egui clamps a scroll to the content it measured

@@ -252,6 +252,68 @@ async fn a_wrong_password_is_reported_and_never_tried_again() {
     }
 }
 
+/// An account made by single sign-on with the identity provider's password saved (recorded on
+/// 4.48.0 and master with Keycloak): GitBucket refuses it like a wrong one, and since its sign-in
+/// page offers single sign-on, the refusal leads with the browser and names what a GitBucket
+/// password costs (it skips the second factor) instead of only asking for it again. A server
+/// without single sign-on keeps asking for the current password and names no single sign-on.
+#[tokio::test]
+async fn a_refusal_on_a_single_sign_on_server_leads_with_the_browser() {
+    for (page, offers_single_sign_on) in
+        [("signin_4.48.0", false), ("signin_sso_4.48.0", true), ("signin_sso_master", true)]
+    {
+        let server = MockServer::start().await;
+        user(&server).await;
+        let provider = support::with_password(&server, Some(PASSWORD));
+        Mock::given(method("GET"))
+            .and(path("/gitbucket/signin"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header(
+                        "Set-Cookie",
+                        format!("{PAGE_SESSION}; Path=/gitbucket; HttpOnly"),
+                    )
+                    .set_body_raw(support::page(page), "text/html;charset=utf-8"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(attachment_path()))
+            .respond_with(refused())
+            .mount(&server)
+            .await;
+        sign_in()
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("Location", format!("{}/gitbucket/signin", server.uri())),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let url = attachment_url(&server);
+        for _ in 0..2 {
+            let Body::NeedsPassword { refused: Some(problem) } = fetch(&provider, &url).await
+            else {
+                panic!("a refused password");
+            };
+            assert_eq!(problem.title, "GitBucket refused the password saved for this connection.");
+            if offers_single_sign_on {
+                assert!(
+                    problem.fix.starts_with(
+                        "If you sign in through single sign-on, open these images in the browser"
+                    ),
+                    "{page}: {}",
+                    problem.fix
+                );
+                assert!(problem.fix.contains("without your identity provider's second factor"));
+            } else {
+                assert!(!problem.fix.contains("single sign-on"), "{page}: {}", problem.fix);
+            }
+            assert_eq!(problem.actions[0].url, format!("{}/gitbucket/signin", server.uri()));
+        }
+    }
+}
+
 /// GitBucket 4.48.0 signs the sign-in page's session in and sets no new cookie: the image goes
 /// with the page's session.
 #[tokio::test]

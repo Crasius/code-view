@@ -5,6 +5,13 @@
 //! saved connection holds that token and the password only when "Keep the password" stayed on. A
 //! wrong password fails once, before any web form, with the account's token page as the way on,
 //! and is never saved.
+//!
+//! Single sign-on (measured on 4.48.0 and master with Keycloak and a TOTP second factor): an
+//! account made by it has no GitBucket password unless its owner set one, and GitBucket refuses
+//! the identity provider's password like a wrong one. With the sign-in page's recorded `OpenID`
+//! Connect form, the refusal leads with the token page. Opened for the password alone (an image's
+//! "Add password"), a typed password is checked before it is kept: a refused one leads with the
+//! browser and is not saved, an accepted one is.
 //! `cargo test -p review-app --bin CodeView app::gitbucket_sign_in_walkthrough`
 
 use std::sync::Arc;
@@ -13,13 +20,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use review_core::ProviderKind;
+use review_core::{Connection, Credential, ProviderKind};
 use review_store::ConnectionStore;
 use wiremock::{Request, ResponseTemplate};
 
 use super::ReviewApp;
 use super::mock_host::MockHost;
-use super::walkthrough::{app, press, press_button, type_into, wait_until};
+use super::walkthrough::{app, has, press, press_button, type_into, wait_until};
 use cv_testkit::{Clicks, ScratchDir};
 
 const USER: &str = "ada";
@@ -121,6 +128,109 @@ fn a_refused_password_is_not_saved_with_a_pasted_token() {
     assert_eq!(saved.password(), None, "the refused password is not kept");
 }
 
+/// An account made by single sign-on, signing in with its identity provider's password: refused
+/// once by the Basic check, before any web form, and the one sentence leads with the token page,
+/// since the server's sign-in page offers single sign-on.
+#[test]
+fn a_single_sign_on_account_is_led_to_the_token_page() {
+    let scratch = ScratchDir::new("gitbucket-sign-in-sso");
+    let host = GitBucket::start_with_single_sign_on();
+    let mut harness = app(&scratch, &[]);
+    to_sign_in_step(&mut harness, &host.uri());
+    sign_in(&mut harness, IDENTITY_PROVIDER_PASSWORD);
+    wait_until(&mut harness, "the refusal", |harness| {
+        harness.query_by_label("GitBucket refused this username or password.").is_some()
+    });
+    assert!(has(&harness, SSO_SIGN_IN_FIX), "the single sign-on sentence");
+    let page = harness.get_by_role_and_label(Role::Button, "Open token page");
+    assert!(page.rect().is_positive());
+    assert_eq!(host.password_checks(), 1, "asked once");
+    assert_eq!(host.sign_ins(), 0, "no web form saw the password");
+    assert_eq!(host.tokens_made(), 0);
+}
+
+/// Regression: opened for the password alone (an image's "Add password"), a typed password was
+/// saved unchecked, so the identity provider's password of a single sign-on account was saved,
+/// refused at every image and asked for again ("Fix password"), round after round. Now "Check
+/// password" asks GitBucket first: the refusal leads with the browser, says what a GitBucket
+/// password would cost, and nothing is saved.
+#[test]
+fn a_refused_password_for_images_is_not_saved() {
+    let scratch = ScratchDir::new("gitbucket-password-refused");
+    let host = GitBucket::start_with_single_sign_on();
+    let connection = saved(&host);
+    let mut harness = app(&scratch, std::slice::from_ref(&connection));
+    to_password_field(&mut harness, &connection);
+    type_password(&mut harness, IDENTITY_PROVIDER_PASSWORD);
+    press_button(&mut harness, CHECK_PASSWORD);
+    wait_until(&mut harness, "the refusal", |harness| {
+        harness.query_by_label("GitBucket refused this password.").is_some()
+    });
+    assert!(has(&harness, SSO_IMAGES_FIX), "leads with the browser");
+    assert!(has(&harness, "without your identity provider's second factor"), "names the cost");
+    assert!(
+        harness.query_by_role_and_label(Role::Button, "Sign in on GitBucket").is_some(),
+        "GitBucket's sign-in page is a way on"
+    );
+    assert!(harness.query_by_label("What this token can do").is_none(), "stays at the password");
+    assert_eq!((host.password_checks(), host.sign_ins(), host.tokens_made()), (1, 0, 0));
+    let store = ConnectionStore::open(&scratch.app_paths()).expect("saved store");
+    assert_eq!(store.all().first().expect("one connection").password(), None, "nothing saved");
+}
+
+/// A password GitBucket accepts (one the account's owner set) is checked, then saved with the
+/// connection; no token is made for it.
+#[test]
+fn an_accepted_password_for_images_is_saved() {
+    let scratch = ScratchDir::new("gitbucket-password-accepted");
+    let host = GitBucket::start_with_single_sign_on();
+    let connection = saved(&host);
+    let mut harness = app(&scratch, std::slice::from_ref(&connection));
+    to_password_field(&mut harness, &connection);
+    type_password(&mut harness, PASSWORD);
+    press_button(&mut harness, CHECK_PASSWORD);
+    wait_until(&mut harness, "the access step", |harness| {
+        harness.query_by_label("What this token can do").is_some()
+    });
+    save(&mut harness);
+    let store = ConnectionStore::open(&scratch.app_paths()).expect("saved store");
+    let saved = store.all().first().expect("one connection");
+    assert_eq!(saved.password(), Some(PASSWORD));
+    assert_eq!(saved.token(), Some(MADE_TOKEN), "the token stays");
+    assert_eq!((host.password_checks(), host.sign_ins(), host.tokens_made()), (1, 0, 0));
+}
+
+/// The password of the image card's "Add password" for a single sign-on account: the
+/// identity provider's, which GitBucket refuses.
+const IDENTITY_PROVIDER_PASSWORD: &str = "identity provider pass";
+const CHECK_PASSWORD: &str = "Check password";
+const SSO_SIGN_IN_FIX: &str = "If you sign in to GitBucket through single sign-on, open the token \
+                               page, sign in there and paste the token you create below";
+const SSO_IMAGES_FIX: &str =
+    "If you sign in through single sign-on, open these images in the browser";
+
+/// A GitBucket connection on `host` with a working token and no password.
+fn saved(host: &GitBucket) -> Connection {
+    Connection {
+        id: "gitbucket-1".to_owned(),
+        name: "Team GitBucket".to_owned(),
+        kind: ProviderKind::GitBucket,
+        base_url: host.uri(),
+        organizations: Vec::new(),
+        token: Some(MADE_TOKEN.to_owned()),
+        password: None,
+    }
+}
+
+/// The sign-in step of `connection`, opened for its password as an image's "Add password" opens
+/// it.
+fn to_password_field(harness: &mut Harness<'_, ReviewApp>, connection: &Connection) {
+    cv_runtime::intents::request_credential_fix(&harness.ctx, &connection.id, Credential::Password);
+    wait_until(harness, "the password field", |harness| {
+        harness.query_by(|node| node.placeholder() == Some(PASSWORD_HINT)).is_some()
+    });
+}
+
 /// From the welcome screen through GitBucket's host step (the mock's address) to its sign-in step.
 fn to_sign_in_step(harness: &mut Harness<'_, ReviewApp>, uri: &str) {
     wait_until(harness, "the welcome screen", |harness| {
@@ -137,6 +247,12 @@ fn to_sign_in_step(harness: &mut Harness<'_, ReviewApp>, uri: &str) {
 /// Types the username and `password`, then signs in.
 fn sign_in(harness: &mut Harness<'_, ReviewApp>, password: &str) {
     type_into(harness, "Your GitBucket username", USER);
+    type_password(harness, password);
+    press_button(harness, SIGN_IN);
+}
+
+/// Types `password` into the password field, which shows it masked.
+fn type_password(harness: &mut Harness<'_, ReviewApp>, password: &str) {
     let is_field =
         |node: &egui_kittest::kittest::AccessKitNode<'_>| node.placeholder() == Some(PASSWORD_HINT);
     harness.get_by(is_field).focus();
@@ -148,7 +264,6 @@ fn sign_in(harness: &mut Harness<'_, ReviewApp>, password: &str) {
             field.value().is_some_and(|shown| shown.chars().count() == password.chars().count())
         })
     });
-    press_button(harness, SIGN_IN);
 }
 
 /// Unticks "Keep the password".
@@ -188,11 +303,20 @@ struct Counts {
 
 impl GitBucket {
     fn start() -> Self {
+        Self::start_on(SIGN_IN_PAGE)
+    }
+
+    /// A server whose sign-in page also offers single sign-on.
+    fn start_with_single_sign_on() -> Self {
+        Self::start_on(SIGN_IN_PAGE_SSO)
+    }
+
+    fn start_on(sign_in_page: &'static str) -> Self {
         let counts = Arc::new(Counts::default());
         let answers = counts.clone();
         let host = MockHost::start(move |origin| {
             let origin = origin.to_owned();
-            move |request: &Request| answer(&origin, &answers, request)
+            move |request: &Request| answer(&origin, &answers, sign_in_page, request)
         });
         Self { host, counts }
     }
@@ -231,7 +355,12 @@ fn json(body: &str) -> ResponseTemplate {
 }
 
 /// GitBucket master's answers (`setup::create_token` in the provider describes the steps).
-fn answer(origin: &str, counts: &Counts, request: &Request) -> ResponseTemplate {
+fn answer(
+    origin: &str,
+    counts: &Counts,
+    sign_in_page: &str,
+    request: &Request,
+) -> ResponseTemplate {
     let user = format!(
         r#"{{"id":2,"login":"{USER}","email":"ada@example.com","type":"User","site_admin":false,"created_at":"2026-12-16T08:12:55Z","url":"{origin}/api/v3/users/{USER}","html_url":"{origin}/{USER}","avatar_url":"{origin}/{USER}/_avatar"}}"#
     );
@@ -260,7 +389,7 @@ fn answer(origin: &str, counts: &Counts, request: &Request) -> ResponseTemplate 
             | "/api/v3/users/ada/orgs"
             | "/api/v3/users/ada/repos",
         ) => json("[]"),
-        ("GET", "/signin") => html(SIGN_IN_PAGE)
+        ("GET", "/signin") => html(sign_in_page)
             .append_header("Set-Cookie", "JSESSIONID=node0page.node0; Path=/; HttpOnly")
             .append_header("Set-Cookie", format!("XSRF-TOKEN={PAGE_CSRF}; Path=/")),
         ("POST", "/signin") => {
@@ -313,6 +442,20 @@ fn forged() -> ResponseTemplate {
 
 /// The sign-in form of GitBucket's sign-in page, as master renders it.
 const SIGN_IN_PAGE: &str = r#"<form action="/signin" method="POST" validate="true" autocomplete="off">
+<input type="hidden" name="org.scalatra.CsrfTokenSupport.key" value="page-csrf"/>
+<input type="text" name="userName" id="userName" class="form-control" autofocus value=""/>
+<input type="password" name="password" id="password" class="form-control" value=""/>
+</form>"#;
+
+/// The sign-in forms of GitBucket's sign-in page with single sign-on (`OpenID` Connect) on, as
+/// master rendered them against Keycloak: the single sign-on form above the password form.
+const SIGN_IN_PAGE_SSO: &str = r#"<form action="/signin/oidc" method="POST">
+<input type="hidden" name="org.scalatra.CsrfTokenSupport.key" value="page-csrf"/>
+<input type="hidden" name="hash"/>
+<input type="submit" class="btn btn-success" value="Sign in with OpenID Connect"
+onClick="this.form.hash.value = window.location.hash;"/>
+</form>
+<form action="/signin" method="POST" validate="true" autocomplete="off">
 <input type="hidden" name="org.scalatra.CsrfTokenSupport.key" value="page-csrf"/>
 <input type="text" name="userName" id="userName" class="form-control" autofocus value=""/>
 <input type="password" name="password" id="password" class="form-control" value=""/>

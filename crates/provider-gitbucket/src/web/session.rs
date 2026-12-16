@@ -34,15 +34,19 @@ pub(crate) enum Session {
     SignedIn(Cookie),
     /// The connection has no password to sign in with.
     NoPassword,
-    /// GitBucket refused the password, or did not answer as a sign-in does; remembered.
-    Refused,
+    /// GitBucket refused the password, or did not answer as a sign-in does; remembered, with
+    /// whether its sign-in page offers single sign-on.
+    Refused {
+        offers_single_sign_on: bool,
+    },
 }
 
 #[derive(Default)]
 struct State {
     cookie: Option<Cookie>,
     signed_in: u64,
-    refused: bool,
+    /// The password was refused; whether the sign-in page offered single sign-on.
+    refused: Option<bool>,
 }
 
 /// The session of one connection (module doc).
@@ -65,8 +69,8 @@ impl WebSession {
         failed: Option<&Cookie>,
     ) -> Result<Session> {
         let mut state = self.state.lock().await;
-        if state.refused {
-            return Ok(Session::Refused);
+        if let Some(offers_single_sign_on) = state.refused {
+            return Ok(Session::Refused { offers_single_sign_on });
         }
         if let Some(cookie) = &state.cookie
             && failed.is_none_or(|failed| failed.generation != cookie.generation)
@@ -79,11 +83,12 @@ impl WebSession {
         };
         let login = client.login().await?;
         let mut visit = Visit::new(client.web_root());
-        let header = match visit.sign_in(&login, password).await {
-            Ok(sign_in) if sign_in.is_signed_in => visit.cookie_header(),
+        let (header, offers_single_sign_on) = match visit.sign_in(&login, password).await {
+            Ok(sign_in) if sign_in.is_signed_in => (visit.cookie_header(), false),
+            Ok(sign_in) => (None, sign_in.offers_single_sign_on),
             // A refusal of the form itself (master's 403 without a CSRF token) is no sign-in
             // either; only a sign-in that did not reach the host is tried again.
-            Ok(_) | Err(ProviderError::Status { status: 400..=499, .. }) => None,
+            Err(ProviderError::Status { status: 400..=499, .. }) => (None, false),
             Err(error) => return Err(error),
         };
         if let Some(header) = header {
@@ -92,23 +97,34 @@ impl WebSession {
             state.cookie = Some(cookie.clone());
             Ok(Session::SignedIn(cookie))
         } else {
-            state.refused = true;
-            Ok(Session::Refused)
+            state.refused = Some(offers_single_sign_on);
+            Ok(Session::Refused { offers_single_sign_on })
         }
     }
 }
 
 /// Why the saved password opened no session, for the image's card and the access banner, with
-/// GitBucket's sign-in page on `web_root` to try the password in the browser.
-pub(crate) fn refused_problem(web_root: &str) -> review_core::AccessProblem {
+/// GitBucket's sign-in page on `web_root` to try the password in the browser. A server that offers
+/// single sign-on leads with the browser ([`super::SINGLE_SIGN_ON_IMAGES`]).
+pub(crate) fn refused_problem(
+    web_root: &str,
+    offers_single_sign_on: bool,
+) -> review_core::AccessProblem {
+    let fix = if offers_single_sign_on {
+        format!(
+            "{} Otherwise enter your current GitBucket password in the connection's sign-in step.",
+            super::SINGLE_SIGN_ON_IMAGES
+        )
+    } else {
+        "Enter your current GitBucket password in the connection's sign-in step: images attached \
+         in private repositories need it."
+            .to_owned()
+    };
     review_core::AccessProblem {
         status: 401,
         credential: review_core::Credential::Password,
         title: "GitBucket refused the password saved for this connection.".to_owned(),
-        fix: "Enter your current GitBucket password in the connection's sign-in step: images \
-              attached in private repositories need it. Accounts that sign in through single \
-              sign-on have no GitBucket password; open such images in the browser."
-            .to_owned(),
+        fix,
         actions: vec![review_core::ProblemAction {
             label: "Sign in on GitBucket".to_owned(),
             url: format!("{web_root}/signin"),

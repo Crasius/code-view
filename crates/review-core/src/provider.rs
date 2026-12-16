@@ -411,4 +411,18 @@ pub trait Provider: Send + Sync {
             actions: Vec::new(),
         })
     }
+
+    /// Proves that `password` signs the token's account in on the platform's web pages, before
+    /// the connection keeps it for what only a signed-in browser may load (GitBucket's
+    /// attachments). Reads only. The default takes no password.
+    async fn check_password(
+        &self,
+        _password: &str,
+    ) -> std::result::Result<(), setup::SignInFailure> {
+        Err(setup::SignInFailure {
+            title: "This platform takes no password.".to_owned(),
+            fix: "Sign in with a token only.".to_owned(),
+            actions: Vec::new(),
+        })
+    }
 }
