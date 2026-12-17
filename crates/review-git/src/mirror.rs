@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use review_core::http::image::secure_address;
 use review_core::{GitRemote, ProviderError, Result};
 use tokio::sync::Mutex;
 
@@ -21,6 +22,17 @@ pub const FULL_FILE_CONTEXT: u32 = 1_000_000;
 /// ignores files it does not know there.
 const INIT_LOCK: &str = "codeview-init.lock";
 
+/// The address git fetches `remote` from. A token travels over https only
+/// ([`secure_address`]), so a plain http clone URL to another machine (the host's API names it,
+/// not the user, and a server behind an https proxy often names its own http address) is
+/// fetched over https when the remote carries one.
+fn clone_url(remote: &GitRemote) -> String {
+    match remote.authorization_header {
+        Some(_) => secure_address(&remote.clone_url),
+        None => remote.clone_url.clone(),
+    }
+}
+
 /// A bare, blob-less partial clone of one remote repository under the app's cache directory.
 /// Cheap to clone (`Arc` it); fetches are serialized per mirror.
 pub struct GitMirror {
@@ -34,18 +46,19 @@ pub struct GitMirror {
 impl GitMirror {
     /// Opens the mirror for `remote` under `cache_root`, creating the bare repository on first use.
     pub async fn open(cache_root: &Path, remote: &GitRemote) -> Result<Self> {
-        let git_dir = mirror_dir(cache_root, &remote.clone_url);
+        let clone_url = clone_url(remote);
+        let git_dir = mirror_dir(cache_root, &clone_url);
         let authorization =
             remote.authorization_header.as_ref().map(|value| format!("Authorization: {value}"));
         let mirror =
             Self { git_dir, authorization, fetch_lock: Mutex::new(()), wanted: Wanted::default() };
-        mirror.initialize(&remote.clone_url).await?;
+        mirror.initialize(&clone_url).await?;
         Ok(mirror)
     }
 
     /// True when [`Self::open`] for `remote` would find a mirror instead of creating one.
     pub fn exists(cache_root: &Path, remote: &GitRemote) -> bool {
-        mirror_dir(cache_root, &remote.clone_url).join("HEAD").exists()
+        mirror_dir(cache_root, &clone_url(remote)).join("HEAD").exists()
     }
 
     pub fn git_dir(&self) -> &Path {

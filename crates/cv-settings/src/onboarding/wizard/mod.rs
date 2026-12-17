@@ -5,6 +5,7 @@
 //! connection only reaches the store when the user saves on the last step.
 
 mod access_step;
+mod check;
 mod chrome;
 mod gitbucket;
 mod scope_step;
@@ -20,7 +21,8 @@ use cv_services::Services;
 use cv_widgets::buttons;
 use egui::{Align, Layout, RichText, Ui};
 use review_core::{
-    AccessProblem, AccessReport, Connection, Credential, ProviderKind, ScopeCandidate, TokenGuide,
+    AccessProblem, AccessReport, Connection, Credential, ProviderKind, ScopeCandidate,
+    ServerWarning, TokenGuide,
 };
 use review_store::VaultProblem;
 
@@ -28,6 +30,7 @@ use super::cli::{CliLogin, CliTools};
 use super::guides;
 use super::host::{self, Hosting, ResolvedHost};
 use super::parts;
+use check::{Check, Failure};
 use chrome::{Fix, failed_callout, footer, vault_message};
 use gitbucket::{OneStep, Polled};
 
@@ -69,29 +72,6 @@ pub(crate) enum WizardOutcome {
     Open,
     Cancelled,
     Saved { name: String },
-}
-
-struct Failure {
-    message: String,
-    problem: Option<AccessProblem>,
-}
-
-enum Check {
-    Idle,
-    Running { token: String, task: Task<Result<AccessReport, Failure>> },
-    Done { token: String, report: AccessReport },
-    Failed { token: String, failure: Failure },
-}
-
-impl Check {
-    fn token(&self) -> Option<&str> {
-        match self {
-            Check::Idle => None,
-            Check::Running { token, .. }
-            | Check::Done { token, .. }
-            | Check::Failed { token, .. } => Some(token),
-        }
-    }
 }
 
 /// Whether this system can keep a token now (on Linux: is a Secret Service running?). Asked once
@@ -389,7 +369,9 @@ impl Wizard {
         if let Check::Running { token, task } = &mut self.check {
             let next = match task.poll() {
                 TaskPoll::Pending => None,
-                TaskPoll::Done(Ok(report)) => Some(Check::Done { token: token.clone(), report }),
+                TaskPoll::Done(Ok((report, warning))) => {
+                    Some(Check::Done { token: token.clone(), report, warning })
+                }
                 TaskPoll::Done(Err(failure)) => {
                     Some(Check::Failed { token: token.clone(), failure })
                 }
@@ -511,12 +493,11 @@ impl Wizard {
     }
 
     fn report(&self) -> Option<&AccessReport> {
-        match &self.check {
-            Check::Done { token, report } if Some(token.as_str()) == self.token().as_deref() => {
-                Some(report)
-            }
-            _ => None,
-        }
+        self.check.report_for(self.token().as_deref())
+    }
+
+    fn server_warning(&self) -> Option<&ServerWarning> {
+        self.check.warning_for(self.token().as_deref())
     }
 
     fn cli_login(&self) -> Option<CliLogin> {
@@ -617,14 +598,7 @@ impl Wizard {
         {
             return;
         }
-        let provider = services.providers.build_uncached(&draft);
-        let task = services.background.spawn(async move {
-            provider.inspect_access().await.map_err(|error| Failure {
-                problem: provider.explain_denial(&error),
-                message: error.to_string(),
-            })
-        });
-        self.check = Check::Running { token, task };
+        self.check = Check::start(services, &draft, token);
     }
 
     /// Forces a fresh check of the current token.
@@ -706,7 +680,7 @@ mod tests {
         assert_eq!(wizard.step, Step::Token);
         wizard.token_input = typed.to_owned();
         let report = AccessReport::unverified(UserIdentity::default(), "Token");
-        let task = Task::ready(Ok(report));
+        let task = Task::ready(Ok((report, None)));
         wizard.check = Check::Running { token: checked.to_owned(), task };
         wizard.poll();
         assert!(

@@ -10,6 +10,11 @@
 //! and revalidate with `If-None-Match` when the host sent an `ETag` before; a write that finished
 //! since an in-flight GET started ends its sharing (see `cache`). A write is any request but a GET
 //! and a GraphQL query, which GraphQL sends as a POST too ([`is_write`]).
+//!
+//! A request that carries credentials (a token, a session cookie) is refused before it is sent
+//! where they may not travel ([`image::may_carry_credentials`]: https, or plain http on this
+//! computer), and no redirect leads to such an address: a token over plain http is readable on
+//! every network between.
 
 // RS-DONT-04: headers and bodies come from the hosts; reading them (here and in every submodule)
 // never indexes.
@@ -24,12 +29,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use reqwest::header::HeaderMap;
-use reqwest::{Client, ClientBuilder, Method, Request, RequestBuilder, Response, Url};
+use reqwest::{Client, ClientBuilder, Method, Request, RequestBuilder, Response, Url, redirect};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::error::Result;
+use crate::error::{ProviderError, Result};
 
 pub use budget::{
     Api, Class, Pause, ProbeState, QuotaReading, RateLimitNotice, in_class, pause_of, probe, quota,
@@ -42,6 +47,14 @@ pub use cache::{cached_bytes, write_epoch};
 pub use traffic::{ConnectionTraffic, for_connection};
 
 const USER_AGENT: &str = concat!("CodeView/", env!("CARGO_PKG_VERSION"));
+/// reqwest's own default, kept with the policy that replaces it.
+const MAX_REDIRECTS: usize = 10;
+/// Why a request or a redirect to plain http on another machine was not sent.
+const PLAIN_HTTP_REFUSED: &str =
+    "Code View sends tokens over https only, or to this computer, never over plain http.";
+/// The headers that carry a connection's credentials: tokens (`Authorization`, GitLab's
+/// `PRIVATE-TOKEN`) and session cookies.
+const CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "private-token", "cookie"];
 
 /// Builds the process-wide API client: gzip, HTTP/2, pooled keep-alive, sane timeouts.
 pub fn build_client() -> Client {
@@ -52,6 +65,15 @@ pub fn build_client() -> Client {
 /// keeps them off the real network).
 pub fn client_builder() -> ClientBuilder {
     Client::builder()
+        .redirect(redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if image::may_carry_credentials(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error(PLAIN_HTTP_REFUSED)
+            }
+        }))
         .user_agent(USER_AGENT)
         .gzip(true)
         .connect_timeout(Duration::from_secs(15))
@@ -76,8 +98,22 @@ pub async fn send(request: RequestBuilder) -> Result<Response> {
 pub async fn send_bare(request: RequestBuilder) -> Result<Response> {
     let (client, request) = request.build_split();
     let request = request?;
+    refuse_plain_credentials(&request)?;
     let _write = write_guard(&request);
     Ok(client.execute(request).await?)
+}
+
+/// Fails when `request` carries credentials ([`CREDENTIAL_HEADERS`]) to an address they may not
+/// travel to ([`image::may_carry_credentials`]); checked before every send.
+pub(crate) fn refuse_plain_credentials(request: &Request) -> Result<()> {
+    let carries = CREDENTIAL_HEADERS.iter().any(|name| request.headers().contains_key(*name));
+    if carries && !image::may_carry_credentials(request.url()) {
+        let host = request.url().host_str().unwrap_or("the host");
+        return Err(ProviderError::Unsupported(format!(
+            "{PLAIN_HTTP_REFUSED} Use the https address of {host} in the connection's settings."
+        )));
+    }
+    Ok(())
 }
 
 /// The guard of `request` while it runs, when it is a write ([`is_write`], [`cache::Write`]).
@@ -366,6 +402,61 @@ mod tests {
         let words = read("/words").await;
         assert_eq!(words.total, None);
         assert_eq!(words.bytes.as_ref(), b"[]", "the body is read all the same");
+    }
+
+    /// A token or a session cookie never leaves for plain http on another machine: the request
+    /// fails with the reason before anything is sent; https and this computer's http are fine.
+    #[tokio::test]
+    async fn credentials_go_over_https_or_to_this_computer_only() {
+        let client = reqwest::Client::new();
+        for request in [
+            client.get("http://git.example.com/api/v3/user").bearer_auth("token"),
+            client.get("http://gitlab.example.com/api/v4/user").header("PRIVATE-TOKEN", "token"),
+            client.get("http://10.0.0.5/_apis/projects").basic_auth("", Some("token")),
+            client.get("http://git.example.com/pulls").header("Cookie", "session=1"),
+        ] {
+            let built = request.try_clone().unwrap().build().unwrap();
+            let refused = super::send(request).await.expect_err("refused");
+            assert!(
+                matches!(&refused, ProviderError::Unsupported(text) if text.contains("https only")),
+                "{}: {refused:?}",
+                built.url()
+            );
+        }
+        for allowed in [
+            "https://git.example.com/api/v3/user",
+            "http://127.0.0.1:8080/api/v3/user",
+            "http://localhost/api/v4/user",
+            "http://[::1]:8080/_apis",
+        ] {
+            let request = client.get(allowed).bearer_auth("token").build().unwrap();
+            assert!(super::refuse_plain_credentials(&request).is_ok(), "{allowed}");
+        }
+        let anonymous = client.get("http://git.example.com/api/v3/zen").build().unwrap();
+        assert!(super::refuse_plain_credentials(&anonymous).is_ok(), "nothing to protect");
+    }
+
+    /// GitLab's `PRIVATE-TOKEN` is no header reqwest drops on a redirect, so a redirect to plain
+    /// http on another machine is not followed at all.
+    #[tokio::test]
+    async fn never_follows_a_redirect_to_plain_http_elsewhere() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/user"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("Location", "http://gitlab.example.com/api/v4/user"),
+            )
+            .mount(&server)
+            .await;
+        let client = super::client_builder().build().unwrap();
+        let request =
+            client.get(format!("{}/api/v4/user", server.uri())).header("PRIVATE-TOKEN", "token");
+        let error = super::send(request).await.expect_err("not followed");
+        assert!(
+            matches!(&error, ProviderError::Network(text) if text.contains("https only")),
+            "{error:?}"
+        );
     }
 
     #[test]

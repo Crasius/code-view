@@ -1,6 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use review_core::http::image::secure_address;
 use review_core::{Connection, ProviderKind};
 use serde::{Deserialize, Serialize};
 
@@ -141,7 +142,10 @@ fn into_connection(stored: StoredConnection, vault: TokenVault) -> io::Result<Co
         id: stored.id,
         name: stored.name,
         kind: stored.kind,
-        base_url: stored.base_url,
+        // Tokens travel over https only (`may_carry_credentials`): a connection saved with plain
+        // http to another machine loads as https, its token still under its id; the next save
+        // writes the new address.
+        base_url: secure_address(&stored.base_url),
         organizations: stored.organizations,
         token,
         password,
@@ -286,6 +290,25 @@ mod tests {
             ConnectionStore::load(file, TokenVault::File).unwrap().find("gb-1").unwrap().password(),
             None
         );
+    }
+
+    /// A connection saved with plain http to another machine loads with https and keeps its token;
+    /// one on this computer keeps its http.
+    #[test]
+    fn plain_http_to_another_machine_loads_as_https() {
+        let root = TestDir::new("plain-http");
+        let file = root.path().join("connections.json");
+        let saved = r#"{"connections":[
+            {"id":"gl-1","name":"Team","kind":"GitLab","base_url":"http://gitlab.example.com:8080/gitlab","organizations":[],"protected_token":"in-file:sample-secret"},
+            {"id":"gb-1","name":"Local","kind":"GitBucket","base_url":"http://localhost:8080","organizations":[]}]}"#;
+        std::fs::write(&file, saved).unwrap();
+        let store = ConnectionStore::load(file, TokenVault::File).unwrap();
+        let team = store.find("gl-1").unwrap();
+        assert_eq!(
+            (team.base_url.as_str(), team.token()),
+            ("https://gitlab.example.com:8080/gitlab", Some("sample-secret"))
+        );
+        assert_eq!(store.find("gb-1").unwrap().base_url, "http://localhost:8080");
     }
 
     /// On Windows the system's store protects the password in the file, never in plain text.

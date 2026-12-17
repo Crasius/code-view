@@ -2,11 +2,23 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
-## 0.1.20 (2026-12-17)
+## 0.1.21 (2026-12-17)
 
 ### Improved
 
 - **Line counts in every pull request list.** The size column now counts the changed lines of every pull request on screen by itself, whatever its size: also in a GitHub repository's list, for Azure DevOps pull requests with more than 20 changed files and for GitBucket pull requests whose commits were not fetched yet. "Count lines" remains for GitHub and GitLab connections without a token, whose hosts allow only a few requests an hour, and to retry a count that failed.
+
+## 0.1.20 (2026-12-17)
+
+### Changed
+
+- **Tokens and passwords travel over https only.** Code View no longer sends a token, password or sign-in cookie to a server over plain `http://` on another machine, for every platform. A server on your own computer (`localhost`, `127.0.0.1`, `::1`) still works over `http://`.
+- **`http://` addresses become `https://`.** When you add a connection, an `http://` address is corrected to `https://`, keeping host, port and path. Saved connections with an `http://` address switch to `https://` when Code View starts; their token stays where it is. A server that answers only plain `http://` can no longer be connected.
+- Code View no longer follows a redirect from a server to plain `http://` on another machine, and fetches git repositories over `https://` when the server names an `http://` clone address.
+
+### New
+
+- **GitBucket version warning.** When you connect a GitBucket server older than 4.48.0, the oldest version Code View supports, the access step says so, notes that some features may not work and links to GitBucket's releases. You can still save the connection.
 
 ## 0.1.19 (2026-12-16)
 
