@@ -256,14 +256,14 @@ pub fn may_carry_credentials(url: &Url) -> bool {
 /// Whether `address` (as text, its `http://` in any case) is plain http to another machine, where
 /// credentials may not travel ([`may_carry_credentials`]). Other schemes, paths and addresses that
 /// are no URL are not.
-pub fn is_plain_http_elsewhere(address: &str) -> bool {
+fn is_plain_http_elsewhere(address: &str) -> bool {
     address.get(..HTTP.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(HTTP))
         && Url::parse(address).is_ok_and(|url| !may_carry_credentials(&url))
 }
 
 /// `address` with its `http://` turned into `https://` when it is plain http to another machine
-/// ([`is_plain_http_elsewhere`]); port, path and the host as typed stay. Other addresses, and http
-/// on this computer, come back unchanged.
+/// ([`may_carry_credentials`] refuses it); port, path and the host as typed stay. Other
+/// addresses, and http on this computer, come back unchanged.
 pub fn secure_address(address: &str) -> String {
     match address.get(HTTP.len()..) {
         Some(rest) if is_plain_http_elsewhere(address) => format!("https://{rest}"),

@@ -307,22 +307,28 @@ impl Diffs<'_> {
     }
 }
 
-/// A token never goes to git over plain http on another machine: the mirror is refused before any
-/// folder or git process.
+/// A token never goes to git over plain http on another machine: a remote with one that the host
+/// names with plain http is fetched over https; one on this computer stays as it is.
 #[tokio::test]
 async fn a_token_never_goes_to_git_over_plain_http_elsewhere() {
     let scratch = Scratch::new("plain-http");
     let cache = scratch.0.join("cache");
-    let remote = GitRemote {
-        clone_url: "http://git.example.com/acme/app.git".to_owned(),
-        authorization_header: Some("Basic c2VjcmV0".to_owned()),
-    };
-    let refused = GitMirror::open(&cache, &remote).await.err().expect("refused");
-    assert!(
-        matches!(&refused, ProviderError::Unsupported(text) if text.contains("https only")),
-        "{refused:?}"
-    );
-    assert!(!cache.exists(), "nothing was made for it");
+    for (clone_url, fetched_from) in [
+        ("http://git.example.com/acme/app.git", "https://git.example.com/acme/app.git"),
+        ("http://127.0.0.1:8080/acme/app.git", "http://127.0.0.1:8080/acme/app.git"),
+    ] {
+        let remote = GitRemote {
+            clone_url: clone_url.to_owned(),
+            authorization_header: Some("Basic c2VjcmV0".to_owned()),
+        };
+        let mirror = GitMirror::open(&cache, &remote).await.unwrap();
+        assert_eq!(
+            git(mirror.git_dir(), &["config", "--get", "remote.origin.url"]),
+            fetched_from,
+            "{clone_url}"
+        );
+        assert!(GitMirror::exists(&cache, &remote), "{clone_url}: found again");
+    }
 }
 
 /// Files whose only change is whitespace, a line ending, the final newline or the BOM: each is

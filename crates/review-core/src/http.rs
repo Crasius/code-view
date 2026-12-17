@@ -453,7 +453,10 @@ mod tests {
         let request =
             client.get(format!("{}/api/v4/user", server.uri())).header("PRIVATE-TOKEN", "token");
         let error = super::send(request).await.expect_err("not followed");
-        assert!(matches!(error, ProviderError::Network(_)), "{error:?}");
+        assert!(
+            matches!(&error, ProviderError::Network(text) if text.contains("https only")),
+            "{error:?}"
+        );
     }
 
     #[test]
