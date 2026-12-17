@@ -15,7 +15,7 @@ A low-footprint pull request review desktop app for Azure DevOps, GitHub, GitLab
 
 ## Done
 Done: every requirement works where the owner uses it, the shipped `dist/CodeView.exe` (rule `rust`, Ship), not only on `main`.
-- The build has zero errors and zero warnings, `scripts/check.sh` is green in the worktree, and the merge request pipeline, the one gate, is green (rule `change-loop`). A failure is fixed at its cause, not its symptom.
+- Affected checks pass without warnings. The green merge request pipeline is the integration gate (rule `change-loop`). Fix failures at their cause.
 - The changed behaviour was exercised: a kittest walkthrough that asserts the new state, and the shipped build. A visual claim is checked on a render (rule `egui`, Look proof). Mention unchecked points only when they matter.
 - Every fixed bug has a regression test; every other test follows the matrix in rule `testing`.
 - Replaced code leaves in the same change: no TODO, parallel old and new path or compatibility shim stays behind.
@@ -29,7 +29,8 @@ Done: every requirement works where the owner uses it, the shipped `dist/CodeVie
 - An external limit (rate limits, page sizes, API caps) is stated or enforced only when its docs name it or it was measured. Our own budgets and limits are labelled as our own.
 
 ## Git
-- `main` stays clean in the main checkout: the owner runs the product there. Each change gets a worktree and lands with `scripts/land.sh`, the only writer of `main` (rule `change-loop`).
+- Choose your tools. Keep the owner checkout clean. See `.agents/rules/change-loop.md` for checks, merge authority and cleanup after merge.
+- Prefer an assigned branch or claim a released worktree to reuse builds. See `.agents/guides/workspace.md`.
 - Before PR/MR creation, edits or follow-up pushes, read `.agents/skills/git-mr-description/SKILL.md`.
 - Stage and commit explicit paths. Why: agents that share a worktree share one index.
 - Never rewrite history (amend, rebase, reset to another commit, force push); the history guard denies it. A sole writer whose HEAD is its own commit may add the shell comment `# history-rewrite-ok: <reason>`.
@@ -43,7 +44,7 @@ Done: every requirement works where the owner uses it, the shipped `dist/CodeVie
 
 ## Delegation
 Delegation pays only for independent parallel parts, reading that would flood the lead's context, or a long job that would block it. Split by the context each part needs. A brief gives the goal, why it matters, the completion criteria and where to look.
-- Concurrent agents never write the same path; each builder has its own worktree from `scripts/worktree.sh`. Only the lead lands and changes external systems.
+- Concurrent agents never write the same path; each builder has its own worktree. Only the lead lands and changes external systems.
 - Each spawn gets a tier and an effort (the adapter maps tiers to models): small for read-only lookups and browser work, mid for research and mechanical edits, large for code and review, advisor for one hard decision.
 - A second read by a fresh agent runs once, for a named risk. Why: a reviewer always finds something, so review rounds never converge; the gate is the check, the pipeline and the owner's use.
 - Builders that build or test at the same time get `CARGO_BUILD_JOBS` and `NEXTEST_TEST_THREADS` bounds (rule `testing`, Running); each stops only the processes it started, by process id.
@@ -64,14 +65,11 @@ The app talks to the owner's real accounts on GitHub, GitLab and Azure DevOps.
 - Docs live in `docs/` (map: `docs/repo-structure.md`). Every fact has one home; link, never copy.
 
 ## Commands
-- Start: `scripts/worktree.sh new <task>`
-- Check: `scripts/check.sh` (the Rust steps: `sh scripts/check-rust.sh --list`)
-- Land: `scripts/land.sh <task>`, then ship (rule `rust`, Ship)
 - Run: `cargo run -p review-app --bin CodeView` (debug), `dist/CodeView.exe` after a ship
 - Format: `rustfmt --edition 2024 <changed files>` (rule `rust`, Format)
 
 ## Rules
-- `.agents/rules/change-loop.md` (always): Change loop: worktree, check, land
+- `.agents/rules/change-loop.md` (always): Changes that are ready to use
 - `.agents/rules/ci.md` (when editing `.gitlab-ci.yml`, `ci/**`): Pipeline: the project's own, and only what the change needs
 - `.agents/rules/desktop.md` (when editing `crates/review-store/**`, `crates/cv-base/src/platform/**`, `crates/cv-shell/src/single_instance/platform/**`, `crates/cv-shell/src/browser/platform/**`, `crates/review-git/src/platform/**`, `crates/review-app/src/main.rs`): Desktop app: data folders, files, tokens, platform
 - `.agents/rules/egui.md` (when editing `crates/**/*.rs`): egui desktop UI
@@ -103,5 +101,5 @@ One line per part where a wrong change is expensive: what breaks and how it is u
 - Access tokens belong to the owner and live in the system token store. Never commit `.env`, keys or token files; `.gitignore` and `.agents/hooks/repo-check.sh` catch the common names.
 
 ## Toolkit
-Set up from devtools/ai-toolkit at 85492ba. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
+Set up from devtools/ai-toolkit at 5a15517. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
 Without the toolkit skill: read `<toolkit>/START.md`. `<toolkit>` is `$AI_TOOLKIT_HOME`, else `~/ai-toolkit`; neither exists: ask the owner, then clone `https://gitlab.elyse.cc/devtools/ai-toolkit.git`.

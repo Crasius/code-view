@@ -1,5 +1,5 @@
 #!/bin/sh
-# check-rust.sh: the Rust check. scripts/check.sh runs it as the step `rust` (scripts/stacks/rust.json); both CIs
+# check-rust.sh: the Rust check. Both CIs
 # (ci/lint.sh, .github/workflows/pull-request.yml) and contributors call it directly with --all.
 #
 #   sh scripts/check-rust.sh --all [--steps <step,...>] [--base <rev>]
