@@ -1,12 +1,13 @@
-# The GitHub release of a tag vX.Y.Z that the GitLab mirror pushes (docs/release.md): five clean
-# builds in the images GitLab pins, one build provenance attestation of the archives and every file
-# inside them, and a release with the archives, the checksum lists and the attestation bundle.
+# The GitHub release of a tag vX.Y.Z that the GitLab mirror pushes (docs/release.md), the one place
+# a release is built and attested: five clean builds in the images GitLab pins, one build
+# provenance attestation of the archives and every file inside them, and a release with the
+# archives, the checksum lists and the attestation bundle. GitLab's job creative-downloads verifies
+# these archives against the attestation and publishes them unchanged (ci/verify-release.sh).
 # Release mode is a run on a tag; a manual run on main is a dry run (the job guard stops one on any
-# other branch): it builds, packages and
-# uploads the archives and the lists as artifacts of the run, attests only with the input attest
-# and creates no release. The logic is in ci/ (github-build.sh, release-manifest.sh,
-# release-guard.sh, release-notes.sh); the build itself is ci/release-job.sh, the same entry
-# point as GitLab's.
+# other branch): it builds, packages and uploads the archives and the lists as artifacts of the
+# run, attests only with the input attest and creates no release. The logic is in ci/
+# (github-build.sh, release-manifest.sh, release-guard.sh, release-notes.sh); the build itself is
+# ci/release-job.sh, which GitLab's manual reproducibility audit runs too.
 name: Release
 
 on:
@@ -47,7 +48,7 @@ jobs:
   build:
     needs: guard
     runs-on: ubuntu-24.04
-    # Ours: a clean build took 7 to 9 minutes (docs/release.md, Cross-forge test).
+    # Ours: a clean build took 7 to 9 minutes on a hosted runner (the first dry run).
     timeout-minutes: 45
     strategy:
       # Every platform runs to its end, so one run measures all five.

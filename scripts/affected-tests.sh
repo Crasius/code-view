@@ -2,11 +2,11 @@
 # Prints the cargo-nextest filterset of the tests a change needs: the packages that own a changed
 # file, the packages whose Rust sources name a changed file (include_bytes! across crates, paths
 # read at run time), and every package that depends on one of them through any kind of dependency,
-# dev-dependencies included. Its callers: both CIs (ci/test.sh, ci/github-plan.sh), which build
-# `--workspace` and filter only the run, so dependencies keep the feature set of `--workspace` and
-# a warm build cache stays valid (docs/release.md, Tests); and the step `test` of
-# scripts/check-rust.sh, which hands the filterset unchanged to ci/run-tests.sh, the script
-# ci/test.sh calls too (rule testing, Running).
+# dev-dependencies included. Its callers: GitHub's pull request plan (ci/github-plan.sh), which
+# builds `--workspace` and filters only the run, so dependencies keep the feature set of
+# `--workspace` and a warm build cache stays valid (docs/release.md, Tests); and the step `test` of
+# scripts/check-rust.sh, which hands the filterset unchanged to ci/run-tests.sh (rule testing,
+# Running). GitLab's test job runs every test and does not call it.
 # It prints `all()` when a shared input changed (the lockfile, the root manifest, the toolchain,
 # cargo, git or CI configuration, cv-testkit, a build script) or the base is unknown, and `none()`
 # when only files no test reads changed (docs, agent rules, marketing). Otherwise the filterset is

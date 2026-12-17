@@ -1,8 +1,7 @@
 #!/bin/sh
 # The one home of the release's fixed names, sourced by the release scripts of both forges: the
 # GitHub repository and workflow that build and attest a release, the root path every release build
-# runs at, the platforms, and which of them GitLab publishes from its own build (REPRODUCED) or as
-# GitHub's attested bytes (REPUBLISHED). Sourcing it sets variables and defines functions only.
+# runs at, and the platforms. Sourcing it sets variables and defines functions only.
 # Usage: . ci/release-env.sh
 #   release_label <platform>              linux-x64, linux-arm64, macos-universal, windows-x64 or
 #                                         windows-arm64; an unknown platform fails
@@ -11,14 +10,11 @@
 RELEASE_REPOSITORY=Crasius/code-view
 RELEASE_WORKFLOW=.github/workflows/release.yml
 # Every embedded build path starts here (GitLab's default clone path), so a build elsewhere has other
-# bytes: ci/release-job.sh refuses a tag at another path.
+# bytes: ci/release-job.sh refuses a tag at another path. GitHub's release builds mount the checkout
+# here, so GitLab's manual reproducibility audit can compare its bytes with the release's.
 RELEASE_ROOT=/builds/northbyte/code-view/app
 
 RELEASE_PLATFORMS="linux-x64 linux-arm64 macos windows-x64 windows-arm64"
-# As the cross-forge test measured them (docs/release.md, Cross-forge test); macOS differs between
-# two builds in LC_UUID.
-REPRODUCED="linux-x64 linux-arm64 windows-x64 windows-arm64"
-REPUBLISHED="macos"
 
 release_label() {
     case "${1:-}" in

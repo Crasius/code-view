@@ -8,3 +8,7 @@ Choose tools and order to fit the task. These outcomes also apply when the clien
 - **Integration**. The agent may merge a verified change unless review or acceptance is pending. With CI, use a request and require green checks on the actual head. [Delivery, exceptions and cleanup](../guides/delivery.md)
 
 A regression fix records `Regression-of: <sha>` and updates the relevant Risk entry in `AGENTS.md`. Keep the generated revert line. If the base breaks, coordinate one repair and verify the affected work against it.
+
+## Integration and releases
+
+Use the affected Rust checks during development. Reuse the results for unchanged inputs at handoff. Merge an advancing `main` into the topic for GitLab’s semi-linear history. The green merge request pipeline covers the resulting tree. A verified push to `main` needs no second build. GitHub builds releases once and GitLab verifies the attested archives ([D-0004](../../docs/decisions.md), [release process](../../docs/release.md)).
