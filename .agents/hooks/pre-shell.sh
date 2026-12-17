@@ -32,19 +32,32 @@ history_guard "$payload"
 # without assuming the command succeeded, creating a request or choosing a client.
 # Only fixed text goes into the reminder. No shell argument can become an instruction.
 context=
-case $mr_event in
-  commit)
-    if [ -f "$hooks_dir/../../.gitlab-ci.yml" ] || [ -d "$hooks_dir/../../.github" ]; then
-      context='For a PR/MR, read .agents/skills/git-mr-description/SKILL.md. Which decisions need explanation and which changes need real screenshots?'
-    fi ;;
-  push|publish)
-    if [ "$mr_event" = push ]; then
-      context='If the push succeeds and the branch has an open PR/MR (even a draft), check it now.'
-    else
-      context='If the PR/MR edit or creation succeeds, verify the published result.'
-    fi
-    context="$context Compare the live title, description and screenshots with the full branch diff. What would a reviewer miss? If the scope changed, reframe the title and give each decision room. Show changed workflows with real captures. Update only what needs it. See .agents/skills/git-mr-description/SKILL.md." ;;
-esac
+# shell_events contains only parser constants, never input. The advice has no side effects.
+for event in $shell_events; do
+  case $event in
+    start) hint='Is this an isolated checkout of the intended base? Check for overlapping work and reusable build output. See .agents/guides/workspace.md.' ;;
+    check) hint='What changed since the last green result? Scope checks to affected consumers and shared inputs. Respect host limits and verify what actually ran. See .agents/guides/checks.md.' ;;
+    commit)
+      hint='Check the intended paths, secrets and evidence for the affected behavior. See .agents/guides/checks.md.'
+      if [ -n "$protected" ]; then
+        hint="$hint For a PR/MR, plan real captures and review decisions with .agents/skills/git-mr-description/SKILL.md."
+      fi ;;
+    push|publish)
+      if [ "$event" = push ]; then
+        hint='If the push succeeds and this branch has an open PR/MR, check it now, even a draft.'
+      else
+        hint='If publication succeeds, verify the published result.'
+      fi
+      hint="$hint Compare the live title, description and screenshots with the full branch diff. If scope changed, reframe the title, explain each decision and refresh real captures. Preserve human edits. See .agents/skills/git-mr-description/SKILL.md and .agents/guides/delivery.md." ;;
+    integrate) hint='Check merge authority, holds, approvals and green CI for the exact head. After confirmed merge, release the preview and clean up task files, branch and redundant worktree. See .agents/guides/delivery.md.' ;;
+    sync) hint='Recheck inputs affected by the new base. If the task merged into its target, verify delivery and clean up task files, branch and redundant worktree. See .agents/guides/delivery.md.' ;;
+    tidy) hint='Is the exact tip integrated or explicitly abandoned? Check ignored files, junctions and active users. Remove disposable task data and avoid duplicate idle copies. See .agents/guides/workspace.md.' ;;
+    *) continue ;;
+  esac
+  case $event in check) hint="$hint See .agents/rules/rust-build.md for local scope." ;; esac
+  case $event in commit|push) hint="$hint Verify public history with .agents/hooks/check-publish.sh and review the diff for private details before mirroring." ;; esac
+  context="${context:+$context\n}$hint"
+done
 
 [ -z "$context" ] || printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$context"
 exit 0

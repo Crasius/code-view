@@ -1,11 +1,7 @@
 #!/bin/sh
-# history-guard: deny git commands that rewrite shared history or write main outside land.
-#
-# Why: worktrees, main and pushed branches are shared. Another agent may have committed
-# on top a moment ago; an amend, rebase, reset or force push folds your change into their
-# commit or drops theirs. Make a new commit or `git revert <sha>` instead. The main checkout
-# stays clean on main: every change lives in a worktree, and `scripts/land.sh <task>` is the
-# only writer of main (the guard sees the harness call, never land's own git children).
+# One parser for destructive Git operations, protected checkouts and advisory shell events.
+# Keep the owner checkout clean. On CI projects the server integrates the reviewed branch.
+# A local project can fast-forward and push normally. No workflow tool has privileged access.
 #
 # Input: the harness hook JSON on stdin; the shell command is tool_input.command
 # (a string or an array of words), the hook directory is cwd. Output: exit 2 with one line
@@ -15,8 +11,8 @@
 # --force-with-lease or +<refspec>; filter-branch; filter-repo. Plain `git reset` and
 # `git reset [<commit>] -- <path>` stay allowed. Escape for a sole writer whose HEAD is its
 # own commit: the shell comment `# history-rewrite-ok: <reason>`.
-# Main rules, where main is `base` in scripts/flow.json next to .agents (default main): push to
-# main (refspec main, <src>:main, refs/heads/main, --all, --mirror, or no refspec or HEAD while
+# Main rules, default branch in .agents/hooks/base-branch if different from main: push to
+# the protected base (refspec main, <src>:main, refs/heads/main, --all, --mirror, or no refspec or HEAD while
 # the checkout is on main; --tags is a refspec); on a checkout that is on main: commit,
 # cherry-pick, revert, am (except --abort, --quit, --skip), merge and pull without --ff-only,
 # --abort, --quit or --continue, and pull --rebase always. The checkout is the last cd, pushd or
@@ -33,14 +29,18 @@
 
 history_guard() {
 # $1: the hook payload. Status 2 with one line on stderr denies; status 0 allows.
-# Pass one event to pre-shell without a second parser. Standalone use stays silent on success.
-mr_event=
+# Only fixed event names leave the parser on success.
+shell_events=
 case $1 in
-  *[gG][iI][tT]*|*gh*pr*create*|*gh*pr*edit*|*glab*mr*create*|*glab*mr*update*) ;;
+  *[gG][iI][tT]*|*[gG][hH]*pr*|*[gG][lL][aA][bB]*mr*) ;;
+  *[cC]argo*|*[dD]otnet*|*npm*|*npx*|*bun*|*yarn*|*pytest*|*vitest*|*ruff*|*pyright*|*uv*run*|*gradle*|*make*|*msbuild*|*test*.sh*|*check*.sh*|*gate.mjs*) ;;
   *) return 0 ;;
 esac
 
-hg_reason=$(printf '%s\n' "$1" | HG_FLOW="$hooks_dir/../../scripts/flow.json" LC_ALL=C awk '
+protected=
+if [ -f "$hooks_dir/../../.gitlab-ci.yml" ] || [ -d "$hooks_dir/../../.github" ] ||
+   [ -f "$hooks_dir/../skills/git-mr-review/SKILL.md" ]; then protected=1; fi
+hg_reason=$(printf '%s\n' "$1" | HG_BASE="$hooks_dir/base-branch" HG_PROTECTED="$protected" LC_ALL=C awk '
 function json_string(s, j,    out, n, c, u, rest, m) {
   # s[j..] follows an opening quote. Returns the decoded text; JEND = closing quote index, 0 if none.
   out = ""; n = length(s)
@@ -128,15 +128,6 @@ function quote(t) {
   return "\047" t "\047"
 }
 
-function base_of(file,    line, all) {
-  # `base` of scripts/flow.json, read without a process; main when the file or the key is missing.
-  all = ""
-  while ((getline line < file) > 0) all = all line
-  close(file)
-  if (match(all, /"base"[ \t]*:[ \t]*"[^"]+"/)) { all = substr(all, RSTART, RLENGTH); sub(/^"base"[ \t]*:[ \t]*"/, "", all); return substr(all, 1, length(all) - 1) }
-  return "main"
-}
-
 function target(    cmd, k) {
   # git -C arguments of the checkout the git call works in: hook cwd, then every cd, then git -C.
   HOME = (HOOK_CWD != "") ? " -C " quote(HOOK_CWD) : ""
@@ -174,13 +165,14 @@ function is_rebase(x) {
   return x == "-r" || x ~ /^--rebase(=(true|merges|interactive|i|m|preserve|p))?$/
 }
 
-function main_rule(sub_, from,    a, x, n, d, refs, rb) {
+function main_rule(sub_, from,    a, x, n, d, refs, rb, protected) {
   if (MAIN_OK) return ""
   if (sub_ == "push") {
-    n = 0; refs = 0
+    n = 0; refs = 0; protected = ENVIRON["HG_PROTECTED"]
     for (a = from; a <= NT; a++) {
       x = T[a]
       if ((x == "--all" || x == "--mirror") && same_repo(target())) return "main: push " x
+      if (x == "--delete" || x ~ /^-[A-Za-z]*d[A-Za-z]*$/) protected = 1
       if (x == "--tags") { refs++; continue }
       if (substr(x, 1, 1) == "-") {
         if (x ~ /^(-o|--push-option|--repo|--receive-pack|--exec)$/) a++
@@ -190,10 +182,12 @@ function main_rule(sub_, from,    a, x, n, d, refs, rb) {
       refs++
       d = x
       if (index(d, ":") > 0) d = substr(d, index(d, ":") + 1)
-      if ((d == BASE || d == "refs/heads/" BASE) && same_repo(target())) return "main: push to main"
-      if (d == "HEAD" && on_main()) return "main: push HEAD from main"
+      if ((d == BASE || d == "refs/heads/" BASE) && same_repo(target())) {
+        if (protected || (x != BASE && x != "refs/heads/" BASE)) return "main: push to main"
+      }
+      if (protected && d == "HEAD" && on_main()) return "main: push HEAD from main"
     }
-    if (refs == 0 && on_main()) return "main: push from main"
+    if (protected && refs == 0 && on_main()) return "main: push from main"
     return ""
   }
   if (sub_ !~ /^(commit|cherry-pick|revert|am|merge|pull)$/) return ""
@@ -282,6 +276,12 @@ function command_start(    k, w) {
   while (k <= NT) {
     if (T[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { k++; continue }
     w = base_name(T[k])
+    if (T[k] == "$CHECK_WRAPPER" || T[k] == "${CHECK_WRAPPER}") { k++; continue }
+    if (w == "sh" && k < NT && base_name(T[k+1]) == "resource-guard") { k++; continue }
+    if (w == "resource-guard" && k < NT && T[k+1] == "run") {
+      while (k <= NT && T[k] != "--") k++
+      k++; continue
+    }
     if (w !~ /^(!|\{|if|then|else|elif|do|while|until|time|command|exec|nohup|nice|sudo|env|xargs|timeout)$/) return k
     k++
     while (k <= NT && T[k] ~ /^-./) {
@@ -297,11 +297,12 @@ function command_start(    k, w) {
   return 0
 }
 
-function mr_action(action, start,    a, x, remote, tags, branch) {
+function note_action(action, start,    a, x, remote, tags, branch) {
   for (a = start; a <= NT; a++) {
     x = T[a]
     if (x == "--") break
-    if (x ~ /^(-h|--help|--dry-run)$/) return
+    if (x ~ /^(-h|--help|--dry-run)$/ || (action == "tidy" && x == "-n")) return
+    if (action == "sync" && x ~ /^--(abort|quit|no-commit)$/) return
     if (action == "commit") {
       if (x ~ /^--(short|porcelain|long)$/) return
       if (x ~ /^(-m|-F|--message|--file)$/) a++
@@ -318,10 +319,10 @@ function mr_action(action, start,    a, x, remote, tags, branch) {
     branch = 1
   }
   if (tags && !branch) return
-  if (action != "commit" || MR == "") MR = action
+  EVENTS[action] = 1
 }
 
-function segment(    k, i, r, a, w, text, help) {
+function segment(    k, i, j, r, a, w, help) {
   if (NT == 0) return
   k = command_start()
   if (k == 0) return
@@ -336,8 +337,12 @@ function segment(    k, i, r, a, w, text, help) {
   }
   if (w ~ /^(sh|bash|dash|zsh|ksh|ash)$/) {
     # `sh -c <script>` runs the script; a bare shell reads heredoc or piped input.
-    for (a = k + 1; a < NT; a++)
-      if (T[a] ~ /^-[A-Za-z]*c[A-Za-z]*$/) { Q[++QN] = T[a + 1]; return }
+    for (a=k+1; a<=NT; a++) {
+      if (T[a] ~ /^-[A-Za-z]*c[A-Za-z]*$/ && a < NT) { Q[++QN] = T[a + 1]; return }
+      if (T[a] ~ /^-/) continue
+      if (base_name(T[a]) ~ /^(dotnet-tests|rust-check|check-rust)\.sh$/) note_action("check", a+1)
+      return
+    }
     LINE_SHELL = 1
     return
   }
@@ -349,11 +354,29 @@ function segment(    k, i, r, a, w, text, help) {
     return
   }
   if (w ~ /^(popd|pop-location)$/) { if (CDN > 0) CDN--; return }
-  if (k + 2 <= NT && ((w == "gh" && T[k+1] == "pr" && T[k+2] ~ /^(create|edit)$/) ||
-      (w == "glab" && T[k+1] == "mr" && T[k+2] ~ /^(create|update)$/))) {
-    mr_action("publish", k + 3)
+  if ((w == "gh" && T[k+1] == "pr") || (w == "glab" && T[k+1] == "mr")) {
+    if (k + 2 > NT) return
+    if (T[k+2] == "merge") note_action("integrate", k+3)
+    else if (T[k+2] ~ /^(create|edit|update)$/) note_action("publish", k+3)
     return
   }
+  if (w ~ /^(dotnet|cargo|npm|pnpm|yarn|npx|uv|python|python3|node|bun)$/) {
+    for (a=k+1; a<=NT; a++) {
+      if (T[a] ~ /^(--dir|--prefix|-C|--manifest-path|--project|-w|--workspace)$/) { a++; continue }
+      if (T[a] ~ /^(-h|--help|--version)$/) return
+      if (w == "dotnet" && T[a] == "run") {
+        for (i=a+1; i<=NT; i++) if (T[i] ~ /[Tt]ests?([\\\/.]|$)/) { note_action("check", a+1); break }
+        return
+      }
+      if (T[a] ~ /^(-|\+)/ || T[a] ~ /^(run|exec)$/) continue
+      if (T[a] ~ /^(build|test|check|lint|typecheck|clippy|vitest|pytest|ruff|pyright|msbuild|vstest|nextest|gate|publish|[[:alnum:]-]+:test|test:.+)$/ ||
+          (w == "node" && base_name(T[a]) == "gate.mjs")) note_action("check", a+1)
+      break
+    }
+    return
+  }
+  if (w ~ /^(dotnet-tests|rust-check|check-rust)\.sh$/) { note_action("check", k+1); return }
+  if (w ~ /^(pytest|vitest|ruff|pyright|gradle|gradlew|make|cmake|msbuild)$/) { note_action("check", k+1); return }
   if (w != "git") return
   i = k + 1; GCN = 0
   while (i <= NT && substr(T[i], 1, 1) == "-") {
@@ -362,16 +385,25 @@ function segment(    k, i, r, a, w, text, help) {
     if (T[i] ~ /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix)$/) i += 2
     else i++
   }
-  if (i > NT) return
+  if (i > NT || help) return
   r = REWRITE_OK ? "" : rule(T[i], i + 1)
   if (r == "") r = main_rule(T[i], i + 1)
-  if (!help && r == "" && T[i] ~ /^(commit|push)$/) mr_action(T[i], i + 1)
+  if (T[i] ~ /^(commit|push)$/) note_action(T[i], i+1)
+  if (T[i] == "worktree" && i < NT) {
+    if (T[i+1] == "add") note_action("start", i+2)
+    if (T[i+1] ~ /^(remove|prune)$/) note_action("tidy", i+2)
+  }
+  if (T[i] ~ /^(switch|checkout)$/ && i < NT) {
+    j = i+1
+    while (j <= NT && T[j] ~ /^(--no-track|--quiet|-q)$/) j++
+    if (T[j] ~ /^(-[bcBC]|--create|--orphan)$/) note_action("start", j+1)
+    if (T[j] == "--detach") note_action("tidy", j+1)
+  }
+  if (T[i] ~ /^(merge|pull)$/) note_action("sync", i+1)
+  if (T[i] == "branch" && i < NT && T[i+1] ~ /^(-[dD]|--delete)$/) note_action("tidy", i+2)
   if (r == "" || HIT != "") return
-  text = T[k]
-  for (a = k + 1; a <= NT; a++) text = text " " T[a]
-  gsub(/[\r\n\t]+/, " ", text)
   HIT = r
-  HITCMD = text
+
 }
 
 function heredoc_bodies(cmd, j,    n, h, e, line, body) {
@@ -467,25 +499,36 @@ END {
   REWRITE_OK = (cmd ~ /#[ \t]*history-rewrite-ok:[ \t]*[^ \t\r\n]/)
   MAIN_OK = (cmd ~ /#[ \t]*main-ok:[ \t]*[^ \t\r\n]/)
   HOOK_CWD = cwd_of(text)
-  BASE = base_of(ENVIRON["HG_FLOW"])
+  base_file = ENVIRON["HG_BASE"]
+  if ((getline BASE < base_file) <= 0 || BASE == "") BASE = "main"
+  close(base_file)
+  sub(/\r$/, "", BASE)
   QN = 1; Q[1] = cmd
   for (qi = 1; qi <= QN && qi <= 20; qi++) analyze(Q[qi])
   if (HIT == "") {
-    if (MR != "") print MR
+    # For chained commands retain distinct risks, with one message per action.
+    if (EVENTS["start"]) print "start"
+    if (EVENTS["check"] && !EVENTS["commit"]) print "check"
+    if (EVENTS["commit"] && !EVENTS["push"] && !EVENTS["publish"]) print "commit"
+    if (EVENTS["publish"]) print "publish"
+    else if (EVENTS["push"]) print "push"
+    if (EVENTS["integrate"]) print "integrate"
+    else if (EVENTS["sync"]) print "sync"
+    if (EVENTS["tidy"]) print "tidy"
     exit 0
   }
   if (HIT ~ /^main: /) {
-    printf "history-guard: denied `%s` (rule: %s). The main checkout stays clean and only `scripts/land.sh <task>` writes main. Work in a worktree: `scripts/worktree.sh new <task>`, commit there, then `scripts/land.sh <task>`. Only an owner order allows it, with the shell comment `# main-ok: <reason the owner gave>`.", HITCMD, substr(HIT, 7)
+    printf "history-guard: denied (%s). Keep the default checkout clean. Use a task branch and follow .agents/rules/change-loop.md for delivery. Only an owner order allows it, with the shell comment `# main-ok: <reason the owner gave>`.", substr(HIT, 7)
     exit 3
   }
-  printf "history-guard: denied `%s` (rule: %s). It rewrites shared history, and another agent may have committed on top. Make a new commit, or undo with `git revert <sha>`. Only a sole writer whose HEAD is its own commit may re-run it with the shell comment `# history-rewrite-ok: <reason>`.", HITCMD, HIT
+  printf "history-guard: denied (%s). It rewrites shared history, and another agent may have committed on top. Make a new commit, or undo with `git revert <sha>`. Only a sole writer whose HEAD is its own commit may re-run it with the shell comment `# history-rewrite-ok: <reason>`.", HIT
   exit 3
 }
 ')
 # awk exits 3 to deny; any other failure (including an awk error) allows the command.
 hg_status=$?
 case $hg_status:$hg_reason in
-  0:commit|0:push|0:publish) mr_event=$hg_reason ;;
+  0:*) shell_events=$hg_reason ;;
   3:history-guard:*)
     printf '%s\n' "$hg_reason" >&2
     return 2 ;;
