@@ -1,5 +1,6 @@
 //! GitBucket provider (self-hosted only), built on GitBucket's GitHub-shaped REST API v3. We support
-//! GitBucket 4.48.0 and later.
+//! GitBucket 4.48.0 and later; the access check warns of an older server, never blocks it
+//! (`setup::server_warning`).
 //!
 //! What the API offers works through it: pull request lists, detail, opening, editing, merging
 //! (merge commit, squash, rebase), closing and reopening, general comments with edit and delete,
@@ -59,8 +60,8 @@ use review_core::{
     AccessProblem, AccessReport, Branch, Capabilities, Connection, DraftToggle, GitRemote, ItemRef,
     Label, LinkedItem, MergeOptions, MergeStrategy, NewPullRequest, NewThread, PipelineJob,
     PipelineRun, Provider, ProviderError, PullRequestDetail, PullRequestEdit, RepositoryInfo,
-    Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, SignInFailure,
-    ThreadComment, ThreadStatus, UserIdentity,
+    Result, ReviewThread, ReviewVote, RowStatus, RunningLogs, ScopeCandidate, ServerWarning,
+    SignInFailure, ThreadComment, ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -303,6 +304,10 @@ impl Provider for GitBucketProvider {
 
     async fn inspect_access(&self) -> Result<AccessReport> {
         setup::inspect(&self.client).await
+    }
+
+    async fn server_warning(&self) -> Option<ServerWarning> {
+        setup::server_warning(&self.client).await
     }
 
     async fn discover_scopes(&self) -> Result<Vec<ScopeCandidate>> {

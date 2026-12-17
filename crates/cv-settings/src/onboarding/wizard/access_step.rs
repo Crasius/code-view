@@ -1,11 +1,13 @@
-//! Step 4: who the token signs in as and a checklist of what it can do, each gap with its fix.
+//! Step 4: who the token signs in as and a checklist of what it can do, each gap with its fix,
+//! after a warning about the server itself (a GitBucket older than Code View supports) that never
+//! blocks going on.
 
 use cv_base::theme::{self, icons};
 use cv_services::Services;
 use cv_widgets::{avatar, buttons, states};
 use egui::{Frame, Margin, RichText, Stroke, Ui};
 use review_core::setup::Access;
-use review_core::{AccessReport, ProviderKind};
+use review_core::{AccessReport, ProviderKind, ServerWarning};
 
 use super::{Check, Fix, Step, Wizard, failed_callout, footer};
 use crate::onboarding::parts::{self, Tone};
@@ -34,6 +36,9 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
         (_, Some(report)) => {
             signed_in(ui, report);
             ui.add_space(theme::style::SPACE_L);
+            if let Some(warning) = wizard.server_warning() {
+                server_callout(ui, warning);
+            }
             let fix = report_callout(ui, report, &host_label, &fix_url);
             checklist(ui, report, wizard.kind, (&host_label, &fix_url));
             fix
@@ -103,6 +108,15 @@ fn signed_in(ui: &mut Ui, report: &AccessReport) {
             }
             ui.label(RichText::new(facts.join(", ")).color(palette.text_secondary));
         });
+    });
+}
+
+/// The server's warning with the pages that say more.
+fn server_callout(ui: &mut Ui, warning: &ServerWarning) {
+    parts::callout(ui, Tone::Warning, &warning.title, &warning.detail, |ui| {
+        for action in &warning.actions {
+            parts::open_button(ui, false, &action.label, &action.url);
+        }
     });
 }
 
