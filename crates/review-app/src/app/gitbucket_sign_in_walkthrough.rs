@@ -12,6 +12,9 @@
 //! Connect form, the refusal leads with the token page. Opened for the password alone (an image's
 //! "Add password"), a typed password is checked before it is kept: a refused one leads with the
 //! browser and is not saved, an accepted one is.
+//!
+//! A server older than 4.48.0 (its `GET /user` answers the account id `0`, as 4.38.4 measured)
+//! gets the access step's warning with GitBucket's releases as the way on; going on stays open.
 //! `cargo test -p review-app --bin CodeView app::gitbucket_sign_in_walkthrough`
 
 use std::sync::Arc;
@@ -112,15 +115,11 @@ fn a_refused_password_is_not_saved_with_a_pasted_token() {
     wait_until(&mut harness, "the refusal", |harness| {
         harness.query_by_label("GitBucket refused this username or password.").is_some()
     });
-    let is_token_field = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
-        node.placeholder() == Some("Paste the token here; it is checked right away")
-    };
-    harness.get_by(is_token_field).focus();
-    harness.step();
-    harness.get_by(is_token_field).type_text(MADE_TOKEN);
+    paste_token(&mut harness);
     wait_until(&mut harness, "the access step with the pasted token", |harness| {
         harness.query_by_label("What this token can do").is_some()
     });
+    assert!(harness.query_by_label(OLDER_WARNING).is_none(), "master is no older server");
     save(&mut harness);
     let store = ConnectionStore::open(&scratch.app_paths()).expect("saved store");
     let saved = store.all().first().expect("one connection");
@@ -200,6 +199,28 @@ fn an_accepted_password_for_images_is_saved() {
     assert_eq!((host.password_checks(), host.sign_ins(), host.tokens_made()), (1, 0, 0));
 }
 
+/// A token pasted for a server older than 4.48.0: the access step warns with GitBucket's releases
+/// and still lets the user go on; 4.48.0 and later (every other test here) show no warning.
+#[test]
+fn an_older_server_is_warned_of_on_the_access_step() {
+    let scratch = ScratchDir::new("gitbucket-older-server");
+    let host = GitBucket::start_older();
+    let mut harness = app(&scratch, &[]);
+    to_sign_in_step(&mut harness, &host.uri());
+    paste_token(&mut harness);
+    wait_until(&mut harness, "the access step with the warning", |harness| {
+        harness.query_by_label(OLDER_WARNING).is_some()
+    });
+    let releases = harness.get_by_role_and_label(Role::Button, "GitBucket releases");
+    assert!(releases.rect().is_positive(), "the releases page is a way on");
+    save(&mut harness);
+    let store = ConnectionStore::open(&scratch.app_paths()).expect("saved store");
+    assert_eq!(store.all().first().expect("one connection").token(), Some(MADE_TOKEN));
+}
+
+const OLDER_WARNING: &str =
+    "This GitBucket is older than 4.48.0, the oldest version Code View supports.";
+
 /// The password of the image card's "Add password" for a single sign-on account: the
 /// identity provider's, which GitBucket refuses.
 const IDENTITY_PROVIDER_PASSWORD: &str = "identity provider pass";
@@ -270,6 +291,16 @@ fn type_password(harness: &mut Harness<'_, ReviewApp>, password: &str) {
     });
 }
 
+/// Pastes the token the mock accepts into the sign-in step's token field.
+fn paste_token(harness: &mut Harness<'_, ReviewApp>) {
+    let is_token_field = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+        node.placeholder() == Some("Paste the token here; it is checked right away")
+    };
+    harness.get_by(is_token_field).focus();
+    harness.step();
+    harness.get_by(is_token_field).type_text(MADE_TOKEN);
+}
+
 /// Unticks "Keep the password".
 fn untick_keep(harness: &mut Harness<'_, ReviewApp>) {
     press(harness, KEEP);
@@ -289,6 +320,9 @@ fn save(harness: &mut Harness<'_, ReviewApp>) {
     });
 }
 
+/// The account id 4.48.0 and later answer for [`USER`].
+const ACCOUNT_ID: u64 = 2;
+
 /// GitBucket as master answers the one-step sign-in and the access check, with counters for what
 /// was asked.
 struct GitBucket {
@@ -307,20 +341,25 @@ struct Counts {
 
 impl GitBucket {
     fn start() -> Self {
-        Self::start_on(SIGN_IN_PAGE)
+        Self::start_on(SIGN_IN_PAGE, ACCOUNT_ID)
     }
 
     /// A server whose sign-in page also offers single sign-on.
     fn start_with_single_sign_on() -> Self {
-        Self::start_on(SIGN_IN_PAGE_SSO)
+        Self::start_on(SIGN_IN_PAGE_SSO, ACCOUNT_ID)
     }
 
-    fn start_on(sign_in_page: &'static str) -> Self {
+    /// A server older than 4.48.0, whose `GET /user` answers the hard-coded account id `0`.
+    fn start_older() -> Self {
+        Self::start_on(SIGN_IN_PAGE, 0)
+    }
+
+    fn start_on(sign_in_page: &'static str, account_id: u64) -> Self {
         let counts = Arc::new(Counts::default());
         let answers = counts.clone();
         let host = MockHost::start(move |origin| {
             let origin = origin.to_owned();
-            move |request: &Request| answer(&origin, &answers, sign_in_page, request)
+            move |request: &Request| answer(&origin, &answers, (sign_in_page, account_id), request)
         });
         Self { host, counts }
     }
@@ -362,11 +401,11 @@ fn json(body: &str) -> ResponseTemplate {
 fn answer(
     origin: &str,
     counts: &Counts,
-    sign_in_page: &str,
+    (sign_in_page, account_id): (&str, u64),
     request: &Request,
 ) -> ResponseTemplate {
     let user = format!(
-        r#"{{"id":2,"login":"{USER}","email":"ada@example.com","type":"User","site_admin":false,"created_at":"2026-12-16T08:12:55Z","url":"{origin}/api/v3/users/{USER}","html_url":"{origin}/{USER}","avatar_url":"{origin}/{USER}/_avatar"}}"#
+        r#"{{"id":{account_id},"login":"{USER}","email":"ada@example.com","type":"User","site_admin":false,"created_at":"2026-12-16T08:12:55Z","url":"{origin}/api/v3/users/{USER}","html_url":"{origin}/{USER}","avatar_url":"{origin}/{USER}/_avatar"}}"#
     );
     let session = format!("JSESSIONID=node0session.node0; XSRF-TOKEN={SESSION_CSRF}");
     let is_signed_in = header(request, "cookie") == session;

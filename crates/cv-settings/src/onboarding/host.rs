@@ -2,6 +2,7 @@
 //! address) into the connection's web root and, for Azure DevOps, its organization or collection.
 
 use review_core::ProviderKind;
+use review_core::http::image::secure_address;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hosting {
@@ -157,8 +158,17 @@ fn services_organization(input: &str) -> Result<String, String> {
     Ok(organization)
 }
 
-/// Adds `https://` when missing (a scheme in any case reads as lowercase) and drops trailing
-/// slashes, query and fragment.
+/// `input` with a typed `http://` turned into `https://` where tokens may not travel over plain
+/// http (another machine), for the field to show what the connection uses; `None` when it stays.
+pub(crate) fn secured_input(input: &str) -> Option<String> {
+    let input = input.trim();
+    let secured = secure_address(input);
+    (secured != input).then_some(secured)
+}
+
+/// Adds `https://` when missing (a scheme in any case reads as lowercase), turns plain http to
+/// another machine into https ([`secure_address`]: tokens travel over https only) and drops
+/// trailing slashes, query and fragment.
 fn web_root(input: &str) -> Result<String, String> {
     if input.is_empty() {
         return Err("Enter the server address.".to_owned());
@@ -169,7 +179,7 @@ fn web_root(input: &str) -> Result<String, String> {
         let rest = address.get(scheme.len()..)?;
         start.eq_ignore_ascii_case(scheme).then(|| format!("{scheme}{rest}"))
     });
-    let url = with_scheme.unwrap_or_else(|| format!("https://{address}"));
+    let url = secure_address(&with_scheme.unwrap_or_else(|| format!("https://{address}")));
     let host = url
         .split_once("://")
         .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
@@ -236,8 +246,8 @@ mod tests {
             ("https://github.example.com".to_owned(), None)
         );
         assert_eq!(
-            resolved(ProviderKind::GitLab, Hosting::SelfHosted, "http://gitlab.local:8080/"),
-            ("http://gitlab.local:8080".to_owned(), None)
+            resolved(ProviderKind::GitLab, Hosting::SelfHosted, "http://localhost:8080/"),
+            ("http://localhost:8080".to_owned(), None)
         );
         assert_eq!(
             resolved(ProviderKind::GitLab, Hosting::Cloud, "ignored").0,
@@ -269,8 +279,8 @@ mod tests {
             ("https://GitLab.Example.com".to_owned(), None)
         );
         assert_eq!(
-            resolved(ProviderKind::GitHub, Hosting::SelfHosted, "Http://git.local:8080/api/v3"),
-            ("http://git.local:8080".to_owned(), None)
+            resolved(ProviderKind::GitHub, Hosting::SelfHosted, "Http://127.0.0.1:8080/api/v3"),
+            ("http://127.0.0.1:8080".to_owned(), None)
         );
         assert_eq!(
             resolved(
@@ -280,6 +290,43 @@ mod tests {
             ),
             ("https://tfs.example.com/tfs".to_owned(), Some("DefaultCollection".to_owned()))
         );
+    }
+
+    /// Tokens travel over https only: a typed `http://` to another machine connects over https,
+    /// with port and path as typed; on this computer it stays http.
+    #[test]
+    fn plain_http_to_another_machine_connects_over_https() {
+        for (kind, typed, base_url) in [
+            (ProviderKind::GitLab, "http://gitlab.local:8080/", "https://gitlab.local:8080"),
+            (
+                ProviderKind::GitBucket,
+                "http://git.example.com/gitbucket",
+                "https://git.example.com/gitbucket",
+            ),
+            (ProviderKind::GitHub, "HTTP://ghe.example.com/api/v3", "https://ghe.example.com"),
+            (
+                ProviderKind::GitBucket,
+                "http://localhost:8080/gitbucket",
+                "http://localhost:8080/gitbucket",
+            ),
+            (ProviderKind::GitLab, "http://[::1]:8080", "http://[::1]:8080"),
+        ] {
+            assert_eq!(resolved(kind, Hosting::SelfHosted, typed).0, base_url, "{typed}");
+        }
+        assert_eq!(
+            resolved(
+                ProviderKind::AzureDevOps,
+                Hosting::SelfHosted,
+                "http://tfs.example.com/tfs/Main"
+            ),
+            ("https://tfs.example.com/tfs".to_owned(), Some("Main".to_owned()))
+        );
+        assert_eq!(
+            secured_input(" http://git.example.com:8080/gitbucket ").as_deref(),
+            Some("https://git.example.com:8080/gitbucket")
+        );
+        assert_eq!(secured_input("http://127.0.0.1:8080"), None);
+        assert_eq!(secured_input("git.example.com"), None);
     }
 
     #[test]

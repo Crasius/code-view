@@ -358,6 +358,10 @@ impl Provider for WatchedProvider {
         http::for_connection(&self.connection_id, self.current().inspect_access()).await
     }
 
+    async fn server_warning(&self) -> Option<review_core::ServerWarning> {
+        http::for_connection(&self.connection_id, self.current().server_warning()).await
+    }
+
     async fn discover_scopes(&self) -> Result<Vec<ScopeCandidate>> {
         http::for_connection(&self.connection_id, self.current().discover_scopes()).await
     }

@@ -31,15 +31,34 @@ sha="$(git rev-parse --verify "${CI_COMMIT_SHA:-HEAD}^{commit}")"
 body="$(mktemp)"
 trap 'rm -f "$body"' EXIT
 
-# GET of an API path into $body; fails with the reason on stderr.
+# GET of an API path into $body; fails with the reason on stderr. A 429 or 5xx is waited out, by
+# its Retry-After or 20 s, up to six tries (ours): the first live push (pipeline 6487) got a 429 and
+# fell back to the full checks, 25 minutes of compiling for a busy API.
 api() {
     if [ -n "${MAIN_GATE_API:-}" ]; then
         $MAIN_GATE_API "$1" > "$body"
         return
     fi
-    code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
-        --header "JOB-TOKEN: ${CI_JOB_TOKEN:?}" "${CI_API_V4_URL:?}/$1")"
-    [ "$code" = 200 ] || { echo "main-gate: GET $1 answered $code" >&2; return 1; }
+    headers="$(mktemp)"
+    for attempt in 1 2 3 4 5 6; do
+        code="$(curl --silent --show-error --output "$body" --dump-header "$headers" \
+            --write-out '%{http_code}' \
+            --header "JOB-TOKEN: ${CI_JOB_TOKEN:?}" "${CI_API_V4_URL:?}/$1")"
+        case "$code" in
+            200) rm -f "$headers"; return 0 ;;
+            429 | 5??) ;;
+            *) break ;;
+        esac
+        [ "$attempt" -lt 6 ] || break
+        wait="$(sed -n 's/^[Rr]etry-[Aa]fter: *\([0-9]*\).*/\1/p' "$headers" | head -n 1)"
+        wait="${wait:-20}"
+        [ "$wait" -le 120 ] || wait=120
+        echo "main-gate: GET $1 answered $code; trying again in $wait s" >&2
+        sleep "$wait"
+    done
+    rm -f "$headers"
+    echo "main-gate: GET $1 answered $code" >&2
+    return 1
 }
 
 # A field path of the JSON in $body (`0.iid`, `head_pipeline.status`); empty when it is missing.

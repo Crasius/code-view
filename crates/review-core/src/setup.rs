@@ -216,6 +216,18 @@ pub struct SignInFailure {
     pub actions: Vec<ProblemAction>,
 }
 
+/// Something about the server itself the access check found ([`crate::Provider::server_warning`]),
+/// such as a version older than the app supports: shown beside the report, never a block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerWarning {
+    /// One line: "This GitBucket is older than 4.48.0, …".
+    pub title: String,
+    /// What it means and what to do.
+    pub detail: String,
+    /// Pages that say more (the platform's releases), shown as buttons.
+    pub actions: Vec<ProblemAction>,
+}
+
 /// One way to create a token, with the exact settings to choose on the platform's page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenRecipe {

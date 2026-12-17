@@ -244,12 +244,34 @@ pub async fn web_page(url: &str, ask: &WebAsk<'_>) -> Result<WebAnswer> {
 }
 
 /// Credentials travel over https only; plain http only on the loopback interface (local servers).
+/// The one rule for every credential the app sends: API tokens ([`super::send`] and its siblings
+/// refuse a request that would break it), git's token header, passwords and session cookies.
 pub fn may_carry_credentials(url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
     let is_loopback = host.eq_ignore_ascii_case("localhost")
         || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback());
     url.scheme() == "https" || (url.scheme() == "http" && is_loopback)
 }
+
+/// Whether `address` (as text, its `http://` in any case) is plain http to another machine, where
+/// credentials may not travel ([`may_carry_credentials`]). Other schemes, paths and addresses that
+/// are no URL are not.
+fn is_plain_http_elsewhere(address: &str) -> bool {
+    address.get(..HTTP.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(HTTP))
+        && Url::parse(address).is_ok_and(|url| !may_carry_credentials(&url))
+}
+
+/// `address` with its `http://` turned into `https://` when it is plain http to another machine
+/// ([`may_carry_credentials`] refuses it); port, path and the host as typed stay. Other
+/// addresses, and http on this computer, come back unchanged.
+pub fn secure_address(address: &str) -> String {
+    match address.get(HTTP.len()..) {
+        Some(rest) if is_plain_http_elsewhere(address) => format!("https://{rest}"),
+        _ => address.to_owned(),
+    }
+}
+
+const HTTP: &str = "http://";
 
 fn is_web_page(response: &Response) -> bool {
     response
@@ -395,6 +417,32 @@ mod tests {
             "never over plain http to another machine"
         );
         assert!(!may("http://10.0.0.5/a.png"));
+        for (address, elsewhere) in [
+            ("HTTP://git.example.com/a.git", true),
+            ("http://[::1]:8080/a.git", false),
+            ("https://git.example.com/a.git", false),
+            ("file:///C:/repos/a", false),
+            ("C:\\repos\\a", false),
+            ("", false),
+        ] {
+            assert_eq!(is_plain_http_elsewhere(address), elsewhere, "{address}");
+        }
+    }
+
+    #[test]
+    fn plain_http_to_another_machine_becomes_https() {
+        for (typed, secured) in [
+            ("http://git.example.com", "https://git.example.com"),
+            ("HTTP://Git.Example.com:8080/gitbucket", "https://Git.Example.com:8080/gitbucket"),
+            ("http://10.0.0.5/tfs", "https://10.0.0.5/tfs"),
+            ("http://localhost:8080", "http://localhost:8080"),
+            ("http://127.0.0.1:9/x", "http://127.0.0.1:9/x"),
+            ("http://[::1]:8080", "http://[::1]:8080"),
+            ("https://git.example.com", "https://git.example.com"),
+            ("git.example.com", "git.example.com"),
+        ] {
+            assert_eq!(secure_address(typed), secured, "{typed}");
+        }
     }
 
     #[test]
