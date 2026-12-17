@@ -253,27 +253,25 @@ pub fn may_carry_credentials(url: &Url) -> bool {
     url.scheme() == "https" || (url.scheme() == "http" && is_loopback)
 }
 
-/// [`may_carry_credentials`] for an address as text; one that is no URL carries none.
-pub fn may_carry_credentials_to(address: &str) -> bool {
-    Url::parse(address).is_ok_and(|url| may_carry_credentials(&url))
+/// Whether `address` (as text, its `http://` in any case) is plain http to another machine, where
+/// credentials may not travel ([`may_carry_credentials`]). Other schemes, paths and addresses that
+/// are no URL are not.
+pub fn is_plain_http_elsewhere(address: &str) -> bool {
+    address.get(..HTTP.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(HTTP))
+        && Url::parse(address).is_ok_and(|url| !may_carry_credentials(&url))
 }
 
-/// `address` with a plain `http://` (in any case) turned into `https://` where credentials may not
-/// travel over it ([`may_carry_credentials`]); port, path and the host as typed stay. Other
-/// addresses, and http on this computer, come back unchanged.
+/// `address` with its `http://` turned into `https://` when it is plain http to another machine
+/// ([`is_plain_http_elsewhere`]); port, path and the host as typed stay. Other addresses, and http
+/// on this computer, come back unchanged.
 pub fn secure_address(address: &str) -> String {
-    let scheme = "http://";
-    let rest = address
-        .get(..scheme.len())
-        .filter(|start| start.eq_ignore_ascii_case(scheme))
-        .and_then(|_| address.get(scheme.len()..));
-    match rest {
-        Some(rest) if !may_carry_credentials_to(&format!("{scheme}{rest}")) => {
-            format!("https://{rest}")
-        }
+    match address.get(HTTP.len()..) {
+        Some(rest) if is_plain_http_elsewhere(address) => format!("https://{rest}"),
         _ => address.to_owned(),
     }
 }
+
+const HTTP: &str = "http://";
 
 fn is_web_page(response: &Response) -> bool {
     response
@@ -419,7 +417,16 @@ mod tests {
             "never over plain http to another machine"
         );
         assert!(!may("http://10.0.0.5/a.png"));
-        assert!(may_carry_credentials_to("http://[::1]:8080/api") && !may_carry_credentials_to(""));
+        for (address, elsewhere) in [
+            ("HTTP://git.example.com/a.git", true),
+            ("http://[::1]:8080/a.git", false),
+            ("https://git.example.com/a.git", false),
+            ("file:///C:/repos/a", false),
+            ("C:\\repos\\a", false),
+            ("", false),
+        ] {
+            assert_eq!(is_plain_http_elsewhere(address), elsewhere, "{address}");
+        }
     }
 
     #[test]

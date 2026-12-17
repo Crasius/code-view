@@ -7,7 +7,7 @@ use egui::{RichText, TextEdit, Ui};
 use review_core::ProviderKind;
 
 use super::{Step, Wizard, footer};
-use crate::onboarding::host::{self, Hosting};
+use crate::onboarding::host::{self, Hosting, ResolvedHost};
 use crate::onboarding::parts;
 
 /// Each platform with its hosts, and a badge where its support is still experimental.
@@ -63,56 +63,7 @@ pub(crate) fn host(wizard: &mut Wizard, ui: &mut Ui) {
 
     let resolved = wizard.resolved();
     if host::needs_input(kind, wizard.hosting) {
-        ui.add_space(theme::style::SPACE_S);
-        let (label, example) = host::field(kind, wizard.hosting);
-        let label = ui
-            .label(RichText::new(label).font(theme::fonts::semibold_font(theme::style::BODY_SIZE)));
-        let response = ui
-            .add(
-                TextEdit::singleline(&mut wizard.host_input)
-                    .id_salt("onboarding_host")
-                    .hint_text(example)
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
-        if response.changed() {
-            wizard.reset_token();
-        }
-        // Until the field is left, a typed plain http address only says it connects over https.
-        let secured = host::secured_input(&wizard.host_input);
-        if response.lost_focus() {
-            if let Some(secured) = &secured {
-                wizard.host_input.clone_from(secured);
-            }
-            if ui.input(|input| input.key_pressed(egui::Key::Enter)) && resolved.is_ok() {
-                wizard.step = Step::Token;
-            }
-        }
-        let palette = theme::palette(ui.ctx());
-        match &resolved {
-            Ok(host) => {
-                let note = match secured {
-                    Some(_) => format!(
-                        "Connects to {} over https: Code View sends tokens over https only.",
-                        host.display()
-                    ),
-                    None => format!("Connects to {}", host.display()),
-                };
-                ui.label(
-                    RichText::new(note)
-                        .size(theme::style::SMALL_SIZE)
-                        .color(palette.text_secondary),
-                );
-            }
-            Err(problem) if !wizard.host_input.trim().is_empty() => {
-                ui.label(
-                    RichText::new(problem).size(theme::style::SMALL_SIZE).color(palette.error),
-                );
-            }
-            Err(_) => {
-                parts::small(ui, "You can paste any address from your browser's address bar.");
-            }
-        }
+        server_field(wizard, ui, &resolved);
     }
 
     let mut goes_back = false;
@@ -130,5 +81,55 @@ pub(crate) fn host(wizard: &mut Wizard, ui: &mut Ui) {
     });
     if goes_back {
         wizard.step = Step::Platform;
+    }
+}
+
+/// The server field of the host step, with what it connects to or why it cannot.
+fn server_field(wizard: &mut Wizard, ui: &mut Ui, resolved: &Result<ResolvedHost, String>) {
+    ui.add_space(theme::style::SPACE_S);
+    let (label, example) = host::field(wizard.kind, wizard.hosting);
+    let label =
+        ui.label(RichText::new(label).font(theme::fonts::semibold_font(theme::style::BODY_SIZE)));
+    let response = ui
+        .add(
+            TextEdit::singleline(&mut wizard.host_input)
+                .id_salt("onboarding_host")
+                .hint_text(example)
+                .desired_width(f32::INFINITY),
+        )
+        .labelled_by(label.id);
+    if response.changed() {
+        wizard.reset_token();
+    }
+    // Until the field is left, a typed plain http address only says it connects over https.
+    let secured = host::secured_input(&wizard.host_input);
+    if response.lost_focus() {
+        if let Some(secured) = &secured {
+            wizard.host_input.clone_from(secured);
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Enter)) && resolved.is_ok() {
+            wizard.step = Step::Token;
+        }
+    }
+    let palette = theme::palette(ui.ctx());
+    match resolved {
+        Ok(host) => {
+            let note = match secured {
+                Some(_) => format!(
+                    "Connects to {} over https: Code View sends tokens over https only.",
+                    host.display()
+                ),
+                None => format!("Connects to {}", host.display()),
+            };
+            ui.label(
+                RichText::new(note).size(theme::style::SMALL_SIZE).color(palette.text_secondary),
+            );
+        }
+        Err(problem) if !wizard.host_input.trim().is_empty() => {
+            ui.label(RichText::new(problem).size(theme::style::SMALL_SIZE).color(palette.error));
+        }
+        Err(_) => {
+            parts::small(ui, "You can paste any address from your browser's address bar.");
+        }
     }
 }
