@@ -306,6 +306,7 @@ pub(crate) async fn execute_with(
     request: Request,
     is_answer: fn(StatusCode) -> bool,
 ) -> Result<Response> {
+    super::refuse_plain_credentials(&request)?;
     let origin = super::origin(request.url());
     let host = request.url().host_str().unwrap_or_default().to_owned();
     let api = Api::of(request.url());

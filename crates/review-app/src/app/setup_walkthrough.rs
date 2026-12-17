@@ -179,6 +179,42 @@ fn token_pages_offer_cli_and_checklists() {
         harness.query_by_label("Code: Read & write").is_some()
     });
     assert!(harness.query_by_label("Use Azure CLI sign-in").is_some());
+
+    // Tokens travel over https only: a typed plain http server says so and becomes https.
+    press(&mut harness, BACK);
+    wait_until(&mut harness, "the host step", |harness| harness.query_by_label(BACK).is_some());
+    press(&mut harness, BACK);
+    wait_until(&mut harness, "the platforms", |harness| {
+        harness.query_by_label_contains("GitLab.com or self-managed").is_some()
+    });
+    harness.click_at(harness.get_by_label_contains("GitLab.com or self-managed").rect());
+    wait_until(&mut harness, "the host step", |harness| {
+        harness.query_by_label_contains("Self-managed GitLab").is_some()
+    });
+    harness.click_at(harness.get_by_label_contains("Self-managed GitLab").rect());
+    wait_until(&mut harness, "the server field", |harness| {
+        harness.query_by_role(Role::TextInput).is_some()
+    });
+    harness.get_by_role(Role::TextInput).focus();
+    harness.get_by_role(Role::TextInput).type_text("http://git.example.com");
+    harness.run_steps(4);
+    assert!(
+        harness.query_by_label_contains("Connects to git.example.com over https").is_some(),
+        "the note says why"
+    );
+    harness.click_at(harness.get_by_label("Continue").rect());
+    wait_until(&mut harness, "the GitLab token step", |harness| {
+        harness.query_by_role(Role::PasswordInput).is_some()
+    });
+    press(&mut harness, BACK);
+    wait_until(&mut harness, "the server field again", |harness| {
+        harness.query_by_role(Role::TextInput).is_some()
+    });
+    assert_eq!(
+        harness.get_by_role(Role::TextInput).value().as_deref(),
+        Some("https://git.example.com"),
+        "the field shows the address the connection uses"
+    );
 }
 
 #[test]

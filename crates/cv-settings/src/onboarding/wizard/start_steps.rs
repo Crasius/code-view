@@ -75,20 +75,31 @@ pub(crate) fn host(wizard: &mut Wizard, ui: &mut Ui) {
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(label.id);
-        if response.lost_focus()
-            && ui.input(|input| input.key_pressed(egui::Key::Enter))
-            && resolved.is_ok()
-        {
-            wizard.step = Step::Token;
-        }
         if response.changed() {
             wizard.reset_token();
+        }
+        // Until the field is left, a typed plain http address only says it connects over https.
+        let secured = host::secured_input(&wizard.host_input);
+        if response.lost_focus() {
+            if let Some(secured) = &secured {
+                wizard.host_input.clone_from(secured);
+            }
+            if ui.input(|input| input.key_pressed(egui::Key::Enter)) && resolved.is_ok() {
+                wizard.step = Step::Token;
+            }
         }
         let palette = theme::palette(ui.ctx());
         match &resolved {
             Ok(host) => {
+                let note = match secured {
+                    Some(_) => format!(
+                        "Connects to {} over https: Code View sends tokens over https only.",
+                        host.display()
+                    ),
+                    None => format!("Connects to {}", host.display()),
+                };
                 ui.label(
-                    RichText::new(format!("Connects to {}", host.display()))
+                    RichText::new(note)
                         .size(theme::style::SMALL_SIZE)
                         .color(palette.text_secondary),
                 );
@@ -111,6 +122,9 @@ pub(crate) fn host(wizard: &mut Wizard, ui: &mut Ui) {
             buttons::primary_icon(ui, icons::ARROW_RIGHT, "Continue")
         });
         if next.inner.clicked() {
+            if let Some(secured) = host::secured_input(&wizard.host_input) {
+                wizard.host_input = secured;
+            }
             wizard.step = Step::Token;
         }
     });

@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use review_core::http::image::may_carry_credentials_to;
 use review_core::{GitRemote, ProviderError, Result};
 use tokio::sync::Mutex;
 
@@ -33,7 +34,16 @@ pub struct GitMirror {
 
 impl GitMirror {
     /// Opens the mirror for `remote` under `cache_root`, creating the bare repository on first use.
+    /// A remote with a token is refused where the token may not travel (plain http to another
+    /// machine, [`may_carry_credentials_to`]): the host's API names the clone URL, not the user.
     pub async fn open(cache_root: &Path, remote: &GitRemote) -> Result<Self> {
+        if remote.authorization_header.is_some() && !may_carry_credentials_to(&remote.clone_url) {
+            return Err(ProviderError::Unsupported(
+                "Code View sends tokens over https only, or to this computer, never over plain \
+                 http. The host names a plain http address for this repository's git."
+                    .to_owned(),
+            ));
+        }
         let git_dir = mirror_dir(cache_root, &remote.clone_url);
         let authorization =
             remote.authorization_header.as_ref().map(|value| format!("Authorization: {value}"));

@@ -307,6 +307,24 @@ impl Diffs<'_> {
     }
 }
 
+/// A token never goes to git over plain http on another machine: the mirror is refused before any
+/// folder or git process.
+#[tokio::test]
+async fn a_token_never_goes_to_git_over_plain_http_elsewhere() {
+    let scratch = Scratch::new("plain-http");
+    let cache = scratch.0.join("cache");
+    let remote = GitRemote {
+        clone_url: "http://git.example.com/acme/app.git".to_owned(),
+        authorization_header: Some("Basic c2VjcmV0".to_owned()),
+    };
+    let refused = GitMirror::open(&cache, &remote).await.err().expect("refused");
+    assert!(
+        matches!(&refused, ProviderError::Unsupported(text) if text.contains("https only")),
+        "{refused:?}"
+    );
+    assert!(!cache.exists(), "nothing was made for it");
+}
+
 /// Files whose only change is whitespace, a line ending, the final newline or the BOM: each is
 /// listed as whitespace-only, its diff has real changed lines with a summary of what changed, and
 /// with whitespace ignored it has no changes (but for the BOM, which is not whitespace). The

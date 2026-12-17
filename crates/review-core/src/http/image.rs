@@ -244,11 +244,35 @@ pub async fn web_page(url: &str, ask: &WebAsk<'_>) -> Result<WebAnswer> {
 }
 
 /// Credentials travel over https only; plain http only on the loopback interface (local servers).
+/// The one rule for every credential the app sends: API tokens ([`super::send`] and its siblings
+/// refuse a request that would break it), git's token header, passwords and session cookies.
 pub fn may_carry_credentials(url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
     let is_loopback = host.eq_ignore_ascii_case("localhost")
         || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback());
     url.scheme() == "https" || (url.scheme() == "http" && is_loopback)
+}
+
+/// [`may_carry_credentials`] for an address as text; one that is no URL carries none.
+pub fn may_carry_credentials_to(address: &str) -> bool {
+    Url::parse(address).is_ok_and(|url| may_carry_credentials(&url))
+}
+
+/// `address` with a plain `http://` (in any case) turned into `https://` where credentials may not
+/// travel over it ([`may_carry_credentials`]); port, path and the host as typed stay. Other
+/// addresses, and http on this computer, come back unchanged.
+pub fn secure_address(address: &str) -> String {
+    let scheme = "http://";
+    let rest = address
+        .get(..scheme.len())
+        .filter(|start| start.eq_ignore_ascii_case(scheme))
+        .and_then(|_| address.get(scheme.len()..));
+    match rest {
+        Some(rest) if !may_carry_credentials_to(&format!("{scheme}{rest}")) => {
+            format!("https://{rest}")
+        }
+        _ => address.to_owned(),
+    }
 }
 
 fn is_web_page(response: &Response) -> bool {
@@ -395,6 +419,23 @@ mod tests {
             "never over plain http to another machine"
         );
         assert!(!may("http://10.0.0.5/a.png"));
+        assert!(may_carry_credentials_to("http://[::1]:8080/api") && !may_carry_credentials_to(""));
+    }
+
+    #[test]
+    fn plain_http_to_another_machine_becomes_https() {
+        for (typed, secured) in [
+            ("http://git.example.com", "https://git.example.com"),
+            ("HTTP://Git.Example.com:8080/gitbucket", "https://Git.Example.com:8080/gitbucket"),
+            ("http://10.0.0.5/tfs", "https://10.0.0.5/tfs"),
+            ("http://localhost:8080", "http://localhost:8080"),
+            ("http://127.0.0.1:9/x", "http://127.0.0.1:9/x"),
+            ("http://[::1]:8080", "http://[::1]:8080"),
+            ("https://git.example.com", "https://git.example.com"),
+            ("git.example.com", "git.example.com"),
+        ] {
+            assert_eq!(secure_address(typed), secured, "{typed}");
+        }
     }
 
     #[test]

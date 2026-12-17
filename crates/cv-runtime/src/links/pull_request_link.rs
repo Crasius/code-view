@@ -5,6 +5,7 @@
 // RS-DONT-04: parses pasted URLs, so indexing, string slicing and narrowing casts are checked here.
 #![warn(clippy::string_slice, clippy::indexing_slicing, clippy::cast_possible_truncation)]
 
+use review_core::http::image::secure_address;
 use review_core::{Connection, ItemKind, ItemRef, ProviderKind};
 
 use crate::intents::AddRequest;
@@ -48,9 +49,11 @@ pub fn unconnected_cloud_link(url: &str) -> Option<AddRequest> {
 
 /// The connection and item a pull request, issue or work item URL names, like [`resolve`].
 pub(crate) fn resolve_item(url: &str, connections: &[Connection]) -> Option<(String, ItemRef)> {
-    let address = address(url);
+    // A connection to another machine is https only (`secure_address`), so a link copied from
+    // its plain http page names it as well.
+    let address = secure_address(address(url));
     candidates(connections).into_iter().find_map(|connection| {
-        let path = web_path(address, connection)?;
+        let path = web_path(&address, connection)?;
         let item = match parse_path(connection.kind, &path) {
             Some((repository_key, number)) => {
                 ItemRef { kind: ItemKind::PullRequest, repository_key, number }
@@ -250,6 +253,8 @@ mod tests {
         let cases = [
             ("https://github.com/cli/cli/pull/14727/files", "gh", "cli/cli", 14727),
             ("https://git.example.com/gitbucket/acme/site/pull/3/files", "gb", "acme/site", 3),
+            // A link from the server's plain http page: the connection is https only.
+            ("http://git.example.com/gitbucket/acme/site/pull/4", "gb", "acme/site", 4),
             (
                 "https://gitlab.example.com/group/sub/app/-/merge_requests/12/diffs?view=inline",
                 "gl",
