@@ -14,9 +14,9 @@ use reqwest::Url;
 use review_core::http::image;
 use review_core::setup::{
     Access, AccessProblem, AccessReport, Feature, FeatureCheck, ProblemAction, ScopeCandidate,
-    ScopeKind, SignInFailure, TokenGuide, TokenRecipe, TokenSetting, generic_denial,
+    ScopeKind, ServerWarning, SignInFailure, TokenGuide, TokenRecipe, TokenSetting, generic_denial,
 };
-use review_core::{ProviderError, Result};
+use review_core::{ProviderError, Result, UserIdentity};
 
 use crate::client::GitBucketClient;
 use crate::web::session::{SIGN_IN_PATH, refused_problem};
@@ -94,6 +94,49 @@ pub(crate) async fn inspect(client: &GitBucketClient) -> Result<AccessReport> {
         expires_at: None,
         checks,
         notes: Vec::new(),
+    })
+}
+
+/// The oldest GitBucket Code View supports: our own bound, the release the provider was measured
+/// on (with master after it).
+const OLDEST_SUPPORTED: &str = "4.48.0";
+
+/// Where GitBucket's releases and their notes are, the way on from a version warning.
+const RELEASES_URL: &str = "https://github.com/gitbucket/gitbucket/releases";
+
+/// Whether the server is older than [`OLDEST_SUPPORTED`], read from the account `GET /user` named.
+///
+/// No request a token or an anonymous caller may send names GitBucket's version (measured
+/// 2026-12-17 on 4.48.0, the prefix install and master 519ae6a): no response header, not the
+/// `GET /api/v3` root (only `rate_limit_url`), not `GET /api/v3/gitbucket/plugins` (the bundled
+/// plugins' own versions), not the pages (assets carry the boot date, `?{hashQuery}`). Only the
+/// administrators' system page `/admin/system` shows it, through a web session. What tells the
+/// versions apart is the account id: 4.48.0 added the real one (`ACCOUNT_ID`, auto-incremented
+/// from 1, "Add numeric user/account id to GitHub compatibility api"); every release before it
+/// answers the hard-coded `"id":0` (source of 4.30.0 and 4.47.1; measured on a 4.38.4 container:
+/// `"id":0`, on 4.48.0, prefix and master: `"id":1` for root). So the check costs no request of
+/// its own (the access check's `GET /user` is kept), and it tells "older than 4.48.0" only: no
+/// request tells a newer major version, so none is warned of.
+fn is_older_than_supported(user: &UserIdentity) -> bool {
+    user.id == "0"
+}
+
+/// The warning for a server [`is_older_than_supported`], `None` for any other or when the account
+/// cannot be read (the access check reports that itself).
+pub(crate) async fn server_warning(client: &GitBucketClient) -> Option<ServerWarning> {
+    let user = client.me().await.ok()?;
+    is_older_than_supported(&user).then(|| ServerWarning {
+        title: format!(
+            "This GitBucket is older than {OLDEST_SUPPORTED}, the oldest version Code View supports."
+        ),
+        detail: "Some features may not work with it. Ask your GitBucket administrator to update \
+                 the server."
+            .to_owned(),
+        actions: vec![ProblemAction {
+            label: "GitBucket releases".to_owned(),
+            url: RELEASES_URL.to_owned(),
+            organization: None,
+        }],
     })
 }
 

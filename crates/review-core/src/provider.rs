@@ -411,6 +411,13 @@ pub trait Provider: Send + Sync {
         Ok(AccessReport::unverified(user, "Personal access token"))
     }
 
+    /// A warning about the server the access check talks to (a version older than the app
+    /// supports), asked right after [`Provider::inspect_access`]. Reads only and never fails: what
+    /// cannot be read warns of nothing. The default knows of none.
+    async fn server_warning(&self) -> Option<setup::ServerWarning> {
+        None
+    }
+
     /// Organizations, groups or collections the token reaches, for the user to pick from.
     async fn discover_scopes(&self) -> Result<Vec<ScopeCandidate>> {
         Ok(Vec::new())
