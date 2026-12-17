@@ -9,25 +9,23 @@
 //! known, a search row without line counts). A row without an update time (Azure DevOps) has no
 //! such count: it is counted again once its head is known.
 //!
-//! - GitLab: one GraphQL request (`diffStatsSummary`) for every listed merge request of a project.
-//!   Without a token GitLab allows few GraphQL requests an hour, so anonymous rows wait for the
-//!   row's "Count lines".
-//! - Azure DevOps reports no lines: the changed files of the latest iteration (with a token), then
-//!   the lines from git. From the local mirror when it holds both commits and the changed blobs (no
-//!   network), else, for pull requests of at most `AUTO_COUNT_FILES` files, by preparing the
-//!   mirror the way the pull request's page does: opening it then finds commits, blobs and the file
-//!   list ready. Larger ones wait for "Count lines".
-//! - GitBucket reports neither lines nor files: the lines from git, from the local mirror when it
-//!   holds both commits, else when the user asks ("Count lines"), which prepares the mirror.
-//! - GitHub rows of a repository's REST listing wait for "Count lines" (one request each).
+//! Every row on screen is counted on its own, whatever its size:
 //!
-//! Favorites (pull requests of a starred repository) are always counted on their own, whatever
-//! their size and whether the connection has a token: GitLab's one request per project, Azure
-//! DevOps' lines from git also beyond `AUTO_COUNT_FILES`, one request per GitHub REST row. At most
-//! `MAX_FAVORITES_RUNNING` of them count at once, so the other cards' rows keep their turn.
+//! - GitLab: one GraphQL request (`diffStatsSummary`) for every listed merge request of a project.
+//! - GitHub rows of a repository's REST listing: one request each.
+//! - Azure DevOps and GitBucket report no lines: the lines come from git. From the local mirror
+//!   when it holds both commits and the changed blobs (no network), else by preparing the mirror
+//!   the way the pull request's page does: opening it then finds commits, blobs and the file list
+//!   ready.
+//!
+//! Only anonymous GitHub and GitLab rows wait for the row's "Count lines": anonymous GitHub shares
+//! 60 requests an hour with the listing itself (one per row would stop the list), and gitlab.com
+//! answered anonymous GraphQL with 429 after a few requests. Favorites (pull requests of a starred
+//! repository) are counted on their own there too. At most `MAX_FAVORITES_RUNNING` favorites count
+//! at once, so the other cards' rows keep their turn. "Count lines" also retries a failed count.
 //!
 //! A row the pointer rests on is prepared the same way ahead of the click ([`warm`]), the line
-//! counts left out for pull requests over `AUTO_COUNT_FILES` files.
+//! counts left out for pull requests over `WARM_COUNT_FILES` files.
 //!
 //! A detail a count prepared reaches the lists where it lands ([`poll`]), as the read-ahead's does
 //! (`Lists::learn_detail`, `DetailBy::ReadAhead`: nobody saw it, so a row it changed is marked),
@@ -58,9 +56,10 @@ use crate::Services;
 use crate::mirrors::MirrorRegistry;
 use crate::writes::Answer;
 
-/// Azure DevOps pull requests with at most this many changed files have their lines counted on
-/// their own: their blobs download quickly, and their page reuses them.
-pub(crate) const AUTO_COUNT_FILES: u64 = 20;
+/// A row the pointer rests on gets its counted file list ahead of the click only up to this many
+/// changed files (our bound): their blobs download quickly, and a larger one leaves them to its
+/// page or its line count.
+pub(crate) const WARM_COUNT_FILES: u64 = 20;
 /// Automatic counts in flight at once; further rows wait their turn.
 const MAX_RUNNING: usize = 4;
 /// Of those, at most this many for favorites: the rows of the other cards always have the rest.
@@ -72,7 +71,7 @@ pub struct StatRow {
     pub connection_id: String,
     pub kind: ProviderKind,
     pub has_token: bool,
-    /// The repository is starred: its rows are counted whatever their size.
+    /// The repository is starred: its rows are counted also without a token.
     pub is_favorite: bool,
     pub repository_key: String,
     pub number: u64,
@@ -134,20 +133,18 @@ pub enum Shown {
 enum Plan {
     /// One request per project for every listed merge request of it.
     Batch,
-    /// The changed files, then the lines from git (small pull requests).
+    /// One request for the row (GitHub), or its lines from git.
     PerPullRequest,
-    /// Only when the user asks.
+    /// Only when the user asks (module doc).
     OnRequest,
 }
 
 fn plan(row: &StatRow) -> Plan {
+    let is_counted = row.has_token || row.is_favorite;
     match row.kind {
-        ProviderKind::GitLab if row.has_token || row.is_favorite => Plan::Batch,
-        // Without a token the files are unknown and nothing is fetched, but a mirror that holds
-        // everything still counts the lines for free.
+        ProviderKind::GitLab if is_counted => Plan::Batch,
+        ProviderKind::GitHub if is_counted => Plan::PerPullRequest,
         ProviderKind::AzureDevOps | ProviderKind::GitBucket => Plan::PerPullRequest,
-        // A favorite's row of a repository's REST listing: one request for it.
-        ProviderKind::GitHub if row.is_favorite => Plan::PerPullRequest,
         ProviderKind::GitLab | ProviderKind::GitHub => Plan::OnRequest,
     }
 }
@@ -179,8 +176,6 @@ enum State {
     Running,
     /// What the platform and git told; parts may be missing (a platform that has not worked them out).
     Done(DiffStat),
-    /// The files; the lines are left for "Count lines": too many files to count on their own.
-    Skipped(DiffStat),
     Failed(String),
 }
 
@@ -199,13 +194,11 @@ struct Running {
 struct Outcome {
     stats: Vec<(u64, DiffStat)>,
     prepared: Option<Prepared>,
-    /// The lines were left out on purpose ([`State::Skipped`]).
-    is_skipped: bool,
 }
 
 impl Outcome {
     fn counted(stats: Vec<(u64, DiffStat)>) -> Self {
-        Self { stats, prepared: None, is_skipped: false }
+        Self { stats, prepared: None }
     }
 }
 
@@ -224,7 +217,7 @@ impl DiffStats {
         let entry = self.entries.get(&row.storage_key).filter(|entry| entry.is_for(row));
         match entry.map(|entry| &entry.state) {
             Some(State::Done(stat)) if stat.lines.is_some() => Shown::Counted(stat.or(row.listed)),
-            Some(State::Done(stat) | State::Skipped(stat)) => {
+            Some(State::Done(stat)) => {
                 Shown::Uncounted { files: stat.files.or(row.listed.files), why: why(row, true) }
             }
             Some(State::Failed(message)) => Shown::Uncounted {
@@ -238,13 +231,10 @@ impl DiffStats {
         }
     }
 
-    /// Nothing known for the row's current revision, and nothing on its way; for a favorite also
-    /// when its lines were skipped before its repository was starred.
+    /// Nothing known for the row's current revision, and nothing on its way.
     fn is_due(&self, row: &StatRow) -> bool {
         row.listed.lines.is_none()
-            && self.entries.get(&row.storage_key).is_none_or(|entry| {
-                !entry.is_for(row) || (row.is_favorite && matches!(entry.state, State::Skipped(_)))
-            })
+            && self.entries.get(&row.storage_key).is_none_or(|entry| !entry.is_for(row))
     }
 
     /// A count of `row`'s current revision is on its way.
@@ -307,7 +297,6 @@ impl DiffStats {
         &mut self,
         rows: Vec<(String, u64, Option<String>)>,
         stats: &[(u64, DiffStat)],
-        is_skipped: bool,
         failure: Option<&str>,
     ) {
         for (storage_key, number, revision) in rows {
@@ -326,7 +315,6 @@ impl DiffStats {
             };
             let state = match failure {
                 Some(message) => State::Failed(message.to_owned()),
-                None if is_skipped => State::Skipped(stat()),
                 None => State::Done(stat()),
             };
             self.entries.insert(storage_key, Entry { revision, state });
@@ -336,22 +324,17 @@ impl DiffStats {
 
 /// Why a row has no line counts yet. `was_asked`: the platform answered without them.
 fn why(row: &StatRow, was_asked: bool) -> String {
-    let text = match row.kind {
-        ProviderKind::AzureDevOps => {
-            "Azure DevOps doesn't report line counts; counting reads the changed files once and is reused when you open the pull request."
-        }
-        ProviderKind::GitLab if was_asked => {
+    let text = match (row.kind, was_asked) {
+        (ProviderKind::GitLab, true) => {
             "GitLab has not worked out the changes of this merge request yet."
         }
-        ProviderKind::GitLab => {
+        (ProviderKind::GitLab, false) => {
             "Without a token GitLab allows only a few GraphQL requests an hour, so lines are counted when you ask: one request for every listed merge request of this project."
         }
-        ProviderKind::GitHub => {
-            "GitHub lists a repository's pull requests without line counts; counting asks for this pull request once."
+        (ProviderKind::GitHub, false) => {
+            "Without a token GitHub allows only 60 requests an hour, so lines are counted when you ask: one request for this pull request."
         }
-        ProviderKind::GitBucket => {
-            "GitBucket doesn't report line counts; counting fetches the pull request's commits once and is reused when you open it."
-        }
+        _ => "The host answered without line counts for this pull request.",
     };
     text.to_owned()
 }
@@ -375,7 +358,7 @@ pub fn want<'a>(
         }
         match plan(row) {
             Plan::Batch => start_batch(services, row, &project_rows(row), true),
-            Plan::PerPullRequest => start_single(services, row, false),
+            Plan::PerPullRequest => start_single(services, row, true),
             Plan::OnRequest => {}
         }
     }
@@ -393,7 +376,7 @@ pub fn count(
     match row.kind {
         ProviderKind::GitLab => start_batch(services, row, &project_rows(row), false),
         ProviderKind::AzureDevOps | ProviderKind::GitHub | ProviderKind::GitBucket => {
-            start_single(services, row, true);
+            start_single(services, row, false);
         }
     }
 }
@@ -427,21 +410,19 @@ fn start_batch(
     services.diff_stats.start(&rows, is_automatic, asked, load);
 }
 
-/// One pull request. Azure DevOps and GitBucket count from git (see the module docs); `force` (the user asked)
-/// and a favorite prepare the mirror whatever the size, without asking for the files first.
-fn start_single(services: &mut Services, row: &StatRow, force: bool) {
+/// One pull request. Azure DevOps and GitBucket count from git (see the module docs).
+fn start_single(services: &mut Services, row: &StatRow, is_automatic: bool) {
     let Some(provider) = services.provider(&row.connection_id) else {
         return;
     };
     let mirrors = services.mirrors.clone();
     let task_row = row.clone();
-    let whatever_the_size = force || row.is_favorite;
     let mut load = Load::Idle;
     load.start(
         &services.background,
-        http::in_class(class(!force), async move {
+        http::in_class(class(is_automatic), async move {
             if matches!(task_row.kind, ProviderKind::AzureDevOps | ProviderKind::GitBucket) {
-                count_from_git(provider.as_ref(), &mirrors, &task_row, whatever_the_size).await
+                count_from_git(provider.as_ref(), &mirrors, &task_row).await
             } else {
                 Ok(Outcome::counted(
                     provider.diff_stats(&task_row.repository_key, &[task_row.number]).await?,
@@ -450,7 +431,7 @@ fn start_single(services: &mut Services, row: &StatRow, force: bool) {
         }),
     );
     let asked = (services.now(), services.wall_now());
-    services.diff_stats.start(&[row], !force, asked, load);
+    services.diff_stats.start(&[row], is_automatic, asked, load);
 }
 
 /// Counts nobody asked for wait behind everything else at the host's gate; "Count lines" is a
@@ -463,17 +444,8 @@ async fn count_from_git(
     provider: &dyn Provider,
     mirrors: &MirrorRegistry,
     row: &StatRow,
-    whatever_the_size: bool,
 ) -> Result<Outcome, ProviderError> {
     let number = row.number;
-    let mut stat = row.listed;
-    if !whatever_the_size && stat.files.is_none() {
-        let reported = provider.diff_stats(&row.repository_key, &[number]).await?;
-        stat = reported
-            .into_iter()
-            .find(|(reported, _)| *reported == number)
-            .map_or(stat, |(_, reported)| reported.or(stat));
-    }
     if let (Some(target), Some(head)) = (&row.target_sha, &row.head_sha) {
         let remote = provider.git_remote(&row.repository_key).await?;
         if let Some(git) = mirrors.existing(&remote).await?
@@ -482,15 +454,8 @@ async fn count_from_git(
             return Ok(Outcome::counted(vec![(number, totals(&files))]));
         }
     }
-    if !whatever_the_size && stat.files.is_none_or(|files| files > AUTO_COUNT_FILES) {
-        return Ok(Outcome { stats: vec![(number, stat)], prepared: None, is_skipped: true });
-    }
     let prepared = prepare(provider, mirrors, row).await?;
-    Ok(Outcome {
-        stats: vec![(number, totals(&prepared.files))],
-        prepared: Some(prepared),
-        is_skipped: false,
-    })
+    Ok(Outcome { stats: vec![(number, totals(&prepared.files))], prepared: Some(prepared) })
 }
 
 /// What the pull request's page does before its Files tab shows: the commits ([`prepare_commits`]),
@@ -555,7 +520,7 @@ pub async fn warm(
     let Commits { detail, git, merge_base } =
         prepare_commits(detail, provider, mirrors, row).await?;
     let changed = git.changed_files_fast(&merge_base, &detail.head_sha).await?;
-    if changed.len() as u64 > AUTO_COUNT_FILES {
+    if changed.len() as u64 > WARM_COUNT_FILES {
         return Ok(None);
     }
     let files = git.changed_files_detailed(&merge_base, &detail.head_sha, &|_| {}).await?;
@@ -584,8 +549,8 @@ pub fn poll(services: &mut Services) {
             continue;
         };
         let Running { rows, asked_at, asked, .. } = diff_stats.running.swap_remove(index);
-        let (stats, is_skipped, failure) = match result {
-            Ok(Outcome { stats, prepared, is_skipped }) => {
+        let (stats, failure) = match result {
+            Ok(Outcome { stats, prepared }) => {
                 if let Some(Prepared { key, mut detail, files }) = prepared {
                     lists.learn_detail(&key, detail_row(&detail), DetailBy::ReadAhead, asked);
                     writes.settle_detail(&key, &mut detail, Answer::Host { asked_at }, now);
@@ -593,11 +558,11 @@ pub fn poll(services: &mut Services) {
                     cache.put_answer(&part("detail"), detail, asked_at, now);
                     cache.put_answer(&part("files"), files, asked_at, now);
                 }
-                (stats, is_skipped, None)
+                (stats, None)
             }
-            Err(message) => (Vec::new(), false, Some(message)),
+            Err(message) => (Vec::new(), Some(message)),
         };
-        diff_stats.store(rows, &stats, is_skipped, failure.as_deref());
+        diff_stats.store(rows, &stats, failure.as_deref());
     }
 }
 
@@ -626,20 +591,18 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Arrival<'a> {
         Done(DiffStat),
-        Skipped(DiffStat),
         Failed(&'a str),
     }
 
     /// `row`'s count starts and arrives as `how` says, the way a finished count lands.
     fn arrived(stats: &mut DiffStats, row: &StatRow, how: Arrival<'_>) {
         stats.start(&[row], true, ASKED, Load::Idle);
-        let (stat, is_skipped, failure) = match how {
-            Arrival::Done(stat) => (stat, false, None),
-            Arrival::Skipped(stat) => (stat, true, None),
-            Arrival::Failed(message) => (DiffStat::default(), false, Some(message)),
+        let (stat, failure) = match how {
+            Arrival::Done(stat) => (stat, None),
+            Arrival::Failed(message) => (DiffStat::default(), Some(message)),
         };
         let rows = vec![(row.storage_key.clone(), row.number, row.revision.clone())];
-        stats.store(rows, &[(row.number, stat)], is_skipped, failure);
+        stats.store(rows, &[(row.number, stat)], failure);
     }
 
     fn row(kind: ProviderKind, has_token: bool, listed: DiffStat) -> StatRow {
@@ -718,30 +681,35 @@ mod tests {
         assert!((bar_fraction(1552) - 0.863).abs() < 0.01, "{}", bar_fraction(1552));
     }
 
+    /// Every row with a token is counted on its own, on every platform and whatever its size; only
+    /// anonymous GitHub and GitLab rows wait for "Count lines" (module doc).
     #[test]
-    fn listed_counts_show_at_once_and_others_follow_the_platforms_plan() {
+    fn rows_are_counted_on_their_own_except_anonymous_github_and_gitlab() {
         let stats = DiffStats::default();
         let listed = DiffStat::new(10, 2, 3);
         assert_eq!(stats.shown(&row(ProviderKind::GitHub, true, listed)), Shown::Counted(listed));
         assert!(!stats.is_due(&row(ProviderKind::GitHub, true, listed)), "nothing to ask");
-        assert_eq!(
-            stats.shown(&row(ProviderKind::GitLab, true, DiffStat::default())),
-            Shown::Counting,
-            "a token batches on its own"
-        );
-        assert!(matches!(
-            stats.shown(&row(ProviderKind::GitLab, false, DiffStat::default())),
-            Shown::Uncounted { files: None, .. }
-        ));
-        assert!(matches!(
-            stats.shown(&row(ProviderKind::GitHub, true, DiffStat::default())),
-            Shown::Uncounted { .. }
-        ));
-        assert_eq!(
-            stats.shown(&row(ProviderKind::AzureDevOps, false, DiffStat::default())),
-            Shown::Counting,
-            "a mirror may count for free"
-        );
+        for kind in [
+            ProviderKind::GitHub,
+            ProviderKind::GitLab,
+            ProviderKind::AzureDevOps,
+            ProviderKind::GitBucket,
+        ] {
+            let with_token = row(kind, true, DiffStat::default());
+            assert_eq!(stats.shown(&with_token), Shown::Counting, "{kind:?} with a token");
+            assert_ne!(plan(&with_token), Plan::OnRequest, "{kind:?} with a token");
+        }
+        for kind in [ProviderKind::AzureDevOps, ProviderKind::GitBucket] {
+            let anonymous = row(kind, false, DiffStat::default());
+            assert_eq!(stats.shown(&anonymous), Shown::Counting, "{kind:?} counts from git");
+        }
+        for kind in [ProviderKind::GitHub, ProviderKind::GitLab] {
+            let anonymous = row(kind, false, DiffStat::default());
+            assert!(
+                matches!(stats.shown(&anonymous), Shown::Uncounted { files: None, .. }),
+                "anonymous {kind:?} waits for Count lines"
+            );
+        }
     }
 
     #[test]
@@ -755,19 +723,12 @@ mod tests {
         assert_eq!(stats.shown(&pushed), Shown::Counting, "a new head never shows the old numbers");
         assert!(stats.is_due(&pushed));
 
-        let files_only = StatRow { kind: ProviderKind::AzureDevOps, ..counted };
-        let forty_files = DiffStat { lines: None, files: Some(40) };
-        arrived(&mut stats, &files_only, Arrival::Skipped(forty_files));
+        let azure = StatRow { kind: ProviderKind::AzureDevOps, ..counted };
+        arrived(&mut stats, &azure, Arrival::Failed("offline"));
         assert!(
-            matches!(stats.shown(&files_only), Shown::Uncounted { files: Some(40), .. }),
-            "too many files to count on its own"
+            matches!(stats.shown(&azure), Shown::Uncounted { why, .. } if why.contains("offline"))
         );
-        assert!(!stats.is_due(&files_only), "a large pull request waits for Count lines");
-        arrived(&mut stats, &files_only, Arrival::Failed("offline"));
-        assert!(
-            matches!(stats.shown(&files_only), Shown::Uncounted { why, .. } if why.contains("offline"))
-        );
-        assert!(!stats.is_due(&files_only), "a failure is not retried on its own");
+        assert!(!stats.is_due(&azure), "a failure is not retried on its own");
     }
 
     /// Pushed while the old head was counted: the old head's answer leaves the new count running,
@@ -781,10 +742,10 @@ mod tests {
             |row: &StatRow| vec![(row.storage_key.clone(), row.number, row.revision.clone())];
         stats.start(&[&old], true, ASKED, Load::Idle);
         stats.start(&[&pushed], true, ASKED, Load::Idle);
-        stats.store(rows(&old), &[(7, DiffStat::new(5, 1, 2))], false, None);
+        stats.store(rows(&old), &[(7, DiffStat::new(5, 1, 2))], None);
         assert!(stats.is_running(&pushed));
         assert!(!stats.is_due(&pushed), "no second count for the new head");
-        stats.store(rows(&pushed), &[(7, DiffStat::new(9, 3, 4))], false, None);
+        stats.store(rows(&pushed), &[(7, DiffStat::new(9, 3, 4))], None);
         assert_eq!(stats.shown(&pushed), Shown::Counted(DiffStat::new(9, 3, 4)));
     }
 
@@ -793,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn favorites_are_counted_on_their_own_whatever_their_size() {
+    fn favorites_are_counted_on_their_own_without_a_token() {
         let mut stats = DiffStats::default();
         assert_eq!(
             stats.shown(&favorite(ProviderKind::GitLab, false)),
@@ -806,20 +767,15 @@ mod tests {
             Shown::Counting,
             "a REST row is asked for on its own"
         );
-        assert_eq!(plan(&favorite(ProviderKind::GitHub, true)), Plan::PerPullRequest);
-        assert_eq!(plan(&favorite(ProviderKind::AzureDevOps, true)), Plan::PerPullRequest);
+        assert_eq!(plan(&favorite(ProviderKind::GitHub, false)), Plan::PerPullRequest);
 
-        // Skipped as too large before the repository was starred: a favorite asks again, once.
-        let large = favorite(ProviderKind::AzureDevOps, true);
-        let forty_files = DiffStat { lines: None, files: Some(40) };
-        arrived(&mut stats, &large, Arrival::Skipped(forty_files));
-        assert!(stats.is_due(&large), "a favorite's lines are counted whatever the size");
+        let files_only = favorite(ProviderKind::GitLab, false);
+        arrived(&mut stats, &files_only, Arrival::Done(DiffStat { lines: None, files: Some(40) }));
         assert!(
-            !stats.is_due(&StatRow { is_favorite: false, ..large.clone() }),
-            "other rows keep Count lines"
+            matches!(stats.shown(&files_only), Shown::Uncounted { files: Some(40), .. }),
+            "the files of a platform that has not worked out the lines"
         );
-        arrived(&mut stats, &large, Arrival::Done(forty_files));
-        assert!(!stats.is_due(&large), "a platform that reported no lines is not asked again");
+        assert!(!stats.is_due(&files_only), "a platform that reported no lines is not asked again");
     }
 
     #[test]
@@ -913,7 +869,7 @@ mod tests {
         let detail =
             PullRequestDetail { summary: merged, ..cv_testkit::samples::detail("acme/app", 1) };
         let prepared = Prepared { key: key.clone(), detail, files: Arc::new(Vec::new()) };
-        let outcome = Outcome { stats: Vec::new(), prepared: Some(prepared), is_skipped: false };
+        let outcome = Outcome { stats: Vec::new(), prepared: Some(prepared) };
         let mut load = Load::Idle;
         load.start(&services.background, async move { Ok(outcome) });
         let row =

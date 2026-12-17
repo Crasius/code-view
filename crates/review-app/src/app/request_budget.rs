@@ -6,7 +6,7 @@
 //! prints a report per screen and endpoint. No network, no real token: the token below only ever
 //! reaches the mock.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -1331,45 +1331,40 @@ fn line_counts_are_one_graphql_request_per_project() {
 /// the time away and the stay keep 30 s or more clear of the next beat (ours).
 const REVISIT_STAY: f64 = 30.0;
 
-/// Azure DevOps lists no sizes, so the size column asks each pull request's iterations and the
-/// latest one's changes: for the rows on screen only, once per head commit, never while the window
-/// is inactive. 25 changed files are more than are counted from git on their own, so the rows
-/// show their files and "Count lines", and no mirror is made.
+/// Azure DevOps lists no sizes, so the size column counts each pull request's lines from git,
+/// whatever its size: for the rows on screen only, once per head commit, never while the window is
+/// inactive, and without asking for the iterations. The first count prepares the mirror the way
+/// the pull request's page does; every pull request here compares the same two commits, so the
+/// others count from the mirror.
 #[test]
-fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
+fn azure_devops_lines_are_counted_from_git_for_the_rows_on_screen() {
     let fixture = AzureFixture::new("azure-sizes");
     fixture.recorder.enter("listed");
     let mut harness = harness_for(fixture.paths.clone());
     wait_until_unsettled(&mut harness, "the pull request list", |harness| {
         has(harness, "Change 40")
     });
-    pump(&mut harness, 30.0);
+    // Each file of the fixture's head changes three lines and adds one.
+    wait_until_unsettled(&mut harness, "the counted lines of a large pull request", |harness| {
+        has(harness, "175 lines changed in 25 files: 100 added, 75 deleted")
+    });
+    wait_until_unsettled(&mut harness, "every row on screen counted", |harness| {
+        !has(harness, "Counting the lines of !")
+    });
     wait_background_idle_without_frames(&harness);
-    let listed = asked_pull_requests(&fixture.recorder, "listed");
-    let on_screen = uncounted_rows(&harness);
+    assert!(!has(&harness, "not counted"), "no row waits for Count lines");
     let endpoints = fixture.recorder.endpoints("listed");
     assert!(
-        !listed.is_empty() && listed.len() < AZURE_ROWS as usize,
-        "the rows on screen, not all {AZURE_ROWS}: {endpoints:?}"
+        !endpoints.keys().any(|endpoint| endpoint.contains("/iterations")),
+        "no iterations: {endpoints:?}"
     );
-    assert_eq!(
-        listed.keys().copied().collect::<BTreeSet<_>>(),
-        on_screen,
-        "every row on screen got its files, nothing else"
-    );
-    assert!(listed.values().all(|&asked| asked == 1), "once each: {listed:?}");
-    let changes =
-        "GET /north/Web/_apis/git/repositories/site/pullrequests/:id/iterations/:id/changes";
-    assert_eq!(
-        fixture.recorder.endpoints("listed").get(changes).copied(),
-        Some(listed.len()),
-        "and the latest iteration's changes"
-    );
+    let details = endpoints
+        .get("GET /north/Web/_apis/git/repositories/site/pullrequests/:id")
+        .copied()
+        .unwrap_or(0);
     assert!(
-        !fixture.paths.mirrors_dir().exists()
-            || std::fs::read_dir(fixture.paths.mirrors_dir())
-                .is_ok_and(|mut dir| dir.next().is_none()),
-        "no mirror for large pull requests"
+        details >= 1 && details < AZURE_ROWS as usize,
+        "the rows on screen prepare their page, not all {AZURE_ROWS}: {endpoints:?}"
     );
 
     set_minimized(&mut harness, true);
@@ -1388,22 +1383,13 @@ fn azure_devops_sizes_are_asked_for_the_rows_on_screen() {
     );
     assert!(has(&harness, "Counting the lines of !"), "rows that scrolled in wait in place");
 
-    // Visible again, though not focused: the sizes are asked (rule 1 counts a visible window).
-    fixture.recorder.enter("visible");
+    // Visible again, though not focused: the rows are counted (rule 1 counts a visible window).
     set_minimized(&mut harness, false);
     set_focus(&mut harness, false);
-    pump(&mut harness, 30.0);
-    wait_background_idle_without_frames(&harness);
-    let visible = asked_pull_requests(&fixture.recorder, "visible");
-    assert!(!visible.is_empty(), "the rows that scrolled in are asked once the window shows");
-    assert!(
-        visible.keys().all(|number| !listed.contains_key(number)),
-        "counted rows are not asked again: {visible:?}"
-    );
-    assert!(
-        visible.keys().copied().collect::<BTreeSet<_>>().is_subset(&uncounted_rows(&harness)),
-        "only rows on screen: {visible:?}"
-    );
+    wait_until_unsettled(&mut harness, "the rows that scrolled in counted", |harness| {
+        !has(harness, "Counting the lines of !")
+    });
+    assert!(!has(&harness, "not counted"), "no row waits for Count lines");
     set_focus(&mut harness, true);
     assert_azure_revisit_asks_nothing(&mut harness, &fixture.recorder);
 }
@@ -1442,68 +1428,6 @@ fn assert_azure_revisit_asks_nothing(harness: &mut Harness<'_, ReviewApp>, recor
     let relisted = revisit.get(listing).copied().unwrap_or(0);
     assert_eq!(relisted, 0, "the kept list is current: {revisit:?}");
     assert_eq!(recorder.count("revisit"), 0, "nor any file: {revisit:?}");
-}
-
-/// Favorites count their lines whatever their size. The starred repository's pull requests change
-/// 25 files, more than are counted on their own (the test above keeps "Count lines" for them while
-/// nothing is starred), and are counted from git all the same, without asking for their iterations:
-/// the mirror's file list counts the files too. Only rows on screen are counted.
-#[test]
-fn favorites_always_count_their_lines() {
-    let fixture = AzureFixture::with_git("azure-favorites");
-    fixture.star_the_repository();
-    fixture.recorder.enter("listed");
-    let mut harness = harness_for(fixture.paths.clone());
-    wait_until_unsettled(&mut harness, "the Favorites card", |harness| {
-        has(harness, "Favorites (1 repository), 40 pull requests, expanded")
-    });
-    // Each file of the fixture's head changes three lines and adds one.
-    wait_until_unsettled(&mut harness, "the counted lines of a large favorite", |harness| {
-        has(harness, "175 lines changed in 25 files: 100 added, 75 deleted")
-    });
-    wait_until_unsettled(&mut harness, "every favorite on screen counted", |harness| {
-        !has(harness, "Counting the lines of !")
-    });
-    wait_background_idle_without_frames(&harness);
-    assert!(!has(&harness, "not counted"), "no favorite waits for Count lines");
-    let endpoints = fixture.recorder.endpoints("listed");
-    assert!(
-        !endpoints
-            .contains_key("GET /north/Web/_apis/git/repositories/site/pullrequests/:id/iterations"),
-        "{endpoints:?}"
-    );
-    let details = endpoints
-        .get("GET /north/Web/_apis/git/repositories/site/pullrequests/:id")
-        .copied()
-        .unwrap_or(0);
-    assert!(
-        details >= 1 && details < AZURE_ROWS as usize,
-        "the rows on screen prepare their page, not all {AZURE_ROWS}: {endpoints:?}"
-    );
-}
-
-/// How often each Azure DevOps pull request's iterations were asked for in `phase`.
-fn asked_pull_requests(recorder: &Recorder, phase: &str) -> BTreeMap<u64, usize> {
-    let mut asked = BTreeMap::new();
-    for path in recorder.details(|hit, _| hit == phase) {
-        let number = path
-            .strip_prefix(AZURE_PULL_REQUESTS)
-            .and_then(|rest| rest.strip_suffix("/iterations"))
-            .and_then(|number| number.parse().ok());
-        if let Some(number) = number {
-            *asked.entry(number).or_default() += 1;
-        }
-    }
-    asked
-}
-
-/// The Azure DevOps rows on screen whose size column shows files without lines.
-fn uncounted_rows(harness: &Harness<'_, ReviewApp>) -> BTreeSet<u64> {
-    (1..=AZURE_ROWS)
-        .filter(|number| {
-            harness.query_by_label(&format!("Lines of !{number} not counted")).is_some()
-        })
-        .collect()
 }
 
 /// The git fetches of [`drive_scenario`]'s page steps.
@@ -2123,7 +2047,7 @@ fn harness_for(paths: AppPaths) -> Harness<'static, ReviewApp> {
 }
 
 const AZURE_ROWS: u64 = 40;
-/// Changed files of each Azure DevOps pull request: more than are counted from git on their own.
+/// Changed files of each Azure DevOps pull request.
 const AZURE_FILES: usize = 25;
 const AZURE_PULL_REQUESTS: &str = "/north/Web/_apis/git/repositories/site/pullrequests/";
 
@@ -2132,29 +2056,18 @@ struct AzureFixture {
     _host: MockHost,
     recorder: Arc<Recorder>,
     paths: AppPaths,
-    connection_id: String,
     _scratch: ScratchDir,
 }
 
 impl AzureFixture {
+    /// Its repository `north/Web/site` is served over git's smart HTTP protocol, every pull request
+    /// changing [`AZURE_FILES`] files of the same two commits.
     fn new(name: &str) -> Self {
-        Self::build(name, false)
-    }
-
-    /// [`Self::new`] whose repository `north/Web/site` is served over git's smart HTTP protocol,
-    /// every pull request changing [`AZURE_FILES`] files of the same two commits.
-    fn with_git(name: &str) -> Self {
-        Self::build(name, true)
-    }
-
-    fn build(name: &str, has_git: bool) -> Self {
         let scratch = ScratchDir::new(&format!("budget-{name}"));
-        let git = has_git.then(|| {
-            let project_root = scratch.path().join("git");
-            let (_, base, head) =
-                build_repository(&project_root.join("north/Web/_git/site"), AZURE_FILES);
-            AzureGit { project_root, base, head }
-        });
+        let project_root = scratch.path().join("git");
+        let (_, base, head) =
+            build_repository(&project_root.join("north/Web/_git/site"), AZURE_FILES);
+        let git = AzureGit { project_root, base, head };
         let recorder = Arc::new(Recorder::default());
         let host = MockHost::start(|_| MockAzure { recorder: recorder.clone(), git });
         let connection_id = format!("budget-{name}");
@@ -2165,21 +2078,12 @@ impl AzureFixture {
             ..samples::connection(&connection_id, ProviderKind::AzureDevOps, &host.uri())
         };
         let paths = saved_paths(&scratch, &[connection]);
-        Self { _host: host, recorder, paths, connection_id, _scratch: scratch }
-    }
-
-    /// Stars `north/Web/site` before the app starts.
-    fn star_the_repository(&self) {
-        let mut settings = AppSettings::load(&self.paths.settings_file()).expect("no settings yet");
-        settings.favorites.toggle(&self.connection_id, AZURE_REPOSITORY);
-        settings.save(&self.paths.settings_file()).expect("save the favorite");
+        Self { _host: host, recorder, paths, _scratch: scratch }
     }
 }
 
-const AZURE_REPOSITORY: &str = "north/Web/site";
-
-/// The repository behind [`AzureFixture::with_git`]: `{project_root}/north/Web/_git/site`, and the
-/// two commits every pull request compares.
+/// The repository behind [`AzureFixture`]: `{project_root}/north/Web/_git/site`, and the two
+/// commits every pull request compares.
 struct AzureGit {
     project_root: PathBuf,
     base: String,
@@ -2187,20 +2091,19 @@ struct AzureGit {
 }
 
 /// A scripted Azure DevOps REST API 7.1: [`AZURE_ROWS`] active pull requests of `north/Web/site`
-/// (paged by `$top`/`$skip`, in the organization's listing and the repository's), each with one
-/// iteration of [`AZURE_FILES`] changed files and a passed build policy, and the repository; with
-/// `git`, also their details.
+/// (paged by `$top`/`$skip`, in the organization's listing and the repository's) and their
+/// details, each with a passed build policy, the repository, and its git.
 struct MockAzure {
     recorder: Arc<Recorder>,
-    git: Option<AzureGit>,
+    git: AzureGit,
 }
 
 impl Respond for MockAzure {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let path = request.url.path().to_owned();
         self.recorder.record(format!("{} {}", request.method, template(&path)), path.clone());
-        if let Some(git) = self.git.as_ref().filter(|_| path.starts_with("/north/Web/_git/")) {
-            return super::github_mock::SmartGit { project_root: git.project_root.clone() }
+        if path.starts_with("/north/Web/_git/") {
+            return super::github_mock::SmartGit { project_root: self.git.project_root.clone() }
                 .respond(request);
         }
         let param = |name: &str| {
@@ -2210,48 +2113,32 @@ impl Respond for MockAzure {
                 .find(|(key, _)| key == name)
                 .and_then(|(_, value)| value.parse::<usize>().ok())
         };
-        let pull_request = path
-            .strip_prefix(AZURE_PULL_REQUESTS)
-            .and_then(|rest| rest.split_once('/'))
-            .map(|(_, rest)| rest);
-        let row = |id: u64| azure_pull_request(id, self.git.as_ref());
+        let row = |id: u64| azure_pull_request(id, &self.git);
         // A pull request's detail: what preparing its page (and counting it from git) reads first.
-        if let Some(number) = path
-            .strip_prefix(AZURE_PULL_REQUESTS)
-            .and_then(|number| number.parse::<u64>().ok())
-            .filter(|_| self.git.is_some())
+        if let Some(number) =
+            path.strip_prefix(AZURE_PULL_REQUESTS).and_then(|number| number.parse::<u64>().ok())
         {
             return ResponseTemplate::new(200).set_body_json(row(number));
         }
-        let body = match (path.as_str(), pull_request) {
-            ("/north/_apis/connectionData", _) => {
+        let body = match path.as_str() {
+            "/north/_apis/connectionData" => {
                 json!({ "authenticatedUser": { "id": "me-id", "providerDisplayName": "Ada" } })
             }
-            (
-                "/north/_apis/git/pullrequests"
-                | "/north/Web/_apis/git/repositories/site/pullrequests",
-                _,
-            ) => {
+            "/north/_apis/git/pullrequests"
+            | "/north/Web/_apis/git/repositories/site/pullrequests" => {
                 let (skip, top) = (param("$skip").unwrap_or(0), param("$top").unwrap_or(100));
                 let rows: Vec<Value> =
                     (1..=AZURE_ROWS).rev().map(row).skip(skip).take(top).collect();
                 json!({ "count": rows.len(), "value": rows })
             }
-            ("/north/Web/_apis/git/repositories/site", _) => {
+            "/north/Web/_apis/git/repositories/site" => {
                 json!({ "id": "site-id", "name": "site", "project": { "id": "web-id", "name": "Web" } })
             }
             // The list rows' checks: one passed build policy each.
-            ("/north/Web/_apis/policy/evaluations", _) => json!({ "count": 1, "value": [{
+            "/north/Web/_apis/policy/evaluations" => json!({ "count": 1, "value": [{
                 "status": "approved",
                 "configuration": { "isBlocking": true, "isEnabled": true, "type": { "displayName": "Build" } }
             }] }),
-            (_, Some("iterations")) => json!({ "count": 1, "value": [{ "id": 1 }] }),
-            (_, Some("iterations/1/changes")) => {
-                let entries: Vec<Value> = (1..=AZURE_FILES)
-                    .map(|index| json!({ "changeTrackingId": index, "changeId": index, "item": { "path": format!("/src/f{index}.rs") }, "changeType": "edit" }))
-                    .collect();
-                json!({ "changeEntries": entries })
-            }
             _ => {
                 return ResponseTemplate::new(404).set_body_json(json!({ "message": "Not found" }));
             }
@@ -2260,21 +2147,17 @@ impl Respond for MockAzure {
     }
 }
 
-/// An active pull request of `north/Web/site`; higher numbers are newer. With `git` it compares
-/// that repository's two commits, else made-up ones.
-fn azure_pull_request(id: u64, git: Option<&AzureGit>) -> Value {
-    let (base, head) = git.map_or_else(
-        || (format!("{:040x}", 1_000_000), format!("{id:040x}")),
-        |git| (git.base.clone(), git.head.clone()),
-    );
+/// An active pull request of `north/Web/site` comparing the repository's two commits; higher
+/// numbers are newer.
+fn azure_pull_request(id: u64, git: &AzureGit) -> Value {
     json!({
         "pullRequestId": id, "status": "active", "title": format!("Change {id}"),
         "repository": { "id": "site-id", "name": "site", "project": { "id": "web-id", "name": "Web" } },
         "createdBy": { "id": "author", "displayName": "Grace" },
         "creationDate": format!("2026-10-10T{:02}:{:02}:00Z", id / 60, id % 60),
         "sourceRefName": format!("refs/heads/feature/{id}"), "targetRefName": "refs/heads/main",
-        "lastMergeSourceCommit": { "commitId": head },
-        "lastMergeTargetCommit": { "commitId": base },
+        "lastMergeSourceCommit": { "commitId": git.head },
+        "lastMergeTargetCommit": { "commitId": git.base },
         "reviewers": [],
     })
 }

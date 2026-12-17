@@ -427,39 +427,6 @@ async fn the_users_part_of_one_repository_is_that_repositorys_listing() {
     }
 }
 
-/// A row's changed files: the iterations (without their commits), then the latest iteration's
-/// changes against the common commit, folders left out. Two requests, no line counts.
-#[tokio::test]
-async fn diff_stats_count_the_latest_iterations_changed_files() {
-    let server = MockServer::start().await;
-    let pull_request = "/north/Web/_apis/git/repositories/site/pullrequests/11";
-    Mock::given(method("GET"))
-        .and(path(format!("{pull_request}/iterations")))
-        .and(query_param("includeCommits", "false"))
-        .and(header("authorization", AUTHORIZATION))
-        .respond_with(page(&[json!({ "id": 1 }), json!({ "id": 3 }), json!({ "id": 2 })]))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let entries: Vec<Value> = (1..=4)
-        .map(|index| json!({ "changeTrackingId": index, "changeId": index, "item": { "path": format!("/src/f{index}.rs") }, "changeType": "edit" }))
-        .chain(std::iter::once(json!({ "changeTrackingId": 9, "changeId": 9, "item": { "path": "/src", "isFolder": true }, "changeType": "add" })))
-        .collect();
-    Mock::given(method("GET"))
-        .and(path(format!("{pull_request}/iterations/3/changes")))
-        .and(query_param("$top", "2000"))
-        .and(query_param("$skip", "0"))
-        .and(query_param_is_missing("$compareTo"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "changeEntries": entries })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let provider = provider(&server, &["north"], Some(TOKEN));
-
-    let stats = provider.diff_stats("north/Web/site", &[11]).await.expect("diff stats");
-    assert_eq!(stats, [(11, review_core::DiffStat { lines: None, files: Some(4) })]);
-}
-
 /// The policy evaluations name a pull request by its project's GUID: one repository lookup per
 /// project finds it and is kept for later row requests.
 #[tokio::test]

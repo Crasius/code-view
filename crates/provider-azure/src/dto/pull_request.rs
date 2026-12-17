@@ -118,7 +118,7 @@ impl PullRequest {
             reviewers: self.reviewers.iter().map(ReviewerRef::to_reviewer).collect(),
             // Build and status checks need a request per pull request; the list leaves them out.
             checks: None,
-            // No line counts anywhere in the API; the changed files are a request per pull request.
+            // No line counts anywhere in the API; they come from git (`cv_services::diff_stats`).
             diff_stat: DiffStat::default(),
             head_sha: self.last_merge_source_commit.as_ref().map(|commit| commit.commit_id.clone()),
             target_sha: self

@@ -64,22 +64,6 @@ pub(crate) const CHANGES_PAGE_SIZE: u32 = 2000;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChangeItem {
     pub path: Option<String>,
-    /// `blob` for files, `tree` for folders; often left out for files.
-    pub git_object_type: Option<String>,
-    #[serde(default)]
-    pub is_folder: bool,
-}
-
-impl ChangeItem {
-    fn is_file(&self) -> bool {
-        !self.is_folder && self.git_object_type.as_deref() != Some("tree")
-    }
-}
-
-/// Changed files among `entries`, folders left out.
-pub(crate) fn count_files(entries: &[ChangeEntry]) -> u64 {
-    entries.iter().filter(|entry| entry.item.as_ref().is_none_or(ChangeItem::is_file)).count()
-        as u64
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,20 +134,5 @@ mod tests {
             find_change_tracking_id(&changes.change_entries, &anchor("missing", None)),
             None
         );
-    }
-
-    #[test]
-    fn counts_changed_files_without_folders() {
-        let changes: IterationChanges = serde_json::from_str(
-            r#"{"changeEntries":[
-                {"changeTrackingId":1,"changeId":1,"item":{"objectId":"a","path":"/README.md"},"changeType":"edit"},
-                {"changeTrackingId":2,"changeId":2,"item":{"path":"/docs","gitObjectType":"tree","isFolder":true},"changeType":"add"},
-                {"changeTrackingId":3,"changeId":3,"item":{"path":"/docs/guide.md","gitObjectType":"blob"},"changeType":"add"},
-                {"changeTrackingId":4,"changeId":4,"item":{"path":"/old.rs"},"originalPath":"/old.rs","changeType":"delete"}
-            ]}"#,
-        )
-        .unwrap();
-        assert_eq!(count_files(&changes.change_entries), 3);
-        assert_eq!(changes.next_skip, None, "one page holds them all");
     }
 }
