@@ -20,8 +20,7 @@ outcome below holds after a change to one of them.
 - Members inherit version, edition and `rust-version` from the workspace, set `publish = false` and
   `lints.workspace = true`. `rust-version` is the pinned toolchain's version.
 - `Cargo.lock` is committed; a pipeline cargo call runs with `--locked`. Why: CI then builds what ran locally.
-- Build output stays in the one git-ignored `target/` at the root; never a target dir set elsewhere. Why: a parked
-  worktree slot keeps only the seed folders of the stack file, so output elsewhere starts cold in every task.
+- Keep git-ignored `target/` output local to the checkout. Reuse it at the same path. On an idle copy with reliable access times, `cargo sweep --time 7` and `cargo sweep --installed` can reclaim old builds when cargo-sweep is installed.
 - `[profile.dev]` sets `debug = "line-tables-only"`, `[profile.dev.package."*"]` `debug = false`. Why: full debug
   info is most of `target/`; backtraces keep file and line, and nobody steps through dependencies.
 
@@ -48,12 +47,7 @@ outcome below holds after a change to one of them.
   each with a reason that names the way out.
 
 ## The check
-- `scripts/stacks/rust.json` gives `scripts/check.sh` the Rust step: its paths, the root files that check
-  everything, a scoped and an `--all` command, and `target` as seed path. Its `all` list also holds the check
-  script and the stack file itself. Why: a change to the check then runs the whole check, not nothing.
-- The seed entry's `trim` runs `cargo sweep --time "$FLOW_IDLE_DAYS"` and `cargo sweep --installed` when `cargo-sweep`
-  is on PATH, else deletes `target/*/incremental/*` folders untouched that long. Why: cargo never deletes stale
-  artifacts, incremental sessions or an old toolchain's output; land trims right after its check, so the build stays warm.
+- `sh scripts/check-rust.sh --files <list> --dependents --base <rev>` covers affected owners and consumers. Use `--all --base <rev>` for workspace inputs, CI tooling or changes to the check and its test selection.
 - Steps: format check, clippy on all targets with `-D warnings`, the test build, the tests. A warning, a format
   difference or a failing test fails. Every step runs after one failed, and the summary names each failed step.
   The script prints the packages it checks. Exit 0 passed or nothing to check, 1 a step failed, 2 usage error.
@@ -67,12 +61,11 @@ outcome below holds after a change to one of them.
 - Format takes the edition of each file's package from `cargo metadata`, which inherits it from the workspace
   manifest; never a second copy in the script. Why: a copy keeps the old edition after a bump, and editions parse
   differently (`gen` is a keyword from 2024).
-- The script takes `--all` or `--files <list> [--dependents]` and the arguments of the stack file. With `CI=true`
+- The script takes `--all` or `--files <list> [--dependents]` with an optional `--base <rev>`. With `CI=true`
   every cargo call adds `--locked`.
 
 ## Pipeline (the project's own, rule `ci`)
-- The Rust job runs the check script with the change set's scope: the same check as the local one, never a copy
-  of its steps.
+- Apply the same coverage to affected packages with locked dependencies.
 - The image is the official Rust image pinned by digest; the job installs the pinned toolchain when the image lacks it.
 - `CARGO_HOME` lies in the project folder, so the cache reaches it; `CARGO_INCREMENTAL=0`, since a CI build starts clean.
 - The cache holds only `registry/index`, `registry/cache` and `git/db` of that Cargo home, keyed by `Cargo.lock`.

@@ -43,7 +43,7 @@ A missing answer to protects, fails on or missed by means no test. A seam means 
 - The clock is injected. A test that depends on real time or machine load is repaired or deleted, never retried.
 - Property tests use fixed seeds and small sample sets.
 - Tests share one host where the stack allows it. Why: a private stack per test class multiplies the run time.
-- Tests use their own processes, ports and temp folders (`.agents/rules/execution.md`). `check.sh` decides what runs locally; CI runs the full set.
+- Tests use their own processes, ports and temp folders (`.agents/rules/execution.md`). Choose evidence for the affected behavior and its consumers ([scope](../../../guides/checks.md)).
 
 ## Architecture tests
 - A product keeps its architecture tests: dependency direction, layer boundaries and slice cycles. They run in seconds and are the only guard of direction inside one assembly or package. A test diet may reshape them; it never removes a boundary.

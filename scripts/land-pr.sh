@@ -3,12 +3,12 @@
 #
 #   sh scripts/land-pr.sh <number>
 #
-# Fetches refs/pull/<number>/head from the remote 'github', takes a worktree slot for the task pr-<number>
-# from main with scripts/worktree.sh (which builds nothing) and merges the pull request head into it with
+# Fetches refs/pull/<number>/head from the remote 'github', creates an isolated checkout for the task pr-<number>
+# from main and merges the pull request head into it with
 # a merge commit, then prints the pull request's commits and changed files and stops. It builds
 # nothing, never pushes and never touches main: pull request code is untrusted until it is read
-# (AGENTS.md, Work). The lead reads the diff and lands pr-<number> with scripts/land.sh, which checks
-# it and merges it through a merge request (rule git-flow, Pull requests from GitHub). Only a merge that keeps the pull
+# (AGENTS.md, Work). The lead reads the diff, checks the result and opens a GitLab request
+# (rule git-flow, Pull requests from GitHub). Only a merge that keeps the pull
 # request's commits lets GitHub mark it merged once main reaches the mirror, so no squash, no rebase.
 
 set -u
@@ -32,13 +32,12 @@ esac
 remote=github
 base=main
 name="pr-$number"
-scripts=$(cd "$(dirname "$0")" && pwd) || die "cannot find the scripts folder"
 
 common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "not inside a git repository"
 main=$(dirname "$common")
 git -C "$main" remote get-url "$remote" >/dev/null 2>&1 || die "no remote '$remote' (rule git-flow: the public GitHub mirror)"
 git -C "$main" show-ref --verify --quiet "refs/heads/$base" || die "no branch '$base'"
-git -C "$main" show-ref --verify --quiet "refs/heads/$name" && die "branch '$name' exists; finish or remove it first (sh scripts/worktree.sh drop $name)"
+git -C "$main" show-ref --verify --quiet "refs/heads/$name" && die "branch '$name' exists; inspect that import before continuing"
 
 # The head goes to a private ref first, so that a missing pull request stops before any worktree
 # exists. The merge below keeps the commit reachable from pr-<number>, so the ref is dropped again.
@@ -47,10 +46,10 @@ git -C "$main" fetch --no-tags "$remote" "+refs/pull/$number/head:$ref" || die "
 head=$(git -C "$main" rev-parse --verify --quiet "$ref^{commit}") || die "fetched no commit for pull request #$number"
 git -C "$main" update-ref -d "$ref"
 
-# worktree.sh new builds nothing: the pull request's code must not build before anyone read it.
-made=$(sh "$scripts/worktree.sh" new "$name" --base "$base") || die "scripts/worktree.sh new $name failed"
-path=$(printf '%s\n' "$made" | tail -n 1)
-[ -d "$path" ] || die "worktree.sh printed no worktree folder"
+# A dedicated path keeps unreviewed sources away from trusted outputs.
+path="${main}-wt/$name"
+[ ! -e "$path" ] && [ ! -L "$path" ] || die "path already exists: $path"
+git -C "$main" -c core.hooksPath=/dev/null worktree add --no-track -b "$name" "$path" "$base" || die "cannot create $path"
 
 # No hooks: a hooks path that points into the checkout would run the pull request's own scripts.
 if ! git -C "$path" -c core.hooksPath=/dev/null merge --no-ff --no-edit -m "Merge GitHub pull request #$number" "$head"; then
@@ -75,4 +74,4 @@ fi
 printf '\nNothing was built. Next (rule git-flow, Pull requests from GitHub):\n'
 printf '  1. Read the whole diff: git -C %s diff %s HEAD\n' "$path" "$base"
 printf '  2. Check the CLA statement in the pull request description.\n'
-printf '  3. Land it: sh scripts/land.sh %s --title "<what it brings> (GitHub #%s)"\n' "$name" "$number"
+printf '  3. Verify %s and merge via GitLab without squash (GitHub #%s).\n' "$name" "$number"
