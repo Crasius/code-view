@@ -58,7 +58,7 @@ use self::model::{Document, Marks, Pos, Selection};
 use self::serialize::InlineCache;
 use crate::markdown_editor::PullRequestContext;
 use crate::markdown_editor::toolbar_layout::{
-    framed, text_area_heights, text_area_scroll, toolbar_row,
+    framed, resize_grip, text_area_heights, text_area_scroll, toolbar_row,
 };
 
 /// How one rich editor looks and behaves.
@@ -72,6 +72,8 @@ pub(crate) struct RichOptions<'a> {
     pub min_rows: usize,
     pub grab_focus: bool,
     pub is_enabled: bool,
+    /// The text area has a grip that sets its height (`toolbar_layout::resize_grip`).
+    pub is_resizable: bool,
 }
 
 /// What one frame of the editor did.
@@ -119,9 +121,11 @@ pub(crate) fn show_with(
         if clicked.is_some() {
             ui.memory_mut(|memory| memory.request_focus(text_id));
         }
-        let (min_height, max_height) = text_area_heights(ui.ctx(), options.min_rows);
-        text_area_scroll(id.with("rich_scroll"), max_height)
-            .show_viewport(ui, |ui, viewport| {
+        let (min_height, max_height) =
+            text_area_heights(ui.ctx(), options.min_rows, options.is_resizable);
+        let shown = text_area_scroll(id.with("rich_scroll"), max_height).show_viewport(
+            ui,
+            |ui, viewport| {
                 let body = view::Body {
                     text_id,
                     options,
@@ -130,8 +134,12 @@ pub(crate) fn show_with(
                     min_height,
                 };
                 body.show(ui, &mut state, clicked)
-            })
-            .inner
+            },
+        );
+        if options.is_resizable {
+            resize_grip(ui, id, &shown);
+        }
+        shown.inner
     });
     let mut is_changed = state.version != state.written;
     let context =

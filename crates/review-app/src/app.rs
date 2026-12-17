@@ -534,6 +534,19 @@ impl ReviewApp {
         list_pages::catch_up(ctx, route, services, pages);
     }
 
+    /// Saves what a composer chose this frame: the editor its platform's comments open in (its
+    /// mode switch) and the description editor's height (its grip, dragged or reset).
+    fn save_composer_choices(&mut self, ctx: &egui::Context) {
+        if let Some(editors) = markdown_editor::take_chosen_editors(ctx) {
+            self.services.settings.comment_editors = editors;
+            self.services.save_settings();
+        }
+        if let Some(chosen) = markdown_editor::take_chosen_height(ctx) {
+            self.services.settings.panes.description_editor = chosen.0;
+            self.services.save_settings();
+        }
+    }
+
     /// The pages the route does not show keep their lists and the lists tick, unless `App::logic`
     /// ticked them in this pass (`list_pages::end_frame`).
     fn end_lists_frame(&mut self, ctx: &egui::Context) {
@@ -803,6 +816,7 @@ impl eframe::App for ReviewApp {
         }
         self.prepare_page(&ctx);
         markdown_editor::publish_editors(&ctx, self.services.settings.comment_editors);
+        markdown_editor::publish_height(&ctx, self.services.settings.panes.description_editor);
         let now = ctx.input(|input| input.time);
         let opacity =
             self.page_entered_at.map_or(1.0, |entered| motion::entrance(&ctx, now - entered));
@@ -816,11 +830,7 @@ impl eframe::App for ReviewApp {
         if let Some(connection_id) = self.settings.take_removed_connection() {
             self.forget_connection(&connection_id);
         }
-        // A composer's mode switch chose the editor its platform's comments open in.
-        if let Some(editors) = markdown_editor::take_chosen_editors(&ctx) {
-            self.services.settings.comment_editors = editors;
-            self.services.save_settings();
-        }
+        self.save_composer_choices(&ctx);
         self.end_lists_frame(&ctx);
         self.services.image_clipboard.update(&ctx, &mut self.services.toasts);
         self.services.toasts.show(&ctx);

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use cv_base::theme;
-use cv_testkit::Clicks;
+use cv_testkit::{Clicks, Drags};
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Id, Key, Modifiers};
 use egui_kittest::Harness;
@@ -570,5 +570,77 @@ fn a_column_without_height_keeps_the_text_area_at_its_rows() {
     for editors in [MARKDOWN, CommentEditors::default()] {
         let height = in_flat_column(editors);
         assert!(height > rows, "{editors:?}: the editor took {height}, its rows need {rows}");
+    }
+}
+
+/// A resizable composer and the height its text area took.
+fn resizable(editors: CommentEditors) -> Harness<'static, (String, f32)> {
+    let mut harness = Harness::builder()
+        .with_size([900.0, 700.0])
+        .with_max_steps(400)
+        .with_step_dt(1.0 / 60.0)
+        .with_context_setup(theme::fonts::install)
+        .build_ui_state(
+            move |ui, (text, height): &mut (String, f32)| {
+                theme::activate(ui.ctx(), ThemePreference::Light);
+                super::publish_editors(ui.ctx(), editors);
+                let options = Options {
+                    min_rows: 8,
+                    platform: Some(ProviderKind::GitHub),
+                    is_resizable: true,
+                    ..Options::default()
+                };
+                show(ui, Id::unique("description"), text, &options);
+                *height = ui.min_rect().height();
+            },
+            ("Short.".to_owned(), 0.0),
+        );
+    harness.run_steps(3);
+    harness
+}
+
+#[test]
+fn the_grip_sets_the_text_area_height_and_a_double_click_resets_it() {
+    for editors in [MARKDOWN, CommentEditors::default()] {
+        let mut harness = resizable(editors);
+        let grown = harness.state().1;
+        let grip =
+            harness.get_by_role_and_label(Role::Splitter, "Resize text area").rect().center();
+        harness.drag(grip, grip + egui::vec2(0.0, 120.0), 2);
+        let chosen = super::take_chosen_height(&harness.ctx);
+        let height = chosen
+            .and_then(|chosen| chosen.0)
+            .unwrap_or_else(|| panic!("{editors:?}: no height chosen"));
+        // The app saves it and publishes it from then on.
+        super::publish_height(&harness.ctx, Some(height));
+        harness.run_steps(2);
+        assert!(
+            (harness.state().1 - (grown + 120.0)).abs() < 2.0,
+            "{editors:?}: {grown} to {}",
+            harness.state().1
+        );
+        let grip =
+            harness.get_by_role_and_label(Role::Splitter, "Resize text area").rect().center();
+        harness.hover_at(grip);
+        harness.step();
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                harness.event(Event::PointerButton {
+                    pos: grip,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            harness.step();
+        }
+        assert_eq!(
+            super::take_chosen_height(&harness.ctx),
+            Some(super::ChosenHeight(None)),
+            "{editors:?}: reset"
+        );
+        super::publish_height(&harness.ctx, None);
+        harness.run_steps(2);
+        assert!((harness.state().1 - grown).abs() < 2.0, "{editors:?}: back to {grown}");
     }
 }

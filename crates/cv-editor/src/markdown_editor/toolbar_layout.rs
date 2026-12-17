@@ -1,13 +1,19 @@
 //! What the Markdown and the rich editor share, so they look the same: the frame (`framed`: the
 //! surface card and its focus border), the toolbar row on top of it with the hairline under it
-//! (`toolbar_row`), the text area's heights (`text_area_heights`) and margin, and the formatting
+//! (`toolbar_row`), the text area's heights (`text_area_heights`), margin and resize grip
+//! (`resize_grip`), and the formatting
 //! toolbar itself (its buttons, gaps, hairline dividers between groups, which groups fit the row
 //! and the "More formatting" menu for the rest). Each editor brings its own item tables, active
 //! state and scrolling body.
 
+use std::ops::RangeInclusive;
+
 use cv_base::theme::{self, icons, motion, style};
+use cv_widgets::splitter::Splitter;
 use cv_widgets::{focus, glyph, row};
 use egui::{Align2, Color32, Margin, Sense, Stroke, Ui, vec2};
+
+use super::height;
 
 /// The square icon buttons, also the mode switch's height.
 pub(crate) const BUTTON_SIZE: f32 = 28.0;
@@ -64,11 +70,55 @@ pub(crate) fn toolbar_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// The text area's least and greatest height for `min_rows` rows: it grows with its content up
-/// to [`MAX_HEIGHT`] or half the window, whichever is less, then scrolls.
-pub(crate) fn text_area_heights(ctx: &egui::Context, min_rows: usize) -> (f32, f32) {
-    let min_height = min_rows as f32 * ROW_HEIGHT + TEXT_MARGIN.sum().y;
+/// to [`MAX_HEIGHT`] or half the window, whichever is less, then scrolls. A resizable one the
+/// user dragged keeps that height ([`height`]), within [`resize_range`].
+pub(crate) fn text_area_heights(
+    ctx: &egui::Context,
+    min_rows: usize,
+    is_resizable: bool,
+) -> (f32, f32) {
+    if is_resizable && let Some(chosen) = height::current(ctx) {
+        let range = resize_range(ctx);
+        let chosen = chosen.clamp(*range.start(), *range.end());
+        return (chosen, chosen);
+    }
+    let min_height = rows_height(min_rows);
     let max_height = MAX_HEIGHT.min(ctx.content_rect().height() * 0.5).max(min_height);
     (min_height, max_height)
+}
+
+fn rows_height(rows: usize) -> f32 {
+    rows as f32 * ROW_HEIGHT + TEXT_MARGIN.sum().y
+}
+
+/// How far the grip drags the text area: from three rows to 80 % of the window (our own limits:
+/// a row of text stays readable, and the toolbar and footer stay on screen).
+fn resize_range(ctx: &egui::Context) -> RangeInclusive<f32> {
+    let least = rows_height(3);
+    least..=(ctx.content_rect().height() * 0.8).max(least)
+}
+
+/// The grip on the bottom edge of a resizable text area, `shown` its scroll area: dragging it
+/// sets the height the text area keeps, a double-click (or Enter while focused) lets it grow with
+/// its text again.
+pub(crate) fn resize_grip<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    shown: &egui::scroll_area::ScrollAreaOutput<R>,
+) {
+    // The output's rect is the area before it shrank to its content.
+    let mut area = shown.inner_rect;
+    area.set_height(area.height().min(shown.content_size.y));
+    let mut value = height::current(ui.ctx()).unwrap_or(area.height());
+    let response = Splitter::new(id.with("resize"), "Resize text area")
+        .range(resize_range(ui.ctx()))
+        .default_value(area.height())
+        .draws_line(false)
+        .show_horizontal(ui, area.bottom(), area.x_range(), &mut value);
+    if response.response.dragged() || response.committed {
+        let chosen = (!response.is_reset).then_some(value);
+        height::set(ui.ctx(), chosen, response.committed);
+    }
 }
 
 /// The text area's scroll area, `max_height` tall at most and shrunk to its content. egui caps a

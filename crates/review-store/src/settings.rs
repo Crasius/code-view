@@ -112,6 +112,8 @@ pub struct PaneSizes {
     pub pipeline_jobs: f32,
     /// Width of the Files tab's all-threads panel, right of the diff, in points.
     pub threads_panel: f32,
+    /// Height of the description editor's text area, in points; `None` grows with the text.
+    pub description_editor: Option<f32>,
 }
 
 impl PaneSizes {
@@ -122,6 +124,7 @@ impl PaneSizes {
         preview_split: 0.5,
         pipeline_jobs: 300.0,
         threads_panel: 380.0,
+        description_editor: None,
     };
 }
 
