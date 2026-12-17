@@ -2,6 +2,12 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.21 (2026-12-17)
+
+### Improved
+
+- **Line counts in every pull request list.** The size column now counts the changed lines of every pull request on screen by itself, whatever its size: also in a GitHub repository's list, for Azure DevOps pull requests with more than 20 changed files and for GitBucket pull requests whose commits were not fetched yet. "Count lines" remains for GitHub and GitLab connections without a token, whose hosts allow only a few requests an hour, and to retry a count that failed.
+
 ## 0.1.20 (2026-12-17)
 
 ### Changed

@@ -162,6 +162,7 @@ impl Audit {
         let harness = &mut self.harness;
         harness.state_mut().navigator.go(Route::MyPullRequests);
         wait_until(harness, "the list", |harness| has(harness, &TITLE[..40]));
+        wait_for_line_counts(harness);
         assert!(has(harness, "Browse repositories"), "the empty Favorites card shows");
         self.check("01-list-mine");
         self.check_at("01-list-mine", &[NARROW]);
@@ -189,6 +190,7 @@ impl Audit {
             harness.query_by_role_and_label(Role::Tab, "Merged").is_some()
                 && has(harness, &TITLE[..40])
         });
+        wait_for_line_counts(harness);
         self.check("03-list-repository");
     }
 
@@ -794,6 +796,14 @@ fn wait_for_focus_mode(harness: &mut Harness<'_, ReviewApp>) {
 
 /// Waits until no node on screen moved from one frame to the next: the state an audit inspects.
 /// Background work may still run (a mirror that never finishes preparing).
+/// Until every row on screen shows its counted lines. Each row counts them from git on its own, and
+/// a count that lands while the audit hovers a row's cut text moves the row under the pointer.
+fn wait_for_line_counts(harness: &mut Harness<'_, ReviewApp>) {
+    wait_until(harness, "the rows' line counts", |harness| {
+        harness.query_all_by_label_contains("Counting the lines of").next().is_none()
+    });
+}
+
 fn wait_for_rest(harness: &mut Harness<'_, ReviewApp>) {
     wait_until_still(harness, "the screen", |harness| {
         let rects: Vec<_> = harness

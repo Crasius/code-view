@@ -50,11 +50,11 @@ use async_trait::async_trait;
 use review_core::listing::{ListAsk, Listed, UnitAnswer, UnitRequest};
 use review_core::provider::CommentActions;
 use review_core::{
-    AccessProblem, AccessReport, Branch, Capabilities, Connection, DiffStat, GitRemote, ItemRef,
-    Label, LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewPullRequest, NewThread,
-    PipelineJob, PipelineRun, Provider, ProviderError, PullRequestDetail, PullRequestEdit,
-    PullRequestRevision, RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus,
-    RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity,
+    AccessProblem, AccessReport, Branch, Capabilities, Connection, GitRemote, ItemRef, Label,
+    LinkedItem, MergeOptions, MergePolicy, MergeStrategy, NewPullRequest, NewThread, PipelineJob,
+    PipelineRun, Provider, ProviderError, PullRequestDetail, PullRequestEdit, PullRequestRevision,
+    RepositoryInfo, RerunAction, Result, ReviewThread, ReviewVote, RowStatus, RunningLogs,
+    ScopeCandidate, ThreadComment, ThreadStatus, UserIdentity,
 };
 use tokio::io::AsyncWrite;
 
@@ -154,10 +154,6 @@ impl Provider for AzureDevOpsProvider {
         edit: &PullRequestEdit,
     ) -> Result<()> {
         pull_requests::edit(&self.client, repo, number, edit).await
-    }
-
-    async fn diff_stats(&self, repo: &str, numbers: &[u64]) -> Result<Vec<(u64, DiffStat)>> {
-        pull_requests::diff_stats(&self.client, repo, numbers).await
     }
 
     async fn row_statuses(&self, repo: &str, numbers: &[u64]) -> Result<Vec<(u64, RowStatus)>> {

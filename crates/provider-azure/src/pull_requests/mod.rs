@@ -1,4 +1,4 @@
-//! Pull request detail, diff stats, opening and editing, and the lifecycle writes (complete,
+//! Pull request detail, opening and editing, and the lifecycle writes (complete,
 //! auto-complete, abandon, reactivate, draft). The submodules act on one pull request: reviews,
 //! tags, the branch's merge-strategy policy and change detection.
 
@@ -11,52 +11,19 @@ pub(crate) mod units;
 
 use reqwest::Method;
 use review_core::{
-    DiffStat, MergeOptions, NewPullRequest, ProviderError, PullRequestDetail, PullRequestEdit,
-    Result,
+    MergeOptions, NewPullRequest, ProviderError, PullRequestDetail, PullRequestEdit, Result,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::client::{Client, RepoKey};
 use crate::dto::ValueList;
-use crate::dto::iteration::count_files;
 use crate::dto::pull_request::{PullRequest, merge_strategy_to_ado};
 use crate::dto::repository::GitRef;
 use crate::identity::CurrentUsers;
-use crate::iterations;
 
 /// The identity id that clears `autoCompleteSetBy`, which turns auto-complete off.
 pub(crate) const NO_IDENTITY: &str = "00000000-0000-0000-0000-000000000000";
-
-/// The changed files of each pull request: the latest iteration's changes against the common
-/// commit (`$compareTo` left at its default, 0), two requests per pull request below
-/// [`CHANGES_PAGE_SIZE`](crate::dto::iteration::CHANGES_PAGE_SIZE) files. Azure DevOps counts
-/// no lines. Iterations need sign-in even on public projects, so an anonymous connection learns
-/// nothing here.
-pub(crate) async fn diff_stats(
-    client: &Client,
-    repo: &str,
-    numbers: &[u64],
-) -> Result<Vec<(u64, DiffStat)>> {
-    if !client.has_token() {
-        return Ok(Vec::new());
-    }
-    let key = RepoKey::parse(repo)?;
-    let mut stats = Vec::new();
-    for &number in numbers {
-        let Some(latest) = iterations::latest(&iterations::list(client, key, number).await?) else {
-            continue;
-        };
-        let mut files = 0;
-        iterations::changes_until(client, key, number, latest, |entries| {
-            files += count_files(entries);
-            None::<()>
-        })
-        .await?;
-        stats.push((number, DiffStat { lines: None, files: Some(files) }));
-    }
-    Ok(stats)
-}
 
 pub(crate) async fn fetch(client: &Client, repo: RepoKey<'_>, number: u64) -> Result<PullRequest> {
     client.get(&client.pull_request_api(repo, number, ""), &[]).await

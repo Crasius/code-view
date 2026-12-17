@@ -153,7 +153,7 @@ pub trait Provider: Send + Sync {
     /// Lines and files the pull requests `numbers` of `repo` change, for list rows whose listing
     /// left them out, in as few requests as the platform allows: one for all of them where it can
     /// batch (GitLab GraphQL), else one or two per pull request. Parts the platform does not report
-    /// stay `None` (Azure DevOps counts no lines); pull requests it does not know are left out.
+    /// stay `None`; pull requests it does not know are left out.
     /// The default reports nothing.
     async fn diff_stats(&self, _repo: &str, _numbers: &[u64]) -> Result<Vec<(u64, DiffStat)>> {
         Ok(Vec::new())
