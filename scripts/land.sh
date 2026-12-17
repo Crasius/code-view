@@ -2,6 +2,10 @@
 # land.sh: the only writer of main. Brings a task in and cleans up in one command: lock, merge the base into the task,
 # check, deliver, fast-forward the main checkout, park the slot (trim and keep only the build folders, detach it at the
 # landed base, delete the branch) for the next task, then run worktree.sh sweep (exit 0 stays: the land counts).
+# The check: in mr mode every step of check.sh but rust, since the merge request pipeline builds and tests every crate
+# and is the one gate (docs/decisions.md, D-0004); local and direct modes have no pipeline and run check.sh --dependents.
+# GitLab merges only a branch that contains the base (semi-linear merge method): when the request reports need_rebase,
+# land merges the base in again and pushes, before or after the pipeline.
 # --mr reads the title and body from stdin. --publish updates an open request without starting a merge.
 # With land "auto" (flow.json) every merge is automatic: land sets auto-merge on the head, and the request merges on
 # its green pipeline. --hold (recorded for the task; an old 'accept' record counts too) waits for the green pipeline and
@@ -149,7 +153,7 @@ while [ -z "$merged" ] && [ -z "$landed" ]; do
         g -C "$wt" merge --no-edit --quiet -m "Merge $Base into $Task" "$source" ||
             die "merging $Base into $Task stopped; conflicts: $(g -C "$wt" diff --name-only --diff-filter=U | join ', '). Resolve them in $wt, commit, then run land again"
     fi
-    if [ "$mode" = mr ]; then sh "$wt/scripts/check.sh"; else sh "$wt/scripts/check.sh" --dependents; fi || die "the check failed; fix it in $wt, commit, then run land again"
+    if [ "$mode" = mr ]; then sh "$wt/scripts/check.sh" --skip rust; else sh "$wt/scripts/check.sh" --dependents; fi || die "the check failed; fix it in $wt, commit, then run land again"
     head=$(g -C "$wt" rev-parse HEAD)
     if [ "$mode" != mr ]; then
         landed=$(g -C "$wt" commit-tree "$head^{tree}" -p "$source" -p "$head" -m "Merge $Task: $Title") && [ -n "$landed" ] || die 'git commit-tree failed'
@@ -238,6 +242,8 @@ while [ -z "$merged" ] && [ -z "$landed" ]; do
     h_round=0; until api "$mrPath" && [ "$(jqa '.head_pipeline.sha // ""')" = "$head" ]; do
         [ "$h_round" -lt 6 ] || die "$url shows no head pipeline for $(short "$head") after 2 min; run land again"; nap 20; h_round=$((h_round + 1))
     done
+    # The base moved after the fetch: GitLab cannot merge this head, so its pipeline would run for nothing.
+    [ "$(jqa '.detailed_merge_status // ""')" != need_rebase ] || { say "'$Base' moved; bringing it in again"; continue; }
     if set_merge "$mrPath" "$head"; then say "auto-merge set on $(short "$head"); waiting up to $LockMinutes min for pipeline $pid: $url"
     else say "NOTE: setting auto-merge on $(short "$head") failed: $API_TEXT. Waiting up to $LockMinutes min for pipeline $pid; land tries once more if it passes: $url"; fi
     wait_pipeline "$pid"
@@ -258,7 +264,7 @@ if [ -n "$merged" ]; then
     [ -n "$landed" ] || landed=$(g -C "$Main" rev-parse HEAD)
 fi
 
-# Park: trim the build folders right after the check used them, detach the slot at the landed base, delete the branch,
+# Park: trim the build folders right after the work used them, detach the slot at the landed base, delete the branch,
 # remove ignored leftovers; the build folders stay hot. Main is written, so other lands need not wait for this.
 leave_lock land
 if enter_lock seed "$SeedWait" "land $Task"; then trim "$wt" "$slotName"; park "$wt" "$slotName" "$Task" "refs/heads/$Base"; leave_lock seed

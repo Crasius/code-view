@@ -1,10 +1,11 @@
 #!/bin/sh
 # check.sh: the incremental local check. Runs the steps of scripts/stacks/*.json only on what changed since the last
 # green check, keeps its state in tmp/check/state.json, and runs every step even after one failed.
-#   check.sh [--all] [--dependents] [--only <step>] [--dry-run]
+#   check.sh [--all] [--dependents] [--only <step> | --skip <step>] [--dry-run]
 #   --all         every step runs its runAll command (the only mode allowed in the main checkout)
 #   --dependents  scope is the whole branch against the merge base, {mode} is --dependents; land runs it once per tree
 #   --only        run one step; the others keep what is due for the next run. With --all only that step runs in full
+#   --skip        run every step but one, which keeps what is due; land.sh --mr skips rust, which the pipeline runs
 # Exit: 0 passed or nothing due, 1 a step failed, 2 usage or configuration.
 # Files whose bytes equal a base tip that HEAD contains count as checked: they arrived from the base.
 # CHECK_WRAPPER, when set, goes in front of each step command, and of every seed warm and trim command that worktree.sh
@@ -15,19 +16,21 @@ case $0 in */*) SCRIPTS=${0%/*} ;; *) SCRIPTS=. ;; esac
 SCRIPTS=$(cd "$SCRIPTS" && pwd)
 . "$SCRIPTS/flow.sh"
 flow_init
-usage='usage: check.sh [--all] [--dependents] [--only <step>] [--dry-run]'
-All= Dependents= Only= DryRun=
+usage='usage: check.sh [--all] [--dependents] [--only <step> | --skip <step>] [--dry-run]'
+All= Dependents= Only= Skip= DryRun=
 while [ $# -gt 0 ]; do
     case $1 in
     --all) All=1 ;;
     --dependents) Dependents=1 ;;
     --only) [ $# -ge 2 ] || die "$usage" 2; Only=$2; shift ;;
+    --skip) [ $# -ge 2 ] || die "$usage" 2; Skip=$2; shift ;;
     --dry-run) DryRun=1 ;;
     *) die "$usage" 2 ;;
     esac
     shift
 done
 [ -n "$All" ] && [ -n "$Dependents" ] && die "$usage" 2
+[ -n "$Only" ] && [ -n "$Skip" ] && die "$usage" 2
 top=$(git -C "$SCRIPTS" rev-parse --show-toplevel)
 [ "$top" = "$Main" ] && [ -z "$All" ] && die "the main checkout runs only check.sh --all; check a change in its worktree" 2
 cd "$top" || die "cannot enter $top" 2
@@ -41,7 +44,7 @@ statePath="$dir/state.json"
 # "D<US><i><US><file>" for each file still due.
 sTree= sGated= sDue='{}' sBad=
 set -- --arg st ''; [ ! -f "$statePath" ] || set -- --rawfile st "$statePath"
-plan=$(printf '%s' "$STACKS" | jq -r --arg only "$Only" "$@" '
+plan=$(printf '%s' "$STACKS" | jq -r --arg only "$Only$Skip" "$@" '
     def state: if ($st | test("^\\s*$")) then {sh: "", due: {}}
         else (try ($st | fromjson | {sh: @sh "sTree=\(.tree // "") sGated=\(.gated // "") sDue=\(.due // {} | tojson)", due: (.due // {})}) catch {sh: "sBad=1", due: {}}) end;
     [.[].steps[]?] as $steps | state as $s | [$steps[].name] as $names
@@ -53,7 +56,7 @@ plan=$(printf '%s' "$STACKS" | jq -r --arg only "$Only" "$@" '
             (($s.due[.name] // [])[] | "D\u001f\($i)\u001f\(.)")] | join("\n"))"') || die "planning the steps from $SCRIPTS/stacks/*.json failed" 2
 eval "$plan"
 [ "$total" -gt 0 ] || die "no steps in $SCRIPTS/stacks/*.json" 2
-[ -n "$onlyKnown" ] || die "no step '$Only'; steps: $stepNames" 2
+[ -n "$onlyKnown" ] || die "no step '$Only$Skip'; steps: $stepNames" 2
 
 run_step() {
     # Runs one step script: CODE is its exit code, PAUSED is 1 when the wrapper printed a line with PAUSE or PAUSED.
@@ -121,7 +124,7 @@ while [ "$i" -lt "$total" ]; do
     carry=$files; [ -z "$hit" ] || { runAll=1; carry='*'; }
     [ -n "$runAll" ] || [ -n "$files" ] || continue
     # dueRows: one record per step that stays due, <US><name><NL><carry><NL>.
-    if [ -n "$Only" ] && [ "$name" != "$Only" ]; then dueRows="$dueRows$US$name$NL$carry$NL"; continue; fi
+    if { [ -n "$Only" ] && [ "$name" != "$Only" ]; } || [ "$name" = "$Skip" ]; then dueRows="$dueRows$US$name$NL$carry$NL"; continue; fi
     if [ -n "$runAll" ]; then command=$cmdAll; scope=everything; else command=$cmdRun; scope="$nFiles file(s)"; fi
     for pair in "{files}${US}tmp/check/$name.list" "{mode}$US$mode" "{base}$US$mergeBase"; do
         key=${pair%%"$US"*}; value=${pair#*"$US"}; out=

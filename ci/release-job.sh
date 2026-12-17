@@ -1,6 +1,7 @@
 #!/bin/sh
-# The one build entry point of a release on both forges: GitLab's build jobs (.gitlab-ci.yml) and
-# GitHub's release workflow run it in the image ci/checks.yml pins, with the checkout at
+# The one build entry point of a release on both forges: GitHub's release workflow, which builds
+# every release, and GitLab's manual reproducibility audit (the build jobs of .gitlab-ci.yml) run it
+# in the image ci/checks.yml pins, with the checkout at
 # RELEASE_ROOT (ci/release-env.sh) as the working directory and nothing else set. It sets the build
 # variables GitLab's jobs set and refuses a caller's value for those and for the other variables
 # known to change the bytes (the lists below); a variable outside the lists is not checked. Then it

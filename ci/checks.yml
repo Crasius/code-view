@@ -1,5 +1,8 @@
 # The checks of a commit and what every pipeline of this project runs with (docs/release.md,
-# Pipelines), included by .gitlab-ci.yml.
+# Pipelines), included by .gitlab-ci.yml. The check jobs run in two places: a merge request
+# pipeline, the one gate, and the child pipeline of main-checks (.gitlab-ci.yml) for a push to main
+# that no green merge request pipeline tested. ci/main-gate.sh writes that child from this file;
+# there $CI_PIPELINE_SOURCE is "parent_pipeline".
 
 variables:
   # Images by digest; the tag only documents the version. rustup in the image installs the toolchain
@@ -15,10 +18,6 @@ variables:
   CARGO_TERM_COLOR: always
   XWIN_CACHE_DIR: $CI_PROJECT_DIR/.xwin-cache
   BUILD_DEPS: $CI_PROJECT_DIR/.build-deps
-  # Every cache only restores; the pipelines of main set pull-push in the workflow rules
-  # (.gitlab-ci.yml), so a merge request or a tag never writes what main and the tags restore
-  # (docs/release.md, Build cache).
-  CACHE_POLICY: pull
 
 default:
   tags: [build]
@@ -52,13 +51,12 @@ default:
   - .agents/hooks/**/*
   - .config/**/*
   - .gitattributes
-  - scripts/affected-tests.sh
   - scripts/check-rust.sh
   - deny.toml
 
-# The downloads every cargo job shares, keyed by the lockfile; lint and test write them in main's
-# pipelines (CACHE_POLICY), every other job only reads them. YAML anchors, since a !reference
-# cannot replace one key of what it names.
+# The downloads every cargo job shares, keyed by the lockfile; lint and test write them, every
+# other job only reads them. YAML anchors, since a !reference cannot replace one key of what it
+# names.
 .cargo-downloads: &cargo-downloads
   key:
     prefix: cargo-downloads
@@ -75,49 +73,42 @@ default:
     CARGO_PROFILE_TEST_DEBUG: "0"
   before_script:
     - export PATH="$BUILD_DEPS/usr/bin:$PATH"
-  # The release builds read main's downloads; cargo fetches only the crates that link on their
-  # target alone, which lint and test on Linux never download.
+  # The release builds read the downloads of lint and test; cargo fetches only the crates that link
+  # on their target alone, which lint and test on Linux never download.
   cache:
     - <<: *cargo-downloads
       policy: pull
   after_script:
     - du -sh target .cargo-home .xwin-cache .build-deps 2>/dev/null || true
 
-# The two Windows builds: the image with cargo-xwin and its download of the Windows SDK and CRT,
-# one cache per job. Only a run by hand on main writes it (CACHE_POLICY), since main's pushes build
-# nothing; the key names the image's version.
+# The two Windows builds of the reproducibility audit (.gitlab-ci.yml): the image with cargo-xwin
+# and its download of the Windows SDK and CRT, one cache per job, which only these jobs read and
+# write; the key names the image's version.
 .xwin-build:
   image: $XWIN_IMAGE
   cache:
     - <<: *cargo-downloads
       policy: pull
     - key: xwin-$XWIN_IMAGE_VERSION-$CI_JOB_NAME_SLUG
-      policy: $CACHE_POLICY
       paths: [.xwin-cache]
 
 # lint and test run side by side, each in its own pod, each with its own build cache: clippy's
 # check artifacts and the test build share no compiled unit (docs/release.md, Build cache). The
 # image is the one of docs/linux.md (Tests in a container): its git and its DejaVu fonts are all
-# the tests need. In a merge request only when a cargo input changed; on main, a tag and a run by
-# hand always: a rule's `changes` on a push compares with the commit before it and would skip what
-# an earlier red or cancelled push changed.
+# the tests need. In a merge request when a cargo input changed, compared with main; in main's
+# fallback child pipeline always. A tag, a schedule and a run by hand run none.
 .cargo-checks:
   stage: test
   extends: .rust
   image: $RUST_IMAGE
   needs: []
   rules:
-    # A scheduled pipeline runs supply-chain alone.
-    - if: $CI_PIPELINE_SOURCE == "schedule"
-      when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         paths: !reference [.rust-inputs]
         compare_to: refs/heads/main
-    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
   variables:
-    # The test selection compares with the merge request's base, which must be in the clone.
-    GIT_DEPTH: "50"
     # Restoring test's two archives took 72 to 76 s with one stream each (seen 2026-11-26).
     FF_USE_PARALLEL_CACHE_TRANSFER: "true"
   before_script:
@@ -129,9 +120,16 @@ default:
     - sh ci/target-stamp.sh drop-if-cheap
 
 # `target` of one job kind: keyed by the lockfile and the toolchain, so a dependency or toolchain
-# change starts that kind cold. Only main's pipelines write them (CACHE_POLICY); a cache of an older
-# commit of main is safe (ci/target-stamp.sh). Each archive stays below the runner's upload limit of
-# 1 GiB (docs/release.md, Runner). The measurements read test's caches with the policy pull.
+# change starts that kind cold. lint and test write them (pull-push) wherever they run: main
+# compiles nothing, so the merge request pipelines keep them warm for the next merge requests. A
+# cache of another branch's commit is safe, content decides (ci/target-stamp.sh). The project keeps
+# separate caches for protected refs, and a pipeline that a Maintainer starts gets the protected
+# keys whatever its ref (docs/release.md, Build cache): the owner's merge requests and main's
+# fallback share one set, a Developer's merge request reads and writes the other.
+# Bound (ours): a key holds one archive, replaced in place, so a job kind keeps one archive per
+# lockfile and toolchain in use, each below the runner's upload limit of 1 GiB (docs/release.md,
+# Runner); the archives of an old lockfile stay until the caches are cleared. The measurements read
+# test's caches with the policy pull.
 .target-test: &target-test
   key:
     prefix: target-test
@@ -161,33 +159,28 @@ lint:
     # repo-lint compares the length allowlist with every version on main (ci/repo-lint-base.sh).
     GIT_DEPTH: "0"
   cache:
-    - <<: *cargo-downloads
-      policy: $CACHE_POLICY
+    - *cargo-downloads
     # The root's *.toml: the toolchain, the workspace manifest and clippy.toml, whose lint settings
     # a warm clippy run would not read again. A key takes at most two entries.
     - key:
         prefix: target-lint
         files: [Cargo.lock, "*.toml"]
-      policy: $CACHE_POLICY
       # Only what drop-if-cheap removes, so that a kept cache leaves nothing to archive.
       paths: [target/ci-tree.txt, target/ci-build-id, target/ci-build-id-bins, target/debug]
   script:
     - sh ci/install-build-deps.sh cargo-deny cargo-shear
     - sh ci/lint.sh
 
-# Every test the change needs, with cargo-nextest (ci/test.sh). Its `target` zips to about 1.2 GB,
+# Every test of the workspace, with cargo-nextest (ci/test.sh). Its `target` zips to about 1.2 GB,
 # above the runner's upload limit of 1 GiB (seen 2026-11-26, pipeline 4900), so it is two
 # archives: the test executables (deps/<name>-<16 hex>, no extension) and everything else. Each
 # carries the build id of ci/target-stamp.sh, which deletes the executables when the two differ.
 test:
   extends: .cargo-checks
   cache:
-    - <<: *cargo-downloads
-      policy: $CACHE_POLICY
-    - <<: *target-test
-      policy: $CACHE_POLICY
-    - <<: *target-test-bins
-      policy: $CACHE_POLICY
+    - *cargo-downloads
+    - *target-test
+    - *target-test-bins
   script:
     - sh ci/install-build-deps.sh cargo-nextest
     - sh ci/test.sh
@@ -197,22 +190,11 @@ test:
     reports:
       junit: target/nextest/ci/junit.xml
 
-# review-app's heap measurements (ci/measurements.sh), beside test in main's pipelines and by hand
-# in a merge request that changes a cargo input; never on a tag and never on GitHub. They read
-# test's cache and write none, so on a warm cache they build only what the feature changes and end
-# before test.
+# review-app's heap measurements (ci/measurements.sh), beside test wherever test runs; never on
+# GitHub. They read test's cache and write none, so on a warm cache they build only what the
+# feature changes and end before test.
 measurements:
   extends: .cargo-checks
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
-      when: never
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        paths: !reference [.rust-inputs]
-        compare_to: refs/heads/main
-      when: manual
-      allow_failure: true
   cache:
     - <<: *cargo-downloads
       policy: pull
@@ -227,9 +209,9 @@ measurements:
 # The supply chain (scripts/check-rust.sh --steps advisories,licenses): the RustSec advisories of the locked
 # crates, and the licences of the crates that link on each of the six shipped targets, which the
 # release build checks again (ci/notices.sh). It compiles nothing. Advisories appear without a
-# commit, so it also runs alone in a scheduled pipeline. In a merge request only when the
-# dependency set, its configuration, the scripts it runs or the pipeline files that define it
-# changed.
+# commit, so it also runs alone in a scheduled pipeline, and in main's fallback child pipeline. In
+# a merge request only when the dependency set, its configuration, the scripts it runs or the
+# pipeline files that define it changed.
 supply-chain:
   stage: test
   extends: .rust
@@ -251,13 +233,48 @@ supply-chain:
           - ci/checks.yml
           - .gitlab-ci.yml
         compare_to: refs/heads/main
-    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "parent_pipeline"
   script:
     - rustup show active-toolchain || rustup toolchain install
     - sh ci/install-build-deps.sh cargo-deny cargo-about
     - sh scripts/check-rust.sh --all --steps advisories,licenses
 
-# Secret scan (ci/secret-scan.sh): a merge request's own commits, every other pipeline that checks
+# The repository hygiene check (.agents/hooks/repo-check.sh, the step lint runs first in
+# ci/lint.sh) for a merge request that runs no lint, a docs-only one: every merge request runs it
+# once. The zigbuild image brings git and awk; nothing compiles. main's fallback runs lint.
+repo-check:
+  stage: test
+  image: $ZIGBUILD_IMAGE
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths: !reference [.rust-inputs]
+        compare_to: refs/heads/main
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - sh .agents/hooks/repo-check.sh
+
+# The release notes of the version in Cargo.toml's [workspace.package] (ci/release-notes.sh), in a
+# merge request that changes Cargo.toml or CHANGELOG.md: a version without its CHANGELOG.md section
+# fails here, before a tag exists, and not first in GitHub's release build after the tag. The job
+# prints the notes; nothing compiles.
+release-notes:
+  stage: test
+  image: $ZIGBUILD_IMAGE
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths: [Cargo.toml, CHANGELOG.md]
+        compare_to: refs/heads/main
+  script:
+    - version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)"
+    - sh ci/release-notes.sh "v$version"
+
+# Secret scan (ci/secret-scan.sh): a merge request's own commits, main's fallback child pipeline
 # the full history; gitleaks reads .gitleaks.toml and .gitleaksignore from the root. Findings are
 # redacted in the job log.
 secret-scan:
@@ -267,9 +284,7 @@ secret-scan:
     entrypoint: [""]
   needs: []
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
-      when: never
-    - when: on_success
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_PIPELINE_SOURCE == "parent_pipeline"
   variables:
     GIT_DEPTH: "0"
   script:
