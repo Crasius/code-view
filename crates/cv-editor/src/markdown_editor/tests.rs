@@ -530,3 +530,45 @@ fn people(kind: ProviderKind) -> PullRequestContext {
         ]),
     }
 }
+
+/// The editor in a column laid out with no height, as the overview lays out its main column, and
+/// the height it took.
+fn in_flat_column(editors: CommentEditors) -> f32 {
+    let mut harness = Harness::builder()
+        .with_size([900.0, 700.0])
+        .with_max_steps(400)
+        .with_context_setup(theme::fonts::install)
+        .build_ui_state(
+            |ui, (text, height): &mut (String, f32)| {
+                theme::activate(ui.ctx(), ThemePreference::Light);
+                super::publish_editors(ui.ctx(), editors);
+                let column = ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        let options = Options {
+                            min_rows: 8,
+                            platform: Some(ProviderKind::GitHub),
+                            ..Options::default()
+                        };
+                        show(ui, Id::unique("description"), text, &options);
+                    },
+                );
+                *height = column.response.rect.height();
+            },
+            ("A creator can now build a storefront page.".to_owned(), 0.0),
+        );
+    harness.run_steps(3);
+    harness.state().1
+}
+
+/// Regression: egui caps a nested scroll area at the room its parent has left, so the
+/// description's editor in the overview's column shrank to two rows of text.
+#[test]
+fn a_column_without_height_keeps_the_text_area_at_its_rows() {
+    let rows = 8.0 * super::ROW_HEIGHT + TEXT_MARGIN.sum().y;
+    for editors in [MARKDOWN, CommentEditors::default()] {
+        let height = in_flat_column(editors);
+        assert!(height > rows, "{editors:?}: the editor took {height}, its rows need {rows}");
+    }
+}

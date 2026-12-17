@@ -57,7 +57,9 @@ use self::layout::LayoutCache;
 use self::model::{Document, Marks, Pos, Selection};
 use self::serialize::InlineCache;
 use crate::markdown_editor::PullRequestContext;
-use crate::markdown_editor::toolbar_layout::{framed, text_area_heights, toolbar_row};
+use crate::markdown_editor::toolbar_layout::{
+    framed, text_area_heights, text_area_scroll, toolbar_row,
+};
 
 /// How one rich editor looks and behaves.
 pub(crate) struct RichOptions<'a> {
@@ -118,10 +120,7 @@ pub(crate) fn show_with(
             ui.memory_mut(|memory| memory.request_focus(text_id));
         }
         let (min_height, max_height) = text_area_heights(ui.ctx(), options.min_rows);
-        egui::ScrollArea::vertical()
-            .id_salt(id.with("rich_scroll"))
-            .max_height(max_height)
-            .auto_shrink([false, true])
+        text_area_scroll(id.with("rich_scroll"), max_height)
             .show_viewport(ui, |ui, viewport| {
                 let body = view::Body {
                     text_id,

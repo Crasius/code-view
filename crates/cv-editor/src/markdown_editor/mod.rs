@@ -368,10 +368,7 @@ impl Pass<'_> {
         state: &mut EditorState,
     ) -> bool {
         let (_, max_height) = toolbar_layout::text_area_heights(ui.ctx(), self.options.min_rows);
-        egui::ScrollArea::vertical()
-            .id_salt(self.id.with("scroll"))
-            .max_height(max_height)
-            .auto_shrink([false, true])
+        toolbar_layout::text_area_scroll(self.id.with("scroll"), max_height)
             .show(ui, |ui| self.write_area(ui, text, cache, state))
             .inner
     }

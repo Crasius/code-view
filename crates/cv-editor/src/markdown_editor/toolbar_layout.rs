@@ -71,6 +71,18 @@ pub(crate) fn text_area_heights(ctx: &egui::Context, min_rows: usize) -> (f32, f
     (min_height, max_height)
 }
 
+/// The text area's scroll area, `max_height` tall at most and shrunk to its content. egui caps a
+/// scroll area at the room its parent has left, down to 64 points: an editor low on a scrolling
+/// page, or in a column laid out with no height, would shrink to two rows. Its least scrolled
+/// height is `max_height` instead, so the page scrolls to it rather than squeezing it.
+pub(crate) fn text_area_scroll(id: egui::Id, max_height: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(max_height)
+        .min_scrolled_height(max_height)
+        .auto_shrink([false, true])
+}
+
 /// One toolbar button: what it does, how it looks and the shortcut its tooltip names.
 pub(crate) struct Item<A> {
     pub action: A,
