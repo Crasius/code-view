@@ -26,7 +26,7 @@
 # must not fail on its messages. Why it exists: three unpushed messages quoted a log path
 # with the user folder, and 438 commits had to be rewritten before a push (rule git-flow).
 # Four processes (two git var, git log and awk), however long the range.
-# Its self-test is .agents/hooks/publish-selftest.sh (scripts/stacks/publish.json runs it when either file changed).
+# Run .agents/hooks/publish-selftest.sh when this file or its test changes.
 # POSIX sh; works from any directory inside the repository.
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || {

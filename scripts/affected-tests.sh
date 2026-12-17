@@ -103,8 +103,7 @@ for f in $changed; do
         docs/* | marketing/* | .agents/rules/* | .agents/templates/* | .claude/* | .github/ISSUE_TEMPLATE/* | \
             .github/PULL_REQUEST_TEMPLATE.md | AGENTS.md | CLAUDE.md | README.md | CONTRIBUTING.md | \
             CLA.md | SECURITY.md | LICENSE | .gitignore | .gitleaksignore | .gitleaks.toml | rustfmt.toml | \
-            clippy.toml | deny.toml | .agents/* | .codex/* | scripts/check.sh | scripts/check-rust.sh | \
-            scripts/flow.sh | scripts/flow.json | scripts/land.sh | scripts/worktree.sh | scripts/stacks/* | \
+            clippy.toml | deny.toml | .agents/* | .codex/* | scripts/check-rust.sh | \
             scripts/land-pr.sh | scripts/start-background.ps1 | scripts/ship.ps1 | scripts/package-macos.sh | \
             scripts/bundle-macos.sh | browser-extension/README.md)
             # Read by no test; the lint job checks format, lints and repository rules.

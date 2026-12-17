@@ -10,7 +10,7 @@ Only an owner ruling or a choice the owner may veto gets an entry; at most one p
 - A dropped decision leaves the file in the commit that drops it.
 
 ## D-0001 Pushing, landing and releasing need no go
-Decision: An agent pushes, lands (`scripts/land.sh`) and cuts a release (`docs/release.md`) without asking; the order stands until the owner revokes it. Writes from the app or a test to the owner's real accounts still need the owner's yes per pull request and action (AGENTS.md, Live hosts).
+Decision: An agent pushes, merges through GitLab and cuts a release (`docs/release.md`) without asking; the order stands until the owner revokes it. Writes from the app or a test to the owner's real accounts still need the owner's yes per pull request and action (AGENTS.md, Live hosts).
 Why: Owner decisions of 2026-12-01 (stop asking whether to push) and 2026-12-11 (merges and releases are not permission questions); many owner turns before that only said "push", "release" or "tag".
 Status: owner-approved
 

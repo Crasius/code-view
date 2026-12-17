@@ -14,7 +14,7 @@ paths:
 Rules carry stable ids (`RS-<group>-<nn>`). An id never changes meaning and is never reused; a retired rule keeps its id and names its replacement. Each rule says Rule, Why and Enforced by: a lint, a script, or review. Rule `rust-build` holds the contract of the workspace, lint, toolchain, check and pipeline files; this rule holds this workspace's layers and the code rules. Tests and the unit-test matrix are in rules `rust-tests` and `testing`.
 
 ## Check
-- `scripts/check.sh` in the worktree runs the step `rust` (`scripts/check-rust.sh`) on the packages that own a changed file and every package that depends on them: fmt, repo-lint, clippy, deps, doc, shear, the test build and the tests the change needs. Every step runs; read all findings in `tmp/check/rust.log` and fix them in one pass.
+- `sh scripts/check-rust.sh` covers affected packages and dependents. It reports fmt, repo-lint, clippy, deps, doc, shear, test compilation and execution. Review all failures together.
 - By hand, while you fix one failure: `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo test -p <crate> <module path> --no-fail-fast`. Never a bare `cargo test` or `cargo test --workspace` by hand: the check picks the scope and the runner (rule `testing`, Running).
 
 ## Workspace
@@ -103,9 +103,9 @@ The contract lives in two files; never loosen either without the owner (RS-AGENT
 
 ## Rules for agents
 
-**RS-AGENT-01** Never report done after `cargo check` or `cargo build`. Done is: `scripts/check.sh` green (`sh scripts/check-rust.sh --list` names the Rust steps), the change landed, and the release build shipped and started (Ship). Name the systems you could not check (Linux, macOS) when it matters.
+**RS-AGENT-01** Never report done after `cargo check` or `cargo build`. Done is: affected checks green (`sh scripts/check-rust.sh --list` names the Rust steps), the change landed, and the release build shipped and started (Ship). Name the systems you could not check (Linux, macOS) when it matters.
 - Why: LLM-written Rust has the most compile and runtime failures of four measured languages (arXiv 2608.00661); runtime failures survive compilation.
-- Enforced by: `scripts/check.sh`, which `scripts/land.sh` runs before it delivers, CI, AGENTS.md (Done).
+- Evidence comes from local checks, CI and the installed release (AGENTS.md, Done).
 
 **RS-AGENT-02** Never end a borrow or lifetime error with `.clone()`, `Rc<RefCell<_>>`, `Arc<Mutex<_>>`, a `'static` bound, `Box::leak`, `mem::forget` or `ManuallyDrop`. Restructure: borrow the field instead of `self`, return owned data from the background task, end the borrow before the mutation. When a clone is the right answer, say why in the commit message.
 - Why: these compile but move the bug to runtime (RefCell panics), leak memory or allocate every frame.
@@ -267,7 +267,7 @@ The contract lives in two files; never loosen either without the owner (RS-AGENT
 - Run: `cargo run -q -p repo-lint [-- [--base <rev>] <paths>]`; the repo-lint step of `scripts/check-rust.sh` (with the merge base as `--base`) and CI run it on the whole repository. By hand on a branch, pass `--base main`: the default `HEAD` misses an allowlist raise once it is committed.
 
 ## Ship
-The owner runs `dist/CodeView.exe`. After every land (`scripts/land.sh` fast-forwards the main checkout to the merged `main`):
+The owner runs `dist/CodeView.exe`. After verifying the merge and fast-forwarding the main checkout:
 1. In the main checkout: `cargo build --release -p review-app`. Only `-p review-app`: a `--workspace --all-targets` build unifies `test-support` into the binary, and the release build refuses it (`cv_base::TEST_SUPPORT`).
 2. `pwsh -NoProfile -File scripts/ship.ps1` (allowed without asking): it stops every running `CodeView.exe` and waits until each is gone, copies `target/release/CodeView.exe` to `dist/CodeView.exe` and starts it through `scripts/start-background.ps1`, which never takes the owner's focus (`stole_focus=False`; not `Start-Process`, which activates the window). Its line also says whether the owner typed or clicked since the start: `stole_focus=True input_since_start=True` may be the owner's own click on the new window, `stole_focus=True input_since_start=False` is a start that took the focus; report either one. Why: a copy right after a kill fails while the file is still locked. Run it as its own command, never chained into the build's wrapper: a wrapper that ends the leftover processes of its task (the resource guard does) ended the app it had just started (2026-12-02).
 3. Tell the owner what is new and where to find it, so they can give feedback on each change.

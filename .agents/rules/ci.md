@@ -13,15 +13,15 @@ The repository builds and owns its pipeline. No toolkit template exists for it; 
 - The change set is measured against the last successful pipeline or deploy of the target branch, not against the previous commit. Why: after a red or cancelled run, the previous commit was never verified or deployed.
 - A job runs when its inputs changed: the changed paths, every project that depends on them, and the shared build files it reads. A change to the pipeline or to the check scripts runs everything.
 - What the last successful run built or verified is reused (artifacts, images, packages, dependency caches), never rebuilt. A deploy rolls out only the parts whose artifact changed.
-- A check job runs the same command as its local step in `scripts/stacks/*.json`, so a finding that only the pipeline reports is a defect of the local check.
+- Make each finding reproducible locally with the same inputs and project tools.
 - `main` gets the tree its merge request verified; a push to `main` repeats no check.
 - Every job is cancellable by a newer push, except production publish and deploy.
 
 ## How to tell it is met
-- A docs-only change runs one short job and nothing else. Why: `land` merges only on a successful pipeline, so the pipeline must exist and pass.
+- A docs-only change runs one short job so required CI can pass without an unrelated build.
 - A change in one module runs only that module's jobs and those of its dependents; the job list of the pipeline shows it.
 - An unchanged artifact is neither rebuilt nor redeployed: its job is absent or reports a reuse.
-- A pipeline finding reproduces with the local step of `scripts/stacks/*.json` on the same files.
+- A pipeline finding reproduces locally on the same files.
 
 ## Facts no agent could derive
 - A job never hides a git error (`2>/dev/null`, `|| true`, `-q` on a call whose result a later step reads). Why: a hidden "dubious ownership" error made change detection report nothing, so every job ran. A runner that checks out as another user needs `safe.directory` for `$CI_PROJECT_DIR`, set per job.

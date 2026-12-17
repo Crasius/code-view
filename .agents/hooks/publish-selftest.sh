@@ -11,7 +11,7 @@
 # Process starts are slow on Windows, so the commits that need a given author only come from
 # git fast-import (one run, and one more for a message with control bytes), and most cases share
 # one hook run; a real git commit is made where the case is about what git itself writes.
-# scripts/stacks/publish.json runs it when the hook or this file changed.
+# Run when the public history check or this file changes.
 # POSIX sh.
 
 nl='
