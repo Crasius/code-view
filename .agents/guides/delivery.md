@@ -21,4 +21,4 @@ Respect the same review policy. For agent-managed integration, verify the propos
 
 ## What actually shipped?
 
-A queued merge or successful push says nothing about completion. Confirm the merged head and target commit with the host, especially after squash. Fetch and fast-forward a clean owner checkout where needed. Leave divergent or busy copies intact. Verify the resulting deployment or installed build and exercise the change. Reuse proven release artifacts. Release this request's preview when no longer needed, then [retire only your workspace](workspace.md). Fix a regression forward or revert it in a new change.
+A queued merge or successful push says nothing about completion. Confirm the merged head and target commit with the host, especially after squash. Fetch and fast-forward a clean owner checkout where needed. Leave divergent or busy copies intact. Verify the resulting deployment or installed build and exercise the change. Reuse proven release artifacts. [Clean up the completed task](workspace.md#after-merge) once its resources are no longer in use. Fix a regression forward or revert it in a new change.

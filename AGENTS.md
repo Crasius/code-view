@@ -29,7 +29,7 @@ Done: every requirement works where the owner uses it, the shipped `dist/CodeVie
 - An external limit (rate limits, page sizes, API caps) is stated or enforced only when its docs name it or it was measured. Our own budgets and limits are labelled as our own.
 
 ## Git
-- Choose your tools and workflow. Keep the owner checkout clean. See `.agents/rules/change-loop.md` for merge authority and verification.
+- Choose your tools. Keep the owner checkout clean. See `.agents/rules/change-loop.md` for checks, merge authority and cleanup after merge.
 - Prefer an assigned branch or claim a released worktree to reuse builds. See `.agents/guides/workspace.md`.
 - Before PR/MR creation, edits or follow-up pushes, read `.agents/skills/git-mr-description/SKILL.md`.
 - Stage and commit explicit paths. Why: agents that share a worktree share one index.
@@ -101,5 +101,5 @@ One line per part where a wrong change is expensive: what breaks and how it is u
 - Access tokens belong to the owner and live in the system token store. Never commit `.env`, keys or token files; `.gitignore` and `.agents/hooks/repo-check.sh` catch the common names.
 
 ## Toolkit
-Set up from devtools/ai-toolkit at b08d3c4. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
+Set up from devtools/ai-toolkit at 5a15517. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
 Without the toolkit skill: read `<toolkit>/START.md`. `<toolkit>` is `$AI_TOOLKIT_HOME`, else `~/ai-toolkit`; neither exists: ask the owner, then clone `https://gitlab.elyse.cc/devtools/ai-toolkit.git`.

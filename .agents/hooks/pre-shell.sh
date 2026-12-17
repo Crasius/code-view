@@ -49,9 +49,9 @@ for event in $shell_events; do
         hint='If publication succeeds, verify the published result.'
       fi
       hint="$hint Compare the live title, description and screenshots with the full branch diff. If scope changed, reframe the title, explain each decision and refresh real captures. Preserve human edits. See .agents/skills/git-mr-description/SKILL.md and .agents/guides/delivery.md." ;;
-    integrate) hint='Who can merge? Check holds, approvals and green CI for the exact reviewed head. Confirm the result before cleanup or deployment claims. See .agents/guides/delivery.md.' ;;
-    sync) hint='Which inputs changed with the base? Recheck what they affect. After integration verify the actual target and running result. See .agents/guides/delivery.md.' ;;
-    tidy) hint='Is the exact tip integrated or explicitly abandoned? Protect local edits and running processes. Consider offering your idle checkout for reuse. See .agents/guides/workspace.md.' ;;
+    integrate) hint='Check merge authority, holds, approvals and green CI for the exact head. After confirmed merge, release the preview and clean up task files, branch and redundant worktree. See .agents/guides/delivery.md.' ;;
+    sync) hint='Recheck inputs affected by the new base. If the task merged into its target, verify delivery and clean up task files, branch and redundant worktree. See .agents/guides/delivery.md.' ;;
+    tidy) hint='Is the exact tip integrated or explicitly abandoned? Check ignored files, junctions and active users. Remove disposable task data and avoid duplicate idle copies. See .agents/guides/workspace.md.' ;;
     *) continue ;;
   esac
   case $event in check) hint="$hint See .agents/rules/rust-build.md for local scope." ;; esac

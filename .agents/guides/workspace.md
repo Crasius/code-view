@@ -20,10 +20,16 @@ For a handoff between sessions, Git can mark one linked checkout available. The 
 
 The claim coordinates participants only. For an unknown checkout or a client that manages its own assignments, use its ownership rules or a fresh path. Keep outputs local because they can embed absolute paths.
 
-## Releasing space
+## After merge
 
-[Confirm the merge](delivery.md) before retiring a branch. Check tracked, untracked **and ignored** work, other sessions, mounted paths and running processes first. A clean checkout can stay warm with `git switch --detach <verified-base>` or be removed from another checkout with `git worktree remove <path>`. A merged branch can go with `git branch -d <topic>`. A refusal after squash calls for checking the exact merged request, never a blind force delete.
+[Confirm the merged head and target](delivery.md) first. A green check, queued merge or updated topic branch is too early. If the branch has moved, protect the newer work.
+
+- **Release task resources.** Stop your own finished jobs and release this request's preview. Remove disposable fixtures, temporary exports, test databases and logs you created once evidence is saved. Include scratch paths outside the checkout. Preserve user data, deliverables and anything needed for a running job or diagnosis.
+- **Check before removing.** Inspect tracked, untracked **and ignored** files, locks, processes and other sessions. Check mounts, junctions and shared stores. Git can remove ignored files with a worktree. Avoid blanket cleans. Claim an offered copy before touching it.
+- **Keep the useful cache.** Look for an existing idle copy first. Usually one reusable path per repo is enough. Prefer the one with useful build output. Remove your redundant checkout from elsewhere with `git worktree remove <path>`. To keep your copy, run `git switch --detach <verified-base>` there after cleanup.
+- **Retire the topic.** Verify its tip is included in the target before `git branch -d <topic>`. For a squash, compare the exact merged request and preserve any extra commits. Respect remote branch ownership and the host's source-branch policy.
+- **Verify the result.** Check remaining worktrees, task paths and any shared resources you released. Report leftovers with a reason separately from merge success.
 
 To **offer** your own idle, detached copy after those checks, run `git update-ref refs/worktree/available HEAD ""` there as the final action. The empty old value requires an absent marker. Leave client-managed and owner checkouts alone.
 
-Count build folders across all copies, including the owner's. A useful starting budget is 60 GB per repository, with one warm copy. Under pressure reclaim stale artifacts from idle copies first. Keep active checkouts, local data and linked stores safe. A lock or held file calls for identifying its owner. Only stop a process you started. Report cleanup separately from a successful merge.
+Count build folders across all copies, including the owner's. A useful starting budget is 60 GB per repository. Reclaim stale artifacts from owned idle copies first. Never stop someone else's process to meet a budget.
