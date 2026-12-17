@@ -25,6 +25,7 @@ mod context;
 mod edits;
 mod footer;
 mod formatting;
+mod height;
 mod keys;
 mod layout;
 mod preference;
@@ -47,6 +48,9 @@ use self::edits::{
     PendingCursor, active_formats, indent, newline, run_action, selection_of, smart_paste,
 };
 pub use self::footer::Outcome;
+pub use self::height::{
+    ChosenHeight, publish as publish_height, take_chosen as take_chosen_height,
+};
 use self::keys::Requests;
 use self::layout::WriteCache;
 pub use self::preference::{publish as publish_editors, take_chosen as take_chosen_editors};
@@ -91,6 +95,9 @@ pub struct Options<'a> {
     /// A blank text may be submitted: the text is one part of a larger form (a pull request's
     /// description), not the whole post.
     pub allows_empty: bool,
+    /// A grip on the text area's bottom edge sets its height, kept in the settings for every
+    /// resizable composer (`publish_height`, `take_chosen_height`).
+    pub is_resizable: bool,
 }
 
 impl Default for Options<'_> {
@@ -109,6 +116,7 @@ impl Default for Options<'_> {
             footer_hint: None,
             leading_buttons: false,
             allows_empty: false,
+            is_resizable: false,
         }
     }
 }
@@ -304,6 +312,7 @@ impl Pass<'_> {
             min_rows: self.options.min_rows,
             grab_focus: self.options.grab_focus,
             is_enabled: !self.options.is_busy,
+            is_resizable: self.options.is_resizable,
         };
         let output = rich_editor::show_with(ui, self.rich_id, text, &options, |ui| {
             toolbar::mode_switch(ui, self.id, &mut state.mode, true);
@@ -367,18 +376,26 @@ impl Pass<'_> {
         cache: &mut WriteCache,
         state: &mut EditorState,
     ) -> bool {
-        let (_, max_height) = toolbar_layout::text_area_heights(ui.ctx(), self.options.min_rows);
-        toolbar_layout::text_area_scroll(self.id.with("scroll"), max_height)
-            .show(ui, |ui| self.write_area(ui, text, cache, state))
-            .inner
+        let options = self.options;
+        let (min_height, max_height) =
+            toolbar_layout::text_area_heights(ui.ctx(), options.min_rows, options.is_resizable);
+        let shown = toolbar_layout::text_area_scroll(self.id.with("scroll"), max_height)
+            .show(ui, |ui| self.write_area(ui, text, cache, state, min_height));
+        if options.is_resizable {
+            toolbar_layout::resize_grip(ui, self.id, &shown);
+        }
+        shown.inner
     }
 
     /// The comment as it will be posted, rendered as its platform renders it.
     fn preview(&self, ui: &mut Ui, text: &str) {
         let palette = theme::palette(ui.ctx());
+        let options = self.options;
+        let (min_height, _) =
+            toolbar_layout::text_area_heights(ui.ctx(), options.min_rows, options.is_resizable);
         egui::Frame::new().inner_margin(TEXT_MARGIN).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(self.options.min_rows as f32 * ROW_HEIGHT);
+            ui.set_min_height(min_height - TEXT_MARGIN.sum().y);
             ui.spacing_mut().item_spacing.y = 6.0;
             if text.trim().is_empty() {
                 ui.label(RichText::new("Nothing to preview yet.").color(palette.text_secondary));
@@ -398,6 +415,7 @@ impl Pass<'_> {
         text: &mut String,
         cache: &mut WriteCache,
         state: &mut EditorState,
+        min_height: f32,
     ) -> bool {
         let (edit_id, options) = (self.edit_id, self.options);
         let palette = theme::palette(ui.ctx());
@@ -417,6 +435,7 @@ impl Pass<'_> {
                 .id(edit_id)
                 .hint_text(options.hint)
                 .desired_rows(options.min_rows)
+                .min_size(egui::vec2(0.0, min_height))
                 .desired_width(f32::INFINITY)
                 .frame(egui::Frame::NONE.inner_margin(TEXT_MARGIN))
                 .event_filter(event_filter)

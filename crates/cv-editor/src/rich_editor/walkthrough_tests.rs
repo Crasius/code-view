@@ -60,6 +60,7 @@ fn harness(text: &str, platform: ProviderKind) -> Harness<'static, Probe> {
                     min_rows: 3,
                     grab_focus: probe.grab_focus,
                     is_enabled: true,
+                    is_resizable: false,
                 };
                 let id = editor_id();
                 let output = show_with(ui, id, &mut probe.text, &options, |_| {});

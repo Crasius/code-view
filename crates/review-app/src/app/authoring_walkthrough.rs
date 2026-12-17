@@ -22,10 +22,10 @@ use review_core::{
 use time::macros::datetime;
 
 use super::ReviewApp;
-use super::walkthrough::{app_with, has, press_role, saved_paths, wait_until};
+use super::walkthrough::{app_with, has, press_role, saved_paths, saved_settings, wait_until};
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{Clicks, ScratchDir, samples};
+use cv_testkit::{Clicks, Drags, ScratchDir, samples};
 
 const CONNECTION: &str = "authoring";
 const REPOSITORY: &str = "acme/app";
@@ -476,4 +476,58 @@ fn authoring_the_description_is_edited_in_its_card_and_keeps_the_heading_it_hide
     assert!(sent.starts_with("## Description\n\n"), "the hidden heading is put back: {sent:?}");
     assert!(sent.contains(BODY) && sent.trim_end().ends_with("Twice."), "{sent:?}");
     assert_eq!((&edits[0].title, &edits[0].target_branch), (&None, &None), "only the description");
+}
+
+#[test]
+fn authoring_the_description_editor_keeps_the_height_its_grip_is_dragged_to() {
+    let scratch = ScratchDir::new("authoring-description-height");
+    let (mut harness, _host) = start(&scratch);
+    open_pull_request(&mut harness);
+    let source = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+        node.role() == Role::MultilineTextInput
+            && node.value().is_some_and(|value| value.starts_with(BODY))
+    };
+    let text_area = |harness: &Harness<'_, ReviewApp>| harness.get_by(source).rect().height();
+    let open = |harness: &mut Harness<'_, ReviewApp>| {
+        press_role(harness, Role::Button, "Edit description");
+        wait_until(harness, "the editor", |harness| harness.query_by(source).is_some());
+    };
+    open(&mut harness);
+    let grown = text_area(&harness);
+
+    let grip = harness.get_by_role_and_label(Role::Splitter, "Resize text area").rect().center();
+    harness.drag(grip, grip + egui::vec2(0.0, 120.0), 2);
+    wait_until(&mut harness, "the height saved", |harness| {
+        saved_settings(harness).panes.description_editor.is_some()
+    });
+    let dragged = text_area(&harness);
+    assert!((dragged - (grown + 120.0)).abs() < 2.0, "{grown} dragged to {dragged}");
+    let saved = saved_settings(&harness).panes.description_editor.expect("the height");
+    assert!((saved - dragged).abs() < 2.0, "saved {saved}, shown {dragged}");
+
+    // Closed and opened again, the editor keeps the height.
+    harness.key_press(Key::Escape);
+    wait_until(&mut harness, "the editor closed", |harness| harness.query_by(source).is_none());
+    open(&mut harness);
+    assert!((text_area(&harness) - dragged).abs() < 2.0, "the height holds");
+
+    // A double-click on the grip lets it grow with the text again.
+    let grip = harness.get_by_role_and_label(Role::Splitter, "Resize text area").rect().center();
+    harness.hover_at(grip);
+    harness.step();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: grip,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        harness.step();
+    }
+    wait_until(&mut harness, "the reset saved", |harness| {
+        saved_settings(harness).panes.description_editor.is_none()
+    });
+    assert!((text_area(&harness) - grown).abs() < 2.0, "back to {grown}");
 }

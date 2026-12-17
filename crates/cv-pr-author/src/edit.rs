@@ -270,6 +270,7 @@ impl DescriptionEdit {
                 platform: Some(session.kind),
                 footer_hint: Some(SUBMIT_KEYS),
                 allows_empty: true,
+                is_resizable: true,
                 ..markdown_editor::Options::default()
             },
         );

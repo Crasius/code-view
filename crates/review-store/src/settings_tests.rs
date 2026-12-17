@@ -60,6 +60,7 @@ fn customized() -> AppSettings {
             preview_split: 0.6,
             pipeline_jobs: 280.0,
             threads_panel: 420.0,
+            description_editor: Some(300.0),
         },
         collapsed_connections: BTreeSet::from(["gitlab-work".to_owned()]),
         pipelines: PipelineSettings {
