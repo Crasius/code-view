@@ -19,10 +19,10 @@ use egui_kittest::kittest::Queryable;
 use review_core::listing::ListAsk;
 use review_core::setup::{Access, Feature, FeatureCheck, ScopeKind};
 use review_core::{
-    AccessReport, Capabilities, Connection, DraftToggle, GitRemote, LabelSupport, MergeStrategy,
-    PipelineRun, ProviderKind, PullRequestDetail, PullRequestState, PullRequestSummary, Result,
-    ReviewThread, ReviewVote, RunStatus, RunningLogs, ScopeCandidate, ThreadComment, ThreadStatus,
-    UserIdentity,
+    AccessReport, Capabilities, Connection, DraftToggle, GitRemote, LabelSupport, MergeStatus,
+    MergeStrategy, PipelineRun, ProviderKind, PullRequestDetail, PullRequestState,
+    PullRequestSummary, Result, ReviewThread, ReviewVote, RunStatus, RunningLogs, ScopeCandidate,
+    ThreadComment, ThreadStatus, UserIdentity,
 };
 use review_store::ConnectionStore;
 
@@ -40,6 +40,8 @@ const THREAD: &str = "Keep the old route as a redirect.";
 const PIPELINE: &str = "Pipeline #42";
 /// The pull request Bitbucket declined.
 const DECLINED: u64 = 7;
+/// The pull request whose merge checks are not met.
+const BLOCKED: u64 = 2;
 /// A scripted token; it only ever reaches the scripted provider below.
 const TOKEN: &str = "bitbucket-scripted";
 
@@ -81,11 +83,6 @@ fn bitbucket_pull_request_offers_only_what_bitbucket_can_do() {
 
     // What Bitbucket lacks is not offered.
     assert!(!shows(&harness, "Labels") && !button(&harness, "Edit labels"), "no labels");
-    assert!(!button(&harness, "Enable auto-merge"), "no auto-merge on Bitbucket");
-    press(&mut harness, "Merge options");
-    assert!(!has(&harness, "Merge automatically"), "the dropdown offers no auto-merge");
-    harness.key_press(egui::Key::Escape);
-    harness.run_steps(3);
 
     // The header declines; the menu names Bitbucket's word for it.
     press(&mut harness, "More actions");
@@ -119,6 +116,22 @@ fn bitbucket_pull_request_offers_only_what_bitbucket_can_do() {
     assert!(harness.query_by_role_and_label(Role::Tab, "Checks").is_none(), "no Checks tab");
     harness.click_at(harness.get_by_role_and_label(Role::Tab, "Pipelines").rect());
     wait_until(&mut harness, "the pipeline", |harness| has(harness, PIPELINE));
+}
+
+/// A pull request Bitbucket's merge checks block merges now or not at all: Bitbucket has no
+/// auto-merge, where the other platforms offer it for just this state.
+#[test]
+fn a_blocked_bitbucket_pull_request_offers_no_auto_merge() {
+    let scratch = ScratchDir::new("bitbucket-blocked");
+    let (mut harness, _calls) = start(&scratch);
+    open(&mut harness, BLOCKED);
+    wait_until(&mut harness, "the blocked pull request", |harness| {
+        has(harness, "Blocked change") && button(harness, "Merge options")
+    });
+    assert!(has(&harness, "Merge checks are not met"), "the card names Bitbucket's merge checks");
+    assert!(!button(&harness, "Enable auto-merge"), "no auto-merge on Bitbucket");
+    press(&mut harness, "Merge options");
+    assert!(!has(&harness, "Merge automatically"), "the dropdown offers no auto-merge");
 }
 
 /// Bitbucket reopens no declined pull request: its header menu has no "Reactivate".
@@ -229,6 +242,7 @@ fn menu_item(harness: &Harness<'_, ReviewApp>, label: &str) -> bool {
 fn summary(number: u64) -> PullRequestSummary {
     let (title, state) = match number {
         DECLINED => ("Declined change", PullRequestState::Closed),
+        BLOCKED => ("Blocked change", PullRequestState::Open),
         _ => ("Rename the login page", PullRequestState::Open),
     };
     PullRequestSummary {
@@ -241,7 +255,7 @@ fn summary(number: u64) -> PullRequestSummary {
 }
 
 /// Bitbucket on the pull request page: pull request 1 open with one resolvable comment and one
-/// pipeline, 7 declined.
+/// pipeline, 2 blocked by merge checks, 7 declined.
 struct PageScript {
     calls: Arc<Calls>,
     origin: Origin,
@@ -267,6 +281,11 @@ impl Script for PageScript {
             description: "Renames the page and keeps the old route.".to_owned(),
             target_sha: self.origin.target.clone(),
             head_sha: self.origin.head.clone(),
+            merge_status: if number == BLOCKED {
+                MergeStatus::Blocked
+            } else {
+                MergeStatus::Mergeable
+            },
             git_fetch_refs: vec!["refs/heads/feature".to_owned(), "refs/heads/main".to_owned()],
             ..samples::detail(REPOSITORY, number)
         })
