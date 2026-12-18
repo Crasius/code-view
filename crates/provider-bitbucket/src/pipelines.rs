@@ -12,10 +12,15 @@
 //!   status of their own; a status whose `key` or `url` names a listed pipeline (its uuid, or its
 //!   `results/{build_number}` page) is that pipeline and is left out (assumption to verify live:
 //!   the shape of a pipeline's own status is not documented).
+//! - Current runs: "Run again" (and Bitbucket's own rerun) starts a new pipeline of the same
+//!   selector on the same commit (seen live: a manual run of the `default` selector beside the
+//!   push's), so only the newest pipeline per selector is a current run ([`current`]): the rows'
+//!   checks and the page's summary count it alone; older ones stay listed.
 //! - Ids: runs are `pipeline:{uuid}` or `status:{key}`; a step's log is `{pipeline uuid}/{step uuid}`.
 //! - Jobs: the steps (`GET /pipelines/{uuid}/steps`, a flat list), each a node of its own with its
 //!   log; which ran after which is read from their times, as Bitbucket names no step graph.
-//! - Logs: `GET …/steps/{step}/log`, raw text; after the step ends it redirects to long-term
+//! - Logs: `GET …/steps/{step}/log`, raw text served as `application/octet-stream` only (a
+//!   request accepting JSON gets 406, seen live); after the step ends it redirects to long-term
 //!   storage (documented 307), which the HTTP client follows without the token (another host). What
 //!   a running step's log answers is not documented, so `running_logs` is `WhenFinished`.
 //! - Rerun: Bitbucket has no rerun endpoint (the web page's "Rerun" is not in the API). A finished
@@ -36,7 +41,7 @@ use crate::client::{BitbucketClient, Head, RepoKey, encode};
 
 /// The length of a full commit id.
 const FULL_ID: usize = 40;
-use crate::dto::{CommitStatusDto, Page, PipelineDto, StateDto, StepDto};
+use crate::dto::{CommitStatusDto, Page, PipelineDto, SelectorDto, StateDto, StepDto};
 use crate::pull_requests::{self, merge::same_commit};
 
 /// Pipelines of one commit listed at most: our own number.
@@ -77,6 +82,20 @@ pub(crate) fn status_state(state: &str) -> RunStatus {
         "STOPPED" => RunStatus::Canceled,
         _ => RunStatus::Neutral,
     }
+}
+
+/// For each of `pipelines` (newest first), whether it is the newest of its selector (module doc).
+pub(crate) fn current(pipelines: &[PipelineDto]) -> Vec<bool> {
+    let mut seen: Vec<Option<&SelectorDto>> = Vec::new();
+    pipelines
+        .iter()
+        .map(|pipeline| {
+            let selector = pipeline.target.as_ref().and_then(|target| target.selector.as_ref());
+            let is_new = !seen.contains(&selector);
+            seen.push(selector);
+            is_new
+        })
+        .collect()
 }
 
 pub(crate) fn name(pipeline: &PipelineDto) -> String {
@@ -175,8 +194,15 @@ pub(crate) async fn runs(
         runs.push(status_run(status));
     }
     let web = format!("{}/{key}", client.web_root());
-    let mut pipeline_runs: Vec<PipelineRun> =
-        pipelines.iter().map(|pipeline| pipeline_run(pipeline, &web)).collect();
+    let current = current(&pipelines);
+    let mut pipeline_runs: Vec<PipelineRun> = pipelines
+        .iter()
+        .zip(current)
+        .map(|(pipeline, is_current)| PipelineRun {
+            is_head: is_current,
+            ..pipeline_run(pipeline, &web)
+        })
+        .collect();
     pipeline_runs.append(&mut runs);
     Ok(pipeline_runs)
 }
@@ -275,7 +301,7 @@ pub(crate) async fn download_log(
         .ok_or_else(|| ProviderError::Local(format!("'{log_id}' is not a Bitbucket step log.")))?;
     let repo = RepoKey::parse(key)?;
     let path = format!("{}/pipelines/{}/steps/{}/log", repo.path(), encode(pipeline), encode(step));
-    let response = client.send(client.request(Method::GET, &path)).await?;
+    let response = client.send(client.get_bytes(&path)).await?;
     review_core::http::copy_body(response, sink).await
 }
 

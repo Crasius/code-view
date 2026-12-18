@@ -114,6 +114,13 @@ impl BitbucketClient {
         self.authorized(self.http.request(method, format!("{}{path}", self.api_root)))
     }
 
+    /// A `GET` of a file the API serves as bytes (a step log), with the token. bitbucket.org answers
+    /// such a request that accepts only JSON with 406 (seen live, 2026-12-18).
+    pub(crate) fn get_bytes(&self, path: &str) -> RequestBuilder {
+        let builder = self.http.get(format!("{}{path}", self.api_root));
+        self.with_token(builder.header(ACCEPT, "application/octet-stream"))
+    }
+
     /// A `GET` of an address the host named (a `next` page, a task to poll): with the token only
     /// on the API root's origin.
     fn follow(&self, url: &str) -> Result<RequestBuilder> {

@@ -3,7 +3,7 @@
 
 use review_core::{CheckState, DiffStat, Provider, RerunAction, RerunKind, RunStatus};
 use serde_json::json;
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::{REPO, bodies, fixture, ok_json, page, pull_request, repo, serve_pull, start};
@@ -110,7 +110,9 @@ async fn a_log_follows_its_redirect_without_the_token() {
         .expect(1)
         .mount(&storage)
         .await;
+    // bitbucket.org serves the log to an octet-stream accept only, 406 to a JSON one.
     repo("GET", &format!("/pipelines/{PIPELINE_IN_PATH}/steps/{TEST_STEP_IN_PATH}/log"))
+        .and(header("accept", "application/octet-stream"))
         .respond_with(
             ResponseTemplate::new(307)
                 .insert_header("Location", format!("{}/logs/b2", storage.uri())),
@@ -171,6 +173,38 @@ async fn row_checks_are_the_pipelines_and_the_other_statuses() {
         status.checks.iter().map(|check| (check.name.as_str(), check.state)).collect();
     assert_eq!(checks, [("Pipeline #12", CheckState::Failed), ("Lint", CheckState::Passed)]);
     assert_eq!(status.reviewers, None, "the listing's votes stay");
+}
+
+/// "Run again" adds a newer pipeline of the same selector on the same commit (as bitbucket.org
+/// does): the row counts only the newest, and the page lists the older one as not current.
+#[tokio::test]
+async fn a_newer_run_of_the_same_selector_replaces_the_older_in_the_checks() {
+    let (server, provider) = start().await;
+    serve_pull(&server, pull_request()).await;
+    let mut again = fixture("pipeline");
+    again["uuid"] = json!("{9a000000-0000-4000-8000-0000000000a2}");
+    again["build_number"] = json!(13);
+    again["state"] = json!({ "name": "COMPLETED", "result": { "name": "SUCCESSFUL" } });
+    again["created_on"] = json!("2026-12-02T12:00:00.000000+00:00");
+    repo("GET", "/pipelines")
+        .and(query_param("target.branch", "feature/parser"))
+        .respond_with(ok_json(page(json!([again, fixture("pipeline")]), None)))
+        .mount(&server)
+        .await;
+    repo("GET", "/pullrequests/7/statuses")
+        .respond_with(ok_json(page(json!([]), None)))
+        .mount(&server)
+        .await;
+
+    let statuses = provider.row_statuses(REPO, &[7]).await.expect("statuses");
+    let runs = provider.pipeline_runs(REPO, 7).await.expect("runs");
+
+    let checks: Vec<(&str, CheckState)> =
+        statuses[0].1.checks.iter().map(|check| (check.name.as_str(), check.state)).collect();
+    assert_eq!(checks, [("Pipeline #13", CheckState::Passed)]);
+    let listed: Vec<(&str, bool)> =
+        runs.iter().map(|run| (run.name.as_str(), run.is_head)).collect();
+    assert_eq!(listed, [("Pipeline #13", true), ("Pipeline #12", false)]);
 }
 
 /// The diffstat redirects to the repository's diffstat of the two commits; every page is summed.
