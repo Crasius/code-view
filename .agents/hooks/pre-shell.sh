@@ -49,8 +49,8 @@ for event in $shell_events; do
         hint='If publication succeeds, verify the published result.'
       fi
       hint="$hint Compare the live title, description and screenshots with the full branch diff. If scope changed, reframe the title, explain each decision and refresh real captures. Preserve human edits. See .agents/skills/git-mr-description/SKILL.md and .agents/guides/delivery.md." ;;
-    integrate) hint='Check merge authority, holds, approvals and green CI for the exact head. After confirmed merge, release the preview and clean up task files, branch and redundant worktree. See .agents/guides/delivery.md.' ;;
-    sync) hint='Recheck inputs affected by the new base. If the task merged into its target, verify delivery and clean up task files, branch and redundant worktree. See .agents/guides/delivery.md.' ;;
+    integrate) hint='Check merge authority, holds, approvals and green CI for the exact head. After confirmed merge, refresh the owner checkout with its edits, release the preview and clean up task files, branch and redundant worktree. See .agents/guides/delivery.md.' ;;
+    sync) hint='Recheck inputs affected by the new base. If the task merged into its target, verify delivery, refresh the owner checkout with its edits and clean up task files, branch and redundant worktree. See .agents/guides/delivery.md.' ;;
     tidy) hint='Is the exact tip integrated or explicitly abandoned? Check ignored files, junctions and active users. Remove disposable task data and avoid duplicate idle copies. See .agents/guides/workspace.md.' ;;
     *) continue ;;
   esac
