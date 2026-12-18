@@ -30,7 +30,7 @@ async fn the_detail_maps_the_pull_request_and_its_mergeability() {
     repo("GET", "/pullrequests/7/mergeability/checks")
         .respond_with(checks(json!([
             { "type": "git_mergeability_check", "status": "PASSED", "blocking": false },
-            { "type": "required_approvals_check", "status": "PASSED", "blocking": false }
+            { "type": "required_approvals_check", "status": "PASSED", "blocking": true }
         ])))
         .expect(1)
         .mount(&server)

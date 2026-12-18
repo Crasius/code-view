@@ -140,3 +140,17 @@ async fn a_refusal_names_the_missing_scope() {
         provider.explain_denial(&other).is_none_or(|problem| !problem.title.contains("scope "))
     );
 }
+
+/// Git takes the API token as the password of Bitbucket's fixed token user.
+#[tokio::test]
+async fn git_takes_the_token_as_the_token_users_password() {
+    let (server, provider) = start().await;
+
+    let remote = provider.git_remote(REPO).await.expect("a remote");
+
+    assert_eq!(remote.clone_url, format!("{}/acme/app.git", server.uri()));
+    assert_eq!(
+        remote.authorization_header.as_deref(),
+        Some("Basic eC1iaXRidWNrZXQtYXBpLXRva2VuLWF1dGg6dGVzdC10b2tlbg==")
+    );
+}

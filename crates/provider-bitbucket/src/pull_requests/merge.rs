@@ -234,9 +234,11 @@ pub(crate) async fn merge_status(client: &BitbucketClient, key: &str, number: u6
     }
 }
 
-/// A failed git check is a conflict; any other blocking check blocks; all passed (or skipped)
-/// merges; anything else is unknown.
+/// A failed git check is a conflict; a blocking check that has not passed blocks; all passed (or
+/// skipped) merges; anything else is unknown. Whether `blocking` marks a check that blocks now or
+/// one that would block when it fails is not documented, so a passed blocking check blocks nothing.
 fn status_of(checks: &MergeabilityDto) -> MergeStatus {
+    let passed = |status: &str| matches!(status, "PASSED" | "SKIPPED");
     let conflicts = checks
         .values
         .iter()
@@ -244,11 +246,10 @@ fn status_of(checks: &MergeabilityDto) -> MergeStatus {
     if conflicts {
         return MergeStatus::Conflicts;
     }
-    if checks.values.iter().any(|check| check.blocking) {
+    if checks.values.iter().any(|check| check.blocking && !passed(&check.status)) {
         return MergeStatus::Blocked;
     }
-    let passed =
-        checks.values.iter().all(|check| matches!(check.status.as_str(), "PASSED" | "SKIPPED"));
+    let passed = checks.values.iter().all(|check| passed(&check.status));
     if passed && !checks.values.is_empty() { MergeStatus::Mergeable } else { MergeStatus::Unknown }
 }
 

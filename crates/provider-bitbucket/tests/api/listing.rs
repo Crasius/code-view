@@ -187,3 +187,27 @@ async fn created_by_me_lists_every_workspace_newest_first() {
     assert_eq!(listed, [("octo/tool".to_owned(), 9), ("acme/app".to_owned(), 3)]);
     assert_eq!(rows(&answers[0]).rows[0].state, PullRequestState::Open);
 }
+
+/// A `next` page on another origin is asked without the token.
+#[tokio::test]
+async fn a_next_page_elsewhere_gets_no_token() {
+    let (server, provider) = start().await;
+    let elsewhere = MockServer::start().await;
+    let next = format!("{}/2.0/repositories/{REPO}/pullrequests?page=2", elsewhere.uri());
+    repo("GET", "/pullrequests")
+        .respond_with(ok_json(page(json!([row(7, "2026-12-02T11:30:00+00:00", REPO)]), Some(next))))
+        .mount(&server)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ok_json(page(json!([row(5, "2026-11-02T11:30:00+00:00", REPO)]), None)))
+        .expect(1)
+        .mount(&elsewhere)
+        .await;
+
+    let answers =
+        load(&provider, &ask(PullRequestScope::Repository, StateFilter::Open, &[REPO])).await;
+
+    assert_eq!(rows(&answers[0]).rows.len(), 2);
+    let asked = elsewhere.received_requests().await.unwrap_or_default();
+    assert!(asked.iter().all(|request| !request.headers.contains_key("authorization")));
+}
