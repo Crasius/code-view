@@ -1,0 +1,44 @@
+{
+  "type": "pullrequest",
+  "id": 7,
+  "title": "Add the parser",
+  "summary": { "raw": "Parses **records**.", "markup": "markdown", "html": "<p>Parses <strong>records</strong>.</p>" },
+  "state": "OPEN",
+  "draft": true,
+  "queued": false,
+  "author": {
+    "type": "user", "uuid": "{a1000000-0000-4000-8000-000000000001}", "account_id": "557058:a1",
+    "nickname": "ann", "display_name": "Ann Author",
+    "links": { "avatar": { "href": "https://avatar-management.example.com/ann.png" } }
+  },
+  "source": {
+    "branch": { "name": "feature/parser" },
+    "commit": { "type": "commit", "hash": "1a2b3c4d5e6f" },
+    "repository": { "type": "repository", "full_name": "acme/app", "name": "app" }
+  },
+  "destination": {
+    "branch": { "name": "main", "merge_strategies": ["merge_commit", "squash", "fast_forward"], "default_merge_strategy": "squash" },
+    "commit": { "type": "commit", "hash": "0f9e8d7c6b5a" },
+    "repository": { "type": "repository", "full_name": "acme/app", "name": "app" }
+  },
+  "merge_commit": null,
+  "comment_count": 3,
+  "task_count": 0,
+  "close_source_branch": false,
+  "closed_by": null,
+  "reason": "",
+  "created_on": "2026-12-01T10:00:00.000000+00:00",
+  "updated_on": "2026-12-02T11:30:00.123456+00:00",
+  "closed_on": null,
+  "reviewers": [
+    { "type": "user", "uuid": "{b2000000-0000-4000-8000-000000000002}", "account_id": "557058:b2", "nickname": "bob", "display_name": "Bob Reviewer", "links": {} },
+    { "type": "user", "uuid": "{c3000000-0000-4000-8000-000000000003}", "account_id": "557058:c3", "nickname": "cy", "display_name": "Cy Reviewer", "links": {} }
+  ],
+  "participants": [
+    { "type": "participant", "user": { "type": "user", "uuid": "{b2000000-0000-4000-8000-000000000002}", "account_id": "557058:b2", "nickname": "bob", "display_name": "Bob Reviewer" }, "role": "REVIEWER", "approved": true, "state": "approved", "participated_on": "2026-12-02T09:00:00.000000+00:00" },
+    { "type": "participant", "user": { "type": "user", "uuid": "{c3000000-0000-4000-8000-000000000003}", "account_id": "557058:c3", "nickname": "cy", "display_name": "Cy Reviewer" }, "role": "REVIEWER", "approved": false, "state": "changes_requested", "participated_on": "2026-12-02T09:30:00.000000+00:00" },
+    { "type": "participant", "user": { "type": "user", "uuid": "{d4000000-0000-4000-8000-000000000004}", "account_id": "557058:d4", "nickname": "dee", "display_name": "Dee Passerby" }, "role": "PARTICIPANT", "approved": true, "state": "approved", "participated_on": "2026-12-02T10:00:00.000000+00:00" },
+    { "type": "participant", "user": { "type": "user", "uuid": "{e5000000-0000-4000-8000-000000000005}", "account_id": "557058:e5", "nickname": "eve", "display_name": "Eve Commenter" }, "role": "PARTICIPANT", "approved": false, "state": null, "participated_on": "2026-12-02T10:30:00.000000+00:00" }
+  ],
+  "links": { "html": { "href": "https://bitbucket.org/acme/app/pull-requests/7" } }
+}

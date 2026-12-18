@@ -27,12 +27,13 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
     };
     let host_label = host.display();
     let fix_url = wizard.fix_url(&host);
+    let page_label = host.page_label(&fix_url);
     parts::headline(
         ui,
         &format!("Sign in to {host_label}"),
         "Code View needs a token to read and review pull requests for you.",
     );
-    if problem_or_stored(wizard, ui, &host_label, &fix_url) {
+    if problem_or_stored(wizard, ui, &page_label, &fix_url) {
         wizard.recheck(services);
     }
 
@@ -46,7 +47,7 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
     } else {
         parts::section(ui, "Create a token");
     }
-    recipes(wizard, ui, cli_login.as_ref(), &host_label);
+    recipes(wizard, ui, cli_login.as_ref(), &page_label);
 
     parts::section(ui, "Paste the token");
     // Before the token is pasted: saving it will need the store this message is about.
@@ -91,7 +92,9 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
         }
     });
     if goes_back {
-        wizard.step = Step::Host;
+        // Bitbucket skips the host step: it has one host.
+        let has_host_step = crate::onboarding::host::has_host_step(wizard.kind);
+        wizard.step = if has_host_step { Step::Host } else { Step::Platform };
     }
 }
 

@@ -20,13 +20,17 @@ pub(super) fn plan(row: &StatusRow) -> Plan {
     match (row.kind, row.has_token) {
         // GitBucket's commit statuses are readable wherever the repository is, and it has no rate
         // limit of its own.
-        (ProviderKind::AzureDevOps, true) | (ProviderKind::GitBucket, _) => Plan::Single,
+        (ProviderKind::AzureDevOps | ProviderKind::Bitbucket, true)
+        | (ProviderKind::GitBucket, _) => Plan::Single,
         (ProviderKind::GitHub | ProviderKind::GitLab, true) => Plan::Batch,
         (ProviderKind::AzureDevOps, false) => Plan::NotOffered(
             "Azure DevOps shows branch policies only to signed-in users. Add a token to see them here.",
         ),
         (ProviderKind::GitHub, false) => Plan::NotOffered(
             "Without a token GitHub lists a repository's pull requests without their checks. Add a token to see them here.",
+        ),
+        (ProviderKind::Bitbucket, false) => Plan::NotOffered(
+            "Without a token Bitbucket allows only 60 requests an hour, so checks are not loaded here. Add a token to see them.",
         ),
         (ProviderKind::GitLab, false) => Plan::NotOffered(
             "Without a token GitLab allows only a few GraphQL requests an hour, so pipelines and approvals are not loaded here. Add a token to see them.",

@@ -453,7 +453,7 @@ impl Host {
         });
         let scene = built.expect("the start built the responder");
         let organization = match kind {
-            ProviderKind::GitHub | ProviderKind::GitBucket => "acme",
+            ProviderKind::GitHub | ProviderKind::GitBucket | ProviderKind::Bitbucket => "acme",
             ProviderKind::GitLab => "group",
             ProviderKind::AzureDevOps => "north",
         };

@@ -35,7 +35,7 @@
 //! | Forward                             | `ARROW_RIGHT`             | Alt+Right     |
 //! | Refresh, reload, retry, check again | `ARROW_CLOCKWISE`         | F5 (pages)    |
 //! | Rerun pipeline jobs                 | `ARROWS_CLOCKWISE`        |               |
-//! | Open on GitHub / GitLab / Azure DevOps / GitBucket | platform mark (`provider_icon::glyph`) |  |
+//! | Open on GitHub / GitLab / Azure DevOps / GitBucket / Bitbucket | platform mark (`provider_icon::glyph`) |  |
 //! | Open externally (docs, token page)  | `ARROW_SQUARE_OUT`        |               |
 //! | Copy text, path or command          | `COPY`                    |               |
 //! | Copy link                           | `LINK`                    |               |

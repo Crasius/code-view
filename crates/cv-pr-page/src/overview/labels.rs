@@ -90,7 +90,7 @@ impl LabelEditor {
             CardAction::Edit => {
                 self.draft = Some(detail.summary.labels.clone());
                 self.search.clear();
-                if session.capabilities.has_label_catalog && wants_catalog(&self.catalog) {
+                if session.capabilities.labels.has_catalog() && wants_catalog(&self.catalog) {
                     self.start_catalog(session, services);
                 }
             }
@@ -174,7 +174,7 @@ impl LabelEditor {
         let palette = theme::palette(ui.ctx());
         let field = ui.add(
             TextEdit::singleline(&mut self.search)
-                .hint_text(if session.capabilities.has_label_catalog {
+                .hint_text(if session.capabilities.labels.has_catalog() {
                     "Search labels"
                 } else {
                     "New tag, Enter to add"
@@ -183,7 +183,7 @@ impl LabelEditor {
         );
         let needle = self.search.trim().to_lowercase();
         let taken: HashSet<String> = draft.iter().map(|label| label.name.to_lowercase()).collect();
-        if !session.capabilities.has_label_catalog {
+        if !session.capabilities.labels.has_catalog() {
             let wants_add =
                 field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             if wants_add && !needle.is_empty() && !taken.contains(&needle) {

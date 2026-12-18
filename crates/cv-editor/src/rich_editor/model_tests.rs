@@ -7,8 +7,12 @@ use super::model::{Atom, Container, Document, Kind, ListKind, Mark};
 use super::parse::parse;
 use super::serialize::serialize;
 
-const PLATFORMS: [ProviderKind; 3] =
-    [ProviderKind::GitHub, ProviderKind::GitLab, ProviderKind::AzureDevOps];
+const PLATFORMS: [ProviderKind; 4] = [
+    ProviderKind::GitHub,
+    ProviderKind::GitLab,
+    ProviderKind::AzureDevOps,
+    ProviderKind::Bitbucket,
+];
 
 /// Parses, writes and parses again; the two documents must be equal. Returns the written text.
 fn round_trip(source: &str, platform: ProviderKind) -> String {
@@ -172,6 +176,15 @@ fn mentions_are_atoms_in_each_platforms_syntax() {
             azure.blocks[0].content.runs().iter().filter_map(|run| run.atom.as_ref()).collect();
         assert_eq!(atoms, [&Atom::Mention { key: id.into() }], "{source}");
         assert_eq!(serialize(&azure, ProviderKind::AzureDevOps), source);
+    }
+
+    for id in ["557058:6a3c2f1e-1f0b-4c8e-9d1a-0b6f2e7c9a10", "5b10a2844c20165700ede21g"] {
+        let source = format!("ping @{{{id}}} please, not {{x}} or @{{}}");
+        let bitbucket = parse(&source, ProviderKind::Bitbucket);
+        let atoms: Vec<&Atom> =
+            bitbucket.blocks[0].content.runs().iter().filter_map(|run| run.atom.as_ref()).collect();
+        assert_eq!(atoms, [&Atom::Mention { key: id.into() }], "{source}");
+        assert_eq!(serialize(&bitbucket, ProviderKind::Bitbucket), source);
     }
 }
 

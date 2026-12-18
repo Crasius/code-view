@@ -46,10 +46,12 @@ impl PullRequestContext {
     }
 
     /// The key a mention of `person` names on this platform: the login, the identity id on
-    /// Azure DevOps.
+    /// Azure DevOps, the account id on Bitbucket.
     pub(crate) fn mention_key(&self, person: &Person) -> Option<String> {
         match self.kind {
-            ProviderKind::AzureDevOps => (!person.id.is_empty()).then(|| person.id.clone()),
+            ProviderKind::AzureDevOps | ProviderKind::Bitbucket => {
+                (!person.id.is_empty()).then(|| person.id.clone())
+            }
             ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => {
                 person.login.clone()
             }
@@ -83,10 +85,12 @@ impl PullRequestContext {
 }
 
 /// The Markdown that mentions `key` on `kind`: `@login` on GitHub, GitLab and GitBucket, `@<id>`
-/// on Azure DevOps (its documented identity syntax).
+/// on Azure DevOps (its documented identity syntax), `@{account id}` on Bitbucket (what its
+/// comments' raw text holds for a mention; its API docs do not describe the syntax).
 pub(crate) fn mention_source(kind: ProviderKind, key: &str) -> String {
     match kind {
         ProviderKind::AzureDevOps => format!("@<{key}>"),
+        ProviderKind::Bitbucket => format!("@{{{key}}}"),
         ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => format!("@{key}"),
     }
 }
@@ -243,6 +247,8 @@ mod tests {
         assert_eq!(context.mention(&context.people[0]).as_deref(), Some("@ada"));
         context.kind = ProviderKind::AzureDevOps;
         assert_eq!(context.mention(&context.people[0]).as_deref(), Some("@<1>"));
+        context.kind = ProviderKind::Bitbucket;
+        assert_eq!(context.mention(&context.people[0]).as_deref(), Some("@{1}"));
     }
 
     #[test]

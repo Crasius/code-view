@@ -67,11 +67,12 @@ const REFUSED_TITLE: &str = "GitBucket refused the password saved for this conne
 static WITHOUT_PASSWORD: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     votes: Vec::new(),
     merge_strategies: vec![MergeStrategy::Merge, MergeStrategy::Squash, MergeStrategy::Rebase],
-    has_label_catalog: true,
+    labels: review_core::LabelSupport::Catalog,
     running_logs: RunningLogs::WhenFinished,
     line_comments: false,
     thread_status: false,
     reviewers: false,
+    reopen: true,
     draft_toggle: DraftToggle::None,
     needs_password: true,
 });
@@ -80,6 +81,7 @@ static WITHOUT_PASSWORD: LazyLock<Capabilities> = LazyLock::new(|| Capabilities 
 static WITH_PASSWORD: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     line_comments: true,
     reviewers: true,
+    reopen: true,
     draft_toggle: DraftToggle::PublishOnly,
     needs_password: false,
     ..WITHOUT_PASSWORD.clone()

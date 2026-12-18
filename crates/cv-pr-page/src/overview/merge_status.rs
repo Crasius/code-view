@@ -604,7 +604,7 @@ fn blocked_reason(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::AzureDevOps => "Branch policies are not met",
         ProviderKind::GitHub => "Branch protection rules are not met",
-        ProviderKind::GitLab => "Merge checks are not met",
+        ProviderKind::GitLab | ProviderKind::Bitbucket => "Merge checks are not met",
         ProviderKind::GitBucket => "Protected branch rules are not met",
     }
 }

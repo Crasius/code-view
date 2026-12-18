@@ -1241,7 +1241,7 @@ impl PipelinesScript {
         let capabilities = Capabilities {
             votes: vec![ReviewVote::Approved, ReviewVote::None],
             merge_strategies: vec![MergeStrategy::Merge],
-            has_label_catalog: true,
+            labels: review_core::LabelSupport::Catalog,
             running_logs: if platform(scenario) == ProviderKind::GitHub {
                 RunningLogs::WhenFinished
             } else {

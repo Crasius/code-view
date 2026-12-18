@@ -1,0 +1,61 @@
+[
+  {
+    "type": "pullrequest_comment", "id": 101,
+    "content": { "raw": "Looks fine overall.", "markup": "markdown", "html": "<p>Looks fine overall.</p>" },
+    "user": { "type": "user", "uuid": "{b2000000-0000-4000-8000-000000000002}", "account_id": "557058:b2", "nickname": "bob", "display_name": "Bob Reviewer" },
+    "created_on": "2026-12-02T09:00:00.000000+00:00", "updated_on": "2026-12-02T09:00:00.000000+00:00",
+    "deleted": false, "pending": false
+  },
+  {
+    "type": "pullrequest_comment", "id": 102,
+    "content": { "raw": "Why parse twice?", "markup": "markdown", "html": "" },
+    "user": { "type": "user", "uuid": "{c3000000-0000-4000-8000-000000000003}", "account_id": "557058:c3", "nickname": "cy", "display_name": "Cy Reviewer" },
+    "created_on": "2026-12-02T09:10:00.000000+00:00", "updated_on": "2026-12-02T09:20:00.000000+00:00",
+    "inline": { "path": "src/parse.rs", "from": null, "to": 42, "start_from": null, "start_to": 40 },
+    "resolution": { "type": "comment_resolution", "user": { "type": "user", "uuid": "{a1000000-0000-4000-8000-000000000001}", "nickname": "ann" }, "created_on": "2026-12-02T12:00:00.000000+00:00" },
+    "deleted": false, "pending": false
+  },
+  {
+    "type": "pullrequest_comment", "id": 103,
+    "content": { "raw": "Once for the header.", "markup": "markdown", "html": "" },
+    "user": { "type": "user", "uuid": "{a1000000-0000-4000-8000-000000000001}", "nickname": "ann", "display_name": "Ann Author" },
+    "created_on": "2026-12-02T09:30:00.000000+00:00",
+    "parent": { "id": 102 }, "deleted": false, "pending": false
+  },
+  {
+    "type": "pullrequest_comment", "id": 104,
+    "content": { "raw": "", "markup": "markdown", "html": "" },
+    "user": { "type": "user", "uuid": "{c3000000-0000-4000-8000-000000000003}", "account_id": "557058:c3", "nickname": "cy", "display_name": "Cy Reviewer" },
+    "created_on": "2026-12-02T09:40:00.000000+00:00",
+    "parent": { "id": 103 }, "deleted": true, "pending": false
+  },
+  {
+    "type": "pullrequest_comment", "id": 105,
+    "content": { "raw": "Fair enough.", "markup": "markdown", "html": "" },
+    "user": { "type": "user", "uuid": "{c3000000-0000-4000-8000-000000000003}", "account_id": "557058:c3", "nickname": "cy", "display_name": "Cy Reviewer" },
+    "created_on": "2026-12-02T09:50:00.000000+00:00",
+    "parent": { "id": 104 }, "deleted": false, "pending": false
+  },
+  {
+    "type": "pullrequest_comment", "id": 106,
+    "content": { "raw": "This line goes.", "markup": "markdown", "html": "" },
+    "user": { "type": "user", "uuid": "{b2000000-0000-4000-8000-000000000002}", "account_id": "557058:b2", "nickname": "bob", "display_name": "Bob Reviewer" },
+    "created_on": "2026-12-02T10:00:00.000000+00:00",
+    "inline": { "path": "src/old.rs", "from": 9, "to": null },
+    "deleted": false, "pending": false
+  },
+  {
+    "type": "pullrequest_comment", "id": 107,
+    "content": { "raw": "Draft I have not posted.", "markup": "markdown", "html": "" },
+    "user": { "type": "user", "uuid": "{5e1f0000-0000-4000-8000-00000000c0de}", "nickname": "octo", "display_name": "Octo Cat" },
+    "created_on": "2026-12-02T10:10:00.000000+00:00",
+    "deleted": false, "pending": true
+  },
+  {
+    "type": "pullrequest_comment", "id": 108,
+    "content": { "raw": "", "markup": "markdown", "html": "" },
+    "user": { "type": "user", "uuid": "{b2000000-0000-4000-8000-000000000002}", "account_id": "557058:b2", "nickname": "bob", "display_name": "Bob Reviewer" },
+    "created_on": "2026-12-02T10:20:00.000000+00:00",
+    "deleted": true, "pending": false
+  }
+]

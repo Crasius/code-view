@@ -84,13 +84,14 @@ impl AzureDevOpsProvider {
                 ReviewVote::ChangesRequested,
             ],
             merge_strategies: MergeStrategy::ALL.to_vec(),
-            has_label_catalog: false,
+            labels: review_core::LabelSupport::FreeText,
             // A timeline record lists its log once the agent uploaded some of it, usually when the
             // task finished; what is uploaded is served as it grows.
             running_logs: RunningLogs::Growing,
             line_comments: true,
             thread_status: true,
             reviewers: true,
+            reopen: true,
             draft_toggle: review_core::DraftToggle::Both,
             needs_password: false,
         };
@@ -286,7 +287,7 @@ impl Provider for AzureDevOpsProvider {
     }
 
     async fn available_labels(&self, _repo: &str) -> Result<Vec<Label>> {
-        // Free-text tags: no catalog (`has_label_catalog` is false).
+        // Free-text tags: no catalog (`labels` is `LabelSupport::FreeText`).
         Ok(Vec::new())
     }
 

@@ -11,8 +11,9 @@ use crate::onboarding::host::{self, Hosting, ResolvedHost};
 use crate::onboarding::parts;
 
 /// Each platform with its hosts, and a badge where its support is still experimental.
-const PLATFORMS: [(ProviderKind, &str, Option<&str>); 4] = [
+const PLATFORMS: [(ProviderKind, &str, Option<&str>); 5] = [
     (ProviderKind::AzureDevOps, "Azure DevOps Services or Azure DevOps Server", None),
+    (ProviderKind::Bitbucket, "Bitbucket Cloud at bitbucket.org", None),
     (ProviderKind::GitBucket, "Your own GitBucket server", Some("Experimental")),
     (ProviderKind::GitHub, "GitHub.com or GitHub Enterprise Server", None),
     (ProviderKind::GitLab, "GitLab.com or self-managed GitLab", None),
@@ -64,6 +65,8 @@ pub(crate) fn host(wizard: &mut Wizard, ui: &mut Ui) {
     let resolved = wizard.resolved();
     if host::needs_input(kind, wizard.hosting) {
         server_field(wizard, ui, &resolved);
+    } else if !host::has_host_step(kind) {
+        parts::small(ui, "Code View connects to Bitbucket Cloud at bitbucket.org.");
     }
 
     let mut goes_back = false;

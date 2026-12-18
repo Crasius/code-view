@@ -25,9 +25,8 @@ pub struct Capabilities {
     /// Merge strategies the platform API accepts; what the merge button offers when
     /// [`Provider::merge_policy`] is not reported.
     pub merge_strategies: Vec<MergeStrategy>,
-    /// True when [`Provider::available_labels`] returns a repository label catalog;
-    /// false when labels are free text (Azure DevOps tags).
-    pub has_label_catalog: bool,
+    /// Whether pull requests carry labels, and where their names come from.
+    pub labels: LabelSupport,
     /// What [`Provider::download_log`] serves of a log whose job still runs.
     pub running_logs: RunningLogs,
     /// True when [`Provider::create_thread`] takes a [`crate::ThreadAnchor`] (comments on diff
@@ -37,12 +36,36 @@ pub struct Capabilities {
     pub thread_status: bool,
     /// True when [`Provider::add_reviewer`] and [`Provider::remove_reviewer`] work.
     pub reviewers: bool,
+    /// True when [`Provider::reopen`] opens a closed pull request again; Bitbucket Cloud reopens
+    /// no declined one, neither through its API nor on its pages.
+    pub reopen: bool,
     /// Which way [`Provider::set_draft`] changes an open pull request's draft state.
     pub draft_toggle: DraftToggle,
     /// The connection lacks the password that the platform's own web pages need for what its API
     /// cannot do (GitBucket: line comments, marking a draft ready, the merge state on private
     /// repositories, changing the assignees). The UI points to the password where those would be.
     pub needs_password: bool,
+}
+
+/// Whether pull requests carry labels ([`Capabilities::labels`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelSupport {
+    /// Labels from the repository's catalog ([`Provider::available_labels`]).
+    Catalog,
+    /// Free-text labels with no catalog (Azure DevOps tags).
+    FreeText,
+    /// Pull requests have no labels (Bitbucket Cloud); the UI shows none.
+    None,
+}
+
+impl LabelSupport {
+    pub fn has_catalog(self) -> bool {
+        self == Self::Catalog
+    }
+
+    pub fn has_labels(self) -> bool {
+        self != Self::None
+    }
 }
 
 /// Which way [`Provider::set_draft`] changes an open pull request's draft state.

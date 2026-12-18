@@ -273,6 +273,7 @@ mod tests {
             connection("gl-self", ProviderKind::GitLab, "https://gitlab.corp.example"),
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
             connection("ado-server", ProviderKind::AzureDevOps, "https://tfs.corp.example/tfs"),
+            connection("bb", ProviderKind::Bitbucket, "https://bitbucket.org"),
         ]
     }
 
@@ -330,6 +331,20 @@ mod tests {
                 43,
                 "https://tfs.corp.example/tfs/Coll/Proj/_git/repo/pullrequest/43",
             ),
+            (
+                "https://bitbucket.org/acme/site/pull-requests/12/diff#comment-4071",
+                "bb",
+                "acme/site",
+                12,
+                "https://bitbucket.org/acme/site/pull-requests/12",
+            ),
+            (
+                "https://bitbucket.org/acme/site/pull-requests/13/overview",
+                "bb",
+                "acme/site",
+                13,
+                "https://bitbucket.org/acme/site/pull-requests/13",
+            ),
         ];
         for (text, connection_id, repository_key, number, web_url) in cases {
             assert_eq!(
@@ -356,6 +371,7 @@ mod tests {
             "https://git.corp.example/team/app/issues/8",
             "https://example.org/team/app/pull/8",
             "https://other.example/a/b/-/merge_requests/1",
+            "https://bitbucket.org/acme/site/src/main/README.md",
             &long,
         ] {
             assert_eq!(classify(text, &connections()), Target::NotAPullRequest, "{text}");
@@ -391,5 +407,10 @@ mod tests {
         };
         assert_eq!(azure, Target::NotConnected(request.clone()));
         assert_eq!(host_label(&request), "dev.azure.com/contoso");
+        let bitbucket =
+            classify("https://bitbucket.org/acme/site/pull-requests/7/diff", &only_github);
+        let request = AddRequest { kind: ProviderKind::Bitbucket, organization: None };
+        assert_eq!(bitbucket, Target::NotConnected(request.clone()));
+        assert_eq!(host_label(&request), "bitbucket.org");
     }
 }

@@ -414,7 +414,9 @@ fn command_bar(
             {
                 action = Some(HeaderAction::Run(LifecycleAction::Close));
             }
+            // Bitbucket reopens no declined pull request.
             if detail.summary.state == PullRequestState::Closed
+                && session.capabilities.reopen
                 && buttons::menu_item(ui, icons::ARROW_COUNTER_CLOCKWISE, "Reactivate", None, None)
                     .clicked()
             {
@@ -443,6 +445,7 @@ fn abandon_label(session: &PullRequestSession) -> &'static str {
         review_core::ProviderKind::GitHub
         | review_core::ProviderKind::GitLab
         | review_core::ProviderKind::GitBucket => "Close",
+        review_core::ProviderKind::Bitbucket => "Decline",
     }
 }
 

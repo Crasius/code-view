@@ -1358,7 +1358,7 @@ static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
         ReviewVote::None,
     ],
     merge_strategies: MergeStrategy::ALL.to_vec(),
-    has_label_catalog: false,
+    labels: review_core::LabelSupport::FreeText,
     running_logs: review_core::RunningLogs::Growing,
     ..cv_testkit::provider::CAPABILITIES.clone()
 });

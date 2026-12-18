@@ -1,0 +1,14 @@
+[
+  {
+    "type": "repository", "full_name": "acme/app", "name": "app", "description": "The app",
+    "is_private": true, "updated_on": "2026-12-02T08:00:00.000000+00:00",
+    "mainbranch": { "type": "branch", "name": "main" },
+    "links": { "html": { "href": "https://bitbucket.org/acme/app" } }
+  },
+  {
+    "type": "repository", "full_name": "acme/site", "name": "site", "description": "",
+    "is_private": false, "updated_on": "2026-11-20T08:00:00.000000+00:00",
+    "mainbranch": { "type": "branch", "name": "trunk" },
+    "links": { "html": { "href": "https://bitbucket.org/acme/site" } }
+  }
+]

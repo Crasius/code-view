@@ -109,7 +109,7 @@ pub(crate) fn chip_label(
     match atom {
         Atom::Mention { key } => {
             let name = match platform {
-                ProviderKind::AzureDevOps => people
+                ProviderKind::AzureDevOps | ProviderKind::Bitbucket => people
                     .and_then(|context| {
                         context.people.iter().find(|person| person.id.eq_ignore_ascii_case(key))
                     })

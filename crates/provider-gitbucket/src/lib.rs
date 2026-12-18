@@ -87,12 +87,13 @@ impl GitBucketProvider {
                 MergeStrategy::Squash,
                 MergeStrategy::Rebase,
             ],
-            has_label_catalog: true,
+            labels: review_core::LabelSupport::Catalog,
             // No logs at all; the value only matters for platforms that serve them.
             running_logs: RunningLogs::WhenFinished,
             line_comments: has_web_session,
             thread_status: false,
             reviewers: has_web_session,
+            reopen: true,
             draft_toggle: if has_web_session {
                 DraftToggle::PublishOnly
             } else {

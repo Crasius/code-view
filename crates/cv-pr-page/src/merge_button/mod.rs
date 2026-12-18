@@ -637,7 +637,10 @@ fn scope(session: &PullRequestSession) -> Scope<'_> {
 fn complete_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::AzureDevOps => "Complete",
-        ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => "Merge",
+        ProviderKind::GitHub
+        | ProviderKind::GitLab
+        | ProviderKind::GitBucket
+        | ProviderKind::Bitbucket => "Merge",
     }
 }
 

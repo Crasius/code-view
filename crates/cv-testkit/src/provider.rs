@@ -32,11 +32,12 @@ use crate::samples;
 pub static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     votes: vec![ReviewVote::Approved, ReviewVote::None],
     merge_strategies: vec![MergeStrategy::Merge],
-    has_label_catalog: false,
+    labels: review_core::LabelSupport::FreeText,
     running_logs: RunningLogs::WhenFinished,
     line_comments: true,
     thread_status: true,
     reviewers: true,
+    reopen: true,
     draft_toggle: review_core::DraftToggle::Both,
     needs_password: false,
 });

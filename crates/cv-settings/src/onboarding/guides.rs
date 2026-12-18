@@ -13,6 +13,7 @@ pub(crate) fn token_guide(
         ProviderKind::GitLab => provider_gitlab::setup::token_guide(base_url),
         ProviderKind::AzureDevOps => provider_azure::setup::token_guide(base_url, organization),
         ProviderKind::GitBucket => provider_gitbucket::setup::token_guide(base_url, login),
+        ProviderKind::Bitbucket => provider_bitbucket::setup::token_guide(),
     }
 }
 

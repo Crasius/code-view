@@ -53,13 +53,14 @@ impl GitHubProvider {
                 MergeStrategy::Squash,
                 MergeStrategy::Rebase,
             ],
-            has_label_catalog: true,
+            labels: review_core::LabelSupport::Catalog,
             // The job log is one file written when the job completes; the REST API documents no
             // live log (<https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run>).
             running_logs: RunningLogs::WhenFinished,
             line_comments: true,
             thread_status: true,
             reviewers: true,
+            reopen: true,
             draft_toggle: review_core::DraftToggle::Both,
             needs_password: false,
         };

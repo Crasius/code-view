@@ -1,0 +1,17 @@
+{
+  "type": "pipeline",
+  "uuid": "{9a000000-0000-4000-8000-0000000000a1}",
+  "build_number": 12,
+  "creator": { "type": "user", "uuid": "{a1000000-0000-4000-8000-000000000001}", "nickname": "ann" },
+  "repository": { "type": "repository", "full_name": "acme/app" },
+  "target": {
+    "type": "pipeline_ref_target", "ref_type": "branch", "ref_name": "feature/parser",
+    "commit": { "type": "commit", "hash": "1a2b3c4d5e6f00112233445566778899aabbccdd" },
+    "selector": { "type": "branches", "pattern": "feature/*" }
+  },
+  "trigger": { "type": "pipeline_trigger_push" },
+  "state": { "type": "pipeline_state_completed", "name": "COMPLETED", "result": { "type": "pipeline_state_completed_failed", "name": "FAILED" } },
+  "created_on": "2026-12-02T11:00:00.000000+00:00",
+  "completed_on": "2026-12-02T11:04:00.000000+00:00",
+  "build_seconds_used": 240
+}
