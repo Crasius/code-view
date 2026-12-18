@@ -176,7 +176,7 @@ pub(crate) async fn discover(client: &BitbucketClient) -> Result<Vec<ScopeCandid
         .map(|(key, display_name)| ScopeCandidate {
             key,
             display_name,
-            kind: ScopeKind::Organization,
+            kind: ScopeKind::Workspace,
         })
         .collect())
 }

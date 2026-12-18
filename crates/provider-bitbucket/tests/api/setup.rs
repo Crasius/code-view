@@ -116,7 +116,7 @@ async fn the_workspaces_are_the_scope_candidates() {
 
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].key, "acme");
-    assert_eq!(candidates[0].kind, ScopeKind::Organization);
+    assert_eq!(candidates[0].kind, ScopeKind::Workspace);
 }
 
 /// A refusal that names its scope says which and links the token page.
