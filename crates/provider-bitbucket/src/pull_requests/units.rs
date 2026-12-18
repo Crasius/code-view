@@ -36,7 +36,7 @@ use review_core::listing::{
 };
 use review_core::{ProviderError, PullRequestScope, PullRequestSummary, Result, StateFilter};
 
-use crate::client::{BitbucketClient, Pages, RepoKey, bbql_string, encode};
+use crate::client::{BitbucketClient, Head, Pages, RepoKey, bbql_string, encode};
 use crate::dto::{PullRequestDto, RepositoryDto};
 use crate::mapping;
 use crate::repositories;
@@ -286,6 +286,7 @@ fn rows(
             continue;
         }
         if let Some(head) = &row.head_sha {
+            let head = Head { sha: head.clone(), branch: row.source_branch.clone() };
             client.remember_head(&row.repository_key, row.number, head);
         }
         items.push(row);

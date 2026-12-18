@@ -22,10 +22,15 @@ use review_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::client::{BitbucketClient, RepoKey};
+use crate::client::{BitbucketClient, Head, RepoKey};
 use crate::comments;
 use crate::dto::PullRequestDto;
 use crate::mapping;
+
+/// The head of `dto` (`client::Head`).
+pub(crate) fn head_of(dto: &PullRequestDto) -> Head {
+    Head { sha: dto.source.hash(), branch: dto.source.branch_name() }
+}
 
 /// The pull request as Bitbucket answers it; its head is kept for the row checks.
 pub(crate) async fn fetch(
@@ -35,7 +40,7 @@ pub(crate) async fn fetch(
 ) -> Result<PullRequestDto> {
     let repo = RepoKey::parse(key)?;
     let dto: PullRequestDto = client.get_json(&repo.pull_path(number), &[]).await?;
-    client.remember_head(key, number, &dto.source.hash());
+    client.remember_head(key, number, head_of(&dto));
     Ok(dto)
 }
 

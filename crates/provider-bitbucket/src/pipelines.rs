@@ -1,8 +1,11 @@
 //! Pipelines and commit statuses of a pull request, a pipeline's steps, their logs and running a
 //! pipeline again.
 //!
-//! - Runs: the Bitbucket Pipelines of the head commit (`GET /pipelines?target.commit.hash=`,
-//!   newest first, at most [`MAX_PIPELINES`], ours), then the pull request's commit statuses of
+//! - Runs: the Bitbucket Pipelines of the head commit, newest first, at most [`MAX_PIPELINES`]
+//!   (ours). `target.commit.hash` matches only a full 40-character id, and a pull request names its
+//!   head by 12 characters (both seen live on bitbucket.org, 2026-12-18), so the pipelines are asked
+//!   by the source branch (`target.branch`, which also finds pull request pipelines) unless the id
+//!   is full; then the pull request's commit statuses of
 //!   the head (`GET …/pullrequests/{id}/statuses`, newest per `key`) as runs without jobs, the
 //!   way GitBucket's statuses are. A pull request names its head by a short id, so a pipeline is
 //!   kept only where its own (full) id starts with it. Pipelines report their result as a commit
@@ -29,7 +32,10 @@ use review_core::{
 use serde_json::json;
 use tokio::io::AsyncWrite;
 
-use crate::client::{BitbucketClient, RepoKey, encode};
+use crate::client::{BitbucketClient, Head, RepoKey, encode};
+
+/// The length of a full commit id.
+const FULL_ID: usize = 40;
 use crate::dto::{CommitStatusDto, Page, PipelineDto, StateDto, StepDto};
 use crate::pull_requests::{self, merge::same_commit};
 
@@ -84,18 +90,21 @@ fn hash_of(pipeline: &PipelineDto) -> Option<&str> {
     pipeline.target.as_ref()?.commit.as_ref()?.hash.as_deref()
 }
 
-/// The pipelines of commit `head` in `key`, newest first (module doc).
-pub(crate) async fn of_commit(
+/// The pipelines of the pull request's head in `key`, newest first (module doc).
+pub(crate) async fn of_head(
     client: &BitbucketClient,
     key: &str,
-    head: &str,
+    head: &Head,
 ) -> Result<Vec<PipelineDto>> {
     let repo = RepoKey::parse(key)?;
-    let query = [
-        ("target.commit.hash", head.to_owned()),
-        ("sort", "-created_on".to_owned()),
-        ("pagelen", MAX_PIPELINES.to_string()),
-    ];
+    let filter = if head.sha.len() == FULL_ID || head.branch.is_empty() {
+        ("target.commit.hash", head.sha.clone())
+    } else {
+        ("target.branch", head.branch.clone())
+    };
+    let head = head.sha.as_str();
+    let query =
+        [filter, ("sort", "-created_on".to_owned()), ("pagelen", MAX_PIPELINES.to_string())];
     let page: Page<PipelineDto> =
         client.get_json(&format!("{}/pipelines", repo.path()), &query).await?;
     let ran_on_head =
@@ -158,9 +167,9 @@ pub(crate) async fn runs(
     key: &str,
     number: u64,
 ) -> Result<Vec<PipelineRun>> {
-    let head = pull_requests::fetch(client, key, number).await?.source.hash();
+    let head = pull_requests::head_of(&pull_requests::fetch(client, key, number).await?);
     let (pipelines, statuses) =
-        tokio::try_join!(of_commit(client, key, &head), statuses(client, key, number, &head))?;
+        tokio::try_join!(of_head(client, key, &head), statuses(client, key, number, &head.sha))?;
     let mut runs: Vec<PipelineRun> = Vec::new();
     for status in outside(statuses, &pipelines) {
         runs.push(status_run(status));

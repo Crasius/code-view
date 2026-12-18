@@ -12,13 +12,19 @@ const PIPELINE: &str = "{9a000000-0000-4000-8000-0000000000a1}";
 const PIPELINE_IN_PATH: &str = "%7B9a000000-0000-4000-8000-0000000000a1%7D";
 const TEST_STEP_IN_PATH: &str = "%7B5a000000-0000-4000-8000-0000000000b2%7D";
 
-/// The pipelines of the head (asked by the pull request's short id) and the pull request's
-/// statuses, newest per key.
+/// The pipelines of the head's source branch and the pull request's statuses, newest per key.
+/// Like bitbucket.org (seen 2026-12-18), `target.commit.hash` finds nothing by the pull request's
+/// short id; only the full id or the branch find its pipelines.
 async fn serve_checks(server: &MockServer) {
     repo("GET", "/pipelines")
-        .and(query_param("target.commit.hash", "1a2b3c4d5e6f"))
+        .and(query_param("target.branch", "feature/parser"))
         .and(query_param("sort", "-created_on"))
         .respond_with(ok_json(page(json!([fixture("pipeline")]), None)))
+        .mount(server)
+        .await;
+    repo("GET", "/pipelines")
+        .and(query_param("target.commit.hash", "1a2b3c4d5e6f"))
+        .respond_with(ok_json(page(json!([]), None)))
         .mount(server)
         .await;
     repo("GET", "/pullrequests/7/statuses")

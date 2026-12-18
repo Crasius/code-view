@@ -14,8 +14,8 @@
 //!   responses); [`readable`] lifts `message` (and a text `detail`) to the top-level `message` the
 //!   app shows, keeping the original `error` beside it for `setup.rs`.
 //! - Kept in memory, never saved: the signed-in user once `GET /user` answered (its uuid filters
-//!   the role lists and the votes), and the head commit of every pull request a listing or a detail
-//!   named ([`HEADS_LIMIT`] at most, emptied when full; idle it holds the heads of the rows listed
+//!   the role lists and the votes), and the head commit and source branch of every pull request a
+//!   listing or a detail named ([`HEADS_LIMIT`] at most, emptied when full; idle it holds the heads of the rows listed
 //!   last), so a list row's checks need no detail first.
 
 // RS-DONT-04: reads the host's answers, so indexing is checked here.
@@ -56,7 +56,7 @@ pub(crate) struct BitbucketClient {
     api_origin: Option<Url>,
     /// The signed-in user and its uuid (`mapping::user` names it by its account id).
     user: Mutex<Option<(UserIdentity, String)>>,
-    heads: Mutex<HashMap<(String, u64), String>>,
+    heads: Mutex<HashMap<(String, u64), Head>>,
 }
 
 impl BitbucketClient {
@@ -220,21 +220,29 @@ impl BitbucketClient {
         Ok(account)
     }
 
-    /// Keeps the head commit a listing or a detail named for pull request `number` of `repo`.
-    pub(crate) fn remember_head(&self, repo: &str, number: u64, sha: &str) {
-        if sha.is_empty() {
+    /// Keeps the head a listing or a detail named for pull request `number` of `repo`.
+    pub(crate) fn remember_head(&self, repo: &str, number: u64, head: Head) {
+        if head.sha.is_empty() {
             return;
         }
         let mut heads = lock(&self.heads);
         if heads.len() >= HEADS_LIMIT {
             heads.clear();
         }
-        heads.insert((repo.to_ascii_lowercase(), number), sha.to_owned());
+        heads.insert((repo.to_ascii_lowercase(), number), head);
     }
 
-    pub(crate) fn head(&self, repo: &str, number: u64) -> Option<String> {
+    pub(crate) fn head(&self, repo: &str, number: u64) -> Option<Head> {
         lock(&self.heads).get(&(repo.to_ascii_lowercase(), number)).cloned()
     }
+}
+
+/// A pull request's head: its commit as Bitbucket names it (often the short 12-character id) and
+/// its source branch, which finds the commit's pipelines (`pipelines::of_head`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Head {
+    pub sha: String,
+    pub branch: String,
 }
 
 /// A repository key `{workspace}/{repo_slug}` split, with its API paths.

@@ -46,11 +46,11 @@ fn known<T>(answers: Vec<Result<T>>) -> Result<Vec<T>> {
 async fn row(client: &BitbucketClient, key: &str, number: u64) -> Result<(u64, RowStatus)> {
     let head = match client.head(key, number) {
         Some(head) => head,
-        None => fetch(client, key, number).await?.source.hash(),
+        None => super::head_of(&fetch(client, key, number).await?),
     };
     let (runs, statuses) = tokio::try_join!(
-        pipelines::of_commit(client, key, &head),
-        pipelines::statuses(client, key, number, &head),
+        pipelines::of_head(client, key, &head),
+        pipelines::statuses(client, key, number, &head.sha),
     )?;
     let mut checks: Vec<Check> = runs
         .iter()
