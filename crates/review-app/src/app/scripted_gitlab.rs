@@ -73,7 +73,7 @@ static CAPABILITIES: std::sync::LazyLock<Capabilities> =
     std::sync::LazyLock::new(|| Capabilities {
         votes: vec![ReviewVote::Approved, ReviewVote::None],
         merge_strategies: vec![MergeStrategy::Merge],
-        has_label_catalog: true,
+        labels: review_core::LabelSupport::Catalog,
         running_logs: review_core::RunningLogs::Growing,
         ..cv_testkit::provider::CAPABILITIES.clone()
     });

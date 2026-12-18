@@ -53,13 +53,14 @@ impl GitLabProvider {
         let capabilities = Capabilities {
             votes: vec![ReviewVote::Approved, ReviewVote::None],
             merge_strategies: vec![MergeStrategy::Merge, MergeStrategy::Squash],
-            has_label_catalog: true,
+            labels: review_core::LabelSupport::Catalog,
             // The job trace of a running job is what it has written so far
             // (<https://docs.gitlab.com/api/jobs/#retrieve-a-log-file-for-a-job>).
             running_logs: RunningLogs::Growing,
             line_comments: true,
             thread_status: true,
             reviewers: true,
+            reopen: true,
             draft_toggle: review_core::DraftToggle::Both,
             needs_password: false,
         };

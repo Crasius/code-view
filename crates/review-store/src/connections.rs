@@ -114,6 +114,7 @@ impl ConnectionStore {
             ProviderKind::GitLab => "gl",
             ProviderKind::AzureDevOps => "ado",
             ProviderKind::GitBucket => "gb",
+            ProviderKind::Bitbucket => "bb",
         };
         (1..=self.connections.len() + 1)
             .map(|index| format!("{prefix}-{index}"))

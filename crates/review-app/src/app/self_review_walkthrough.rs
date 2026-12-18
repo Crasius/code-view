@@ -345,7 +345,7 @@ fn summary(number: u64, reviewers: Vec<Reviewer>) -> PullRequestSummary {
 static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     votes: vec![ReviewVote::Approved, ReviewVote::ChangesRequested],
     merge_strategies: vec![MergeStrategy::Merge],
-    has_label_catalog: true,
+    labels: review_core::LabelSupport::Catalog,
     running_logs: review_core::RunningLogs::WhenFinished,
     ..cv_testkit::provider::CAPABILITIES.clone()
 });

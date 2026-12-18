@@ -1321,6 +1321,7 @@ name = "cv-providers"
 version = "0.1.21"
 dependencies = [
  "provider-azure",
+ "provider-bitbucket",
  "provider-gitbucket",
  "provider-github",
  "provider-gitlab",
@@ -3945,6 +3946,23 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "provider-azure"
+version = "0.1.21"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "futures-util",
+ "reqwest",
+ "review-core",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "urlencoding",
+ "wiremock",
+]
+
+[[package]]
+name = "provider-bitbucket"
 version = "0.1.21"
 dependencies = [
  "async-trait",

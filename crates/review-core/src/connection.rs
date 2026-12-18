@@ -7,11 +7,14 @@ pub enum ProviderKind {
     AzureDevOps,
     /// Self-hosted only: there is no public GitBucket host.
     GitBucket,
+    /// Bitbucket Cloud (bitbucket.org) only; Bitbucket Data Center has another API.
+    Bitbucket,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 4] = [
+    pub const ALL: [ProviderKind; 5] = [
         ProviderKind::AzureDevOps,
+        ProviderKind::Bitbucket,
         ProviderKind::GitBucket,
         ProviderKind::GitHub,
         ProviderKind::GitLab,
@@ -23,17 +26,19 @@ impl ProviderKind {
             ProviderKind::GitLab => "GitLab",
             ProviderKind::AzureDevOps => "Azure DevOps",
             ProviderKind::GitBucket => "GitBucket",
+            ProviderKind::Bitbucket => "Bitbucket",
         }
     }
 
     /// The platform's public host; `None` for GitBucket, which has none, so its connections
-    /// always carry the user's server address.
+    /// always carry the user's server address. Bitbucket has only its public host.
     pub fn default_base_url(self) -> Option<&'static str> {
         match self {
             ProviderKind::GitHub => Some("https://github.com"),
             ProviderKind::GitLab => Some("https://gitlab.com"),
             ProviderKind::AzureDevOps => Some("https://dev.azure.com"),
             ProviderKind::GitBucket => None,
+            ProviderKind::Bitbucket => Some("https://bitbucket.org"),
         }
     }
 
@@ -61,11 +66,12 @@ impl ProviderKind {
 /// `base_url` is the web root the user sees, without trailing slash
 /// (`https://github.com`, `https://gitlab.example.com`, `https://dev.azure.com`,
 /// or an Azure DevOps Server collection URL). Providers derive their API roots from it
-/// (GitHub Enterprise and GitBucket: `{base}/api/v3`, GitLab: `{base}/api/v4`).
+/// (GitHub Enterprise and GitBucket: `{base}/api/v3`, GitLab: `{base}/api/v4`, Bitbucket:
+/// `https://api.bitbucket.org/2.0`).
 ///
 /// `organizations` scope listings: GitHub owners (orgs or users), GitLab group paths,
-/// Azure DevOps organizations. Azure DevOps Services needs at least one; for GitHub and
-/// GitLab an empty list means "everything the token sees".
+/// Azure DevOps organizations, Bitbucket workspaces. Azure DevOps Services needs at least one;
+/// for GitHub, GitLab and Bitbucket an empty list means "everything the token sees".
 ///
 /// `password` is GitBucket's only: the account's password for GitBucket's own web sign-in, which
 /// images attached in private repositories need (GitBucket serves them to a browser session only,

@@ -362,7 +362,8 @@ pub enum CommentEditor {
     Markdown,
 }
 
-/// The editor comment boxes open in, per platform. Azure DevOps and GitBucket open in Markdown:
+/// The editor comment boxes open in, per platform. Azure DevOps, GitBucket and Bitbucket open in
+/// Markdown:
 /// which HTML their pull request comments keep is not checked yet, and the rich editor writes HTML
 /// for some marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +373,7 @@ pub struct CommentEditors {
     pub gitlab: CommentEditor,
     pub azure_devops: CommentEditor,
     pub gitbucket: CommentEditor,
+    pub bitbucket: CommentEditor,
 }
 
 impl CommentEditors {
@@ -382,6 +384,7 @@ impl CommentEditors {
             ProviderKind::GitLab => self.gitlab,
             ProviderKind::AzureDevOps => self.azure_devops,
             ProviderKind::GitBucket => self.gitbucket,
+            ProviderKind::Bitbucket => self.bitbucket,
         }
     }
 
@@ -391,6 +394,7 @@ impl CommentEditors {
             ProviderKind::GitLab => self.gitlab = editor,
             ProviderKind::AzureDevOps => self.azure_devops = editor,
             ProviderKind::GitBucket => self.gitbucket = editor,
+            ProviderKind::Bitbucket => self.bitbucket = editor,
         }
     }
 }
@@ -402,6 +406,7 @@ impl Default for CommentEditors {
             gitlab: CommentEditor::Rich,
             azure_devops: CommentEditor::Markdown,
             gitbucket: CommentEditor::Markdown,
+            bitbucket: CommentEditor::Markdown,
         }
     }
 }

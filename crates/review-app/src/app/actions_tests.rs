@@ -299,7 +299,7 @@ struct LaggingHost;
 static CAPABILITIES: LazyLock<Capabilities> = LazyLock::new(|| Capabilities {
     votes: vec![ReviewVote::Approved, ReviewVote::None],
     merge_strategies: MergeStrategy::ALL.to_vec(),
-    has_label_catalog: true,
+    labels: review_core::LabelSupport::Catalog,
     running_logs: review_core::RunningLogs::Growing,
     ..cv_testkit::provider::CAPABILITIES.clone()
 });
