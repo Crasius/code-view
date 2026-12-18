@@ -5,7 +5,7 @@
 //!
 //! Bitbucket names a token's scopes nowhere (no header, no endpoint), and its scopes imply nothing
 //! (a write scope does not grant the read one). So the access check proves each read scope by one
-//! read of its own ([`inspect`]): `GET /user`, `GET /user/workspaces`, one workspace's
+//! read of its own (`inspect`): `GET /user`, `GET /user/workspaces`, one workspace's
 //! repositories, one repository's pull requests and its pipelines. A refused probe names its scope:
 //! the one a 403 body names (`error.detail.required`, the shape Bitbucket's OAuth scope refusals
 //! take; for API tokens an assumption to verify live), else the scope the endpoint's docs require.
@@ -173,11 +173,7 @@ pub(crate) async fn discover(client: &BitbucketClient) -> Result<Vec<ScopeCandid
     let workspaces = repositories::accessible(client).await?;
     Ok(workspaces
         .into_iter()
-        .map(|(key, display_name)| ScopeCandidate {
-            key,
-            display_name,
-            kind: ScopeKind::Workspace,
-        })
+        .map(|(key, display_name)| ScopeCandidate { key, display_name, kind: ScopeKind::Workspace })
         .collect())
 }
 

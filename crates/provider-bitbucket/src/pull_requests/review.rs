@@ -100,11 +100,22 @@ pub(crate) async fn remove_reviewer(
 ) -> Result<()> {
     client.require_token("Removing a reviewer")?;
     let pull_request = fetch(client, key, number).await?;
-    let listed: Vec<String> =
-        pull_request.reviewers.iter().filter_map(|account| account.uuid.clone()).collect();
-    let reviewers: Vec<String> =
-        listed.iter().filter(|uuid| !uuid.eq_ignore_ascii_case(reviewer_id)).cloned().collect();
-    if reviewers.len() == listed.len() {
+    // `reviewer_id` is the reviewer's [`review_core::UserIdentity::id`], its account id
+    // (`mapping::user`); a uuid matches as well.
+    let is_removed = |account: &AccountDto| {
+        [&account.account_id, &account.uuid]
+            .into_iter()
+            .flatten()
+            .any(|id| id.eq_ignore_ascii_case(reviewer_id))
+    };
+    let listed = pull_request.reviewers.len();
+    let reviewers: Vec<String> = pull_request
+        .reviewers
+        .iter()
+        .filter(|account| !is_removed(account))
+        .filter_map(|account| account.uuid.clone())
+        .collect();
+    if reviewers.len() == listed {
         return Ok(());
     }
     put(client, key, number, Change { reviewers: Some(reviewers), ..Change::default() }).await

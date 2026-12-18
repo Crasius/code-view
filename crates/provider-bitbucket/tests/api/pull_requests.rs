@@ -13,6 +13,10 @@ use crate::support::{REPO, bodies, ok_json, page, pull_request, repo, serve_pull
 const BOB: &str = "{b2000000-0000-4000-8000-000000000002}";
 const CY: &str = "{c3000000-0000-4000-8000-000000000003}";
 const DEE: &str = "{d4000000-0000-4000-8000-000000000004}";
+/// The account ids the reviewers' identities carry (`mapping::user`): comments mention by them.
+const BOB_ID: &str = "557058:b2";
+const CY_ID: &str = "557058:c3";
+const DEE_ID: &str = "557058:d4";
 const PULL: &str = "/repositories/acme/app/pullrequests/7";
 
 fn checks(values: Value) -> ResponseTemplate {
@@ -57,9 +61,9 @@ async fn the_detail_maps_the_pull_request_and_its_mergeability() {
     assert_eq!(
         reviewers,
         [
-            (BOB, ReviewVote::Approved),
-            (CY, ReviewVote::ChangesRequested),
-            (DEE, ReviewVote::Approved)
+            (BOB_ID, ReviewVote::Approved),
+            (CY_ID, ReviewVote::ChangesRequested),
+            (DEE_ID, ReviewVote::Approved)
         ]
     );
 }
@@ -240,8 +244,8 @@ async fn removing_a_reviewer_puts_the_rest() {
     serve_pull(&server, pull_request()).await;
     serve_put(&server).await;
 
-    provider.remove_reviewer(REPO, 7, CY).await.expect("removed");
-    provider.remove_reviewer(REPO, 7, DEE).await.expect("not a reviewer: nothing to do");
+    provider.remove_reviewer(REPO, 7, CY_ID).await.expect("removed");
+    provider.remove_reviewer(REPO, 7, DEE_ID).await.expect("not a reviewer: nothing to do");
 
     let sent = bodies(&server, "PUT", PULL).await;
     assert_eq!(sent.len(), 1);

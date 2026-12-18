@@ -54,7 +54,8 @@ pub(crate) struct BitbucketClient {
     connection: Connection,
     api_root: String,
     api_origin: Option<Url>,
-    user: Mutex<Option<UserIdentity>>,
+    /// The signed-in user and its uuid (`mapping::user` names it by its account id).
+    user: Mutex<Option<(UserIdentity, String)>>,
     heads: Mutex<HashMap<(String, u64), String>>,
 }
 
@@ -195,23 +196,28 @@ impl BitbucketClient {
 
     /// The signed-in user: from memory once `GET /user` answered in this process, else asked.
     pub(crate) async fn me(&self) -> Result<UserIdentity> {
-        self.require_token("Reading your account")?;
-        if let Some(user) = lock(&self.user).clone() {
-            return Ok(user);
-        }
-        let dto: AccountDto = self.get_json("/user", &[]).await?;
-        let user = mapping::user(dto);
-        *lock(&self.user) = Some(user.clone());
-        Ok(user)
+        Ok(self.account().await?.0)
     }
 
     /// The signed-in user's uuid ([`Self::me`]), braces included, as BBQL and the paths take it.
     pub(crate) async fn my_uuid(&self) -> Result<String> {
-        let user = self.me().await?;
-        if user.id.is_empty() {
+        let uuid = self.account().await?.1;
+        if uuid.is_empty() {
             return Err(ProviderError::Decode("the account has no uuid".to_owned()));
         }
-        Ok(user.id)
+        Ok(uuid)
+    }
+
+    async fn account(&self) -> Result<(UserIdentity, String)> {
+        self.require_token("Reading your account")?;
+        if let Some(account) = lock(&self.user).clone() {
+            return Ok(account);
+        }
+        let dto: AccountDto = self.get_json("/user", &[]).await?;
+        let uuid = dto.uuid.clone().unwrap_or_default();
+        let account = (mapping::user(dto), uuid);
+        *lock(&self.user) = Some(account.clone());
+        Ok(account)
     }
 
     /// Keeps the head commit a listing or a detail named for pull request `number` of `repo`.

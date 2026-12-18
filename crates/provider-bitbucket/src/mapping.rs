@@ -1,7 +1,10 @@
 //! Accounts, repositories and pull requests → core types.
 //!
-//! - An account is named by its `uuid` (braces included), the id every path and BBQL query takes;
-//!   its login is the `nickname`, what people type and what the lists' "Reviewed by" compares.
+//! - An account is named by its `uuid` (braces included) in paths, BBQL and request bodies, but its
+//!   [`UserIdentity::id`] is its `account_id`: comments mention people as `@{account_id}` (seen in
+//!   the raw text of bitbucket.org comments, 2026-12-18; the API docs name no mention syntax), and
+//!   the editor writes a mention from that id. Its login is the `nickname`, what people type and
+//!   what the lists' "Reviewed by" compares.
 //! - Reviewers: the pull request's `reviewers` (accounts only; the detail names them, and a listing
 //!   that asks `+values.reviewers`), each with the vote of its `participants` entry, then every
 //!   other participant who is a reviewer or voted. A participant's `state` (`approved`,
@@ -19,7 +22,7 @@ use review_core::{
 use crate::dto::{AccountDto, ParticipantDto, PullRequestDto, RepositoryDto};
 
 pub(crate) fn user(dto: AccountDto) -> UserIdentity {
-    let id = dto.uuid.or(dto.account_id).unwrap_or_default();
+    let id = dto.account_id.or(dto.uuid).unwrap_or_default();
     let display_name = dto.display_name.clone().or_else(|| dto.nickname.clone());
     UserIdentity {
         id,
@@ -93,7 +96,8 @@ pub(crate) fn reviewers(
         else {
             continue;
         };
-        let known = listed.iter().any(|it| is_same(Some(&it.identity.id), account.uuid.as_deref()));
+        let id = account.account_id.as_deref().or(account.uuid.as_deref());
+        let known = listed.iter().any(|it| is_same(Some(&it.identity.id), id));
         if !known {
             listed.push(reviewer(user(account), vote));
         }

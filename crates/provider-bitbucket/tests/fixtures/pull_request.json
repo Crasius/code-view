@@ -31,14 +31,14 @@
   "updated_on": "2026-12-02T11:30:00.123456+00:00",
   "closed_on": null,
   "reviewers": [
-    { "type": "user", "uuid": "{b2000000-0000-4000-8000-000000000002}", "nickname": "bob", "display_name": "Bob Reviewer", "links": {} },
-    { "type": "user", "uuid": "{c3000000-0000-4000-8000-000000000003}", "nickname": "cy", "display_name": "Cy Reviewer", "links": {} }
+    { "type": "user", "uuid": "{b2000000-0000-4000-8000-000000000002}", "account_id": "557058:b2", "nickname": "bob", "display_name": "Bob Reviewer", "links": {} },
+    { "type": "user", "uuid": "{c3000000-0000-4000-8000-000000000003}", "account_id": "557058:c3", "nickname": "cy", "display_name": "Cy Reviewer", "links": {} }
   ],
   "participants": [
-    { "type": "participant", "user": { "type": "user", "uuid": "{b2000000-0000-4000-8000-000000000002}", "nickname": "bob", "display_name": "Bob Reviewer" }, "role": "REVIEWER", "approved": true, "state": "approved", "participated_on": "2026-12-02T09:00:00.000000+00:00" },
-    { "type": "participant", "user": { "type": "user", "uuid": "{c3000000-0000-4000-8000-000000000003}", "nickname": "cy", "display_name": "Cy Reviewer" }, "role": "REVIEWER", "approved": false, "state": "changes_requested", "participated_on": "2026-12-02T09:30:00.000000+00:00" },
-    { "type": "participant", "user": { "type": "user", "uuid": "{d4000000-0000-4000-8000-000000000004}", "nickname": "dee", "display_name": "Dee Passerby" }, "role": "PARTICIPANT", "approved": true, "state": "approved", "participated_on": "2026-12-02T10:00:00.000000+00:00" },
-    { "type": "participant", "user": { "type": "user", "uuid": "{e5000000-0000-4000-8000-000000000005}", "nickname": "eve", "display_name": "Eve Commenter" }, "role": "PARTICIPANT", "approved": false, "state": null, "participated_on": "2026-12-02T10:30:00.000000+00:00" }
+    { "type": "participant", "user": { "type": "user", "uuid": "{b2000000-0000-4000-8000-000000000002}", "account_id": "557058:b2", "nickname": "bob", "display_name": "Bob Reviewer" }, "role": "REVIEWER", "approved": true, "state": "approved", "participated_on": "2026-12-02T09:00:00.000000+00:00" },
+    { "type": "participant", "user": { "type": "user", "uuid": "{c3000000-0000-4000-8000-000000000003}", "account_id": "557058:c3", "nickname": "cy", "display_name": "Cy Reviewer" }, "role": "REVIEWER", "approved": false, "state": "changes_requested", "participated_on": "2026-12-02T09:30:00.000000+00:00" },
+    { "type": "participant", "user": { "type": "user", "uuid": "{d4000000-0000-4000-8000-000000000004}", "account_id": "557058:d4", "nickname": "dee", "display_name": "Dee Passerby" }, "role": "PARTICIPANT", "approved": true, "state": "approved", "participated_on": "2026-12-02T10:00:00.000000+00:00" },
+    { "type": "participant", "user": { "type": "user", "uuid": "{e5000000-0000-4000-8000-000000000005}", "account_id": "557058:e5", "nickname": "eve", "display_name": "Eve Commenter" }, "role": "PARTICIPANT", "approved": false, "state": null, "participated_on": "2026-12-02T10:30:00.000000+00:00" }
   ],
   "links": { "html": { "href": "https://bitbucket.org/acme/app/pull-requests/7" } }
 }
