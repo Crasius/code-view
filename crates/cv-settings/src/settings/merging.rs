@@ -26,7 +26,9 @@ pub(crate) fn choices(kind: ProviderKind) -> &'static [MergeStrategy] {
         ProviderKind::GitHub | ProviderKind::GitBucket => {
             &[MergeStrategy::Merge, MergeStrategy::Squash, MergeStrategy::Rebase]
         }
-        ProviderKind::AzureDevOps | ProviderKind::GitLab => &MergeStrategy::ALL,
+        ProviderKind::AzureDevOps | ProviderKind::GitLab | ProviderKind::Bitbucket => {
+            &MergeStrategy::ALL
+        }
     }
 }
 
@@ -37,6 +39,7 @@ fn short(strategy: MergeStrategy, kind: ProviderKind) -> &'static str {
         (MergeStrategy::Squash, _) => "Squash",
         (MergeStrategy::Rebase, ProviderKind::GitLab) => "Fast-forward",
         (MergeStrategy::Rebase, _) => "Rebase",
+        (MergeStrategy::SemiLinear, ProviderKind::Bitbucket) => "Rebase, merge",
         (MergeStrategy::SemiLinear, _) => "Semi-linear",
     }
 }

@@ -1,12 +1,14 @@
 //! Platform marks: which system a connection, pull request or link belongs to, at a glance.
 //!
-//! GitHub's Octocat and GitLab's tanuki are Phosphor glyphs (Fill weight); Azure DevOps has none,
-//! so its mark is painted from its vector outline (simple-icons' 24-unit path, split into
-//! triangles, edges anti-aliased by a hairline stroke). GitBucket has neither a Phosphor nor a
-//! simple-icons logo, so Phosphor's paint bucket (Fill) stands for it. No images, no SVG rasterizer.
+//! GitHub's Octocat and GitLab's tanuki are Phosphor glyphs (Fill weight); Azure DevOps and
+//! Bitbucket have none, so their marks are painted from their vector outlines (simple-icons' 24-unit
+//! paths, split into triangles, edges anti-aliased by a hairline stroke). GitBucket has neither a
+//! Phosphor nor a simple-icons logo, so Phosphor's paint bucket (Fill) stands for it. No images, no
+//! SVG rasterizer.
 //!
-//! Colors come from the palette: Azure DevOps blue and GitLab orange tuned for 3:1 or more on
-//! both themes' surfaces, GitHub and GitBucket monochrome in the text color. A mark is never the only clue:
+//! Colors come from the palette: Azure DevOps blue, GitLab orange and Bitbucket blue tuned for 3:1
+//! or more on both themes' surfaces, GitHub and GitBucket monochrome in the text color. A mark is
+//! never the only clue:
 //! [`show`] and [`interact`] give it a tooltip and an accessible name with the platform and host
 //! ("GitLab self-managed · gitlab.example.com").
 //!
@@ -26,6 +28,8 @@ use crate::surfaces;
 /// The icon-slot token for Azure DevOps' mark: a private-use codepoint no bundled font draws, so
 /// it only ever means "paint the mark" (never put it in running text).
 const AZURE_DEVOPS: &str = "\u{F0A2D}";
+/// The icon-slot token for Bitbucket's mark, like [`AZURE_DEVOPS`].
+const BITBUCKET: &str = "\u{F0A2E}";
 
 /// Azure DevOps' outline fills this share of the slot; the Phosphor logos fill about as much of theirs.
 const AZURE_SCALE: f32 = 0.92;
@@ -58,6 +62,36 @@ const AZURE_LOWER: [[f32; 2]; 8] = [
     [18.023, 18.359],
     [18.023, 5.415],
 ];
+/// Bitbucket's mark (simple-icons `bitbucket`, CC0) in a 24-unit square: the bucket's outline,
+/// its rounded corners cut to one chord each, and the hole in it.
+const BITBUCKET_OUTER: [[f32; 2]; 8] = [
+    [0.778, 1.213],
+    [0.01, 2.105],
+    [3.273, 21.915],
+    [4.295, 22.788],
+    [19.95, 22.788],
+    [20.72, 22.142],
+    [23.99, 2.112],
+    [23.222, 1.221],
+];
+const BITBUCKET_HOLE: [[f32; 2]; 4] =
+    [[8.17, 8.466], [15.731, 8.466], [14.52, 15.53], [9.522, 15.53]];
+/// Triangles covering the bucket around its hole exactly (indices into the outline's points, then
+/// the hole's from 8).
+const BITBUCKET_TRIANGLES: [[u32; 3]; 12] = [
+    [0, 8, 9],
+    [0, 9, 7],
+    [7, 9, 6],
+    [6, 9, 10],
+    [6, 10, 5],
+    [5, 10, 4],
+    [4, 10, 11],
+    [4, 11, 3],
+    [3, 11, 2],
+    [2, 11, 1],
+    [1, 11, 8],
+    [1, 8, 0],
+];
 /// Triangles covering each outline exactly (indices into its points).
 const AZURE_UPPER_TRIANGLES: [[u32; 3]; 6] =
     [[0, 1, 5], [0, 5, 6], [0, 6, 7], [1, 2, 4], [1, 4, 5], [2, 3, 4]];
@@ -71,6 +105,7 @@ pub fn glyph(kind: ProviderKind) -> &'static str {
         ProviderKind::GitHub => icons::GITHUB_LOGO,
         ProviderKind::GitLab => icons::GITLAB_LOGO,
         ProviderKind::GitBucket => icons::PAINT_BUCKET,
+        ProviderKind::Bitbucket => BITBUCKET,
     }
 }
 
@@ -84,6 +119,7 @@ fn color(palette: &Palette, kind: ProviderKind) -> Color32 {
         ProviderKind::AzureDevOps => palette.platform_azure,
         ProviderKind::GitHub | ProviderKind::GitBucket => palette.text,
         ProviderKind::GitLab => palette.platform_gitlab,
+        ProviderKind::Bitbucket => palette.platform_bitbucket,
     }
 }
 
@@ -109,6 +145,7 @@ pub fn paint(painter: &Painter, palette: &Palette, center: Pos2, size: f32, kind
 fn paint_tinted(painter: &Painter, center: Pos2, size: f32, kind: ProviderKind, color: Color32) {
     match kind {
         ProviderKind::AzureDevOps => paint_azure(painter, center, size, color),
+        ProviderKind::Bitbucket => paint_bitbucket(painter, center, size, color),
         ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket => {
             painter.text(
                 center,
@@ -257,6 +294,7 @@ fn edition(kind: ProviderKind, host: &str) -> &'static str {
         }
         ProviderKind::AzureDevOps => "Azure DevOps Server",
         ProviderKind::GitBucket => "GitBucket",
+        ProviderKind::Bitbucket => "Bitbucket",
     }
 }
 
@@ -282,6 +320,29 @@ fn paint_azure(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     }
     painter.add(Shape::mesh(mesh));
     for points in [&AZURE_UPPER, &AZURE_LOWER] {
+        painter.add(PathShape::closed_line(
+            points.iter().map(|point| at(*point)).collect(),
+            Stroke::new(EDGE, color),
+        ));
+    }
+}
+
+fn paint_bitbucket(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let scale = size * AZURE_SCALE / 24.0;
+    let origin = center - vec2(12.0, 12.0) * scale;
+    let at = |[x, y]: [f32; 2]| pos2(origin.x + x * scale, origin.y + y * scale);
+    // One unfeathered mesh around the hole, then a hairline along both outlines for the edge.
+    let mut mesh = Mesh::default();
+    mesh.reserve_vertices(BITBUCKET_OUTER.len() + BITBUCKET_HOLE.len());
+    mesh.reserve_triangles(BITBUCKET_TRIANGLES.len());
+    for point in BITBUCKET_OUTER.iter().chain(&BITBUCKET_HOLE) {
+        mesh.colored_vertex(at(*point), color);
+    }
+    for [a, b, c] in BITBUCKET_TRIANGLES {
+        mesh.add_triangle(a, b, c);
+    }
+    painter.add(Shape::mesh(mesh));
+    for points in [&BITBUCKET_OUTER[..], &BITBUCKET_HOLE[..]] {
         painter.add(PathShape::closed_line(
             points.iter().map(|point| at(*point)).collect(),
             Stroke::new(EDGE, color),
@@ -332,6 +393,10 @@ mod tests {
             describe(ProviderKind::GitBucket, "https://git.example.com/gitbucket/acme/site/pull/3"),
             "GitBucket · git.example.com"
         );
+        assert_eq!(
+            describe(ProviderKind::Bitbucket, "https://bitbucket.org/acme/site/pull-requests/3"),
+            "Bitbucket · bitbucket.org"
+        );
         assert_eq!(describe(ProviderKind::GitLab, ""), "GitLab");
     }
 
@@ -366,19 +431,34 @@ mod tests {
         assert_eq!(kind_of(icons::ARROW_SQUARE_OUT), None);
     }
 
+    /// Bitbucket's triangles cover the bucket without its hole exactly once.
+    #[test]
+    fn bitbucket_triangles_cover_the_bucket_around_its_hole() {
+        let points: Vec<[f32; 2]> =
+            BITBUCKET_OUTER.iter().chain(&BITBUCKET_HOLE).copied().collect();
+        let covered: f32 = BITBUCKET_TRIANGLES
+            .iter()
+            .map(|[a, b, c]| area(&[points[*a as usize], points[*b as usize], points[*c as usize]]))
+            .sum();
+        let bucket = area(&BITBUCKET_OUTER) - area(&BITBUCKET_HOLE);
+        assert!((covered - bucket).abs() < 0.01, "covered {covered}, bucket {bucket}");
+    }
+
+    /// The shoelace area of a closed outline.
+    fn area(points: &[[f32; 2]]) -> f32 {
+        let mut sum = 0.0;
+        for index in 0..points.len() {
+            let [x1, y1] = points[index];
+            let [x2, y2] = points[(index + 1) % points.len()];
+            sum += x1 * y2 - x2 * y1;
+        }
+        (sum / 2.0).abs()
+    }
+
     /// The hand-kept triangle indices cover each outline exactly once (their areas add up to the
     /// outline's), so the single unfeathered mesh draws the mark without holes or overlaps.
     #[test]
     fn azure_triangles_cover_the_outline() {
-        fn area(points: &[[f32; 2]]) -> f32 {
-            let mut sum = 0.0;
-            for index in 0..points.len() {
-                let [x1, y1] = points[index];
-                let [x2, y2] = points[(index + 1) % points.len()];
-                sum += x1 * y2 - x2 * y1;
-            }
-            (sum / 2.0).abs()
-        }
         for (points, triangles) in
             [(&AZURE_UPPER, &AZURE_UPPER_TRIANGLES), (&AZURE_LOWER, &AZURE_LOWER_TRIANGLES)]
         {

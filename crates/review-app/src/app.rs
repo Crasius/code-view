@@ -66,6 +66,8 @@ mod authoring_walkthrough;
 #[cfg(test)]
 mod background_window_walkthrough;
 #[cfg(test)]
+mod bitbucket_walkthrough;
+#[cfg(test)]
 mod branch_copy_walkthrough;
 #[cfg(test)]
 #[cfg(windows)]

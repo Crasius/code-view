@@ -85,6 +85,9 @@ pub fn rate_limit_docs(connection: &Connection) -> Option<&'static str> {
         ProviderKind::AzureDevOps => {
             Some("https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits")
         }
+        ProviderKind::Bitbucket => {
+            Some("https://support.atlassian.com/bitbucket-cloud/docs/api-request-limits/")
+        }
         ProviderKind::GitBucket => None,
     }
 }

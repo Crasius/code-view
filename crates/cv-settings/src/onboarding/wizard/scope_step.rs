@@ -109,6 +109,11 @@ fn words(kind: ProviderKind, hosting: Hosting) -> (&'static str, &'static str, &
         (ProviderKind::GitBucket, _) => {
             ("groups", "Choose groups", "Pull requests from these accounts and groups.")
         }
+        (ProviderKind::Bitbucket, _) => (
+            "workspaces",
+            "Choose workspaces",
+            "Pull requests from every repository in these workspaces.",
+        ),
     }
 }
 

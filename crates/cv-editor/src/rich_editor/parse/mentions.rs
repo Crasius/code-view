@@ -1,4 +1,5 @@
-//! Mentions in parsed text: `@login` on GitHub and GitLab, `@<id>` on Azure DevOps.
+//! Mentions in parsed text: `@login` on GitHub, GitLab and GitBucket, `@<id>` on Azure DevOps,
+//! `@{account id}` on Bitbucket.
 
 // RS-DONT-04: reads pull request comments, so indexing, slicing and narrowing are checked here.
 #![warn(clippy::string_slice, clippy::indexing_slicing, clippy::cast_possible_truncation)]
@@ -80,7 +81,11 @@ fn push_with_mentions(
             if let Some(key_len) = mention_key_len(rest, platform) {
                 out.push_text(text.get(plain_start..at).unwrap_or_default(), marks);
                 let key = rest.get(..key_len).unwrap_or_default();
-                let key = key.strip_prefix('<').and_then(|id| id.strip_suffix('>')).unwrap_or(key);
+                let key = key
+                    .strip_prefix('<')
+                    .and_then(|id| id.strip_suffix('>'))
+                    .or_else(|| key.strip_prefix('{').and_then(|id| id.strip_suffix('}')))
+                    .unwrap_or(key);
                 out.push_atom(Atom::Mention { key: key.to_owned() }, marks);
                 plain_start = at + 1 + key_len;
                 while chars.peek().is_some_and(|(next, _)| *next < plain_start) {
@@ -103,6 +108,15 @@ fn mention_key_len(rest: &str, platform: ProviderKind) -> Option<usize> {
         let is_id = rest.starts_with('<')
             && id.len() >= 8
             && id.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-');
+        return is_id.then_some(end + 1);
+    }
+    if platform == ProviderKind::Bitbucket {
+        // `{557058:6a3c…}` or `{5b10a2844c20165700ede21g}`: an account id in braces.
+        let end = rest.find('}')?;
+        let id = rest.get(1..end)?;
+        let is_id = rest.starts_with('{')
+            && !id.is_empty()
+            && id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '-'));
         return is_id.then_some(end + 1);
     }
     if !rest.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric()) {

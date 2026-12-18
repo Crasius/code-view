@@ -320,6 +320,7 @@ impl Wizard {
     fn step_labels(&self) -> [&'static str; 5] {
         let scope = match self.kind {
             ProviderKind::GitLab | ProviderKind::GitBucket => "Groups",
+            ProviderKind::Bitbucket => "Workspaces",
             ProviderKind::AzureDevOps if self.hosting == Hosting::SelfHosted => "Collections",
             _ => "Organizations",
         };
@@ -572,7 +573,8 @@ impl Wizard {
             self.ticked.clear();
             self.reset_token();
         }
-        self.step = Step::Host;
+        // Bitbucket has one host: nothing to ask, so the sign-in comes next.
+        self.step = if host::has_host_step(kind) { Step::Host } else { Step::Token };
     }
 
     fn reset_token(&mut self) {

@@ -20,6 +20,8 @@
 //!   need sign-in even on public projects).
 //! - GitBucket: one request per pull request for its head commit's statuses (also without a
 //!   token: they are as readable as the repository).
+//! - Bitbucket: one request per pull request for its commit statuses (with a token: without one
+//!   Bitbucket allows 60 requests an hour).
 //!
 //! One rule renews the answers, whatever relisted the row (Refresh, a revisit, the beat, a warm, a
 //! catch-up with another page's answer): a row whose card's listing answered after the held

@@ -69,6 +69,7 @@ impl SummaryPane {
             thread_counts,
             threads: &threads,
             can_comment: session.can_comment_on_lines(),
+            // Bitbucket's docs do not say which lines take a comment, so every line offers one.
             can_comment_outside_hunks: session.kind != ProviderKind::GitHub,
             can_load: commits.is_some(),
             is_filtered: tree.filter != FileFilter::default(),

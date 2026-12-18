@@ -119,13 +119,15 @@ fn checks_icon(shown: ChecksShown<'_>, palette: &Palette) -> (&'static str, Colo
 
 /// Where a pull request's checks are on its platform: GitHub's Checks tab, GitLab's pipelines of
 /// the merge request, Azure DevOps' overview (it lists the policies), GitBucket's conversation (it
-/// lists the commit statuses).
+/// lists the commit statuses), Bitbucket's overview (it lists the builds).
 fn checks_url(kind: ProviderKind, web_url: &str) -> String {
     let base = web_url.trim_end_matches('/');
     match kind {
         ProviderKind::GitHub => format!("{base}/checks"),
         ProviderKind::GitLab => format!("{base}/pipelines"),
-        ProviderKind::AzureDevOps | ProviderKind::GitBucket => base.to_owned(),
+        ProviderKind::AzureDevOps | ProviderKind::GitBucket | ProviderKind::Bitbucket => {
+            base.to_owned()
+        }
     }
 }
 

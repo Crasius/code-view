@@ -79,7 +79,7 @@ pub fn format_bytes(bytes: u64) -> String {
 pub fn number_prefix(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::AzureDevOps | ProviderKind::GitLab => "!",
-        ProviderKind::GitHub | ProviderKind::GitBucket => "#",
+        ProviderKind::GitHub | ProviderKind::GitBucket | ProviderKind::Bitbucket => "#",
     }
 }
 
