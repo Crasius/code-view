@@ -1,0 +1,13 @@
+{
+  "type": "user",
+  "uuid": "{5e1f0000-0000-4000-8000-00000000c0de}",
+  "account_id": "557058:0c70",
+  "nickname": "octo",
+  "display_name": "Octo Cat",
+  "account_status": "active",
+  "created_on": "2025-01-02T03:04:05.000000+00:00",
+  "links": {
+    "avatar": { "href": "https://avatar-management.example.com/octo.png" },
+    "html": { "href": "https://bitbucket.org/%7B5e1f0000-0000-4000-8000-00000000c0de%7D/" }
+  }
+}

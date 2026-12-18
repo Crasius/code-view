@@ -1,0 +1,26 @@
+[
+  {
+    "type": "build", "key": "LINT", "name": "Lint", "state": "SUCCESSFUL",
+    "url": "https://ci.example.com/lint/7", "description": "No findings",
+    "created_on": "2026-12-02T11:01:00.000000+00:00", "updated_on": "2026-12-02T11:02:00.000000+00:00",
+    "links": { "commit": { "href": "https://api.bitbucket.org/2.0/repositories/acme/app/commit/1a2b3c4d5e6f00112233445566778899aabbccdd" } }
+  },
+  {
+    "type": "build", "key": "9a000000-0000-4000-8000-0000000000a1", "name": "Pipeline #12 for feature/parser", "state": "FAILED",
+    "url": "https://bitbucket.org/acme/app/addon/pipelines/home#!/results/12",
+    "created_on": "2026-12-02T11:00:00.000000+00:00", "updated_on": "2026-12-02T11:04:00.000000+00:00",
+    "links": { "commit": { "href": "https://api.bitbucket.org/2.0/repositories/acme/app/commit/1a2b3c4d5e6f00112233445566778899aabbccdd" } }
+  },
+  {
+    "type": "build", "key": "LINT", "name": "Lint", "state": "FAILED",
+    "url": "https://ci.example.com/lint/6",
+    "created_on": "2026-12-01T11:01:00.000000+00:00", "updated_on": "2026-12-01T11:02:00.000000+00:00",
+    "links": { "commit": { "href": "https://api.bitbucket.org/2.0/repositories/acme/app/commit/1a2b3c4d5e6f00112233445566778899aabbccdd" } }
+  },
+  {
+    "type": "build", "key": "DEPLOY", "name": "Deploy preview", "state": "INPROGRESS",
+    "url": "https://ci.example.com/deploy/3",
+    "created_on": "2026-11-30T11:01:00.000000+00:00", "updated_on": "2026-11-30T11:02:00.000000+00:00",
+    "links": { "commit": { "href": "https://api.bitbucket.org/2.0/repositories/acme/app/commit/ffeeddccbbaa99887766554433221100ffeeddcc" } }
+  }
+]
