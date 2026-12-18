@@ -63,7 +63,7 @@ After moving or replacing `CodeView.exe`, the row says **Outdated** and **Update
 ## The extension
 
 - **Permissions:** `nativeMessaging` (talk to Code View) and `storage` (the on/off switch, the modifier-click passes). No host permissions, no `tabs`: closing the tab a content script reports from needs none (source: chrome.tabs.remove), and the content script runs on every https page through its `matches`. No remote code. The service worker listens only on `runtime.onMessage`, which carries only this extension's own messages, and forwards only a navigation whose URL is the sending tab's own address.
-- **When it asks.** `content.js` runs at `document_start` in the top frame of every https page. It asks only when the address looks like a pull or merge request on any host (`/pull/<n>`, `/-/merge_requests/<n>`, `/pullrequest/<n>`); the native host decides whether that host is one of the user's connections.
+- **When it asks.** `content.js` runs at `document_start` in the top frame of every https page. It asks only when the address looks like a pull or merge request on any host (`/pull/<n>`, `/pull-requests/<n>`, `/-/merge_requests/<n>`, `/pullrequest/<n>`); the native host decides whether that host is one of the user's connections.
 - **What stays in the browser.**
   - The switch in the popup is off.
   - The navigation came from the same host (`document.referrer`), or the tab stayed on a pull request page of that host before (a `sessionStorage` mark): the user is working on the site.

@@ -139,6 +139,8 @@ pub enum ScopeKind {
     Group,
     /// An Azure DevOps Server project collection.
     Collection,
+    /// A Bitbucket workspace.
+    Workspace,
 }
 
 impl ScopeKind {
@@ -149,6 +151,7 @@ impl ScopeKind {
             ScopeKind::Organization => "Organization",
             ScopeKind::Group => "Group",
             ScopeKind::Collection => "Collection",
+            ScopeKind::Workspace => "Workspace",
         }
     }
 }

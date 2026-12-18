@@ -3,6 +3,7 @@
 //! - GitHub and GitBucket: `#12` (issue or pull request of this repository), `owner/repo#12`.
 //! - GitLab: `#12` (issue), `!12` (merge request), `group/project#12`, `group/sub/project!12`.
 //! - Azure DevOps: `#12` (work item), `!12` (pull request).
+//! - Bitbucket: `#12` (issue of this repository).
 //!
 //! A reference starts a word and ends one: `abc#12`, `#12abc`, `&#39;` and `v1.2#3` are text.
 //! Also finds ticket keys (`ABC-123`) for the overview's linked tickets.
@@ -85,7 +86,7 @@ fn reference_start(text: &str, marker: usize, platform: ProviderKind) -> Option<
     let fits = match platform {
         ProviderKind::GitHub | ProviderKind::GitBucket => segments.len() == 2,
         ProviderKind::GitLab => segments.len() >= 2,
-        ProviderKind::AzureDevOps => false,
+        ProviderKind::AzureDevOps | ProviderKind::Bitbucket => false,
     };
     (fits && segments.iter().all(is_valid_segment)).then_some(start)
 }
@@ -149,7 +150,7 @@ pub fn ticket_keys(text: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
-    use review_core::ProviderKind::{AzureDevOps, GitBucket, GitHub, GitLab};
+    use review_core::ProviderKind::{AzureDevOps, Bitbucket, GitBucket, GitHub, GitLab};
 
     use super::{find, ticket_keys};
 
@@ -171,6 +172,11 @@ mod tests {
     #[test]
     fn gitbucket_references_read_like_github() {
         assert_eq!(refs("Fixes #59 and acme/site#3, not !12", GitBucket), ["#59", "acme/site#3"]);
+    }
+
+    #[test]
+    fn bitbucket_references_name_this_repositorys_issues() {
+        assert_eq!(refs("Fixes #59, not acme/site#3 or !12", Bitbucket), ["#59"]);
     }
 
     #[test]

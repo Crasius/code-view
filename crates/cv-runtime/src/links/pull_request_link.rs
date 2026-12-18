@@ -24,7 +24,7 @@ pub fn resolve(url: &str, connections: &[Connection]) -> Option<PullRequestKey> 
 }
 
 /// For a URL no saved connection resolved: a pull request on a platform's cloud host (github.com,
-/// gitlab.com, dev.azure.com and `{org}.visualstudio.com`), as the connection setup that starts
+/// gitlab.com, dev.azure.com and `{org}.visualstudio.com`, bitbucket.org), as the connection setup that starts
 /// with its platform and, for Azure DevOps, its organization. Other hosts give `None`: their
 /// platform is unknown without a connection, and GitBucket has no cloud host at all.
 pub fn unconnected_cloud_link(url: &str) -> Option<AddRequest> {
@@ -96,6 +96,9 @@ pub fn web_url(connection: &Connection, repository_key: &str, number: u64) -> St
         (ProviderKind::GitLab, _) => {
             format!("{base}/{}/-/merge_requests/{number}", encode_path(segments))
         }
+        (ProviderKind::Bitbucket, _) => {
+            format!("{base}/{}/pull-requests/{number}", encode_path(segments))
+        }
         _ => format!("{base}/{}/pull/{number}", encode_path(segments)),
     }
 }
@@ -107,6 +110,7 @@ pub fn repository_root(kind: ProviderKind, pull_request_url: &str) -> Option<Str
         ProviderKind::GitHub | ProviderKind::GitBucket => page.rsplit_once("/pull/")?,
         ProviderKind::GitLab => page.rsplit_once("/-/merge_requests/")?,
         ProviderKind::AzureDevOps => page.rsplit_once("/pullrequest/")?,
+        ProviderKind::Bitbucket => page.rsplit_once("/pull-requests/")?,
     };
     Some(repository.to_owned())
 }
@@ -172,6 +176,10 @@ fn parse_path(kind: ProviderKind, path: &str) -> Option<(String, u64)> {
             ProviderKind::GitHub | ProviderKind::GitBucket,
             [owner, repository, "pull", number, ..],
         ) => Some((format!("{owner}/{repository}"), number.parse().ok()?)),
+        // {workspace}/{repo}/pull-requests/{n}[/overview, /diff, ...]
+        (ProviderKind::Bitbucket, [workspace, repository, "pull-requests", number, ..]) => {
+            Some((format!("{workspace}/{repository}"), number.parse().ok()?))
+        }
         // {group/.../project}/-/merge_requests/{n}[/diffs]
         (ProviderKind::GitLab, _) => {
             let marker = segments.iter().position(|segment| *segment == "-")?;
@@ -197,7 +205,7 @@ fn parse_path(kind: ProviderKind, path: &str) -> Option<(String, u64)> {
     }
 }
 
-/// Issues (GitHub, GitLab, GitBucket) and work items (Azure DevOps) from their web paths.
+/// Issues (GitHub, GitLab, GitBucket, Bitbucket) and work items (Azure DevOps) from their web paths.
 fn parse_item_path(kind: ProviderKind, path: &str) -> Option<ItemRef> {
     let segments: Vec<String> = path.split('/').map(decode).collect::<Option<_>>()?;
     let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
@@ -207,7 +215,7 @@ fn parse_item_path(kind: ProviderKind, path: &str) -> Option<ItemRef> {
     match (kind, segments.as_slice()) {
         // {owner}/{repo}/issues/{n}
         (
-            ProviderKind::GitHub | ProviderKind::GitBucket,
+            ProviderKind::GitHub | ProviderKind::GitBucket | ProviderKind::Bitbucket,
             [owner, repository, "issues", number, ..],
         ) => item(ItemKind::Issue, format!("{owner}/{repository}"), number),
         // {group/.../project}/-/issues/{n} or /-/work_items/{n}
@@ -249,9 +257,27 @@ mod tests {
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
             connection("server", ProviderKind::AzureDevOps, "https://tfs.example.com/tfs"),
             connection("gb", ProviderKind::GitBucket, "https://git.example.com/gitbucket"),
+            connection("bb", ProviderKind::Bitbucket, "https://bitbucket.org"),
         ];
         let cases = [
             ("https://github.com/cli/cli/pull/14727/files", "gh", "cli/cli", 14727),
+            ("https://bitbucket.org/acme/site/pull-requests/12", "bb", "acme/site", 12),
+            ("https://bitbucket.org/acme/site/pull-requests/12/overview", "bb", "acme/site", 12),
+            ("https://bitbucket.org/acme/site/pull-requests/12/diff", "bb", "acme/site", 12),
+            (
+                "https://bitbucket.org/acme/site/pull-requests/12/diff#comment-4071",
+                "bb",
+                "acme/site",
+                12,
+            ),
+            (
+                "https://bitbucket.org/acme/site/pull-requests/12#comment-4071",
+                "bb",
+                "acme/site",
+                12,
+            ),
+            ("https://bitbucket.org/acme/site/pull-requests/12/", "bb", "acme/site", 12),
+            ("https://Bitbucket.org/acme/site/pull-requests/12/commits?w=1", "bb", "acme/site", 12),
             ("https://git.example.com/gitbucket/acme/site/pull/3/files", "gb", "acme/site", 3),
             // A link from the server's plain http page: the connection is https only.
             ("http://git.example.com/gitbucket/acme/site/pull/4", "gb", "acme/site", 4),
@@ -325,9 +351,11 @@ mod tests {
             connection("gl", ProviderKind::GitLab, "https://gitlab.example.com/"),
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
             connection("gb", ProviderKind::GitBucket, "https://git.example.com/gitbucket/"),
+            connection("bb", ProviderKind::Bitbucket, "https://bitbucket.org"),
         ];
         let cases = [
             ("gh", "cli/cli", "https://github.com/cli/cli/pull/7"),
+            ("bb", "acme/site", "https://bitbucket.org/acme/site/pull-requests/7"),
             ("gb", "acme/site", "https://git.example.com/gitbucket/acme/site/pull/7"),
             ("gl", "group/sub/app", "https://gitlab.example.com/group/sub/app/-/merge_requests/7"),
             (
@@ -360,6 +388,14 @@ mod tests {
                 .as_deref(),
             Some("https://git.example.com/gb/acme/site")
         );
+        assert_eq!(
+            repository_root(
+                ProviderKind::Bitbucket,
+                "https://bitbucket.org/acme/site/pull-requests/7#comment-3"
+            )
+            .as_deref(),
+            Some("https://bitbucket.org/acme/site")
+        );
     }
 
     #[test]
@@ -372,9 +408,17 @@ mod tests {
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
             connection("ado-server", ProviderKind::AzureDevOps, "https://tfs.example.com/tfs"),
             connection("gb", ProviderKind::GitBucket, "https://bucket.example.com/gitbucket"),
+            connection("bb", ProviderKind::Bitbucket, "https://bitbucket.org"),
         ];
         let cases = [
             ("https://github.com/cli/cli/issues/5", "gh", ItemKind::Issue, "cli/cli", 5),
+            (
+                "https://bitbucket.org/acme/site/issues/6/a-title",
+                "bb",
+                ItemKind::Issue,
+                "acme/site",
+                6,
+            ),
             (
                 "https://bucket.example.com/gitbucket/acme/site/issues/9#comment-4",
                 "gb",
@@ -474,6 +518,7 @@ mod tests {
                 ProviderKind::AzureDevOps,
                 Some("contoso"),
             ),
+            ("https://bitbucket.org/acme/site/pull-requests/7/diff", ProviderKind::Bitbucket, None),
         ];
         for (url, kind, organization) in cases {
             assert_eq!(
@@ -488,6 +533,7 @@ mod tests {
         // GitBucket has no cloud host: its links need a connection to the user's server.
         assert_eq!(unconnected_cloud_link("https://git.example.com/gitbucket/a/b/pull/1"), None);
         assert_eq!(unconnected_cloud_link("https://github.com/cli/cli/issues/1"), None);
+        assert_eq!(unconnected_cloud_link("https://bitbucket.org/acme/site/src/main"), None);
     }
 
     #[test]

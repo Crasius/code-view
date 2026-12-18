@@ -1,5 +1,5 @@
 //! A scene for walkthroughs that are not about HTTP: one scripted provider that answers as Azure
-//! DevOps, GitHub or self-managed GitLab, whichever its connection is, and a local git origin a
+//! DevOps, GitHub, self-managed GitLab or Bitbucket, whichever its connection is, and a local git origin a
 //! scripted pull request is fetched from. The provider icons, frame rate and settings walkthroughs
 //! start on the script; the navigation and provider icons walkthroughs on the origin.
 
@@ -30,7 +30,7 @@ pub(super) struct ScriptedHost {
     pub(super) mark: &'static str,
 }
 
-pub(super) const HOSTS: [ScriptedHost; 3] = [
+pub(super) const HOSTS: [ScriptedHost; 4] = [
     ScriptedHost {
         id: "ado",
         name: "Contoso Azure DevOps",
@@ -54,6 +54,14 @@ pub(super) const HOSTS: [ScriptedHost; 3] = [
         base_url: "https://gitlab.example.com",
         repository: "fabrikam/app",
         mark: "GitLab self-managed · gitlab.example.com",
+    },
+    ScriptedHost {
+        id: "bb",
+        name: "Northwind Bitbucket",
+        kind: ProviderKind::Bitbucket,
+        base_url: "https://bitbucket.org",
+        repository: "northwind/portal",
+        mark: "Bitbucket · bitbucket.org",
     },
 ];
 
@@ -132,6 +140,7 @@ impl PlatformScript {
                 format!("{base}/{repository}/pull/{number}")
             }
             ProviderKind::GitLab => format!("{base}/{repository}/-/merge_requests/{number}"),
+            ProviderKind::Bitbucket => format!("{base}/{repository}/pull-requests/{number}"),
         };
         PullRequestSummary {
             repository_key: repository.to_owned(),

@@ -13,13 +13,15 @@
 //!
 //! - GitLab: one GraphQL request (`diffStatsSummary`) for every listed merge request of a project.
 //! - GitHub rows of a repository's REST listing: one request each.
+//! - Bitbucket: one request each (its diffstat of the pull request).
 //! - Azure DevOps and GitBucket report no lines: the lines come from git. From the local mirror
 //!   when it holds both commits and the changed blobs (no network), else by preparing the mirror
 //!   the way the pull request's page does: opening it then finds commits, blobs and the file list
 //!   ready.
 //!
-//! Only anonymous GitHub and GitLab rows wait for the row's "Count lines": anonymous GitHub shares
-//! 60 requests an hour with the listing itself (one per row would stop the list), and gitlab.com
+//! Only anonymous GitHub, Bitbucket and GitLab rows wait for the row's "Count lines": anonymous
+//! GitHub and Bitbucket share 60 requests an hour with the listing itself (one per row would stop
+//! the list), and gitlab.com
 //! answered anonymous GraphQL with 429 after a few requests. Favorites (pull requests of a starred
 //! repository) are counted on their own there too. At most `MAX_FAVORITES_RUNNING` favorites count
 //! at once, so the other cards' rows keep their turn. "Count lines" also retries a failed count.
@@ -143,9 +145,9 @@ fn plan(row: &StatRow) -> Plan {
     let is_counted = row.has_token || row.is_favorite;
     match row.kind {
         ProviderKind::GitLab if is_counted => Plan::Batch,
-        ProviderKind::GitHub if is_counted => Plan::PerPullRequest,
+        ProviderKind::GitHub | ProviderKind::Bitbucket if is_counted => Plan::PerPullRequest,
         ProviderKind::AzureDevOps | ProviderKind::GitBucket => Plan::PerPullRequest,
-        ProviderKind::GitLab | ProviderKind::GitHub => Plan::OnRequest,
+        ProviderKind::GitLab | ProviderKind::GitHub | ProviderKind::Bitbucket => Plan::OnRequest,
     }
 }
 
@@ -334,6 +336,9 @@ fn why(row: &StatRow, was_asked: bool) -> String {
         (ProviderKind::GitHub, false) => {
             "Without a token GitHub allows only 60 requests an hour, so lines are counted when you ask: one request for this pull request."
         }
+        (ProviderKind::Bitbucket, false) => {
+            "Without a token Bitbucket allows only 60 requests an hour, so lines are counted when you ask: one request for this pull request."
+        }
         _ => "The host answered without line counts for this pull request.",
     };
     text.to_owned()
@@ -375,7 +380,10 @@ pub fn count(
     }
     match row.kind {
         ProviderKind::GitLab => start_batch(services, row, &project_rows(row), false),
-        ProviderKind::AzureDevOps | ProviderKind::GitHub | ProviderKind::GitBucket => {
+        ProviderKind::AzureDevOps
+        | ProviderKind::GitHub
+        | ProviderKind::GitBucket
+        | ProviderKind::Bitbucket => {
             start_single(services, row, false);
         }
     }
@@ -682,9 +690,9 @@ mod tests {
     }
 
     /// Every row with a token is counted on its own, on every platform and whatever its size; only
-    /// anonymous GitHub and GitLab rows wait for "Count lines" (module doc).
+    /// anonymous GitHub, Bitbucket and GitLab rows wait for "Count lines" (module doc).
     #[test]
-    fn rows_are_counted_on_their_own_except_anonymous_github_and_gitlab() {
+    fn rows_are_counted_on_their_own_except_anonymous_github_bitbucket_and_gitlab() {
         let stats = DiffStats::default();
         let listed = DiffStat::new(10, 2, 3);
         assert_eq!(stats.shown(&row(ProviderKind::GitHub, true, listed)), Shown::Counted(listed));
@@ -694,6 +702,7 @@ mod tests {
             ProviderKind::GitLab,
             ProviderKind::AzureDevOps,
             ProviderKind::GitBucket,
+            ProviderKind::Bitbucket,
         ] {
             let with_token = row(kind, true, DiffStat::default());
             assert_eq!(stats.shown(&with_token), Shown::Counting, "{kind:?} with a token");
@@ -703,7 +712,7 @@ mod tests {
             let anonymous = row(kind, false, DiffStat::default());
             assert_eq!(stats.shown(&anonymous), Shown::Counting, "{kind:?} counts from git");
         }
-        for kind in [ProviderKind::GitHub, ProviderKind::GitLab] {
+        for kind in [ProviderKind::GitHub, ProviderKind::GitLab, ProviderKind::Bitbucket] {
             let anonymous = row(kind, false, DiffStat::default());
             assert!(
                 matches!(stats.shown(&anonymous), Shown::Uncounted { files: None, .. }),

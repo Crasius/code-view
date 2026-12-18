@@ -7,7 +7,7 @@
   'use strict';
 
   // Any host: Code View's own check decides whether the host is one of the user's connections.
-  const PULL_REQUEST_PATH = /\/(pull|-\/merge_requests|pullrequest)\/\d+(\/|$)/i;
+  const PULL_REQUEST_PATH = /\/(pull|pull-requests|-\/merge_requests|pullrequest)\/\d+(\/|$)/i;
   const BROWSING_KEY = 'codeview-browsing';
 
   function looksLikePullRequest(url) {

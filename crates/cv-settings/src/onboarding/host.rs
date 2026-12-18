@@ -35,7 +35,8 @@ impl ResolvedHost {
 }
 
 /// The hostings the host step offers for `kind`, each with its title and detail; `None` for a
-/// platform that is self-hosted only (GitBucket), whose host step asks only for the server.
+/// platform with one hosting only: self-hosted (GitBucket), whose host step asks only for the
+/// server, or cloud (Bitbucket), which skips the host step.
 pub(crate) fn hostings(kind: ProviderKind) -> Option<[(Hosting, &'static str, &'static str); 2]> {
     let (cloud, cloud_detail, server, server_detail) = match kind {
         ProviderKind::GitHub => (
@@ -53,7 +54,7 @@ pub(crate) fn hostings(kind: ProviderKind) -> Option<[(Hosting, &'static str, &'
             "Azure DevOps Server",
             "On-premises Azure DevOps Server or Team Foundation Server",
         ),
-        ProviderKind::GitBucket => return None,
+        ProviderKind::GitBucket | ProviderKind::Bitbucket => return None,
     };
     Some([(Hosting::Cloud, cloud, cloud_detail), (Hosting::SelfHosted, server, server_detail)])
 }
@@ -65,9 +66,19 @@ pub(crate) fn hosting_of(connection: &review_core::Connection) -> Hosting {
     if is_cloud { Hosting::Cloud } else { Hosting::SelfHosted }
 }
 
-/// The hosting a newly picked `kind` starts on: self-hosted for a platform without a cloud.
+/// The hosting a newly picked `kind` starts on: self-hosted for a platform without a cloud, the
+/// cloud for one without servers.
 pub(crate) fn first_hosting(kind: ProviderKind, current: Hosting) -> Hosting {
-    if hostings(kind).is_some() { current } else { Hosting::SelfHosted }
+    match (hostings(kind), kind.default_base_url()) {
+        (Some(_), _) => current,
+        (None, Some(_)) => Hosting::Cloud,
+        (None, None) => Hosting::SelfHosted,
+    }
+}
+
+/// False for a platform with one host only (Bitbucket Cloud): its host step has nothing to ask.
+pub(crate) fn has_host_step(kind: ProviderKind) -> bool {
+    kind != ProviderKind::Bitbucket
 }
 
 /// Label and example of the one field the host step asks for.
@@ -82,13 +93,18 @@ pub(crate) fn field(kind: ProviderKind, hosting: Hosting) -> (&'static str, &'st
         (ProviderKind::GitHub, _) => ("Server URL", "https://github.example.com"),
         (ProviderKind::GitLab, _) => ("Server URL", "https://gitlab.example.com"),
         (ProviderKind::GitBucket, _) => ("Server URL", "https://git.example.com/gitbucket"),
+        // Never asked ([`needs_input`]).
+        (ProviderKind::Bitbucket, _) => ("Server URL", "https://bitbucket.org"),
     }
 }
 
-/// The host step needs no input for GitHub.com and GitLab.com.
+/// The host step needs no input for GitHub.com, GitLab.com and Bitbucket.
 pub(crate) fn needs_input(kind: ProviderKind, hosting: Hosting) -> bool {
-    matches!(kind, ProviderKind::AzureDevOps | ProviderKind::GitBucket)
-        || hosting == Hosting::SelfHosted
+    match kind {
+        ProviderKind::AzureDevOps | ProviderKind::GitBucket => true,
+        ProviderKind::Bitbucket => false,
+        ProviderKind::GitHub | ProviderKind::GitLab => hosting == Hosting::SelfHosted,
+    }
 }
 
 pub(crate) fn resolve(
@@ -102,6 +118,11 @@ pub(crate) fn resolve(
         (ProviderKind::GitHub | ProviderKind::GitLab, Some(cloud)) => {
             Ok(ResolvedHost { base_url: cloud.to_owned(), organization: None })
         }
+        // Bitbucket Cloud only, whatever was typed: Bitbucket Data Center has another API.
+        (ProviderKind::Bitbucket, _) => Ok(ResolvedHost {
+            base_url: kind.default_base_url().unwrap_or("https://bitbucket.org").to_owned(),
+            organization: None,
+        }),
         // GitBucket has no cloud host: its server's web root, path prefix included
         // (`https://host/gitbucket`).
         (ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::GitBucket, _) => {
@@ -270,6 +291,30 @@ mod tests {
         }
         assert!(needs_input(ProviderKind::GitBucket, Hosting::Cloud));
         assert!(hostings(ProviderKind::GitBucket).is_none(), "no choice between hostings");
+    }
+
+    #[test]
+    fn bitbucket_is_its_cloud_host_without_input() {
+        for hosting in [Hosting::Cloud, Hosting::SelfHosted] {
+            for input in ["", "https://bitbucket.example.com"] {
+                assert_eq!(
+                    resolved(ProviderKind::Bitbucket, hosting, input),
+                    ("https://bitbucket.org".to_owned(), None),
+                    "{input}"
+                );
+            }
+            assert!(!needs_input(ProviderKind::Bitbucket, hosting));
+        }
+        assert!(hostings(ProviderKind::Bitbucket).is_none(), "no choice between hostings");
+        assert!(!has_host_step(ProviderKind::Bitbucket));
+        assert_eq!(first_hosting(ProviderKind::Bitbucket, Hosting::SelfHosted), Hosting::Cloud);
+        assert_eq!(first_hosting(ProviderKind::GitBucket, Hosting::Cloud), Hosting::SelfHosted);
+        let connection = cv_testkit::samples::connection(
+            "bb-1",
+            ProviderKind::Bitbucket,
+            "https://bitbucket.org",
+        );
+        assert_eq!(hosting_of(&connection), Hosting::Cloud);
     }
 
     #[test]

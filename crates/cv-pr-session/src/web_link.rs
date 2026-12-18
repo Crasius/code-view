@@ -40,7 +40,7 @@ pub fn for_pull_request(session: &PullRequestSession) -> Option<WebLink> {
 }
 
 /// A repository file at `commit` as the browser shows a file itself (an image opens as the
-/// image): GitHub's, GitLab's and GitBucket's raw view, Azure DevOps' file view.
+/// image): GitHub's, GitLab's, GitBucket's and Bitbucket's raw view, Azure DevOps' file view.
 pub(crate) fn raw_file_url(
     kind: ProviderKind,
     pull_request_url: &str,
@@ -53,7 +53,9 @@ pub(crate) fn raw_file_url(
         ProviderKind::GitHub => format!("{repository}/blob/{commit}/{path}?raw=true"),
         ProviderKind::GitLab => format!("{repository}/-/raw/{commit}/{path}"),
         ProviderKind::AzureDevOps => format!("{repository}?path=%2F{path}&version=GC{commit}"),
-        ProviderKind::GitBucket => format!("{repository}/raw/{commit}/{path}"),
+        ProviderKind::GitBucket | ProviderKind::Bitbucket => {
+            format!("{repository}/raw/{commit}/{path}")
+        }
     })
 }
 
@@ -72,6 +74,7 @@ pub fn line_url(
             format!("{repository}/blob/{commit}/{path}#L{line}")
         }
         ProviderKind::GitLab => format!("{repository}/-/blob/{commit}/{path}#L{line}"),
+        ProviderKind::Bitbucket => format!("{repository}/src/{commit}/{path}#lines-{line}"),
         ProviderKind::AzureDevOps => format!(
             "{repository}?path=%2F{path}&version=GC{commit}&line={line}&lineEnd={line}\
              &lineStartColumn=1&lineEndColumn=1&lineStyle=plain"
@@ -93,6 +96,10 @@ fn file_url(
         ProviderKind::GitLab => {
             let project = repository_root(kind, pull_request_url)?;
             Some(format!("{project}/-/blob/{commit}/{}", encode_path(path)))
+        }
+        ProviderKind::Bitbucket => {
+            let repository = repository_root(kind, pull_request_url)?;
+            Some(format!("{repository}/src/{commit}/{}", encode_path(path)))
         }
         // Azure DevOps opens the pull request's Files view on that file.
         ProviderKind::AzureDevOps => {
@@ -127,6 +134,11 @@ mod tests {
         assert_eq!(
             line(ProviderKind::GitBucket, "https://git.example.com/gb/acme/site/pull/4").as_deref(),
             Some("https://git.example.com/gb/acme/site/blob/abc/src/a%20b.rs#L12")
+        );
+        assert_eq!(
+            line(ProviderKind::Bitbucket, "https://bitbucket.org/acme/site/pull-requests/4")
+                .as_deref(),
+            Some("https://bitbucket.org/acme/site/src/abc/src/a%20b.rs#lines-12")
         );
         assert_eq!(
             line(ProviderKind::AzureDevOps, "https://dev.azure.com/o/p/_git/r/pullrequest/4")

@@ -124,9 +124,10 @@ fn texts(notice: &RateLimited, platform: &str, probe: ProbeState) -> (String, St
         Api::GraphQl => {
             let what = match notice.connection.kind {
                 ProviderKind::GitLab => "row statuses, line counts and pipeline job dependencies",
-                ProviderKind::GitHub | ProviderKind::AzureDevOps | ProviderKind::GitBucket => {
-                    "lists and details"
-                }
+                ProviderKind::GitHub
+                | ProviderKind::AzureDevOps
+                | ProviderKind::GitBucket
+                | ProviderKind::Bitbucket => "lists and details",
             };
             (
                 format!(

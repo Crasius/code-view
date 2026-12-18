@@ -29,7 +29,7 @@ impl Reason {
     pub fn explain(self, kind: ProviderKind) -> Option<String> {
         let auto = match kind {
             ProviderKind::AzureDevOps => "Set by this pull request's auto-complete",
-            ProviderKind::GitHub | ProviderKind::GitBucket => {
+            ProviderKind::GitHub | ProviderKind::GitBucket | ProviderKind::Bitbucket => {
                 "Set by this pull request's auto-merge"
             }
             ProviderKind::GitLab => "Set by this merge request's auto-merge",
@@ -86,9 +86,14 @@ pub fn preselect(
 }
 
 /// The strategy's name as the platform calls it. GitLab fast-forwards without rebasing and calls
-/// its semi-linear method a merge commit with semi-linear history.
+/// its semi-linear method a merge commit with semi-linear history; Bitbucket names its rebasing
+/// strategies by what follows the rebase.
 pub fn name(strategy: MergeStrategy, kind: ProviderKind) -> &'static str {
     match (strategy, kind) {
+        (MergeStrategy::Merge, ProviderKind::Bitbucket) => "Merge commit",
+        (MergeStrategy::Squash, ProviderKind::Bitbucket) => "Squash",
+        (MergeStrategy::Rebase, ProviderKind::Bitbucket) => "Rebase, fast-forward",
+        (MergeStrategy::SemiLinear, ProviderKind::Bitbucket) => "Rebase, merge",
         (MergeStrategy::Merge, ProviderKind::GitHub | ProviderKind::GitBucket) => {
             "Create a merge commit"
         }
@@ -112,6 +117,9 @@ pub fn name(strategy: MergeStrategy, kind: ProviderKind) -> &'static str {
 pub fn button_label(strategy: MergeStrategy, kind: ProviderKind) -> &'static str {
     match (strategy, kind) {
         (MergeStrategy::Merge, _) => "Merge commit",
+        (MergeStrategy::Squash, ProviderKind::Bitbucket) => "Squash",
+        (MergeStrategy::Rebase, ProviderKind::Bitbucket) => "Rebase, fast-forward",
+        (MergeStrategy::SemiLinear, ProviderKind::Bitbucket) => "Rebase, merge",
         (MergeStrategy::Squash, ProviderKind::AzureDevOps) => "Squash merge",
         (MergeStrategy::Squash, _) => "Squash and merge",
         (MergeStrategy::Rebase, ProviderKind::GitHub | ProviderKind::GitBucket) => {
@@ -127,6 +135,9 @@ pub fn button_label(strategy: MergeStrategy, kind: ProviderKind) -> &'static str
 pub fn confirm_label(strategy: MergeStrategy, kind: ProviderKind) -> String {
     let verb = match (strategy, kind) {
         (MergeStrategy::Merge, _) => "merge",
+        (MergeStrategy::Squash, ProviderKind::Bitbucket) => "squash",
+        (MergeStrategy::Rebase, ProviderKind::Bitbucket) => "rebase and fast-forward",
+        (MergeStrategy::SemiLinear, ProviderKind::Bitbucket) => "rebase and merge",
         (MergeStrategy::Squash, ProviderKind::AzureDevOps) => "squash merge",
         (MergeStrategy::Squash, _) => "squash and merge",
         (MergeStrategy::Rebase, ProviderKind::GitHub | ProviderKind::GitBucket) => {

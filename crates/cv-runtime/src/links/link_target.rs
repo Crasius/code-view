@@ -44,7 +44,10 @@ impl Target {
         let marker = match self.item.kind {
             ItemKind::PullRequest
                 if here.is_none_or(|here| {
-                    !matches!(here.kind, ProviderKind::GitHub | ProviderKind::GitBucket)
+                    !matches!(
+                        here.kind,
+                        ProviderKind::GitHub | ProviderKind::GitBucket | ProviderKind::Bitbucket
+                    )
                 }) =>
             {
                 "!"
@@ -81,6 +84,9 @@ pub fn classify(target: &str, connections: &[Connection], here: Option<&Here>) -
         }
         (ProviderKind::GitHub | ProviderKind::GitBucket, true) => return None,
         (ProviderKind::GitLab, false) => (ItemKind::Issue, repository, true),
+        // Bitbucket links `#12` to the repository's issue, nothing else.
+        (ProviderKind::Bitbucket, false) if path.is_empty() => (ItemKind::Issue, repository, true),
+        (ProviderKind::Bitbucket, _) => return None,
         (ProviderKind::GitLab, true) => (ItemKind::PullRequest, repository, true),
         (ProviderKind::AzureDevOps, _) if !path.is_empty() => return None,
         (ProviderKind::AzureDevOps, false) => {
@@ -132,6 +138,7 @@ mod tests {
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
             connection("ado-server", ProviderKind::AzureDevOps, "https://tfs.corp.example/tfs"),
             connection("gb", ProviderKind::GitBucket, "https://git.corp.example/gitbucket"),
+            connection("bb", ProviderKind::Bitbucket, "https://bitbucket.org"),
         ]
     }
 
@@ -166,6 +173,10 @@ mod tests {
         assert_eq!(
             resolved("https://git.corp.example/gitbucket/acme/site/pull/4", None),
             Some(("gb".to_owned(), ItemKind::PullRequest, "acme/site".to_owned(), 4, true))
+        );
+        assert_eq!(
+            resolved("https://bitbucket.org/acme/site/pull-requests/4/diff#comment-81", None),
+            Some(("bb".to_owned(), ItemKind::PullRequest, "acme/site".to_owned(), 4, true))
         );
         assert_eq!(resolved("https://example.org/a/b/pull/1", None), None);
     }
@@ -212,6 +223,13 @@ mod tests {
             Some(("gb".into(), ItemKind::IssueOrPullRequest, "acme/site".into(), 7, true))
         );
         assert_eq!(resolved("!7", Some(&gitbucket)), None);
+        let bitbucket = here("bb", ProviderKind::Bitbucket, "acme/site");
+        assert_eq!(
+            resolved("#7", Some(&bitbucket)),
+            Some(("bb".into(), ItemKind::Issue, "acme/site".into(), 7, true))
+        );
+        assert_eq!(resolved("acme/other#7", Some(&bitbucket)), None);
+        assert_eq!(resolved("!7", Some(&bitbucket)), None);
         assert_eq!(resolved("#12", None), None, "references need a repository");
     }
 

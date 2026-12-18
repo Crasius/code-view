@@ -392,7 +392,9 @@ impl OverviewTab {
         let has_reviewers =
             session.detail.ready().is_some_and(|detail| !detail.summary.reviewers.is_empty());
         let capabilities = &session.capabilities;
-        if capabilities.reviewers || capabilities.needs_password || has_reviewers {
+        let shows_reviewers =
+            capabilities.reviewers || capabilities.needs_password || has_reviewers;
+        if shows_reviewers {
             let words = self_review::people(session.kind);
             let reviewers_action = |ui: &mut Ui| {
                 can_change_reviewers && buttons::icon(ui, icons::USER_PLUS, words.add).clicked()
@@ -400,20 +402,25 @@ impl OverviewTab {
             section_card_with_action(ui, words.title, reviewers_action, |ui, add_clicked| {
                 self.reviewers.show(ui, session, services, actions, add_clicked);
             });
-            ui.add_space(style::SPACE_M);
         }
-        let is_editing = self.labels.is_editing();
-        let is_busy = actions.is_busy();
-        let labels_action = |ui: &mut Ui| {
-            if can_edit {
-                labels::card_actions(ui, is_editing, is_busy)
-            } else {
-                labels::CardAction::None
+        // Bitbucket's pull requests carry no labels: no card.
+        if capabilities.labels.has_labels() {
+            if shows_reviewers {
+                ui.add_space(style::SPACE_M);
             }
-        };
-        section_card_with_action(ui, "Labels", labels_action, |ui, action| {
-            self.labels.show(ui, session, services, actions, action);
-        });
+            let is_editing = self.labels.is_editing();
+            let is_busy = actions.is_busy();
+            let labels_action = |ui: &mut Ui| {
+                if can_edit {
+                    labels::card_actions(ui, is_editing, is_busy)
+                } else {
+                    labels::CardAction::None
+                }
+            };
+            section_card_with_action(ui, "Labels", labels_action, |ui, action| {
+                self.labels.show(ui, session, services, actions, action);
+            });
+        }
         self.show_linked(ui, session, services);
         if !services.settings.assistant.enabled {
             return;

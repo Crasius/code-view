@@ -91,7 +91,9 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
         }
     });
     if goes_back {
-        wizard.step = Step::Host;
+        // Bitbucket skips the host step: it has one host.
+        let has_host_step = crate::onboarding::host::has_host_step(wizard.kind);
+        wizard.step = if has_host_step { Step::Host } else { Step::Platform };
     }
 }
 

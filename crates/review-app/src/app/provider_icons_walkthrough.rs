@@ -1,5 +1,5 @@
-//! Platform marks across the app, offline: one Azure DevOps, one GitHub and one self-managed
-//! GitLab connection answered by a scripted provider. Checks that every mark carries the platform
+//! Platform marks across the app, offline: one Azure DevOps, one GitHub, one self-managed GitLab
+//! and one Bitbucket connection answered by a scripted provider. Checks that every mark carries the platform
 //! and host as its accessible name: on the overview, each connection's breadcrumb and list, and
 //! a pull request header, whose mark links to the pull request.
 //! `cargo test -p review-app --bin CodeView app::provider_icons_walkthrough`

@@ -60,6 +60,8 @@ pub struct Palette {
     pub platform_azure: Color32,
     /// GitLab's tanuki orange for its platform mark, same contrast. GitHub's mark takes `text`.
     pub platform_gitlab: Color32,
+    /// Bitbucket's brand blue for its platform mark, same contrast.
+    pub platform_bitbucket: Color32,
     /// Base color of elevation shadows.
     pub shadow: Color32,
     pub diff_added_line: Color32,
@@ -155,6 +157,7 @@ impl Palette {
         favorite: Color32::from_rgb(0xB4, 0x53, 0x09),
         platform_azure: Color32::from_rgb(0x00, 0x78, 0xD4),
         platform_gitlab: Color32::from_rgb(0xE2, 0x43, 0x29),
+        platform_bitbucket: Color32::from_rgb(0x00, 0x52, 0xCC),
         shadow: Color32::from_black_alpha(36),
         diff_added_line: Color32::from_rgb(0xE6, 0xF4, 0xEA),
         diff_added_word: Color32::from_rgb(0xAB, 0xE2, 0xB8),
@@ -217,6 +220,7 @@ impl Palette {
         favorite: Color32::from_rgb(0xF5, 0xB5, 0x4A),
         platform_azure: Color32::from_rgb(0x3A, 0x96, 0xDD),
         platform_gitlab: Color32::from_rgb(0xFC, 0x6D, 0x26),
+        platform_bitbucket: Color32::from_rgb(0x26, 0x84, 0xFF),
         shadow: Color32::from_black_alpha(110),
         diff_added_line: Color32::from_rgb(0x1F, 0x33, 0x24),
         diff_added_word: Color32::from_rgb(0x2E, 0x5A, 0x37),
@@ -306,6 +310,31 @@ mod tests {
             ] {
                 let ratio = contrast_ratio(foreground, background);
                 assert!(ratio >= least, "{pair} (dark {}): {ratio:.2}", palette.is_dark);
+            }
+        }
+    }
+
+    /// The platform marks keep 3:1 (WCAG non-text contrast) on every fill a card or row can have.
+    #[test]
+    fn platform_marks_have_three_to_one_contrast() {
+        for palette in [Palette::LIGHT, Palette::DARK] {
+            for (mark, color) in [
+                ("Azure DevOps", palette.platform_azure),
+                ("GitLab", palette.platform_gitlab),
+                ("Bitbucket", palette.platform_bitbucket),
+            ] {
+                for (fill, background) in [
+                    ("surface", palette.surface),
+                    ("hover", palette.hover),
+                    ("selection", palette.selection),
+                ] {
+                    let ratio = contrast_ratio(color, background);
+                    assert!(
+                        ratio >= 3.0,
+                        "{mark} on {fill} (dark {}): {ratio:.2}",
+                        palette.is_dark
+                    );
+                }
             }
         }
     }

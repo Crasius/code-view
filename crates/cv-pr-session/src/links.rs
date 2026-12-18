@@ -146,8 +146,8 @@ enum Sequence {
     Separate,
 }
 
-/// GitHub and GitBucket number issues and pull requests in one sequence, GitLab and Azure DevOps
-/// keep separate ones, and Azure DevOps pull request ids are unique per organization.
+/// GitHub and GitBucket number issues and pull requests in one sequence, GitLab, Azure DevOps and
+/// Bitbucket keep separate ones, and Azure DevOps pull request ids are unique per organization.
 fn identity(target: &Target, connections: &[Connection]) -> ItemIdentity {
     let kind = connections
         .iter()
@@ -159,7 +159,7 @@ fn identity(target: &Target, connections: &[Connection]) -> ItemIdentity {
             (organization(&item.repository_key), Sequence::PullRequests)
         }
         (ProviderKind::AzureDevOps, _) => (organization(&item.repository_key), Sequence::Separate),
-        (ProviderKind::GitLab, ItemKind::Issue) => {
+        (ProviderKind::GitLab | ProviderKind::Bitbucket, ItemKind::Issue) => {
             (item.repository_key.clone(), Sequence::Separate)
         }
         _ => (item.repository_key.clone(), Sequence::PullRequests),
