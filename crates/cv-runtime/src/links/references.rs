@@ -3,7 +3,8 @@
 //! - GitHub and GitBucket: `#12` (issue or pull request of this repository), `owner/repo#12`.
 //! - GitLab: `#12` (issue), `!12` (merge request), `group/project#12`, `group/sub/project!12`.
 //! - Azure DevOps: `#12` (work item), `!12` (pull request).
-//! - Bitbucket: `#12` (issue of this repository).
+//! - Bitbucket: `#12` (issue of this repository), as its web view links it; its docs name no
+//!   reference syntax.
 //!
 //! A reference starts a word and ends one: `abc#12`, `#12abc`, `&#39;` and `v1.2#3` are text.
 //! Also finds ticket keys (`ABC-123`) for the overview's linked tickets.

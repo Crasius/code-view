@@ -22,6 +22,7 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
     };
     let host_label = host.display();
     let fix_url = wizard.fix_url(&host);
+    let page_label = host.page_label(&fix_url);
     // GitBucket's one-step sign-in made the token there; the check itself only read.
     let detail = if wizard.one_step.token.is_some() {
         format!(
@@ -39,8 +40,8 @@ pub(crate) fn show(wizard: &mut Wizard, ui: &mut Ui, services: &mut Services) {
             if let Some(warning) = wizard.server_warning() {
                 server_callout(ui, warning);
             }
-            let fix = report_callout(ui, report, &host_label, &fix_url);
-            checklist(ui, report, wizard.kind, (&host_label, &fix_url));
+            let fix = report_callout(ui, report, &page_label, &fix_url);
+            checklist(ui, report, wizard.kind, (&page_label, &fix_url));
             fix
         }
         (Check::Running { .. }, None) => {

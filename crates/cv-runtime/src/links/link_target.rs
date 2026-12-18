@@ -82,11 +82,12 @@ pub fn classify(target: &str, connections: &[Connection], here: Option<&Here>) -
         (ProviderKind::GitHub | ProviderKind::GitBucket, false) => {
             (ItemKind::IssueOrPullRequest, repository, true)
         }
-        (ProviderKind::GitHub | ProviderKind::GitBucket, true) => return None,
-        (ProviderKind::GitLab, false) => (ItemKind::Issue, repository, true),
         // Bitbucket links `#12` to the repository's issue, nothing else.
         (ProviderKind::Bitbucket, false) if path.is_empty() => (ItemKind::Issue, repository, true),
-        (ProviderKind::Bitbucket, _) => return None,
+        (ProviderKind::GitHub | ProviderKind::GitBucket, true) | (ProviderKind::Bitbucket, _) => {
+            return None;
+        }
+        (ProviderKind::GitLab, false) => (ItemKind::Issue, repository, true),
         (ProviderKind::GitLab, true) => (ItemKind::PullRequest, repository, true),
         (ProviderKind::AzureDevOps, _) if !path.is_empty() => return None,
         (ProviderKind::AzureDevOps, false) => {

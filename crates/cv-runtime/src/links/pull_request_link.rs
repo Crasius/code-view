@@ -408,17 +408,9 @@ mod tests {
             connection("ado", ProviderKind::AzureDevOps, "https://dev.azure.com"),
             connection("ado-server", ProviderKind::AzureDevOps, "https://tfs.example.com/tfs"),
             connection("gb", ProviderKind::GitBucket, "https://bucket.example.com/gitbucket"),
-            connection("bb", ProviderKind::Bitbucket, "https://bitbucket.org"),
         ];
         let cases = [
             ("https://github.com/cli/cli/issues/5", "gh", ItemKind::Issue, "cli/cli", 5),
-            (
-                "https://bitbucket.org/acme/site/issues/6/a-title",
-                "bb",
-                ItemKind::Issue,
-                "acme/site",
-                6,
-            ),
             (
                 "https://bucket.example.com/gitbucket/acme/site/issues/9#comment-4",
                 "gb",
@@ -488,6 +480,19 @@ mod tests {
         }
         assert!(resolve_item("https://github.com/cli/cli/discussions/1", &connections).is_none());
         assert!(resolve_item("https://example.org/a/b/issues/1", &connections).is_none());
+    }
+
+    #[test]
+    fn resolves_bitbucket_issue_links_with_their_title() {
+        let connections = [connection("bb", ProviderKind::Bitbucket, "https://bitbucket.org")];
+        let url = "https://bitbucket.org/acme/site/issues/6/a-title";
+        let (found, item) = resolve_item(url, &connections).expect("an issue");
+        assert_eq!(
+            (found.as_str(), item.kind, item.repository_key.as_str(), item.number),
+            ("bb", ItemKind::Issue, "acme/site", 6)
+        );
+        let back = item_web_url(&connections[0], &item);
+        assert_eq!(resolve_item(&back, &connections).map(|(_, again)| again), Some(item), "{back}");
     }
 
     #[test]

@@ -90,14 +90,13 @@ pub fn preselect(
 /// strategies by what follows the rebase.
 pub fn name(strategy: MergeStrategy, kind: ProviderKind) -> &'static str {
     match (strategy, kind) {
-        (MergeStrategy::Merge, ProviderKind::Bitbucket) => "Merge commit",
         (MergeStrategy::Squash, ProviderKind::Bitbucket) => "Squash",
         (MergeStrategy::Rebase, ProviderKind::Bitbucket) => "Rebase, fast-forward",
         (MergeStrategy::SemiLinear, ProviderKind::Bitbucket) => "Rebase, merge",
         (MergeStrategy::Merge, ProviderKind::GitHub | ProviderKind::GitBucket) => {
             "Create a merge commit"
         }
-        (MergeStrategy::Merge, ProviderKind::GitLab) => "Merge commit",
+        (MergeStrategy::Merge, ProviderKind::GitLab | ProviderKind::Bitbucket) => "Merge commit",
         (MergeStrategy::Merge, ProviderKind::AzureDevOps) => "Merge (no fast-forward)",
         (MergeStrategy::Squash, ProviderKind::GitHub | ProviderKind::GitBucket) => {
             "Squash and merge"
@@ -136,15 +135,14 @@ pub fn confirm_label(strategy: MergeStrategy, kind: ProviderKind) -> String {
     let verb = match (strategy, kind) {
         (MergeStrategy::Merge, _) => "merge",
         (MergeStrategy::Squash, ProviderKind::Bitbucket) => "squash",
-        (MergeStrategy::Rebase, ProviderKind::Bitbucket) => "rebase and fast-forward",
-        (MergeStrategy::SemiLinear, ProviderKind::Bitbucket) => "rebase and merge",
         (MergeStrategy::Squash, ProviderKind::AzureDevOps) => "squash merge",
         (MergeStrategy::Squash, _) => "squash and merge",
-        (MergeStrategy::Rebase, ProviderKind::GitHub | ProviderKind::GitBucket) => {
-            "rebase and merge"
-        }
+        (MergeStrategy::Rebase, ProviderKind::GitHub | ProviderKind::GitBucket)
+        | (MergeStrategy::SemiLinear, ProviderKind::Bitbucket) => "rebase and merge",
         (MergeStrategy::Rebase, ProviderKind::GitLab) => "fast-forward",
-        (MergeStrategy::Rebase, ProviderKind::AzureDevOps) => "rebase and fast-forward",
+        (MergeStrategy::Rebase, ProviderKind::AzureDevOps | ProviderKind::Bitbucket) => {
+            "rebase and fast-forward"
+        }
         (MergeStrategy::SemiLinear, _) => "merge semi-linear",
     };
     format!("Click again to {verb}")

@@ -1,7 +1,7 @@
 //! Platform marks across the app, offline: one Azure DevOps, one GitHub, one self-managed GitLab
-//! and one Bitbucket connection answered by a scripted provider. Checks that every mark carries the platform
-//! and host as its accessible name: on the overview, each connection's breadcrumb and list, and
-//! a pull request header, whose mark links to the pull request.
+//! and one Bitbucket connection answered by a scripted provider. Checks that every mark carries
+//! the platform and host as its accessible name: on the overview, each connection's breadcrumb and
+//! list, and a pull request header, whose mark links to the pull request.
 //! `cargo test -p review-app --bin CodeView app::provider_icons_walkthrough`
 
 use egui::Role;
@@ -36,7 +36,8 @@ fn provider_icons_name_the_platform_everywhere() {
             ..samples::connection(host.id, host.kind, host.base_url)
         })
         .collect();
-    let builder = Harness::builder().with_size([1280.0, 1080.0]).with_step_dt(1.0 / 60.0);
+    // Tall enough for all four cards with their rows.
+    let builder = Harness::builder().with_size([1280.0, 1440.0]).with_step_dt(1.0 / 60.0);
     let mut harness =
         app_with(builder, saved_paths(&scratch, &connections), platforms(Some(origin)));
 

@@ -74,6 +74,7 @@ pub fn line_url(
             format!("{repository}/blob/{commit}/{path}#L{line}")
         }
         ProviderKind::GitLab => format!("{repository}/-/blob/{commit}/{path}#L{line}"),
+        // Bitbucket's own file view anchors a line as `#lines-N`; its docs do not describe it.
         ProviderKind::Bitbucket => format!("{repository}/src/{commit}/{path}#lines-{line}"),
         ProviderKind::AzureDevOps => format!(
             "{repository}?path=%2F{path}&version=GC{commit}&line={line}&lineEnd={line}\

@@ -27,6 +27,18 @@ impl ResolvedHost {
         }
     }
 
+    /// The place a button to `page` names: this host, or the page's own host when the platform
+    /// makes tokens elsewhere (Bitbucket Cloud's on id.atlassian.com).
+    pub(crate) fn page_label(&self, page: &str) -> String {
+        let rest = page.split_once("://").map_or(page, |(_, rest)| rest);
+        let page_host = rest.split('/').next().unwrap_or(rest);
+        if page_host.eq_ignore_ascii_case(self.host_name()) {
+            self.display()
+        } else {
+            page_host.to_owned()
+        }
+    }
+
     /// The bare host name, as `gh auth token --hostname` expects it.
     pub(crate) fn host_name(&self) -> &str {
         let rest = self.base_url.split_once("://").map_or(self.base_url.as_str(), |(_, rest)| rest);
@@ -372,6 +384,16 @@ mod tests {
         );
         assert_eq!(secured_input("http://127.0.0.1:8080"), None);
         assert_eq!(secured_input("git.example.com"), None);
+    }
+
+    #[test]
+    fn token_pages_on_another_host_are_named_by_it() {
+        let azure = resolve(ProviderKind::AzureDevOps, Hosting::Cloud, "contoso").unwrap();
+        let page = "https://dev.azure.com/contoso/_usersSettings/tokens";
+        assert_eq!(azure.page_label(page), "dev.azure.com/contoso");
+        let bitbucket = resolve(ProviderKind::Bitbucket, Hosting::Cloud, "").unwrap();
+        let page = provider_bitbucket::setup::TOKEN_PAGE;
+        assert_eq!(bitbucket.page_label(page), "id.atlassian.com");
     }
 
     #[test]
