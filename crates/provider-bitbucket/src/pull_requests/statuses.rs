@@ -52,9 +52,12 @@ async fn row(client: &BitbucketClient, key: &str, number: u64) -> Result<(u64, R
         pipelines::of_head(client, key, &head),
         pipelines::statuses(client, key, number, &head.sha),
     )?;
+    let current = pipelines::current(&runs);
     let mut checks: Vec<Check> = runs
         .iter()
-        .map(|pipeline| {
+        .zip(current)
+        .filter(|(_, is_current)| *is_current)
+        .map(|(pipeline, _)| {
             Check::new(pipelines::name(pipeline), pipelines::status(&pipeline.state).into())
         })
         .collect();

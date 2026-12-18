@@ -264,6 +264,16 @@ pub(crate) struct PipelineTargetDto {
     pub ref_type: Option<String>,
     pub ref_name: Option<String>,
     pub commit: Option<CommitRef>,
+    /// Which pipeline of `bitbucket-pipelines.yml` ran (`default`, `branches` + pattern,
+    /// `pull-requests` + pattern, `custom` + name).
+    pub selector: Option<SelectorDto>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub(crate) struct SelectorDto {
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub pattern: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
