@@ -6,7 +6,7 @@ Choose tools and order to fit the task. These outcomes also apply when the clien
 - **Evidence**. Verify the affected behavior and consumers. Reuse valid results for unchanged inputs. [Selecting checks and diagnosing gaps](../guides/checks.md)
 - **Publication**. On every push, keep the live request accurate, drafts included. [Writing and visual evidence](../skills/git-mr-description/SKILL.md)
 - **Integration**. The agent may merge a verified change unless review or acceptance is pending. With CI, use a request and require green checks on the actual head. [Delivery, exceptions and cleanup](../guides/delivery.md)
-- **After merge**. Once confirmed, [clean up this task](../guides/workspace.md#after-merge) before reporting completion. This includes merges by another client or auto-merge while the session was away.
+- **After merge**. Once confirmed, bring the owner checkout to the merged target with its uncommitted edits intact and [clean up this task](../guides/workspace.md#after-merge) before reporting completion. This includes merges a watcher reports, by another client or by auto-merge while the session was away.
 
 A regression fix records `Regression-of: <sha>` and updates the relevant Risk entry in `AGENTS.md`. Keep the generated revert line. If the base breaks, coordinate one repair and verify the affected work against it.
 
