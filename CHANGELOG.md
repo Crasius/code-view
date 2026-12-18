@@ -2,6 +2,12 @@
 
 This file lists what changed in Code View for the people who use it. Each release on [GitHub Releases](https://github.com/Crasius/code-view/releases) and [Creative Downloads](https://creative-downloads.com/s/SSknYmWQ) carries its section as release notes.
 
+## 0.1.22 (2026-12-18)
+
+### New
+
+- **Bitbucket Cloud.** Connect a bitbucket.org account with an Atlassian API token and choose its workspaces. Your Bitbucket pull requests show in the lists beside the other platforms, with their pipelines and changed lines. On a pull request you can comment on changed lines, reply, edit, delete and resolve comments, approve or request changes, add reviewers, switch between draft and ready, merge with the strategies the target branch allows, and decline. The Pipelines tab shows Bitbucket Pipelines with their steps and logs, and "Run again" starts a pipeline anew. Bitbucket has no labels, cannot reopen a declined pull request and offers no auto-merge to apps, so Code View shows none of these for it.
+
 ## 0.1.21 (2026-12-17)
 
 ### Improved
