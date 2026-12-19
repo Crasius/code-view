@@ -36,7 +36,7 @@ stages: [test, build, release]
 
 include:
   - project: northbyte/creative-downloads/cli
-    ref: v0.6.1
+    ref: v0.9.0
     file: templates/cdl.gitlab-ci.yml
   # The images, the defaults, .rust and the check jobs.
   - local: ci/checks.yml
