@@ -11,6 +11,11 @@
 # --force-with-lease or +<refspec>; filter-branch; filter-repo. Plain `git reset` and
 # `git reset [<commit>] -- <path>` stay allowed. Escape for a sole writer whose HEAD is its
 # own commit: the shell comment `# history-rewrite-ok: <reason>`.
+# Discard rules: clean with -f/--force (without -n/--dry-run) unless limited to narrow paths;
+# restore/checkout of whole-tree or directory pathspecs (., ./, .., :/, :, *, **, dir/) or via
+# xargs (restore --staged/-S only and single-file checkout/restore stay allowed); checkout/switch
+# with -f/--force/--discard-changes; worktree remove -f/--force; stash drop and stash clear.
+# Escape markers are recognized only in real unquoted shell comments: `# discard-ok: <reason>`.
 # Main rules, default branch in .agents/hooks/base-branch if different from main: push to
 # the protected base (refspec main, <src>:main, refs/heads/main, --all, --mirror, or no refspec or HEAD while
 # the checkout is on main; --tags is a refspec); on a checkout that is on main: commit,
@@ -166,7 +171,6 @@ function is_rebase(x) {
 }
 
 function main_rule(sub_, from,    a, x, n, d, refs, rb, protected) {
-  if (MAIN_OK) return ""
   if (sub_ == "push") {
     n = 0; refs = 0; protected = ENVIRON["HG_PROTECTED"]
     for (a = from; a <= NT; a++) {
@@ -233,6 +237,126 @@ function is_commit_ref(x,    b) {
   return is_known_ref(b)
 }
 
+function is_broad_path(p) {
+  gsub(/\\/, "/", p)
+  if (p == "." || p == "./" || p == ".." || p == "../" || p == ":/" || p == ":") return 1
+  if (p == "*" || p == "**" || p == "./*" || p == "./**" || p == ":/*" || p == ":/**") return 1
+  if (p ~ /^\.\.(\/\.\.)*(\/(\*+)?)?$/) return 1
+  if (p ~ /\/$/) return 1
+  if (p ~ /^:\([^)]*\)(\.|\/|\*)*$/) return 1
+  return 0
+}
+
+function has_short_flag(tok, flag, val_chars,    k, ch) {
+  if (substr(tok, 1, 1) != "-" || substr(tok, 1, 2) == "--" || length(tok) < 2) return 0
+  for (k = 2; k <= length(tok); k++) {
+    ch = substr(tok, k, 1)
+    if (ch == flag) return 1
+    if (index(val_chars, ch) > 0) return 0
+  }
+  return 0
+}
+
+function short_needs_next(tok, val_chars,    k, ch) {
+  if (substr(tok, 1, 1) != "-" || substr(tok, 1, 2) == "--" || length(tok) < 2) return 0
+  for (k = 2; k <= length(tok); k++) {
+    ch = substr(tok, k, 1)
+    if (index(val_chars, ch) > 0) return (k == length(tok))
+  }
+  return 0
+}
+
+function discard_rule(sub_, from,    a, x, force, dry, staged, worktree, after_dd, broad, has_path, creating) {
+  if (sub_ == "clean") {
+    force = 0; dry = 0; after_dd = 0; has_path = 0; broad = ""
+    for (a = from; a <= NT; a++) {
+      x = T[a]
+      if (!after_dd) {
+        if (x == "--") { after_dd = 1; continue }
+        if (x == "--exclude") { a++; continue }
+        if (x == "--force" || has_short_flag(x, "f", "e")) force = 1
+        if (x == "--dry-run" || has_short_flag(x, "n", "e")) dry = 1
+        if (short_needs_next(x, "e")) { a++; continue }
+        if (substr(x, 1, 1) == "-") continue
+      }
+      has_path = 1
+      if (broad == "" && is_broad_path(x)) broad = x
+    }
+    if (force && !dry && (!has_path || broad != "")) return "discard: clean -f"
+    return ""
+  }
+  if (sub_ == "restore") {
+    staged = 0; worktree = 0; after_dd = 0; broad = ""
+    for (a = from; a <= NT; a++) {
+      x = T[a]
+      if (!after_dd) {
+        if (x == "--") { after_dd = 1; continue }
+        if (x == "--staged" || has_short_flag(x, "S", "sU")) staged = 1
+        if (x == "--worktree" || has_short_flag(x, "W", "sU")) worktree = 1
+        if (x ~ /^(--source|--conflict|--unified|--pathspec-from-file)$/ || short_needs_next(x, "sU")) { a++; continue }
+        if (substr(x, 1, 1) == "-") continue
+      }
+      if (broad == "" && is_broad_path(x)) broad = x
+    }
+    if (VIA_XARGS && (!staged || worktree)) return "discard: xargs restore"
+    if (broad != "" && (!staged || worktree)) return "discard: restore " broad
+    return ""
+  }
+  if (sub_ == "checkout") {
+    force = 0; after_dd = 0; creating = 0; broad = ""
+    for (a = from; a <= NT; a++) {
+      x = T[a]
+      if (!after_dd) {
+        if (x == "--") { after_dd = 1; continue }
+        if (x == "--force" || has_short_flag(x, "f", "bBU")) force = 1
+        if (x ~ /^(--orphan)$/ || has_short_flag(x, "b", "BU") || has_short_flag(x, "B", "bU")) creating = 1
+        if (x ~ /^(--orphan|--conflict|--pathspec-from-file)$/ || short_needs_next(x, "bBU")) { a++; continue }
+        if (substr(x, 1, 1) == "-") continue
+      }
+      if (broad == "" && is_broad_path(x)) broad = x
+    }
+    if (force) return "discard: checkout --force"
+    if (VIA_XARGS && !creating) return "discard: xargs checkout"
+    if (broad != "") return "discard: checkout " broad
+    return ""
+  }
+  if (sub_ == "switch") {
+    for (a = from; a <= NT; a++) {
+      x = T[a]
+      if (x == "--") break
+      if (x == "--discard-changes" || x == "--force" || has_short_flag(x, "f", "cC")) return "discard: switch " x
+      if (x ~ /^(--create|--force-create|--orphan|--conflict)$/ || short_needs_next(x, "cC")) a++
+    }
+    return ""
+  }
+  if (sub_ == "worktree") {
+    for (a = from; a <= NT; a++) {
+      x = T[a]
+      if (substr(x, 1, 1) == "-") continue
+      if (x != "remove") return ""
+      for (a = a + 1; a <= NT; a++) {
+        x = T[a]
+        if (x == "--") break
+        if (x == "--force" || has_short_flag(x, "f", "")) return "discard: worktree remove --force"
+      }
+      return ""
+    }
+    return ""
+  }
+  if (sub_ == "stash") {
+    for (a = from; a <= NT; a++) {
+      x = T[a]
+      if (x == "--") return ""
+      if (x ~ /^(--message|--pathspec-from-file)$/ || short_needs_next(x, "m")) { a++; continue }
+      if (substr(x, 1, 1) == "-") continue
+      if (x == "drop" || x == "clear") return "discard: stash " x
+      return ""
+    }
+    return ""
+  }
+  return ""
+}
+
 function rule(sub_, from,    a, x) {
   if (sub_ == "filter-branch" || sub_ == "filter-repo") return sub_
   if (sub_ == "commit") {
@@ -272,6 +396,7 @@ function rule(sub_, from,    a, x) {
 function command_start(    k, w) {
   # Index of the command word in T[1..NT]: skips X=y assignments, shell keywords
   # and wrappers with their options. 0 when the segment has no command word.
+  VIA_XARGS = 0
   k = 1
   while (k <= NT) {
     if (T[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { k++; continue }
@@ -283,6 +408,7 @@ function command_start(    k, w) {
       k++; continue
     }
     if (w !~ /^(!|\{|if|then|else|elif|do|while|until|time|command|exec|nohup|nice|sudo|env|xargs|timeout)$/) return k
+    if (w == "xargs") VIA_XARGS = 1
     k++
     while (k <= NT && T[k] ~ /^-./) {
       if (w == "sudo" && T[k] ~ /^-[ugCDhpRrTt]$/) k++
@@ -386,8 +512,12 @@ function segment(    k, i, j, r, a, w, help) {
     else i++
   }
   if (i > NT || help) return
-  r = REWRITE_OK ? "" : rule(T[i], i + 1)
-  if (r == "") r = main_rule(T[i], i + 1)
+  r = rule(T[i], i + 1)
+  if (r != "" && HIT_REWRITE == "") HIT_REWRITE = r
+  r = main_rule(T[i], i + 1)
+  if (r != "" && HIT_MAIN == "") HIT_MAIN = r
+  r = discard_rule(T[i], i + 1)
+  if (r != "" && HIT_DISCARD == "") HIT_DISCARD = r
   if (T[i] ~ /^(commit|push)$/) note_action(T[i], i+1)
   if (T[i] == "worktree" && i < NT) {
     if (T[i+1] == "add") note_action("start", i+2)
@@ -401,9 +531,13 @@ function segment(    k, i, j, r, a, w, help) {
   }
   if (T[i] ~ /^(merge|pull)$/) note_action("sync", i+1)
   if (T[i] == "branch" && i < NT && T[i+1] ~ /^(-[dD]|--delete)$/) note_action("tidy", i+2)
-  if (r == "" || HIT != "") return
-  HIT = r
 
+}
+
+function note_comment(cmt) {
+  if (cmt ~ /#[ \t]*history-rewrite-ok:[ \t]*[^ \t\r\n]/) REWRITE_OK = 1
+  if (cmt ~ /#[ \t]*main-ok:[ \t]*[^ \t\r\n]/) MAIN_OK = 1
+  if (cmt ~ /#[ \t]*discard-ok:[ \t]*[^ \t\r\n]/) DISCARD_OK = 1
 }
 
 function heredoc_bodies(cmd, j,    n, h, e, line, body) {
@@ -427,7 +561,7 @@ function heredoc_bodies(cmd, j,    n, h, e, line, body) {
   return j
 }
 
-function analyze(cmd,    n, j, c, q, tok, has, w) {
+function analyze(cmd,    n, j, c, q, tok, has, w, cs) {
   NT = 0; tok = ""; has = 0; q = ""; HN = 0; LINE_SHELL = 0
   n = length(cmd); j = 1
   while (j <= n) {
@@ -451,7 +585,9 @@ function analyze(cmd,    n, j, c, q, tok, has, w) {
     }
     if (c == "\047" || c == "\"") { q = c; has = 1; j++; continue }
     if (c == "#" && !has) {
+      cs = j
       while (j <= n && substr(cmd, j, 1) != "\n") j++
+      note_comment(substr(cmd, cs, j - cs))
       continue
     }
     if (c == " " || c == "\t" || c == "\r") {
@@ -496,8 +632,6 @@ function analyze(cmd,    n, j, c, q, tok, has, w) {
 END {
   cmd = command_of(text)
   if (!FOUND) exit 0
-  REWRITE_OK = (cmd ~ /#[ \t]*history-rewrite-ok:[ \t]*[^ \t\r\n]/)
-  MAIN_OK = (cmd ~ /#[ \t]*main-ok:[ \t]*[^ \t\r\n]/)
   HOOK_CWD = cwd_of(text)
   base_file = ENVIRON["HG_BASE"]
   if ((getline BASE < base_file) <= 0 || BASE == "") BASE = "main"
@@ -505,6 +639,9 @@ END {
   sub(/\r$/, "", BASE)
   QN = 1; Q[1] = cmd
   for (qi = 1; qi <= QN && qi <= 20; qi++) analyze(Q[qi])
+  if (HIT_REWRITE != "" && !REWRITE_OK) HIT = HIT_REWRITE
+  else if (HIT_MAIN != "" && !MAIN_OK) HIT = HIT_MAIN
+  else if (HIT_DISCARD != "" && !DISCARD_OK) HIT = HIT_DISCARD
   if (HIT == "") {
     # For chained commands retain distinct risks, with one message per action.
     if (EVENTS["start"]) print "start"
@@ -519,6 +656,10 @@ END {
   }
   if (HIT ~ /^main: /) {
     printf "history-guard: denied (%s). Keep the default checkout clean. Use a task branch and follow .agents/rules/change-loop.md for delivery. Only an owner order allows it, with the shell comment `# main-ok: <reason the owner gave>`.", substr(HIT, 7)
+    exit 3
+  }
+  if (HIT ~ /^discard: /) {
+    printf "history-guard: denied (%s). It wipes uncommitted work or stashes shared across worktrees. Inspect git status and git stash list first, revert only specific files you own, or re-run with the shell comment `# discard-ok: <reason>`.", substr(HIT, 10)
     exit 3
   }
   printf "history-guard: denied (%s). It rewrites shared history, and another agent may have committed on top. Make a new commit, or undo with `git revert <sha>`. Only a sole writer whose HEAD is its own commit may re-run it with the shell comment `# history-rewrite-ok: <reason>`.", HIT

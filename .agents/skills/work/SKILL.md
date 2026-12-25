@@ -20,7 +20,7 @@ The goal is the owner's request working in the product, landed on `main`. How yo
 - Confirm what was [delivered](../../guides/delivery.md). Distinguish an open request, a merged commit and a running release. Group any outstanding owner decisions.
 
 ## A second read
-An independent review (skill `work-review`, by a fresh agent that gets the diff and the risk, not your conclusion) pays when the change touches a part the Risk lines of `AGENTS.md` name, or when a miss would be expensive and your own check cannot see it (auth, money, data loss, a migration, a public contract). It runs once and reports; you judge the findings. A reviewer always finds something, so rounds never converge: what matters is fixed, then the change lands; a later round reads only the new commits. Checks a builder or the pipeline already proved are not run again.
+Review independence follows the three blast-radius tiers in `work-review` (low: green checks suffice; medium: two independent reviews from distinct model families, or two fresh reviews when only one family exists; high/irreversible: cross-model review plus a decision brief and human merge). Reviewers receive the commit diff and risk context, not your conclusion; fix BLOCKERs and re-check only the new commits. Checks a builder or the pipeline already proved are not run again.
 
 ## Memory
 Files outlive the session. Open work lives in `docs/queue.md`, rulings in `docs/decisions.md`, evidence in the commit bodies. No open requirement exists only in the context: before the context runs out, the work is committed and each open requirement is a queue row.

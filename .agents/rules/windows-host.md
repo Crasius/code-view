@@ -28,6 +28,10 @@ This project runs on Windows. Agents and project scripts use one shell: Git Bash
 ## Processes and ports
 - Stopping a background `npm run dev` or `pnpm run dev` task can leave its node child on the port. The listener's process ID comes from `netstat -ano | awk '$2 ~ /:<port>$/ && $3 ~ /:0$/ { print $5 }'`, and `taskkill //PID <pid> //T //F` frees the port for the next start. Why the foreign port 0: Windows translates the state word (`ABHÖREN` in German).
 - Dev servers start with a strict port option, and a probe targets only a listener of its own checkout. Never stop another session's server.
+- A held file can block worktree cleanup. Identify the holder and release only your own processes.
+- **Keep detached helpers independent of job teardown.** Detached helpers started from a managed runner must survive parent job teardown; when `CREATE_BREAKAWAY_FROM_JOB` is disallowed, launch outside the job via WMI `Win32_Process.Create` and verify the child runs outside the job (`in_job=false`) with the expected executable path.
+- **Stay within session GDI limits.** Automated browsers must never exhaust Windows' per-session GDI/USER object limits or destabilize `explorer.exe`; prefer lightweight headless Chromium builds over heavy Edge instances.
+- **Keep background PTY shells silent.** Background agent terminals must never steal focus or flash console windows on the desktop; enable the bundled ConPTY DLL when the PTY backend exposes it (such as `useConptyDll: true`).
 
 ## This app
 - The one exception to POSIX sh: `scripts/ship.ps1` and `scripts/start-background.ps1` run in PowerShell 7, as `pwsh -NoProfile -File <script>`. Why: the start without focus steal needs Win32 calls that sh cannot make.

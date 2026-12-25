@@ -1,4 +1,4 @@
-toolkit: 6a814e73704040b21203a7d58e5d2ac569cd5ac2
+toolkit: df0de94c1becf04acda30d102ff302b0986bc1a7
 mode: update
 has: [windows, claude, codex, dotnet, node, uv, glab, gitleaks, orca, jq]
 answers:
@@ -18,37 +18,38 @@ blocks: [core, work, windows, rust, desktop]
 files:
   .agents/budgets.debt.txt: ef53f8651e1c3e357ce324f138fef7b8ca2fde9e
   .agents/guides/checks.md: 672f9f0348c0781f2d1174b4e93391612279e6f1
-  .agents/guides/delivery.md: e66d7ee963d547fb8b0eea6e6ba5b764d759708e
-  .agents/guides/workspace.md: 2b708bdb6ecba46ae560f88a64889cc049db796b
+  .agents/guides/ci-optimization.md: 50c1ac4b377237350df22dcc37ede43a42a5c3ea
+  .agents/guides/delivery.md: f9ea2f2a344fde132f20ce477d2c380dfd26da74
+  .agents/guides/workspace.md: cdf9d5350b2c7136a5e02b300a17eb8c167dfee3
   .agents/hooks/check-budgets.sh: c0193fd76e8efe1aba34094795addf332b64e518
   .agents/hooks/check-claude.sh: c6bcbd1477bf38d5efe01e42f5603a8686eb87ac
-  .agents/hooks/history-guard.sh: 0e91c76b06307161f6f224a4bcc186369c90b937
+  .agents/hooks/history-guard.sh: 46df8789e22c54114952ad2781725b3ff3be7953
   .agents/hooks/pre-shell.sh: 3fe80126d1529b7118d4fda595770f08f90f70bb
   .agents/hooks/repo-check.sh: 28de500ddbee93b303ac056911d0b034983d4f75
   .agents/rules/change-loop.md: 24bcbd13d11940fd9557f2f291cdbb9d5be266cb
-  .agents/rules/ci.md: 1dd1a5a86353d1836b663564d92bd722f99455e8
+  .agents/rules/ci.md: e3462dc3bf82c91330e9c36969719eae825f4dbd
   .agents/rules/desktop.md: 27e796b1ef61fee0aa2707425e7c4d9e8249ca33
   .agents/rules/egui.md: d08afb029d35c77a6b97ce2eebe9db46a3936f91
-  .agents/rules/execution.md: 9ea29edfab2cc6a7c3f0d6f90a10d6cfd8621a2d
-  .agents/rules/rust-build.md: d6d17313a34df6f229f87b01cfb6ad01279b4ccc
-  .agents/rules/rust-tests.md: 1596cb744e4ac7c8c1ee734e58032217fd5838c0
+  .agents/rules/execution.md: 746f426b9ce8729a74fe464d1ec8b1bdd4d05ff5
+  .agents/rules/rust-build.md: e39a4e8274421690c74c589e32302beed7f2e292
+  .agents/rules/rust-tests.md: e6774f5cbfc60c40bab6088f50c3e5458fda2240
   .agents/rules/rust.md: d7b2a991375965a648688dda61773ddcd3ec432e
-  .agents/rules/windows-host.md: e93db5b9809b006cd9462c8f31823117884d4c7a
+  .agents/rules/windows-host.md: 6e1aa34d35241b8d8630fc898ed1007ee0ce8b78
   .agents/rules/windows-node.md: 5a9ceb59ec38aa04197bb17bcb43cbadacfc1bd1
   .agents/skills/git-mr-description/SKILL.md: 803091a6a70798feee9905f80f750560187fad99
   .agents/skills/git-mr-description/references/decisions.md: 05f439db156801c59afaa9740cae38f13ad7bf9e
   .agents/skills/git-mr-description/references/evidence.md: baaac0b00d5a1c6b3bde740bfe25b0b06ba32855
   .agents/skills/git-mr-description/references/impact.md: 6046b5f950eb3e1211c484e4a2adaba89c6e3048
   .agents/skills/git-mr-description/references/views.md: 3a3cf336ad32f9c2abf95a8753111c34872eb5f5
-  .agents/skills/work-review/SKILL.md: f856ce7ccb86b049d16f1c42635f15b23c9df9b5
+  .agents/skills/work-review/SKILL.md: effbf45f487dd630cee1bb6cdfdd073aa593b077
   .agents/skills/work-review/references/refactor.md: 65d422e8d2b728f8bdef0c6bfa52f2e1351210f9
   .agents/skills/work-review/references/smells.md: b129adea08ee98b646f25362e7c34f53931d6c04
   .agents/skills/work-skills/SKILL.md: ed519df0699d578a372c7f7182ba3bbbc0a16087
   .agents/skills/work-skills/references/formats.md: 0beec22d7ac22bcec4223edbe19215b3537c83b5
   .agents/skills/work-writing/SKILL.md: 38cdf38afde80d62396f03b7f65a2c44cc8c81cc
   .agents/skills/work-writing/references/words.md: 991565a8c8ea664e1dc8a7eec3193ad410b684da
-  .agents/skills/work/SKILL.md: ee8775d04dcfb5d3ed242ea5473fddff3cadfc36
-  .agents/skills/work/references/tests.md: 8169aa1fa04ce188b5590182c40067b5bc28b0d2
+  .agents/skills/work/SKILL.md: 0f82d979459b7b7b565fbca7cb736170b1bc40c7
+  .agents/skills/work/references/tests.md: 4988cd9f42a0a433964ed2d9bcbd4700e1330ac5
   .claude/rules/change-loop.md: 3bfd80f171b6ff4fb0ddfb60fbba1ce03cc9e898
   .claude/rules/ci.md: 6fc15313ed28d4f7aa8ba6a5f003736cf30f3e44
   .claude/rules/desktop.md: 2d3621dcabafd8da18d8c38b7172c749c909ac03
@@ -67,10 +68,10 @@ files:
   .claude/skills/work/SKILL.md: 7351563daa1db813758eff8b9ba1b082b6cf9cef
   .codex/hooks.json: acaa6de28ccadc2685c57f0f376b5dd2de7bc88a
   .gitleaks.toml: ae808c54f165cbcb9ca437834fe62104a751141d
-  AGENTS.md: fa2ba9c165a2dad1608abfe51c085899602c929f
+  AGENTS.md: 925afedb61d33c802aec7e326d8edf36146a02a5
   CLAUDE.md: eba7dd335beb4f9b06570138adb0372f955ca946
   README.md: dc775891a87a12251fbd78b878413a45447f01d2
   docs/decisions.md: 43ef225adc997cb1ef928bdab2c4430550b32319
   docs/queue.md: df802e619bd84b12f4c3cb18d95717cecae09333
   docs/repo-structure.md: 998a4b193d8492debd262dcdac46ea2cc4ff0da6
-applied: 2026-12-18
+applied: 2026-12-25

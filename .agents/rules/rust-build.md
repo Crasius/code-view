@@ -70,3 +70,5 @@ outcome below holds after a change to one of them.
 - `CARGO_HOME` lies in the project folder, so the cache reaches it; `CARGO_INCREMENTAL=0`, since a CI build starts clean.
 - The cache holds only `registry/index`, `registry/cache` and `git/db` of that Cargo home, keyed by `Cargo.lock`.
   Never `target/`: it changes in every run, so its archive would upload every time.
+- Generate workspace documentation in parallel across crates into isolated per-crate output directories instead of one serial workspace doc pass.
+- Shard heavy test suites by measured crate durations only when parallel wall-clock savings beat extra runner startup and queue wait (see `.agents/guides/ci-optimization.md`).

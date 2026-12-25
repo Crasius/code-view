@@ -33,7 +33,7 @@ Done: every requirement works where the owner uses it, the shipped `dist/CodeVie
 - Prefer an assigned branch or claim a released worktree to reuse builds. See `.agents/guides/workspace.md`.
 - Before PR/MR creation, edits or follow-up pushes, read `.agents/skills/git-mr-description/SKILL.md`.
 - Stage and commit explicit paths. Why: agents that share a worktree share one index.
-- Never rewrite history (amend, rebase, reset to another commit, force push); the history guard denies it. A sole writer whose HEAD is its own commit may add the shell comment `# history-rewrite-ok: <reason>`.
+- Protect shared history and uncommitted work across worktrees; the guard denies rewrites (sole writer, own HEAD: `# history-rewrite-ok: <reason>`) and bulk discards (`# discard-ok: <reason>`).
 - Imperative subject; the body says why and what you checked.
 - End each commit message with the attribution line your harness supplies.
 - Commit messages, authors and committers are public on the GitHub mirror; GitHub pull requests land through GitLab with a merge commit (rule `git-flow`).
@@ -101,5 +101,5 @@ One line per part where a wrong change is expensive: what breaks and how it is u
 - Access tokens belong to the owner and live in the system token store. Never commit `.env`, keys or token files; `.gitignore` and `.agents/hooks/repo-check.sh` catch the common names.
 
 ## Toolkit
-Set up from devtools/ai-toolkit at 6a814e7. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
+Set up from devtools/ai-toolkit at df0de94. Lock: `.agents/toolkit.lock.yaml`. Say „Baukasten aktualisieren“ to update.
 Without the toolkit skill: read `<toolkit>/START.md`. `<toolkit>` is `$AI_TOOLKIT_HOME`, else `~/ai-toolkit`; neither exists: ask the owner, then clone `https://gitlab.elyse.cc/devtools/ai-toolkit.git`.
