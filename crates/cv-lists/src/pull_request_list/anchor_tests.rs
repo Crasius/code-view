@@ -48,10 +48,12 @@ fn at_top_edge(harness: &Harness<'_, Scene>, numbers: std::ops::RangeInclusive<u
     numbers.into_iter().find(|number| place(harness, *number).is_some()).expect("a row drawn")
 }
 
-/// Within half a pixel: egui puts the scrolled content on the pixel grid, and a row that leaves
-/// is a fraction of a pixel tall in most frames.
+/// Within half a pixel and egui's own rounding step: egui puts the scrolled content on the pixel
+/// grid and sizes on multiples of the step, and a row that leaves is a fraction of a pixel tall in
+/// most frames.
 fn is_near(a: Rect, b: Rect) -> bool {
-    (a.top() - b.top()).abs() <= 0.5 && (a.bottom() - b.bottom()).abs() <= 0.5
+    let apart = 0.5 + egui::emath::GUI_ROUNDING;
+    (a.top() - b.top()).abs() <= apart && (a.bottom() - b.bottom()).abs() <= apart
 }
 
 /// The wheel turned by `delta` points (negative: down the list) over the list. kittest hands the
@@ -100,7 +102,8 @@ fn holds_place(
         let now = place(harness, number);
         assert!(
             now.is_some_and(|now| is_near(now, before)),
-            "{what}, frame {frame}: row {number} at {now:?}, was at {before:?}"
+            "{what}, frame {frame}: row {number} at {now:?}, was at {before:?}, by {:?}",
+            now.map(|now| now.min - before.min)
         );
     };
     step_until(harness, what, |harness| {

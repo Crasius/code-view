@@ -1,8 +1,9 @@
 //! Line-anchored rules on one lexed file: role-suffix type names and vague module names
 //! (RS-DONT-08), unsafe outside platform modules (RS-DONT-03), `deny(warnings)` in source
 //! (RS-DONT-07), TODO comments (AGENTS.md, Done), `block_on` in shipped app code (RS-DONT-06),
-//! and `motion::install` anywhere but the app's start-up (tests pin motion). A finding of any of
-//! these except `motion::install` (RL016) can be waived at its line with
+//! `motion::install` anywhere but the app's start-up (tests pin motion), and clocks, sleeps and
+//! timed waits in test code (RS-TEST-06). A finding of any of these except `motion::install`
+//! (RL016) and the test clock (RL017) can be waived at its line with
 //! `// repo-lint: expect(RL007) <reason>` on that line or the line above it with code; an
 //! expectation that matches nothing is itself a finding, so waivers can only shrink.
 
@@ -41,6 +42,7 @@ pub(crate) fn check_source(path: &str, source: &Source, file_is_test: bool) -> V
         block_on(path, source, &mut findings);
     }
     motion_install(path, source, file_is_test, &mut findings);
+    test_clock(path, source, file_is_test, &mut findings);
     apply_expectations(path, source, findings)
 }
 
@@ -79,6 +81,50 @@ fn motion_install_lines(source: &Source) -> Vec<usize> {
             is_path.then_some(install.line)
         })
         .collect()
+}
+
+/// `module::function` pairs that read a clock or sleep.
+const CLOCK_CALLS: &[(&str, &[&str])] = &[
+    ("SystemTime", &["now"]),
+    ("clock", &["now"]),
+    ("thread", &["sleep"]),
+    ("Instant", &["now"]),
+    ("time", &["sleep", "sleep_until", "timeout", "timeout_at", "interval"]),
+];
+/// Those of tokio's clock too, which a paused runtime moves by itself: no time passes there.
+const TOKIO_CLOCK: &[&str] = &["Instant", "time"];
+/// Methods of the standard library that wait for at most a while.
+const TIMED_WAITS: &[&str] =
+    &["recv_timeout", "wait_timeout", "wait_timeout_while", "wait_timeout_ms"];
+
+/// A test that reads a clock, sleeps or waits for at most a while passes or fails by the machine's
+/// load. It waits for the change itself (`cv_testkit::signal`, a channel), or runs on tokio's
+/// paused clock (`start_paused`, read per file).
+fn test_clock(path: &str, source: &Source, file_is_test: bool, findings: &mut Vec<Finding>) {
+    let is_paused = source.tokens.iter().any(|token| token.text == "start_paused");
+    let calls = source.tokens.windows(4).filter_map(|window| {
+        let [module, first, second, function] = window else { return None };
+        let is_path = first.text == ":" && second.text == ":";
+        let is_clock = CLOCK_CALLS.iter().any(|(name, functions)| {
+            module.text == *name
+                && functions.contains(&function.text.as_str())
+                && !(is_paused && TOKIO_CLOCK.contains(name))
+        });
+        (is_path && is_clock)
+            .then(|| (function.line, format!("{}::{}", module.text, function.text)))
+    });
+    let waits = source.tokens.iter().filter(|token| TIMED_WAITS.contains(&token.text.as_str()));
+    let waits = waits.map(|token| (token.line, token.text.clone()));
+    for (line, name) in calls.chain(waits) {
+        if file_is_test || source.is_test_line(line) {
+            findings.push(Finding::at(
+                Rule::TestClock,
+                path,
+                line,
+                format!("{name} ties a test to real time; block on the change itself (cv_testkit::poll_until, a channel, a paused tokio clock), or measure by hand with cv_testkit::by_hand (RS-TEST-06)"),
+            ));
+        }
+    }
 }
 
 fn role_suffixes(path: &str, source: &Source, findings: &mut Vec<Finding>) {
@@ -376,6 +422,26 @@ mod tests {
             [0_usize; 0],
             "the definition and docs are no call"
         );
+    }
+
+    #[test]
+    fn test_code_reads_no_clock_and_waits_for_no_while() {
+        let text = "fn shipped() { thread::sleep(x); rx.recv_timeout(x); }\n#[cfg(test)]\n\
+            mod tests {\n    fn a() { std::thread::sleep(x); }\n    fn b() { rx.recv_timeout(x); }\n\
+            fn c() { tokio::time::timeout(x, y); Instant::now(); }\n\
+            fn d() { clock::origin(); time.now(); }\n}\n";
+        let lines = |text: &str, file_is_test: bool| {
+            let mut findings = Vec::new();
+            let source = Source::parse(text.to_owned());
+            test_clock("crates/x/src/a.rs", &source, file_is_test, &mut findings);
+            let mut lines: Vec<_> = findings.iter().filter_map(|finding| finding.line).collect();
+            lines.sort_unstable();
+            lines
+        };
+        assert_eq!(lines(text, false), [4, 5, 6, 6]);
+        assert_eq!(lines(text, true), [1, 1, 4, 5, 6, 6], "a test-only file is all test");
+        let paused = format!("{text}#[tokio::test(start_paused = true)]\nfn e() {{}}\n");
+        assert_eq!(lines(&paused, false), [4, 5], "tokio's clock is free, the real one is not");
     }
 
     #[test]

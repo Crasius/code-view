@@ -1433,6 +1433,7 @@ dependencies = [
  "cv-runtime",
  "cv-testkit",
  "egui",
+ "review-core",
  "review-grammars",
  "syntect",
 ]

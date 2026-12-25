@@ -201,7 +201,8 @@ mod tests {
 
     /// Steps until the page requests no more frames.
     fn rest(harness: &mut Harness<'_, Page>, what: &str) {
-        cv_testkit::poll_until(what, || harness.run_ok().is_some());
+        let _step = cv_testkit::step(what);
+        while harness.run_ok().is_none() {}
     }
 
     /// Sideways travel over long lines scrolls the code and is no swipe: the panes take what they

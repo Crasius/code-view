@@ -130,24 +130,18 @@ impl Cache {
         };
         // A runtime that shuts down drops the task inside `spawn`, and with it the leader, which
         // takes the lock: spawned under it, that thread would wait for itself.
-        let is_shared = match start {
+        match start {
             Start::Join(leader) => {
                 // Raising wakes the gates.
                 leader.raise(priority.class());
-                true
+                traffic::record_shared(&label);
             }
             Start::Lead(leader, sender, scope) => {
                 tokio::spawn(send(client, request, leader, sender, scope));
-                false
             }
-        };
+        }
         match receiver.wait_for(Option::is_some).await {
-            Ok(answer) => {
-                if is_shared {
-                    traffic::record_shared(&label);
-                }
-                answer.clone().expect("waited for a value")
-            }
+            Ok(answer) => answer.clone().expect("waited for a value"),
             // A panic inside `send`, or a runtime that shut down before the task ran, drops the
             // sender without an answer.
             Err(_) => {
@@ -430,9 +424,14 @@ mod tests {
         let delayed = ResponseTemplate::new(200)
             .set_body_string("open")
             .set_delay(Duration::from_millis(500));
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let reaches = reached.clone();
         Mock::given(method("GET"))
             .and(path("/pulls/1"))
-            .respond_with(delayed)
+            .respond_with(move |_: &wiremock::Request| {
+                reaches.notify_one();
+                delayed.clone()
+            })
             .up_to_n_times(1)
             .with_priority(1)
             .mount(&server)
@@ -452,11 +451,7 @@ mod tests {
         let url = format!("{}/pulls/1", server.uri());
 
         let probe = tokio::spawn(http::fetch(client.get(&url)));
-        let started = std::time::Instant::now();
-        while server.received_requests().await.unwrap_or_default().is_empty() {
-            assert!(started.elapsed() < Duration::from_secs(10), "the probe reaches the host");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        reached.notified().await;
         http::unit(client.put(format!("{}/pulls/1/merge", server.uri()))).await.unwrap();
         let refreshed = http::fetch(client.get(&url)).await.unwrap();
 
@@ -561,8 +556,8 @@ mod tests {
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             sender.send(fetch.poll(&mut context)).expect("the test waits for the answer");
         });
-        // Our own bound: the fetch ends at its first poll, or waits for itself forever.
-        let answer = answers.recv_timeout(Duration::from_secs(5)).expect("the fetch ended");
+        // The fetch ends at its first poll; one that waits for itself hangs until the runner's limit.
+        let answer = answers.recv().expect("the fetch ended");
         assert!(
             matches!(answer, Poll::Ready(Err(ProviderError::Network(_)))),
             "the request stopped: {answer:?}"
@@ -602,23 +597,16 @@ mod tests {
             "the read-ahead queues: the background room is full"
         );
         let click = fetch_in(Class::User);
-        let answer = tokio::time::timeout(Duration::from_secs(10), click)
-            .await
-            .expect("the click raised the shared request past the full room")
-            .expect("ran")
-            .expect("answer");
+        // Raised past the full room, which stays full; unraised it would wait for good.
+        let answer = click.await.expect("ran").expect("answer");
         assert_eq!(&answer.bytes[..], b"detail");
         read_ahead.await.expect("ran").expect("the read-ahead shares the answer");
         drop(room);
     }
 
-    /// Waits in real time until `count` requests queue for a REST slot at `origin`.
+    /// Waits until `count` requests queue for a REST slot at `origin`.
     async fn queued(origin: &str, count: usize) {
-        let started = std::time::Instant::now();
-        while http::slots(origin, Api::Rest).queued != count {
-            assert!(started.elapsed() < Duration::from_secs(10), "{count} requests queue");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        http::slots_when(origin, Api::Rest, |slots| slots.queued == count).await;
     }
 
     /// Regression: the shared request took its scope's priority itself, so a click that joined one
@@ -649,11 +637,8 @@ mod tests {
         queued(&origin, 2).await;
 
         let click = tokio::spawn(http::in_class(Class::User, get(1)));
-        tokio::time::timeout(Duration::from_secs(10), click)
-            .await
-            .expect("the click raised the request it joined")
-            .expect("ran")
-            .expect("answer");
+        // Raised past the full room; unraised it would wait for good.
+        click.await.expect("ran").expect("answer");
         let slots = http::slots(&origin, Api::Rest);
         assert_eq!(slots.queued, 1, "the other read-ahead still waits");
         assert_eq!(slots.held, [2, 0, 0, 0], "only the room's own slots");

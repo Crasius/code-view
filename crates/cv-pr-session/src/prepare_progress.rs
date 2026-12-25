@@ -128,7 +128,7 @@ pub struct SharedProgress(Arc<Mutex<PrepareProgress>>);
 
 impl Default for SharedProgress {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(PrepareProgress::new(Instant::now()))))
+        Self(Arc::new(Mutex::new(PrepareProgress::new(review_core::clock::now()))))
     }
 }
 
@@ -139,17 +139,17 @@ impl SharedProgress {
         let mut progress = self.lock();
         let is_first_step = progress.step == Step::LoadingDetails && !progress.is_failed();
         if !is_first_step {
-            *progress = PrepareProgress::new(Instant::now());
+            *progress = PrepareProgress::new(review_core::clock::now());
         }
     }
 
     /// Clears the log and the failure for a retry.
     pub(crate) fn reset(&self) {
-        *self.lock() = PrepareProgress::new(Instant::now());
+        *self.lock() = PrepareProgress::new(review_core::clock::now());
     }
 
     pub(crate) fn enter(&self, step: Step) {
-        self.lock().enter(step, Instant::now());
+        self.lock().enter(step, review_core::clock::now());
     }
 
     pub(crate) fn report_git(&self, event: GitEvent) {
@@ -163,7 +163,7 @@ impl SharedProgress {
 
     /// Marks the running step as failed with `message`; later calls keep the first failure.
     pub fn fail(&self, message: &str) {
-        self.lock().fail(message, Instant::now());
+        self.lock().fail(message, review_core::clock::now());
     }
 
     fn lock(&self) -> MutexGuard<'_, PrepareProgress> {
@@ -191,7 +191,7 @@ pub fn show(
     failure: Option<&Failure<'_>>,
 ) -> Option<FailureAction> {
     let progress = progress.lock();
-    let now = Instant::now();
+    let now = review_core::clock::now();
     let mut action = None;
     let margin = Margin::from(vec2(f32::from(style::PAGE_MARGIN_X), style::SPACE_L));
     egui::Frame::new().inner_margin(margin).show(ui, |ui| {
@@ -338,7 +338,7 @@ fn failure_block(ui: &mut Ui, failure: &Failure<'_>) -> Option<FailureAction> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::{LineKind, PrepareProgress, Step};
 
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn steps_log_their_start_and_their_duration() {
-        let start = Instant::now();
+        let start = review_core::clock::origin();
         let mut progress = PrepareProgress::new(start);
         progress.enter(Step::ResolvingRemote, start + Duration::from_millis(250));
         progress.enter(Step::ResolvingRemote, start + Duration::from_millis(400));

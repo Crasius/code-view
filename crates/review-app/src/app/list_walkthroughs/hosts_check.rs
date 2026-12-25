@@ -2,11 +2,11 @@
 //! itself through the app's loopback HTTP client, and one whole-app run per host in which the
 //! overview loads the scripted rows. They keep every feature in use before a walkthrough uses it.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use reqwest::RequestBuilder;
 use reqwest::header::HeaderMap;
-use review_core::{PullRequestState, PullRequestSummary, WallTime};
+use review_core::{PullRequestState, PullRequestSummary, WallTime, clock};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
@@ -82,8 +82,7 @@ async fn answer(request: RequestBuilder) -> Answer {
 
 /// Now on the wall clock.
 fn now() -> WallTime {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970");
-    WallTime::from_unix_millis(i64::try_from(since.as_millis()).expect("millis fit"))
+    WallTime::from_system_time(clock::system_now())
 }
 
 /// `{repository}#{number}` of a list entry whose key `reference` holds before `separator`, or
@@ -231,22 +230,6 @@ fn assert_reset_in_a_minute(answer: &Answer) {
 }
 
 #[test]
-fn a_delayed_path_answers_after_its_delay() {
-    let host = GitLabListHost::start(World::generated(1, 1, 1));
-    let client = Client::to(host.uri());
-    let delay = Duration::from_secs(2);
-    host.script().delay("/api/v4/user", delay);
-    let started = Instant::now();
-    assert_eq!(client.get("/api/v4/user").status, 200);
-    assert!(started.elapsed() >= delay, "answered after {:?}", started.elapsed());
-
-    host.script().delay("/api/v4/user", Duration::ZERO);
-    let started = Instant::now();
-    assert_eq!(client.get("/api/v4/user").status, 200);
-    assert!(started.elapsed() < delay, "a zero delay ends it: {:?}", started.elapsed());
-}
-
-#[test]
 fn a_held_path_answers_after_release() {
     let host = GitHubListHost::start(World::generated(2, 1, 1));
     let client = Client::to(host.uri());
@@ -276,30 +259,30 @@ fn a_hold_lets_one_answer_go_at_a_time_and_counts_the_most_held() {
     let host = GitHubListHost::start(World::generated(3, 1, 1));
     let client = Client::to(host.uri());
     let held = host.script().hold("/api/v3/users/*");
-    let pending: Vec<_> = ["org-01", "org-02", "org-03"]
-        .map(|owner| {
-            client
-                .runtime
-                .spawn(answer(client.http.get(client.url(&format!("/api/v3/users/{owner}")))))
-        })
-        .into();
+    let mut pending = tokio::task::JoinSet::new();
+    let ask = |pending: &mut tokio::task::JoinSet<Answer>, owner: &str| {
+        let request = client.http.get(client.url(&format!("/api/v3/users/{owner}")));
+        pending.spawn_on(answer(request), client.runtime.handle());
+    };
+    for owner in ["org-01", "org-02", "org-03"] {
+        ask(&mut pending, owner);
+    }
     cv_testkit::poll_until("three held answers", || held.waiting() == 3);
     held.release_one();
     cv_testkit::poll_until("one answer let go", || held.waiting() == 2);
-    cv_testkit::poll_until("its request ends", || {
-        pending.iter().filter(|task| task.is_finished()).count() == 1
-    });
+    let first = client.runtime.block_on(pending.join_next()).expect("three were asked");
+    assert_eq!(first.expect("its request ends").status, 200);
+    assert!(pending.try_join_next().is_none(), "the other two wait");
     assert_eq!(held.most_waiting(), 3, "three waited at one time");
-    let late = client.runtime.spawn(answer(client.http.get(client.url("/api/v3/users/ada"))));
+    ask(&mut pending, "ada");
     cv_testkit::poll_until("a later answer held too", || held.waiting() == 3);
     assert_eq!(held.most_waiting(), 3, "never more than three at one time");
     held.release_one();
     held.release_one();
     cv_testkit::poll_until("two more let go", || held.waiting() == 1);
     held.release();
-    for task in pending.into_iter().chain([late]) {
-        assert_eq!(client.runtime.block_on(task).expect("the request ends").status, 200);
-    }
+    let rest = client.runtime.block_on(pending.join_all());
+    assert!(rest.iter().all(|answer| answer.status == 200), "every other request ends");
     assert_eq!(held.most_waiting(), 3);
 }
 

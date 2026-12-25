@@ -94,6 +94,9 @@ pub(super) struct Gate {
     state: Mutex<State>,
     /// Wakes the requests waiting out the pause: it ended, or a probe was armed.
     opened: Notify,
+    /// Test builds: given after every change of the state ([`super::slots_when`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) changed: tokio::sync::watch::Sender<()>,
 }
 
 /// How a request passes the pause.
@@ -114,10 +117,29 @@ pub(super) struct PauseReading {
 
 impl Gate {
     pub(super) fn new(origin: &str, api: Api) -> Self {
-        Self { origin: origin.to_owned(), api, state: Mutex::default(), opened: Notify::new() }
+        Self {
+            origin: origin.to_owned(),
+            api,
+            state: Mutex::default(),
+            opened: Notify::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            changed: tokio::sync::watch::Sender::new(()),
+        }
     }
 
+    #[cfg(not(any(test, feature = "test-support")))]
     fn lock(&self) -> MutexGuard<'_, State> {
+        self.read()
+    }
+
+    /// Test builds: a lock whose release says the state changed.
+    #[cfg(any(test, feature = "test-support"))]
+    fn lock(&self) -> announced::Guard<'_> {
+        announced::Guard::new(self.read(), &self.changed)
+    }
+
+    /// The state for a look that changes nothing.
+    fn read(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -333,14 +355,19 @@ impl Gate {
     /// The slots held, by class from `Background` up, and the requests waiting for one.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn slots(&self) -> super::Slots {
-        let state = self.lock();
+        let state = self.read();
         let mut queued_by_class = [0; Class::COUNT];
         for waiter in &state.queue {
             if let Some(queued) = queued_by_class.get_mut(waiter.priority.class().rank()) {
                 *queued += 1;
             }
         }
-        super::Slots { held: state.held, queued: state.queue.len(), queued_by_class }
+        super::Slots {
+            held: state.held,
+            queued: state.queue.len(),
+            queued_by_class,
+            waiting_open: state.waiting_open,
+        }
     }
 
     /// Sets how long a request waits before it goes first inside its own room (the module doc's
@@ -348,6 +375,49 @@ impl Gate {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_aging(&self, aging: Duration) {
         self.lock().aging = state::Aging(aging);
+    }
+}
+
+/// The lock of a test build's gate, which tells the waiting tests of each change.
+#[cfg(any(test, feature = "test-support"))]
+mod announced {
+    use std::ops::{Deref, DerefMut};
+    use std::sync::MutexGuard;
+
+    use tokio::sync::watch::Sender;
+
+    use super::State;
+
+    pub(super) struct Guard<'a> {
+        state: MutexGuard<'a, State>,
+        changed: &'a Sender<()>,
+    }
+
+    impl<'a> Guard<'a> {
+        pub(super) fn new(state: MutexGuard<'a, State>, changed: &'a Sender<()>) -> Self {
+            Self { state, changed }
+        }
+    }
+
+    impl Deref for Guard<'_> {
+        type Target = State;
+
+        fn deref(&self) -> &State {
+            &self.state
+        }
+    }
+
+    impl DerefMut for Guard<'_> {
+        fn deref_mut(&mut self) -> &mut State {
+            &mut self.state
+        }
+    }
+
+    impl Drop for Guard<'_> {
+        /// Before the lock is released: whoever looks on this signal waits for the lock.
+        fn drop(&mut self) {
+            self.changed.send_replace(());
+        }
     }
 }
 

@@ -26,17 +26,32 @@ pub fn submit(job: impl FnOnce() + Send + 'static) {
 fn run(jobs: &Receiver<Job>) {
     while let Ok(job) = jobs.recv() {
         job();
+        #[cfg(any(test, feature = "test-support"))]
+        cv_testkit::signal::notify();
     }
+}
+
+/// Test driver: blocks until every job submitted so far has run.
+#[cfg(any(test, feature = "test-support"))]
+pub fn wait_until_done() {
+    let (done, waiting) = mpsc::channel();
+    submit(move || {
+        // The test waits below until this very send.
+        let _waiting = done.send(());
+    });
+    waiting.recv().expect("the coloring thread runs");
 }
 
 /// Test driver: every repaint request on `ctx` (each delivered chunk and each finished job asks
 /// for one) arrives on the returned channel, so a test waits for the workers instead of sleeping.
+/// It takes the place of `cv_testkit::signal::watch` on `ctx` and gives the signal as that does.
 #[cfg(any(test, feature = "test-support"))]
 pub fn observe_repaints(ctx: &egui::Context) -> Receiver<()> {
     let (sender, receiver) = mpsc::channel();
     ctx.set_repaint_observer(move |_| {
         // The test stopped listening once it had what it waited for.
         let _test_ended = sender.send(());
+        cv_testkit::signal::notify();
     });
     receiver
 }

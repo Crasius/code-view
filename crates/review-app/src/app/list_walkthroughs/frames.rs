@@ -9,14 +9,13 @@
 //! overview's rows ([`rows`], [`label`]) and the lists' journal ([`journal`]).
 
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_store::AppSettings;
 
 use super::super::ReviewApp;
-use super::super::walkthrough::{app_with, frame_and_land as frame, saved_paths};
+use super::super::walkthrough::{LONGEST_WAIT, app_with, frame_and_land as frame, saved_paths};
 use super::hosts::GitLabListHost;
 use cv_testkit::ScratchDir;
 
@@ -81,9 +80,9 @@ pub(super) fn frames_until(
     is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
 ) -> f64 {
     let _step = cv_testkit::step(format!("framing until {what}"));
-    let started = Instant::now();
+    let end = time(harness) + LONGEST_WAIT;
     while !is_done(harness) {
-        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "timed out waiting for {what}");
+        assert!(time(harness) < end, "{what} never came");
         frame(harness);
     }
     time(harness)
@@ -105,14 +104,14 @@ pub(super) fn frames_until_at_rest(
         let services = &harness.state().services;
         services.lists.quiet() && services.background.running() == 0
     };
-    let started = Instant::now();
+    let end = time(harness) + LONGEST_WAIT;
     loop {
         let (was_idle, sent) = (is_idle(harness), requests());
         frame(harness);
         if was_idle && requests() == sent && is_idle(harness) {
             return time(harness);
         }
-        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "timed out waiting for {what}");
+        assert!(time(harness) < end, "{what} never came");
     }
 }
 

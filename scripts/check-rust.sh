@@ -88,7 +88,8 @@ Steps (in order): $default_steps; by name only: advisories licenses
               shipped variant, the only one that sees cfg(not(any(test, feature = "test-support")))); and, when
               review-app is in scope, --all-targets --features review-app/measurements
   deps        cargo deny check --hide-inclusion-graph bans sources (--files: when a manifest, the lock or deny.toml is listed)
-  doc         RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items <scope>
+  doc         RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items <scope>, each crate into
+              a folder of its own (RUSTDOC=rustdoc_folders, built from tools/repo-lint)
   shear       cargo shear
   test-build  cargo build --keep-going --workspace --tests
   test        sh ci/run-tests.sh <filterset: all() with --all, else sh scripts/affected-tests.sh --files <list>>
@@ -173,7 +174,9 @@ step_commands() {
       if [ "$mode" = all ] || grep -Eq '(^|/)Cargo\.toml$' "$work/files.txt"; then
         echo "cargo deny $locked check --hide-inclusion-graph bans sources"
       fi ;;
-    doc) echo "RUSTDOCFLAGS='-D warnings' cargo doc $locked --no-deps --document-private-items $packages" ;;
+    doc)
+      echo "cargo build -q $locked -p repo-lint --bin rustdoc_folders"
+      echo "RUSTDOC=\"\${CARGO_TARGET_DIR:-\$PWD/target}/debug/rustdoc_folders\" RUSTDOCFLAGS='-D warnings' cargo doc $locked --no-deps --document-private-items $packages" ;;
     shear) echo 'cargo shear' ;;
     test-build) echo "cargo build $locked --keep-going --workspace --tests" ;;
     test)

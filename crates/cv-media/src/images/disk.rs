@@ -16,7 +16,7 @@
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write as _};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use review_core::http::image::Validators;
 
@@ -110,7 +110,7 @@ pub(super) fn touch(path: &Path) {
     let _sooner = File::options()
         .write(true)
         .open(path)
-        .and_then(|file| file.set_modified(SystemTime::now()));
+        .and_then(|file| file.set_modified(review_core::clock::system_now()));
 }
 
 fn expiry(max_age: Option<Duration>) -> u64 {
@@ -118,7 +118,9 @@ fn expiry(max_age: Option<Duration>) -> u64 {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
+    review_core::clock::system_now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn take_u64(bytes: &[u8]) -> Option<(u64, &[u8])> {
@@ -179,11 +181,11 @@ mod tests {
         let folder = ScratchDir::new("image-disk-touch");
         let path = folder.path().join("a");
         write(&path, b"png", None, &Validators::NONE, None);
-        let month_ago = SystemTime::now() - Duration::from_hours(24 * 30);
+        let month_ago = review_core::clock::system_now() - Duration::from_hours(24 * 30);
         File::options().write(true).open(&path).unwrap().set_modified(month_ago).unwrap();
         read(&path).expect("kept");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
-        assert!(modified.elapsed().unwrap_or_default() < Duration::from_hours(1));
+        assert!(modified > month_ago + Duration::from_hours(24), "stamped anew: {modified:?}");
     }
 
     #[test]

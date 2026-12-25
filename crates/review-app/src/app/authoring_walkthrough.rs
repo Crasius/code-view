@@ -66,6 +66,7 @@ fn shown(repo: &str, number: u64) -> PullRequestDetail {
 impl Script for AuthoringScript {
     async fn branches(&self, _repo: &str, search: Option<&str>) -> Result<Vec<Branch>> {
         self.0.branch_lists.fetch_add(1, Ordering::SeqCst);
+        cv_testkit::signal::notify();
         if self.0.branches_fail.load(Ordering::SeqCst) {
             return Err(ProviderError::Network("connection reset".to_owned()));
         }
@@ -97,6 +98,7 @@ impl Script for AuthoringScript {
         detail.summary.target_branch.clone_from(&pull_request.target_branch);
         self.0.details.lock().unwrap().push(detail);
         self.0.created.lock().unwrap().push(pull_request.clone());
+        cv_testkit::signal::notify();
         Ok(CREATED)
     }
 
@@ -121,6 +123,7 @@ impl Script for AuthoringScript {
             detail.description.clone_from(description);
         }
         self.0.edits.lock().unwrap().push(edit.clone());
+        cv_testkit::signal::notify();
         Ok(())
     }
 }

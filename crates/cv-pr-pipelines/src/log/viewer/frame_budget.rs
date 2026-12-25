@@ -2,6 +2,7 @@
 //! (timestamps, ANSI colors, markers), plain and with 100k lines selected, and the stage graph with 60 stages of 10 jobs while
 //! panning at 100 % and 50 % zoom and while pinch-zooming. `#[ignore]`d; see `cv_testkit::frame_bench` for how to run them.
 
+use cv_testkit::by_hand::Stopwatch;
 use std::collections::HashSet;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -135,10 +136,10 @@ fn frame_budget_log() {
         bench_log(pixels_per_point, &log, Some(selection()), &mut reports);
     }
     // "Copy log" and Ctrl+C build their text once, off the UI thread; this is how long the user waits.
-    let started = std::time::Instant::now();
+    let started = Stopwatch::start();
     let copied = super::raw_log::plain_text(&path).expect("read the log");
     let copy_ms = started.elapsed().as_secs_f32() * 1000.0;
-    let started = std::time::Instant::now();
+    let started = Stopwatch::start();
     let selected =
         super::raw_log::selected_text(&log.file, &selection()).expect("read the selection");
     let selected_ms = started.elapsed().as_secs_f32() * 1000.0;

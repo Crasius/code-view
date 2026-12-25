@@ -107,7 +107,7 @@ impl AccessCheck {
             let provider = services.providers.build_uncached(&connection);
             let (repository, number) = (key.repository_key.clone(), key.number);
             services.background.spawn(async move {
-                tokio::time::timeout(BUDGET, provider.pull_request(&repository, number)).await.ok()
+                within_budget(provider.pull_request(&repository, number)).await
             })
         });
         Self { key, read, asked_at: services.now(), asked: services.wall_now() }
@@ -149,6 +149,11 @@ impl AccessCheck {
             None => Some(verdict(key, None)),
         }
     }
+}
+
+/// The answer of `read`; `None` once [`BUDGET`] ran out.
+async fn within_budget<T>(read: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(BUDGET, read).await.ok()
 }
 
 /// The access a failed read shows; `None` is no answer at all (over the budget, or the task
@@ -202,7 +207,7 @@ pub(crate) fn short_name(key: &PullRequestKey) -> String {
 mod tests {
     use review_core::ProviderError;
 
-    use super::{Denial, Verdict, verdict};
+    use super::{BUDGET, Denial, Verdict, verdict, within_budget};
     use cv_runtime::route::PullRequestKey;
 
     fn key() -> PullRequestKey {
@@ -215,6 +220,15 @@ mod tests {
 
     fn status(status: u16) -> ProviderError {
         ProviderError::Status { status, path: "/repos".to_owned(), body: String::new() }
+    }
+
+    /// A host that never answers holds the jump back for the budget and no longer; the page then
+    /// opens, as after any unclear answer (below).
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_never_answers_is_given_up_after_the_budget() {
+        let asked = tokio::time::Instant::now();
+        assert_eq!(within_budget(std::future::pending::<()>()).await, None);
+        assert_eq!(asked.elapsed(), BUDGET);
     }
 
     #[test]

@@ -4,23 +4,41 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use crate::platform;
 
 #[derive(Clone)]
 pub(crate) struct Trash {
     dir: PathBuf,
-    is_purging: Arc<AtomicBool>,
+    purging: Arc<Purging>,
+}
+
+/// Whether the deleting thread runs, and the signal it gives when it ends.
+#[derive(Default)]
+struct Purging {
+    is_running: Mutex<bool>,
+    ended: Condvar,
+}
+
+impl Purging {
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.is_running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn end(&self) {
+        *self.lock() = false;
+        self.ended.notify_all();
+    }
 }
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 impl Trash {
     pub(crate) fn new(dir: PathBuf) -> Self {
-        Self { dir, is_purging: Arc::new(AtomicBool::new(false)) }
+        Self { dir, purging: Arc::default() }
     }
 
     /// Renames `target` into the trash under a unique name. Fails, leaving `target` in place,
@@ -30,8 +48,9 @@ impl Trash {
         let name = target
             .file_name()
             .map_or_else(|| "item".into(), |name| name.to_string_lossy().into_owned());
-        let stamp =
-            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+        let stamp = review_core::clock::system_now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
         let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         std::fs::rename(target, self.dir.join(format!("{stamp}-{sequence}-{name}")))
     }
@@ -42,7 +61,7 @@ impl Trash {
 
     /// Starts the deleting thread unless it runs already. It ends once the trash is empty.
     pub(crate) fn purge_in_background(&self) {
-        if self.is_empty() || self.is_purging.swap(true, Ordering::AcqRel) {
+        if self.is_empty() || std::mem::replace(&mut *self.purging.lock(), true) {
             return;
         }
         let trash = self.clone();
@@ -54,15 +73,28 @@ impl Trash {
             while is_clean && !trash.is_empty() {
                 is_clean = trash.purge().is_ok();
             }
-            trash.is_purging.store(false, Ordering::Release);
-            // Something moved in between the last check and the flag going down.
+            // Something moved in between the last check and the flag going down starts the next
+            // thread, before the waiters look at the flag again.
+            *trash.purging.lock() = false;
             if is_clean {
                 trash.purge_in_background();
             }
+            trash.purging.ended.notify_all();
         });
         if started.is_err() {
-            self.is_purging.store(false, Ordering::Release);
+            self.purging.end();
         }
+    }
+
+    /// Waits until the deleting thread ended.
+    #[cfg(test)]
+    pub(crate) fn wait_until_purged(&self) {
+        let running = self.purging.lock();
+        let _ended = self
+            .purging
+            .ended
+            .wait_while(running, |is_running| *is_running)
+            .unwrap_or_else(PoisonError::into_inner);
     }
 
     /// Deletes everything in the trash now. Fails on the first item it cannot delete.
@@ -132,7 +164,7 @@ fn with_writable(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{TestDir, wait_until};
+    use crate::test_support::TestDir;
 
     #[test]
     fn moved_items_leave_their_place_at_once_and_purge_later() {
@@ -175,6 +207,7 @@ mod tests {
         // A new app run: a fresh `Trash` on the same folder.
         let trash = Trash::new(trash_dir);
         trash.purge_in_background();
-        wait_until("the leftovers are deleted", || trash.is_empty());
+        trash.wait_until_purged();
+        assert!(trash.is_empty(), "the leftovers are deleted");
     }
 }

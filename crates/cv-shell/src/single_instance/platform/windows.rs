@@ -11,7 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use review_store::{AppPaths, stable_hash};
 use windows_sys::Win32::Foundation::{
@@ -51,7 +51,7 @@ impl Endpoint {
 }
 
 pub(crate) fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
-    let deadline = Instant::now() + BUSY_WAIT;
+    let deadline = review_core::clock::now() + BUSY_WAIT;
     loop {
         let opened = OpenOptions::new()
             .read(true)
@@ -59,7 +59,7 @@ pub(crate) fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
             .security_qos_flags(SECURITY_IDENTIFICATION)
             .open(&endpoint.name);
         match opened {
-            Err(error) if is_busy(&error) && Instant::now() < deadline => pause(),
+            Err(error) if is_busy(&error) && review_core::clock::now() < deadline => pause(),
             other => return other,
         }
     }

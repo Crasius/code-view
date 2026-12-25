@@ -593,25 +593,24 @@ const HELD: Duration = Duration::from_secs(3600);
 #[tokio::test]
 async fn groups_are_asked_at_the_same_time() {
     let server = MockServer::builder().start().await;
+    let (arrived, mut arrivals) = tokio::sync::watch::channel(0);
     for group in ["acme", "tidy"] {
+        let arrived = arrived.clone();
         Mock::given(method("GET"))
             .and(path(format!("/api/v4/groups/{group}/merge_requests")))
-            .respond_with(listing(Vec::new()).set_delay(HELD))
+            .respond_with(move |_: &wiremock::Request| {
+                arrived.send_modify(|count| *count += 1);
+                listing(Vec::new()).set_delay(HELD)
+            })
             .mount(&server)
             .await;
     }
     let provider = provider(&server, &["acme", "tidy"], None);
     let ask = query(PullRequestScope::Visible);
-    let both_arrived = async {
-        while server.received_requests().await.map_or(0, |requests| requests.len()) < 2 {
-            tokio::task::yield_now().await;
-        }
-    };
-    // The bound only ends a run in which the second request never comes.
     tokio::select! {
         _ = load(&provider, &ask) => panic!("a held answer arrived"),
-        arrived = tokio::time::timeout(Duration::from_secs(20), both_arrived) => {
-            arrived.expect("both groups were asked while neither had answered");
+        both = arrivals.wait_for(|count| *count == 2) => {
+            assert!(both.is_ok(), "the mock went before both groups were asked");
         }
     }
 }

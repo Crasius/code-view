@@ -3,7 +3,7 @@
 //! shows current rows without a request (D22), and one held connection leaves the other's lists
 //! refreshing.
 
-use super::super::super::walkthrough::{has, set_focus, step, wait_until};
+use super::super::super::walkthrough::{has, land, set_focus, step, wait_until};
 use super::super::frames::{STEP, app_on, frames_to, frames_until, time};
 use super::super::hosts::{GitLabListHost, START, World};
 use super::{GITLAB_LISTINGS, each_once, gitlab_units, journal, label, listings, slot, started};
@@ -59,9 +59,14 @@ fn an_unfocused_visible_window_refreshes_at_its_interval() {
         (interval..longest + STEP).contains(&gap),
         "refreshed {gap} s after the ask before: {log}"
     );
-    // The frame that sent it drew the age of the answer before; the next one draws the answer.
+    // The frame that sent it drew the age of the answer before. The slot speaks of the oldest
+    // answer, and each unit has a jitter of its own: it is new once every unit was asked again.
     let aged = slot(&harness);
     assert!(aged.starts_with("Pull requests: Checked ") && !aged.ends_with("just now"), "{aged}");
+    frames_until(&mut harness, "every unit's next refresh", |_| {
+        listings(&host, "unfocused").values().all(|count| *count >= 2)
+    });
+    land(&harness);
     step(&mut harness);
     assert_eq!(slot(&harness), "Pull requests: Checked just now");
     assert!(has(&harness, &row), "the rows stay");

@@ -26,7 +26,7 @@ mod test_host;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use reqwest::{Client, Request, Response, StatusCode, Url};
 
@@ -223,6 +223,8 @@ pub struct Slots {
     pub queued: usize,
     /// Requests waiting for a slot, by [`Class`] from `Background` up ([`Self::queued_in`]).
     pub queued_by_class: [usize; 4],
+    /// Requests waiting out the pause.
+    pub waiting_open: usize,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -237,6 +239,23 @@ impl Slots {
 #[cfg(any(test, feature = "test-support"))]
 pub fn slots(origin: &str, api: Api) -> Slots {
     gate::existing(origin, api).map(|gate| gate.slots()).unwrap_or_default()
+}
+
+/// Waits until the slots of `origin`'s `api` meet `is_met`, looking again at every change of the
+/// gate. A test seam: how a test knows that its requests queue, wait out a pause or hold a slot.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn slots_when(origin: &str, api: Api, is_met: impl Fn(&Slots) -> bool) -> Slots {
+    let gate = gate::of(origin, api);
+    let mut changes = gate.changed.subscribe();
+    loop {
+        changes.borrow_and_update();
+        let slots = gate.slots();
+        if is_met(&slots) {
+            return slots;
+        }
+        // The sender lives in the gate held here, so the wait ends only by a change.
+        let _changed = changes.changed().await;
+    }
 }
 
 /// Sets how long a request at `origin`'s `api` waits before it goes first inside its own room
@@ -347,7 +366,7 @@ pub(crate) async fn execute_with(
             }
         };
         let status = response.status();
-        let signal = RateSignal::read(response.headers(), SystemTime::now());
+        let signal = RateSignal::read(response.headers(), crate::clock::system_now());
         if let Some(reading) = QuotaReading::of(&signal, api) {
             gate.keep_quota(connection.as_deref(), reading);
         }

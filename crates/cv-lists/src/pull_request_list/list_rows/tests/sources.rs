@@ -96,6 +96,7 @@ impl Script for Host {
     {
         let id = request.unit.id.to_string();
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(id.clone());
+        cv_testkit::signal::notify();
         let whole = self.whole.lock().unwrap_or_else(PoisonError::into_inner).get(&id).cloned();
         let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner).clone();
         Box::pin(async move {

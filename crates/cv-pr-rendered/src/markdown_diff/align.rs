@@ -209,7 +209,7 @@ fn similarity(old: &str, new: &str) -> f32 {
     if old.is_empty() || new.is_empty() {
         return if old.is_empty() && new.is_empty() { 1.0 } else { 0.0 };
     }
-    let deadline = std::time::Instant::now() + WORD_DIFF_TIMEOUT;
+    let deadline = review_core::clock::now() + WORD_DIFF_TIMEOUT;
     let shared: usize =
         similar::capture_diff_slices_deadline(Algorithm::Patience, &old, &new, Some(deadline))
             .iter()

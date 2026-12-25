@@ -20,7 +20,8 @@
 
 mod hosts;
 
-use std::time::{Duration, Instant};
+use cv_testkit::by_hand::{self, Stopwatch};
+use std::time::Duration;
 
 use egui::accesskit::Toggled;
 use egui::{Rect, Role};
@@ -498,7 +499,7 @@ fn wait_for_label(
     what: &str,
     is_wanted: impl Fn(&str) -> bool,
 ) -> String {
-    let started = Instant::now();
+    let started = Stopwatch::start();
     loop {
         harness.step();
         let found = texts(harness).find(|text| is_wanted(text));
@@ -510,7 +511,7 @@ fn wait_for_label(
             "timed out waiting for {what}; screen:\n{}",
             screen(harness)
         );
-        cv_testkit::let_threads_run(Duration::from_millis(20));
+        by_hand::pause(Duration::from_millis(20));
     }
 }
 
@@ -519,7 +520,7 @@ fn wait_until(
     what: &str,
     is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
 ) {
-    let started = Instant::now();
+    let started = Stopwatch::start();
     loop {
         harness.step();
         if is_done(harness) {
@@ -540,7 +541,7 @@ fn wait_until(
             "timed out waiting for {what}; screen:\n{}",
             screen(harness)
         );
-        cv_testkit::let_threads_run(Duration::from_millis(20));
+        by_hand::pause(Duration::from_millis(20));
     }
 }
 

@@ -30,11 +30,11 @@ The layer table. A crate depends only on its domain crates and on `cv-*` crates 
 | domain | `provider-github`, `provider-gitlab`, `provider-azure`, `provider-gitbucket`, `provider-bitbucket` | One provider each: DTOs, mapping to core types, API calls | core |
 | 0 | `cv-base` | Platform FFI, theme, frame metrics, pointer, window activity; the `#[global_allocator]` | store |
 | 1 | `cv-widgets` | The atom widgets, `progress_log`, `numbers` | core, git, store |
-| 1 | `cv-testkit` | Test support (`Watchdog`, `assert_hermetic`, loopback `http_client`, `PROCESS_SLOTS`, `poll_until`, `samples`, `provider::Script`, `frame_bench`) | core, store |
+| 1 | `cv-testkit` | Test support (`Watchdog`, `assert_hermetic`, loopback `http_client`, `PROCESS_SLOTS`, `signal`, `poll_until`, `by_hand`, `samples`, `provider::Script`, `frame_bench`) | core, store |
 | 1 | `cv-providers` | `create_provider`, the provider factory | core, the providers |
 | 2 | `cv-runtime` | Background runtime, load, refresh, cache, toasts, route, history, trail, link parsing, intents | core, git, store |
 | 3 | `cv-media` | Images, image clipboard, video, Mermaid, `Picture`, image state | core, git, agent |
-| 3 | `cv-syntax` | Grammars, highlighting, code colors | grammars |
+| 3 | `cv-syntax` | Grammars, highlighting, code colors | core, grammars |
 | 4 | `cv-markdown` | The Markdown renderer | core, store |
 | 4 | `cv-services` | `Services`: connections, writes, checkouts, mirrors, agents, self review | core, git, store, agent, provider-github |
 | 5 | `cv-editor` | `markdown_editor`, `rich_editor` | core, git, store |

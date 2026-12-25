@@ -11,9 +11,10 @@
 //! the file's path and that shape. There is no default: a walkthrough never writes to a
 //! repository nobody named.
 
+use cv_testkit::by_hand::{self, Stopwatch};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use review_core::ProviderKind;
 use review_store::AppPaths;
@@ -211,7 +212,7 @@ impl<'r> TestPullRequest<'r> {
     /// topic branch and opens the pull request.
     pub(super) fn open(released: &'r Released, scratch: &Path) -> Self {
         let checkout = scratch.join("checkout");
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_secs();
+        let stamp = review_core::clock::unix_seconds_ahead(Duration::ZERO);
         let base = format!("{BRANCH_PREFIX}{stamp}-base");
         let topic = format!("{BRANCH_PREFIX}{stamp}-topic");
         let parent = checkout.parent().expect("scratch").to_string_lossy().into_owned();
@@ -251,7 +252,7 @@ impl<'r> TestPullRequest<'r> {
 
     /// Waits until the first pipeline of the pull request failed, so the app offers its rerun.
     pub(super) fn wait_for_failed_pipeline(&self) {
-        let started = Instant::now();
+        let started = Stopwatch::start();
         loop {
             let status = self.pipeline_status();
             println!("pipeline: {status:?} after {} s", started.elapsed().as_secs());
@@ -259,7 +260,7 @@ impl<'r> TestPullRequest<'r> {
                 return;
             }
             assert!(started.elapsed() < CI_WAIT, "the pipeline did not fail in time: {status:?}");
-            cv_testkit::let_threads_run(Duration::from_secs(10));
+            by_hand::pause(Duration::from_secs(10));
         }
     }
 
@@ -309,10 +310,10 @@ impl<'r> TestPullRequest<'r> {
 
     /// Waits until the platform reports `state`; Azure DevOps completes a merge asynchronously.
     pub(super) fn wait_for_state(&self, state: State) {
-        let started = Instant::now();
+        let started = Stopwatch::start();
         while self.state() != state {
             assert!(started.elapsed() < Duration::from_secs(120), "never became {state:?}");
-            cv_testkit::let_threads_run(Duration::from_secs(3));
+            by_hand::pause(Duration::from_secs(3));
         }
     }
 

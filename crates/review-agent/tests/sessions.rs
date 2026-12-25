@@ -11,7 +11,6 @@
 mod fake;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use review_agent::{
     AccessMode, AgentCli, AgentError, AgentEvent, AgentKind, Ask, AskAnswer, AskKind, ModelChoice,
@@ -19,9 +18,6 @@ use review_agent::{
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
-
-/// Far above what a fake needs; a hang fails instead of blocking the run.
-const WAIT: Duration = Duration::from_secs(30);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -132,8 +128,7 @@ async fn until_ask(events: &mut UnboundedReceiver<AgentEvent>) -> (Vec<AgentEven
 }
 
 async fn next(events: &mut UnboundedReceiver<AgentEvent>) -> AgentEvent {
-    let event = tokio::time::timeout(WAIT, events.recv()).await.expect("an event in time");
-    event.expect("the event stream ends only after Closed")
+    events.recv().await.expect("the event stream ends only after Closed")
 }
 
 /// Events up to and with the next `TurnDone` or `Closed`.

@@ -3,8 +3,6 @@
 //! into the diff cache, a file row hovered past the dwell loads too (in any folder), and switching
 //! to such a file shows its diff in the first frame after the click.
 
-use std::time::{Duration, Instant};
-
 use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -12,9 +10,10 @@ use review_store::FilesStart;
 
 use super::ReviewApp;
 use super::github_mock::{ExtraFile, GitHubHost, open_pull_request};
-use super::walkthrough::{LIMIT, app, files_tab, has_cached_diff, settle_background, wait_until};
+use super::walkthrough::{Pace, app, files_tab, has_cached_diff, settle_background, wait_until};
 use cv_testkit::Clicks;
 use cv_testkit::ScratchDir;
+use cv_testkit::by_hand::Stopwatch;
 
 const A: &str = "src/cart/a.rs";
 const B: &str = "src/cart/b.rs";
@@ -66,20 +65,19 @@ fn shows_diff(harness: &Harness<'_, ReviewApp>, path: &str) -> bool {
     harness.query_by_label(&format!("Diff of {path}")).is_some()
 }
 
-/// Clicks `path` in the tree and steps until its diff shows: the wall clock and the frames from
-/// the click to the first frame that shows it.
-fn switch_to(harness: &mut Harness<'_, ReviewApp>, path: &str) -> (Duration, usize) {
-    let started = Instant::now();
+/// Clicks `path` in the tree and steps until its diff shows: the frames from the click to the
+/// first frame that shows it.
+fn switch_to(harness: &mut Harness<'_, ReviewApp>, path: &str) -> usize {
+    let _step = cv_testkit::step(format!("frames until {path} shows"));
     harness.click_at(harness.get_by_role_and_label(Role::TreeItem, path).rect());
-    let mut frames = 0;
+    let (mut frames, mut pace) = (0, Pace::new(harness));
     loop {
         harness.step();
         frames += 1;
         if shows_diff(harness, path) {
-            return (started.elapsed(), frames);
+            return frames;
         }
-        assert!(started.elapsed() < LIMIT, "{path} never showed");
-        cv_testkit::let_threads_run(Duration::from_millis(1));
+        pace.wait_for_a_landing(harness, |_| None::<()>);
     }
 }
 
@@ -89,7 +87,7 @@ const FIRST_FRAME_AFTER_THE_CLICK: usize = 2;
 
 fn assert_shows_at_once(harness: &mut Harness<'_, ReviewApp>, path: &str, why: &str) {
     settle_background(harness);
-    let (_, frames) = switch_to(harness, path);
+    let frames = switch_to(harness, path);
     assert_eq!(frames, FIRST_FRAME_AFTER_THE_CLICK, "{path} ({why}) shows in the first frame");
     assert!(harness.query_by_label("Loading the diff").is_none());
 }
@@ -125,11 +123,10 @@ fn prefetch_latency() {
     let mut report = Vec::new();
     let mut measure = |harness: &mut Harness<'_, ReviewApp>, what: &str, path: &str| {
         settle_background(harness);
-        let (elapsed, frames) = switch_to(harness, path);
-        report.push(format!(
-            "{what:<40} {path:<20} {:>7.1} ms {frames:>3} frames",
-            elapsed.as_secs_f64() * 1000.0
-        ));
+        let started = Stopwatch::start();
+        let frames = switch_to(harness, path);
+        report
+            .push(format!("{what:<40} {path:<20} {:>7.1} ms {frames:>3} frames", started.millis()));
     };
     // Each target is near no file opened before it, unless the line says otherwise.
     measure(&mut harness, "next file", B);
@@ -142,16 +139,12 @@ fn prefetch_latency() {
     // The git part of a cold switch alone, on the hosted repository (all blobs local).
     let hosted = scratch.path().join("hosted/acme/widgets.git");
     for path in [B, HUGE] {
-        let started = Instant::now();
+        let started = Stopwatch::start();
         cv_testkit::git(
             &hosted,
             &["diff", "--no-color", "-M", "-U3", "main", "feature", "--", path],
         );
-        report.push(format!(
-            "{:<40} {path:<20} {:>7.1} ms",
-            "git diff alone",
-            started.elapsed().as_secs_f64() * 1000.0
-        ));
+        report.push(format!("{:<40} {path:<20} {:>7.1} ms", "git diff alone", started.millis()));
     }
     for line in report {
         println!("{line}");

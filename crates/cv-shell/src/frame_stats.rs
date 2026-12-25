@@ -79,7 +79,8 @@ impl FrameStats {
         held: Duration,
         services: &mut Services,
     ) {
-        let ui_ms = ui_started.elapsed().as_secs_f32() * 1000.0;
+        let ui_ms =
+            review_core::clock::now().saturating_duration_since(ui_started).as_secs_f32() * 1000.0;
         let ctx = ui.ctx().clone();
         let now = ctx.input(|input| input.time);
         push(&mut self.ui_ms, ui_ms);

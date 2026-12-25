@@ -6,7 +6,9 @@
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use super::super::super::walkthrough::{has, paint_while_hidden, set_minimized, wait_until};
+use super::super::super::walkthrough::{
+    has, land, paint_while_hidden, set_minimized, step, wait_until,
+};
 use super::super::frames::{STEP, app_on, frames_to, frames_until, time};
 use super::super::hosts::{GitLabListHost, START, World};
 use super::{GITLAB_LISTINGS, PROJECT_LISTING, each_once, gitlab_units, label, listings, slot};
@@ -34,6 +36,9 @@ fn a_minimized_window_catches_up_only_the_older_list_on_return() {
     let shown = frames_until(&mut harness, "the overview's first listings", |_| {
         listings(&host, START).len() >= overview
     });
+    // The listings are on the host's record; the next frame after their answers draws them.
+    land(&harness);
+    step(&mut harness);
     assert_eq!(slot(&harness), "Pull requests: Checked just now");
 
     frames_to(&mut harness, shown, STAR_AFTER);

@@ -87,6 +87,7 @@ impl RequestLog {
             unit: unit.to_owned(),
         };
         state.entries.push(entry);
+        cv_testkit::signal::notify();
     }
 
     /// Every request so far, in order.

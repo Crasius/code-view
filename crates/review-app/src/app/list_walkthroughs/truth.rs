@@ -5,8 +5,7 @@
 
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -16,8 +15,10 @@ use wiremock::{Request, Respond, ResponseTemplate};
 
 use super::super::gitlab_mock::{GROUP, GitLabProject, PROJECT, merge_request};
 use super::super::mock_host::MockHost;
+use super::super::relay::PathHold;
 use super::super::walkthrough::{
-    app_with, has, pump, saved_paths, wait_idle, wait_until, wait_until_unsettled,
+    app_with, has, pump, pump_in_flight, saved_paths, wait_idle, wait_until, wait_until_saved,
+    wait_until_unsettled,
 };
 use super::super::{ReviewApp, startup};
 use cv_lists::pull_request_list::LIST_INTERVAL;
@@ -25,27 +26,29 @@ use cv_testkit::{Clicks, ScratchDir, samples};
 
 const LISTING: &str = "/api/v4/groups/team/merge_requests";
 
-/// A GitLab group whose listing can fail or answer late, and counts how often it was asked.
+/// A GitLab group whose listing can fail or be held, and counts how often it was asked.
 struct Group {
     host: MockHost,
     state: Arc<GroupState>,
+    /// Keeps the listing's answers while closed.
+    answers: Arc<PathHold>,
 }
 
 #[derive(Default)]
 struct GroupState {
     listings: AtomicUsize,
     fails: AtomicBool,
-    delay_ms: AtomicU64,
 }
 
 impl Group {
     fn start() -> Self {
         let state = Arc::new(GroupState::default());
-        let host = MockHost::start(|base_url| Listing {
-            base_url: base_url.to_owned(),
-            state: state.clone(),
-        });
-        Self { host, state }
+        let answers = PathHold::new(|path| path == LISTING);
+        let host = MockHost::relayed(
+            |base_url| Listing { base_url: base_url.to_owned(), state: state.clone() },
+            answers.clone(),
+        );
+        Self { host, state, answers }
     }
 
     fn connection(&self, id: &str, name: &str) -> Connection {
@@ -70,7 +73,6 @@ struct Listing {
 impl Respond for Listing {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let path = request.url.path();
-        let delay = Duration::from_millis(self.state.delay_ms.load(Ordering::SeqCst));
         if path != LISTING {
             let body = if path == "/api/v4/user" {
                 json!({ "id": 1, "username": "ada", "name": "Ada" })
@@ -80,6 +82,7 @@ impl Respond for Listing {
             return ResponseTemplate::new(200).set_body_json(body);
         }
         self.state.listings.fetch_add(1, Ordering::SeqCst);
+        cv_testkit::signal::notify();
         if self.state.fails.load(Ordering::SeqCst) {
             return ResponseTemplate::new(500)
                 .set_body_json(json!({ "message": "500 Internal Server Error" }));
@@ -90,7 +93,7 @@ impl Respond for Listing {
                 merge_request(&self.base_url, PROJECT, iid, &"a".repeat(40), &"b".repeat(40))
             })
             .collect();
-        ResponseTemplate::new(200).set_body_json(Value::Array(rows)).set_delay(delay)
+        ResponseTemplate::new(200).set_body_json(Value::Array(rows))
     }
 }
 
@@ -123,9 +126,9 @@ fn a_quiet_refresh_moves_checked_and_not_last_activity() {
         label_with(&harness, "Pull requests:")
     );
     assert_eq!(group.listings(), 1);
-    // The answer comes late, so the frames below see the refresh while it runs.
-    group.state.delay_ms.store(2_000, Ordering::SeqCst);
-    pump(&mut harness, 15.0);
+    // The answer is held, so the frames below see the refresh while it runs.
+    group.answers.close();
+    pump_in_flight(&mut harness, 15.0);
     wait_until(&mut harness, "the scheduled refresh", |_| group.listings() >= 2);
     let shows = |text: &str| harness.query_by_label_contains(text).is_some();
     assert!(!shows("Checking"), "a running scheduled refresh shows no note");
@@ -133,6 +136,7 @@ fn a_quiet_refresh_moves_checked_and_not_last_activity() {
     let slot = label_with(&harness, "Pull requests: ");
     let keeps = slot.starts_with("Pull requests: Checked ") && !slot.ends_with("just now");
     assert!(keeps, "the slot keeps the last answer's time: {slot}");
+    group.answers.open();
     wait_until(&mut harness, "its answer", |harness| {
         has(harness, "Pull requests: Checked just now")
     });
@@ -177,7 +181,7 @@ fn rows_of_an_earlier_run_say_saved_with_their_age() {
         let files = |kind: &str| {
             std::fs::read_dir(paths.cold_cache_dir().join(kind)).map_or(0, Iterator::count)
         };
-        wait_until_unsettled(&mut harness, "the list on the disk tier", |_| {
+        wait_until_saved(&mut harness, "the list on the disk tier", |_| {
             files("list-unit") >= 1 && files("list-entry") >= 1
         });
     }
@@ -211,7 +215,7 @@ fn a_failed_card_stays_named_while_another_refreshes() {
         has(harness, "Alpha GitLab: Not updated")
     });
 
-    slow.state.delay_ms.store(3_000, Ordering::SeqCst);
+    slow.answers.close();
     let asked = slow.listings();
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
     wait_until_unsettled(&mut harness, "the other card's refresh", |harness| {
@@ -225,7 +229,8 @@ fn a_failed_card_stays_named_while_another_refreshes() {
         slot.starts_with("Pull requests: Not updated"),
         "the failure wins the page's slot: {slot}"
     );
-    wait_until(&mut harness, "the slow answer", |_| slow.listings() > asked);
+    wait_until(&mut harness, "the slow listing", |_| slow.listings() > asked);
+    slow.answers.open();
     wait_until(&mut harness, "the refresh to end", |harness| {
         !has(harness, "Beta GitLab: Checking…")
     });

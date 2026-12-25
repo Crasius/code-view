@@ -96,6 +96,19 @@ pub struct Services {
     pub identities: self_review::Identities,
 }
 
+#[cfg(not(any(test, feature = "test-support")))]
+fn clock_of(_ctx: &egui::Context, _paths: &AppPaths) -> Arc<dyn Clock> {
+    Arc::new(SystemClock::new())
+}
+
+/// Walkthroughs move list time the way they move the frames (plan D16); the wall time starts at
+/// the machine's, or after the run before on the same folders, so its saved answers read as older.
+#[cfg(any(test, feature = "test-support"))]
+fn clock_of(ctx: &egui::Context, paths: &AppPaths) -> Arc<dyn Clock> {
+    let start = SystemClock::new().wall();
+    Arc::new(cv_testkit::clock::FrameClock::of_app(ctx.clone(), start, paths.config_dir()))
+}
+
 impl Services {
     pub fn new(
         ctx: egui::Context,
@@ -153,13 +166,7 @@ impl Services {
             Arc::new(move || repaint.request_repaint()),
             Schedule::APP,
         );
-        #[cfg(not(any(test, feature = "test-support")))]
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-        // Walkthroughs move list time the way they move the frames (plan D16); the wall time starts
-        // at the machine's, so saved answers of an earlier run read as older.
-        #[cfg(any(test, feature = "test-support"))]
-        let clock: Arc<dyn Clock> =
-            Arc::new(cv_testkit::clock::FrameClock::new(ctx.clone(), SystemClock::new().wall()));
+        let clock = clock_of(&ctx, &paths);
         let mut cache = PageCache::with_cold(cold.clone());
         cache.set_clock(clock.clone());
         let background = Background::new(ctx);

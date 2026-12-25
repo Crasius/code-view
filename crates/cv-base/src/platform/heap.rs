@@ -33,6 +33,22 @@ pub fn live_bytes() -> usize {
     LIVE.load(Ordering::Relaxed)
 }
 
+/// The most bytes held at once since [`start_peak`].
+#[cfg(any(test, feature = "test-support"))]
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// Starts the peak of [`peak_bytes`] over at what is held now.
+#[cfg(any(test, feature = "test-support"))]
+pub fn start_peak() {
+    PEAK.store(live_bytes(), Ordering::Relaxed);
+}
+
+/// The most bytes the process held at once since [`start_peak`], counted at each allocation.
+#[cfg(any(test, feature = "test-support"))]
+pub fn peak_bytes() -> usize {
+    PEAK.load(Ordering::Relaxed)
+}
+
 /// Bytes the calling thread allocated minus the bytes it freed so far. The difference across a
 /// piece of work is what that work left on the heap, however busy the other threads are.
 pub fn thread_net_bytes() -> isize {
@@ -125,6 +141,10 @@ pub fn thread_count() -> Option<u32> {
 
 fn added(bytes: usize) {
     LIVE.fetch_add(bytes, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    if live_bytes() > peak_bytes() {
+        PEAK.fetch_max(live_bytes(), Ordering::Relaxed);
+    }
     THREAD_NET.set(THREAD_NET.get().wrapping_add_unsigned(bytes));
 }
 

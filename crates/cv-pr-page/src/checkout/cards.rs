@@ -208,7 +208,7 @@ fn git_failed(ui: &mut Ui, view: &View<'_>, job: &Job, title: &str, message: &st
     let palette = theme::palette(ui.ctx());
     head(ui, "FAILED", title, palette.error);
     let progress = job.progress();
-    progress::steps(ui, &progress, std::time::Instant::now());
+    progress::steps(ui, &progress, review_core::clock::now());
     listing(ui, &message.lines().collect::<Vec<_>>());
     body(
         ui,

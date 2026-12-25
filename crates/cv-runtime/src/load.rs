@@ -274,11 +274,8 @@ mod tests {
         live.start(&background, held(released.clone()));
         streaming.start_streaming(&background, |_publisher| held(released));
 
-        let mut places: Vec<(&str, u32)> = background
-            .in_flight()
-            .iter()
-            .map(|(place, _started)| (place.file(), place.line()))
-            .collect();
+        let mut places: Vec<(&str, u32)> =
+            background.in_flight().iter().map(|place| (place.file(), place.line())).collect();
         places.sort_unstable();
         let here = |line| (file!(), line);
         assert_eq!(places, [here(first), here(first + 1), here(first + 2)]);

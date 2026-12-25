@@ -55,7 +55,7 @@ pub struct EndpointCount {
 
 /// One connection's counters; `None` before its first request.
 pub fn of(connection: &str) -> Option<ConnectionTraffic> {
-    let now = Instant::now();
+    let now = crate::clock::now();
     counters().get_mut(connection).map(|counters| counters.view(connection, now))
 }
 
@@ -72,7 +72,7 @@ impl Endpoint {
 }
 
 pub(crate) fn record_sent(label: &str, endpoint: &Endpoint) {
-    let now = Instant::now();
+    let now = crate::clock::now();
     let mut all = counters();
     let counters = all.entry(label.to_owned()).or_default();
     counters.trim(now);
@@ -87,6 +87,19 @@ pub(crate) fn record_not_modified(label: &str) {
 
 pub(crate) fn record_shared(label: &str) {
     counters().entry(label.to_owned()).or_default().shared += 1;
+    #[cfg(any(test, feature = "test-support"))]
+    JOINED.send_replace(());
+}
+
+/// Given on every call that joins a request in flight, whatever its connection.
+#[cfg(any(test, feature = "test-support"))]
+static JOINED: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(()));
+
+/// Changes with every call that joins a request in flight: how a test waits for its own to join.
+#[cfg(any(test, feature = "test-support"))]
+pub fn joins() -> tokio::sync::watch::Receiver<()> {
+    JOINED.subscribe()
 }
 
 pub(crate) fn record_limited(label: &str) {

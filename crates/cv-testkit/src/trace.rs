@@ -22,8 +22,9 @@ struct State {
     /// When the frame now running started.
     frame_started: Option<Instant>,
     last_frame_ended: Option<Instant>,
-    /// Background tasks in flight when the last frame ended: where and when each was spawned.
-    in_flight: Option<Vec<Spawned>>,
+    /// Background tasks in flight when the last frame ended: where each was spawned, oldest
+    /// first.
+    in_flight: Option<Vec<Place>>,
     /// What asked egui for the last frame: what keeps a run of frames going.
     repaint_causes: Vec<egui::RepaintCause>,
     /// When the test panicked, and the panic's message and place.
@@ -82,8 +83,7 @@ impl Trace {
             (None, None) => text.push_str("\nNo frame of the app ran."),
         }
         if let Some(in_flight) = &state.in_flight {
-            let _infallible =
-                write!(text, "\nAfter the last frame: {}", in_flight_text(in_flight, now));
+            let _infallible = write!(text, "\nAfter the last frame: {}", in_flight_text(in_flight));
         }
         if !state.repaint_causes.is_empty() {
             text.push_str("\nThe last frame was asked for by:");
@@ -102,27 +102,24 @@ impl Trace {
     }
 }
 
-/// Where a background task was spawned and when (`cv_runtime::background::Background::in_flight`
-/// lists them).
-pub type Spawned = (&'static Location<'static>, Instant);
+/// Where a background task was spawned (`cv_runtime::background::Background::in_flight` lists
+/// them, oldest first).
+type Place = &'static Location<'static>;
 
 /// The most tasks [`in_flight_text`] names one by one.
 const NAMED_TASKS: usize = 10;
 
-/// `tasks` as the watchdog and the walkthrough waits name them, as of `now`: how many, then the
-/// oldest ten as `file:line (for 181.2 s)`, and how many more.
-pub fn in_flight_text(tasks: &[Spawned], now: Instant) -> String {
-    let mut oldest_first = tasks.to_vec();
-    oldest_first.sort_by_key(|(_, spawned)| *spawned);
+/// `tasks`, oldest first, as the watchdog and the walkthrough waits name them: how many, then the
+/// first ten as `file:line`, and how many more.
+pub fn in_flight_text(tasks: &[Place]) -> String {
     let mut text = format!("{} background tasks in flight", tasks.len());
     if tasks.is_empty() {
         text.push('.');
         return text;
     }
     text.push_str(", oldest first:");
-    for (place, spawned) in oldest_first.iter().take(NAMED_TASKS) {
-        let age = seconds(now.saturating_duration_since(*spawned));
-        let _infallible = write!(text, "\n  - {}:{} (for {age})", place.file(), place.line());
+    for place in tasks.iter().take(NAMED_TASKS) {
+        let _infallible = write!(text, "\n  - {}:{}", place.file(), place.line());
     }
     let more = tasks.len().saturating_sub(NAMED_TASKS);
     if more > 0 {
@@ -149,7 +146,7 @@ pub fn step(what: impl Into<String>) -> Step {
     let mut depth = 0;
     trace.update(|state| {
         depth = state.steps.len();
-        state.steps.push((what.into(), Instant::now()));
+        state.steps.push((what.into(), review_core::clock::now()));
     });
     Step { trace, depth }
 }
@@ -166,16 +163,16 @@ pub fn frame_started(ctx: &egui::Context) {
     let causes = ctx.repaint_causes();
     current().update(|state| {
         state.frames += 1;
-        state.frame_started = Some(Instant::now());
+        state.frame_started = Some(review_core::clock::now());
         state.repaint_causes = causes;
     });
 }
 
 /// The app's frame ended with the background tasks `in_flight` still running.
-pub fn frame_ended(in_flight: &[Spawned]) {
+pub fn frame_ended(in_flight: &[Place]) {
     current().update(|state| {
         state.frame_started = None;
-        state.last_frame_ended = Some(Instant::now());
+        state.last_frame_ended = Some(review_core::clock::now());
         state.in_flight = Some(in_flight.to_vec());
     });
 }
@@ -201,7 +198,7 @@ pub(crate) fn note_panics() {
                     .map(|location| format!(" at {}:{}", location.file(), location.line()))
                     .unwrap_or_default();
                 let noted = format!("{message}{place}");
-                trace.update(|state| state.panic = Some((Instant::now(), noted)));
+                trace.update(|state| state.panic = Some((review_core::clock::now(), noted)));
             }
             previous(info);
         }));
@@ -210,6 +207,8 @@ pub(crate) fn note_panics() {
 
 #[cfg(test)]
 mod tests {
+    use review_core::clock::origin;
+
     use super::*;
 
     #[test]
@@ -218,26 +217,22 @@ mod tests {
         {
             let _inner = step("pump 2 s");
             frame_started(&egui::Context::default());
-            let now = Instant::now();
-            let older = now.checked_sub(Duration::from_secs(2)).unwrap_or(now);
-            // Two places on two lines: the older task comes first whatever the order given.
-            let newer_place = Location::caller();
-            let older_place = Location::caller();
-            frame_ended(&[(newer_place, now), (older_place, older)]);
+            let task = Location::caller();
+            frame_ended(&[task]);
             frame_started(&egui::Context::default());
-            let text = current().describe(Instant::now());
+            let text = current().describe(origin());
             assert!(text.contains("- waiting for the list (for"), "{text}");
             assert!(text.contains("- pump 2 s (for"), "{text}");
             assert!(text.contains("Frame 2 has been running for"), "{text}");
-            let oldest_first = format!(
-                "After the last frame: 2 background tasks in flight, oldest first:\n  - {}:{} (for",
-                older_place.file(),
-                older_place.line()
+            let in_flight = format!(
+                "After the last frame: 1 background tasks in flight, oldest first:\n  - {}:{}",
+                task.file(),
+                task.line()
             );
-            assert!(text.contains(&oldest_first), "{text}");
+            assert!(text.contains(&in_flight), "{text}");
         }
         frame_ended(&[]);
-        let text = current().describe(Instant::now());
+        let text = current().describe(origin());
         assert!(!text.contains("pump 2 s"), "the inner step ended: {text}");
         assert!(text.contains("2 frames ran; the last ended"), "{text}");
         assert!(text.contains("After the last frame: 0 background tasks in flight."), "{text}");
@@ -249,7 +244,7 @@ mod tests {
             panic!("timed out waiting for the list");
         });
         assert!(panicked.is_err());
-        let text = current().describe(Instant::now());
+        let text = current().describe(origin());
         assert!(text.contains("It was in no labelled wait or step."), "unwound: {text}");
         assert!(text.contains("hangs in a drop): timed out waiting for the list at"), "{text}");
     }

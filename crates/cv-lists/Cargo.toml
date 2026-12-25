@@ -46,3 +46,4 @@ cv-testkit.workspace = true
 cv-widgets = { workspace = true, features = ["test-support"] }
 egui_kittest.workspace = true
 time.workspace = true
+review-core = { workspace = true, features = ["test-support"] }

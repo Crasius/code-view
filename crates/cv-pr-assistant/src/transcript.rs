@@ -17,7 +17,7 @@
 pub(super) mod details;
 pub(super) mod saver;
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use review_agent::{
     AgentError, AgentEvent, Bounded, Hunk, INPUT_MAX, StepKind, StepOutcome, StepOutput, ToolInput,
@@ -308,7 +308,8 @@ pub(crate) fn stop(chat: &mut Chat) {
 
 /// The wall clock in Unix milliseconds.
 pub(crate) fn now_ms() -> u64 {
-    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let since_epoch =
+        review_core::clock::system_now().duration_since(UNIX_EPOCH).unwrap_or_default();
     u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
 }
 

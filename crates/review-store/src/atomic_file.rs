@@ -1,7 +1,6 @@
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -51,7 +50,7 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T
 pub(crate) fn mark_used(path: &Path) {
     if let Ok(handle) = std::fs::File::options().write(true).open(path) {
         // A file that cannot take the time ages from its last write, a little early.
-        let _ages_from_last_write = handle.set_modified(SystemTime::now());
+        let _ages_from_last_write = handle.set_modified(review_core::clock::system_now());
     }
 }
 

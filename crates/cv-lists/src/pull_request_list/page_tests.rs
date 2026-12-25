@@ -304,6 +304,7 @@ impl Script for Host {
         Self: 'async_trait,
     {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(REPOSITORY_LISTING.into());
+        cv_testkit::signal::notify();
         Box::pin(async { Ok(Vec::new()) })
     }
 
@@ -321,6 +322,7 @@ impl Script for Host {
         Self: 'async_trait,
     {
         self.status_asks.lock().unwrap_or_else(PoisonError::into_inner).push(numbers.to_vec());
+        cv_testkit::signal::notify();
         let statuses = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
         let answers: Vec<(u64, RowStatus)> =
             statuses.iter().filter(|(number, _)| numbers.contains(number)).cloned().collect();
@@ -350,6 +352,7 @@ impl Script for Host {
         Self: 'async_trait,
     {
         self.detail_asks.lock().unwrap_or_else(PoisonError::into_inner).push(number);
+        cv_testkit::signal::notify();
         let details = self.details.lock().unwrap_or_else(PoisonError::into_inner);
         let detail = details.iter().find(|detail| detail.summary.number == number).cloned();
         let hold = self.detail_hold.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -371,6 +374,7 @@ impl Script for Host {
         Self: 'async_trait,
     {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.unit.id.to_string());
+        cv_testkit::signal::notify();
         let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let brings = self.brings.lock().unwrap_or_else(PoisonError::into_inner);
         let id = request.unit.id.as_str();

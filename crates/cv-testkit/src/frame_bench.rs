@@ -11,7 +11,7 @@
 //! cargo test --release --workspace frame_budget -- --ignored --nocapture --test-threads=1
 //! ```
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cv_base::frame::{BUDGET_165_HZ_MS, BUDGET_240_HZ_MS, Percentiles, atlas_size};
 use cv_base::theme;
@@ -167,16 +167,17 @@ impl<'a, State> Bench<'a, State> {
             egui::Frame::central_panel(ui.style()).outer_margin(8.0).inner_margin(0.0).show(
                 ui,
                 |ui| {
-                    let started = Instant::now();
+                    let started = review_core::clock::now();
                     app(ui, state);
-                    *ui_time = started.elapsed();
+                    *ui_time = review_core::clock::now().saturating_duration_since(started);
                 },
             );
         });
         let shapes = std::mem::take(&mut output.shapes);
-        let started = Instant::now();
+        let started = review_core::clock::now();
         let primitives = self.ctx.tessellate(shapes, output.pixels_per_point);
-        let tessellate_ms = started.elapsed().as_secs_f32() * 1000.0;
+        let tessellate_ms =
+            review_core::clock::now().saturating_duration_since(started).as_secs_f32() * 1000.0;
         output.drop_without_applying_deltas();
         let vertices = primitives
             .iter()

@@ -114,7 +114,7 @@ fn compiled_sets() -> MutexGuard<'static, Vec<Compiled>> {
 /// The shared compiled set for `grammar`, compiled as far as earlier highlighting needed it.
 pub fn compiled(grammar: Grammar) -> Arc<WorkingSet> {
     let mut sets = compiled_sets();
-    let now = Instant::now();
+    let now = review_core::clock::now();
     if let Some(entry) = sets.iter_mut().find(|entry| entry.is_for(grammar)) {
         entry.last_used = now;
         return entry.set.clone();
@@ -136,6 +136,8 @@ pub(crate) fn begin_warm_up(grammar: Grammar) -> bool {
     let is_cold = entry.warm == Warm::Cold;
     if is_cold {
         entry.warm = Warm::Warming;
+        #[cfg(any(test, feature = "test-support"))]
+        cv_testkit::signal::notify();
     }
     is_cold
 }
@@ -148,7 +150,7 @@ pub(crate) fn finish_warm_up(grammar: Grammar, working: &WorkingSet, compiled_by
     if let Some(entry) = sets.iter_mut().find(|entry| entry.is_for(grammar)) {
         entry.warm = Warm::Warmed;
     }
-    keep_within(&mut sets, Instant::now(), BUDGET_BYTES);
+    keep_within(&mut sets, review_core::clock::now(), BUDGET_BYTES);
 }
 
 /// The warm-up of `grammar`'s compiled set finished.
@@ -231,7 +233,7 @@ fn sweep_later() {
             )]
             std::thread::sleep(SWEEP_EVERY);
             let mut sets = compiled_sets();
-            keep_within(&mut sets, Instant::now(), BUDGET_BYTES);
+            keep_within(&mut sets, review_core::clock::now(), BUDGET_BYTES);
             if sets.is_empty() {
                 SWEEPING.store(false, AtomicOrdering::SeqCst);
                 return;
@@ -513,7 +515,7 @@ mod tests {
     /// [`KEEP_UNUSED`] without a use.
     #[test]
     fn keeps_compiled_grammars_within_the_process_budget() {
-        let now = Instant::now() + KEEP_UNUSED * 2;
+        let now = review_core::clock::origin() + KEEP_UNUSED * 2;
         let minute = Duration::from_secs(60);
         let mut sets = vec![
             kept("a.ts", 114, now, minute * 3),

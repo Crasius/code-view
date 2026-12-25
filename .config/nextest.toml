@@ -4,6 +4,12 @@
 # No priorities: starting the long review-app walkthroughs first made the run slower (147 s against
 # 135 s) and a load-sensitive request budget test fail (seen 2026-11-26, pipeline 4901).
 
+# The one limit on a test's time (rule rust-tests): no test bounds its own waits, so a hang ends
+# here, far above the slowest test (1.6 s, 2026-12-23), as a TIMEOUT that names it. The walkthroughs
+# of review-app's binary run outside nextest; their limit is the watchdog of cv-testkit.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 [profile.ci]
 # Every failure of a run, not only the first.
 fail-fast = false

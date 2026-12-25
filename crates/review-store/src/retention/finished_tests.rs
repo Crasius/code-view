@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use super::leases::Leases;
 use super::mirrors::NothingInUse;
@@ -14,7 +14,7 @@ use super::sweep::{CacheLimits, FinishedPullRequest};
 use super::sweep_tests::{Cache, InUse};
 use super::{MirrorUse, Retention, Schedule, mirror_stamp};
 use crate::flat_layout::pull_request_file;
-use crate::test_support::{wait_until, write_file};
+use crate::test_support::{Passes, write_file};
 use crate::{AppPaths, stable_hash};
 
 const MERGED: &str = "gh-1|cli/cli|1";
@@ -45,7 +45,7 @@ fn mirror(paths: &AppPaths, name: &str, pull_requests: &[(&str, &[&str])]) -> Pa
     for (key, names) in pull_requests {
         let local_refs: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
         let usage = MirrorUse { connection_id: "gh-1", pull_request: key, local_refs: &local_refs };
-        mirror_stamp::record_use(&git_dir, &usage, SystemTime::now()).unwrap();
+        mirror_stamp::record_use(&git_dir, &usage, review_core::clock::system_now()).unwrap();
     }
     git_dir
 }
@@ -128,7 +128,7 @@ fn a_mirror_in_use_keeps_its_folder_now_and_goes_at_the_next_sweep() {
     assert!(git_dir.exists());
     assert!(review_refs(&git_dir).is_empty(), "the refs go at once");
 
-    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(SystemTime::now());
+    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(review_core::clock::system_now());
     assert!(!git_dir.exists(), "a mirror without live pull requests goes at the next sweep");
 }
 
@@ -180,24 +180,23 @@ fn the_open_pull_request_keeps_its_data_until_its_page_closes() {
         every: Duration::from_secs(3600),
         retry: Duration::from_millis(20),
     };
-    let retention =
-        Retention::start(cache.paths, Arc::new(NothingInUse), Arc::new(|| {}), schedule);
+    let (notify, passes) = Passes::new();
+    let retention = Retention::start(cache.paths, Arc::new(NothingInUse), notify, schedule);
 
     let page = retention.hold_pull_request(MERGED);
     retention.pull_request_finished("gh-1", MERGED);
     // The thread takes requests in order: once this measurement is in, the finished pull request
     // was handled (and kept, its page being open).
     retention.measure();
-    wait_until("the usage measured", || retention.status().usage.is_some());
+    passes.wait_until(|| retention.status().usage.is_some());
     assert!(
         merged_log.exists() && merged_viewed.exists(),
         "nothing goes while the page (and its drafts) is open"
     );
 
     drop(page);
-    wait_until("the retry cleans up once the page closed", || {
-        !merged_log.exists() && !merged_viewed.exists()
-    });
+    // The next retry cleans up.
+    passes.wait_until(|| !merged_log.exists() && !merged_viewed.exists());
 }
 
 #[test]

@@ -82,15 +82,19 @@ impl Projects {
         let fresh = self
             .answers()
             .get(repo)
-            .filter(|(asked, _)| asked.elapsed() < PROJECT_FRESH)
+            .filter(|(asked, _)| {
+                review_core::clock::now().saturating_duration_since(*asked) < PROJECT_FRESH
+            })
             .map(|(_, project)| project.clone());
         if let Some(project) = fresh {
             return Ok(project);
         }
         let project: ProjectDto = client.get(&project_path(repo), &[]).await?;
         let mut answers = self.answers();
-        answers.retain(|_, (asked, _)| asked.elapsed() < PROJECT_FRESH);
-        answers.insert(repo.to_owned(), (Instant::now(), project.clone()));
+        answers.retain(|_, (asked, _)| {
+            review_core::clock::now().saturating_duration_since(*asked) < PROJECT_FRESH
+        });
+        answers.insert(repo.to_owned(), (review_core::clock::now(), project.clone()));
         Ok(project)
     }
 

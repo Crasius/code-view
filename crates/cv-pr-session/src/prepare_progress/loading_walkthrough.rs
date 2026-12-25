@@ -181,8 +181,7 @@ fn copied_log(harness: &mut Harness<'_, Scene>) -> String {
         });
     harness.run_steps(1);
     assert!(harness.query_by_label("Copied").is_some(), "the button confirms the copy");
-    cv_testkit::poll_until("\"Copy log\" back after \"Copied\"", || {
-        harness.step();
+    cv_testkit::step_until(harness, "\"Copy log\" back after \"Copied\"", |harness| {
         harness.query_by_label("Copy log").is_some()
     });
     copied.expect("Copy log puts the log on the clipboard")

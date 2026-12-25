@@ -11,8 +11,6 @@
 //! carry its name again). Its group goes on without it, so the steady state of a batch with one
 //! such member is one grouped search, plus one single search for a renamed member.
 
-use std::time::Instant;
-
 use futures_util::future::{join, join_all};
 use review_core::listing::{Truncated, UnitAnswer, UnitId, UnitRequest, UnitRows};
 use review_core::{ProviderError, PullRequestSummary, Result, StateFilter};
@@ -110,7 +108,7 @@ impl<'a> Group<'a> {
                 }
             };
             match client.alone(&member.scope) {
-                Some(Alone::Refused { until, error }) if Instant::now() < until => {
+                Some(Alone::Refused { until, error }) if review_core::clock::now() < until => {
                     answers.push(UnitAnswer { unit: member.id(), outcome: Err(error) });
                 }
                 Some(_) => alone.push((member, qualifier)),

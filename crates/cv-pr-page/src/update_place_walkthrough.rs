@@ -12,10 +12,8 @@
 //! the real time they need, so a frame stands for any round trip.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use cv_testkit::Clicks;
 use egui::{Modifiers, Pos2, Rect, Role, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use review_core::{
@@ -33,7 +31,8 @@ use cv_runtime::route::PullRequestKey;
 use cv_services::writes::Effect;
 use cv_shell::focus_mode::{self, Surface};
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{ScratchDir, WAIT_LIMIT};
+use cv_testkit::signal::Pace;
+use cv_testkit::{Clicks, History, ScratchDir};
 
 const REPOSITORY: &str = "acme/widgets";
 const NUMBER: u64 = 31;
@@ -295,11 +294,22 @@ impl App {
         self.host.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// One frame and a moment of real time, without waiting for the answers: what is on its way
-    /// stays on its way for a few frames, as over a network.
-    fn glance(&mut self) {
+    /// Frames that wait for nothing until `pace` runs out of them: what is on its way stays on
+    /// its way for a few frames, as over a network.
+    fn glance(&mut self, pace: &mut Pace) {
         self.kit.harness.step();
-        cv_testkit::let_threads_run(Duration::from_millis(1));
+        self.wait_for_a_landing(pace);
+    }
+
+    fn wait_for_a_landing(&self, pace: &mut Pace) {
+        let is_loading =
+            || !self.is_settled() || self.kit.scene().services.background.running() > 0;
+        pace.after_frame(&self.kit.harness.ctx, is_loading, || None::<()>);
+    }
+
+    /// The pace of a wait: a few frames, then one for each answer or color that lands.
+    fn pace(&self) -> Pace {
+        Pace::new(&self.kit.harness.ctx, 8, 1)
     }
 
     /// Nothing is loading: the page, the open file's colors and the line counts are in.
@@ -348,28 +358,27 @@ impl App {
 
     /// Frames until `is_there` holds.
     fn frame_until(&mut self, what: &str, is_there: impl Fn(&Self) -> bool) {
-        cv_testkit::poll_until(what, || {
-            let is_done = is_there(self);
-            if !is_done {
-                self.kit.frame();
-            }
-            is_done
-        });
+        let _step = cv_testkit::step(format!("frames until {what}"));
+        let mut pace = self.pace();
+        while !is_there(self) {
+            self.kit.frame();
+            self.wait_for_a_landing(&mut pace);
+        }
     }
 
     /// Frames until `look` sees the same on two frames in a row, as when a smooth scroll came to
     /// rest; returns what it saw.
     fn frame_until_still<T: PartialEq>(&mut self, what: &str, look: impl Fn(&Self) -> T) -> T {
         let mut last = look(self);
-        cv_testkit::poll_for(what, || {
+        let _step = cv_testkit::step(format!("frames until {what}"));
+        loop {
             self.kit.frame();
             let now = look(self);
             if now == last {
-                return Some(now);
+                return now;
             }
             last = now;
-            None
-        })
+        }
     }
 
     fn shows(&self, label: &str) -> bool {
@@ -484,16 +493,14 @@ impl App {
         // Simulated time counts only the frames that start with nothing in flight: the host
         // answers within a frame, so the time an answer takes in real time (git under the load
         // of the whole suite) is no simulated time the app spent waiting.
-        let (mut waited_idle, started) = (0.0, Instant::now());
+        let (mut waited_idle, mut pace) = (0.0, self.pace());
         loop {
             steady(self, what);
             let shows_host = self.shows_host();
             if shows_host && self.is_settled() {
                 break;
             }
-            // The update has to come within the probe's time; its answers and counting lines take
-            // real time.
-            assert!(started.elapsed() < WAIT_LIMIT, "{what} did not settle: {}", self.loads());
+            // The update has to come within the probe's time.
             assert!(
                 shows_host || waited_idle <= UPDATE_SECONDS,
                 "{what} did not come within {UPDATE_SECONDS} s: {}",
@@ -501,7 +508,7 @@ impl App {
             );
             let is_idle = self.kit.scene().services.background.running() == 0;
             let before = self.kit.now();
-            self.glance();
+            self.glance(&mut pace);
             if is_idle {
                 waited_idle += self.kit.now() - before;
             }
@@ -553,60 +560,47 @@ impl Origin {
     /// The repository in a scratch folder of its own, `name`.
     fn create(name: &str) -> Self {
         let scratch = ScratchDir::new(name);
-        let dir = scratch.path();
-        std::fs::create_dir_all(dir.join("app")).expect("origin folder");
-        std::fs::create_dir_all(dir.join("pkg")).expect("origin folder");
-        std::fs::create_dir_all(dir.join("docs")).expect("origin folder");
-        let git = |args: &[&str]| cv_testkit::git(dir, args);
-        git(&["init", "-q", "-b", "main"]);
-        cv_testkit::serve_partial_clones(dir);
-        std::fs::write(dir.join(BIG), big_file(false)).expect("write the big file");
-        std::fs::write(dir.join(GUIDE), guide(false)).expect("write the guide");
-        for index in 0..SMALL_FILES {
-            std::fs::write(dir.join(small_file(index)), format!("pub fn f{index}() {{}}\n"))
-                .expect("write a small file");
-        }
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "Widgets"]);
-        let target = git(&["rev-parse", "HEAD"]);
-        git(&["switch", "-q", "-c", "feature"]);
-        std::fs::write(dir.join(BIG), big_file(true)).expect("change the big file");
-        std::fs::write(dir.join(GUIDE), guide(true)).expect("change the guide");
-        for index in 0..SMALL_FILES {
-            std::fs::write(
-                dir.join(small_file(index)),
-                format!("pub fn f{index}() -> u8 {{ 0 }}\n"),
-            )
-            .expect("change a small file");
-        }
-        git(&["commit", "-q", "-am", "Cache the widgets"]);
-        let head = git(&["rev-parse", "HEAD"]);
+        let mut history = History::of(scratch.path());
+        let mut commit = |branch: &str, message: &str, parent: Option<&str>, is_head: bool| {
+            history.commit(branch, message, parent);
+            history.file(BIG, big_file(is_head).as_bytes());
+            history.file(GUIDE, guide(is_head).as_bytes());
+            for index in 0..SMALL_FILES {
+                history.file(&small_file(index), small_text(index, is_head).as_bytes());
+            }
+        };
+        commit("refs/heads/main", "Widgets", None, false);
+        commit("refs/heads/feature", "Cache the widgets", Some("refs/heads/main"), true);
+        let [target, head] = <[String; 2]>::try_from(history.write()).expect("two commits");
         Self { dir: scratch, target, head }
     }
 
-    fn git(&self, args: &[&str]) -> String {
-        cv_testkit::git(self.dir.path(), args)
+    /// Adds one commit to `branch` that writes `path`; returns it.
+    fn push(&self, branch: &str, message: &str, path: &str, text: &str) -> String {
+        let mut history = History::of(self.dir.path());
+        history.commit(branch, message, Some(&format!("{branch}^0")));
+        history.file(path, text.as_bytes());
+        history.write().remove(0)
     }
 
     /// A commit on `main` that touches nothing the pull request changes; returns it.
     fn commit_on_main(&self, step: usize) -> String {
-        self.git(&["switch", "-q", "main"]);
-        std::fs::write(self.dir.path().join("NOTES.md"), format!("Release {step}\n"))
-            .expect("notes");
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "-m", &format!("Release {step}")]);
-        let target = self.git(&["rev-parse", "HEAD"]);
-        self.git(&["switch", "-q", "feature"]);
-        target
+        let text = format!("Release {step}\n");
+        self.push("refs/heads/main", &format!("Release {step}"), "NOTES.md", &text)
     }
 
     /// A commit on `feature` that adds a line to small file `index`; returns the new head.
     fn push_to_other_file(&self, index: usize) -> String {
-        let path = self.dir.path().join(small_file(index));
-        let text = std::fs::read_to_string(&path).expect("small file");
-        std::fs::write(&path, format!("// Pushed.\n{text}")).expect("pushed file");
-        self.git(&["commit", "-q", "-am", &format!("Document f{index}")]);
-        self.git(&["rev-parse", "HEAD"])
+        let text = format!("// Pushed.\n{}", small_text(index, true));
+        self.push("refs/heads/feature", &format!("Document f{index}"), &small_file(index), &text)
+    }
+}
+
+fn small_text(index: usize, is_head: bool) -> String {
+    if is_head {
+        format!("pub fn f{index}() -> u8 {{ 0 }}\n")
+    } else {
+        format!("pub fn f{index}() {{}}\n")
     }
 }
 

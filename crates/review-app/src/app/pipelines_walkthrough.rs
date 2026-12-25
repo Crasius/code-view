@@ -1327,6 +1327,7 @@ impl Script for PipelinesScript {
         target: &str,
     ) -> Result<PipelineJob> {
         self.calls.lock().unwrap_or_else(PoisonError::into_inner).attempts.push(target.to_owned());
+        cv_testkit::signal::notify();
         attempt_1639558(target).ok_or_else(|| ProviderError::Local(format!("No attempt {target}.")))
     }
 
@@ -1340,6 +1341,7 @@ impl Script for PipelinesScript {
         let (requests, is_finished) = {
             let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
             calls.logs.push(log_id.to_owned());
+            cv_testkit::signal::notify();
             (calls.logs.iter().filter(|logged| *logged == log_id).count(), calls.is_job_finished)
         };
         let written = |error: std::io::Error| ProviderError::Local(error.to_string());

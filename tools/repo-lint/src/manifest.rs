@@ -54,7 +54,7 @@ const DIRECTION: &[(&str, Option<u8>, &[&str])] = &[
     ),
     ("cv-runtime", Some(2), &["review-core", "review-git", "review-store"]),
     ("cv-media", Some(3), &["review-core", "review-git", "review-agent"]),
-    ("cv-syntax", Some(3), &["review-grammars"]),
+    ("cv-syntax", Some(3), &["review-core", "review-grammars"]),
     ("cv-markdown", Some(4), &["review-core", "review-store"]),
     (
         "cv-services",

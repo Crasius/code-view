@@ -1,17 +1,13 @@
 //! A host's limit answer: the list says "Waiting for {host} · {countdown}", sends nothing while the
 //! host's pause holds, and loads again on its own at the host's time. The pause is the request
-//! gate's and runs on real time (`review_core::http`), so the host asks for a short one (2 s, ours)
-//! and each test waits for the gate's signal (`http::pause_of` turning to none), bounded. Only the
-//! retry's lower bound is asserted: it is the later of the pause's end (real time) and the first
-//! retry step after the failure (list time), and an upper bound would mix the two clocks. The
-//! reading of the pause and the chip's "Waiting" both need the pause to hold, so the real time
-//! from the limit answer's headers to one more whole-app frame after the failure shows must stay
-//! under `PAUSE`, less up to a second: the reset is named and read in whole seconds.
+//! gate's and runs on real time (`review_core::http`), the lists on egui's. So no test waits a pause
+//! out: the host asks for one no test outlasts ([`PAUSE`]), frames pass under it for as long as the
+//! first retry step takes and longer ([`UNDER_THE_PAUSE`]), and the test ends it as its time would
+//! (`http::resume`).
 //!
 //! The frames under the pause guard the host's time ([`while_paused`]: no request reaches the
 //! host and no load runs into the limit again; list loads do not wait at the gate, so a load asked
-//! too early shows). The bound on the first retry step holds a retry back only when the pause is
-//! shorter than that step: as the tests are paced, the 2 s pause alone is about 25 s of list time.
+//! too early shows).
 
 use std::time::Duration;
 
@@ -26,12 +22,11 @@ use super::super::hosts::{GitHubListHost, GitLabListHost, LimitAnswer, START, Wo
 use super::{Dates, GITLAB_LISTINGS, journal, label, slot, started};
 use cv_testkit::ScratchDir;
 
-/// The wait the host asks for (ours).
-const PAUSE: Duration = Duration::from_secs(2);
+/// The wait the host asks for (ours): longer than any test runs.
+const PAUSE: Duration = Duration::from_mins(50);
 
-/// The real time a frame under the host's pause waits (ours): with frames of `STEP`, a 2 s pause
-/// is about 25 s of list time.
-const PACE: Duration = Duration::from_millis(20);
+/// The list time that passes under the host's pause (ours): several first retry steps.
+const UNDER_THE_PAUSE: f64 = 25.0;
 
 /// The shortest first retry step after a failure: 5 s less its jitter of 20 %
 /// (`cv_runtime::lists::policy`).
@@ -50,10 +45,9 @@ fn limited_lines(harness: &Harness<'_, ReviewApp>) -> usize {
     journal.filter(|line| line.contains(" failed:rate-limited")).count()
 }
 
-/// Frames while `origin`'s `api` is paused; each checks that the host saw no request `sent` counts
-/// beyond `before` and that no load failed at the limit again. Returns when the pause ended. Each
-/// paused frame gives the real time the pause runs on a moment ([`PACE`]), so list time does not
-/// race hours ahead of it (past the away steps) in frames that cost nothing.
+/// [`UNDER_THE_PAUSE`] of frames while `origin`'s `api` is paused; each checks that the host saw no
+/// request `sent` counts beyond `before` and that no load failed at the limit again. Then the pause
+/// ends.
 fn while_paused(
     harness: &mut Harness<'_, ReviewApp>,
     dates: &mut Dates,
@@ -63,15 +57,14 @@ fn while_paused(
     log: &dyn std::fmt::Display,
 ) {
     let (before, lines) = (sent(), limited_lines(harness));
-    dates.frames_until(harness, requests, "the end of the host's pause", |harness| {
-        let is_paused = http::pause_of(origin, api).is_some();
-        if is_paused {
-            assert_eq!(sent(), before, "nothing reaches the host while it pauses: {log}");
-            assert_eq!(limited_lines(harness), lines, "no load runs into the limit again");
-            cv_testkit::let_threads_run(PACE);
-        }
-        !is_paused
+    let end = time(harness) + UNDER_THE_PAUSE;
+    dates.frames_until(harness, requests, "the time under the host's pause", |harness| {
+        assert!(http::pause_of(origin, api).is_some(), "the host's pause holds: {log}");
+        assert_eq!(sent(), before, "nothing reaches the host while it pauses: {log}");
+        assert_eq!(limited_lines(harness), lines, "no load runs into the limit again");
+        time(harness) >= end
     });
+    http::resume(origin);
 }
 
 /// GitLab answers the group listing with 429 and `Retry-After`. The slot says it waits for GitLab
@@ -158,7 +151,7 @@ fn recovered(
 }
 
 /// GitHub answers the first search with 200 and a `RATE_LIMITED` error, its GraphQL quota spent
-/// for 2 s. The slot says it waits for GitHub, no search reaches the host while the GraphQL pause
+/// for a while. The slot says it waits for GitHub, no search reaches the host while the GraphQL pause
 /// holds, the limited search goes out again no sooner than the first retry step after the failure,
 /// and the rows come back checked just now without a click.
 #[test]

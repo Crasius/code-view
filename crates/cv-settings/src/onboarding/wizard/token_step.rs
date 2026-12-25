@@ -1,8 +1,6 @@
 //! Step 3: sign in with a CLI login, GitBucket's username and password (Code View makes the token
 //! on GitBucket's own pages), or a token created from a pre-filled link, then paste it.
 
-use std::time::Instant;
-
 use cv_base::theme::{self, icons};
 use cv_services::Services;
 use cv_widgets::{badges, buttons, checkbox, glyph, states};
@@ -417,7 +415,7 @@ fn token_field(wizard: &mut Wizard, ui: &mut Ui, vault_summary: &str) {
             wizard.cli_token = None;
             wizard.one_step.token = None;
             wizard.problem = None;
-            wizard.token_edited_at = Some(Instant::now());
+            wizard.token_edited_at = Some(review_core::clock::now());
         }
         // A fixed-size toggle: the field keeps its width whichever way the token is shown.
         if buttons::icon_toggle(

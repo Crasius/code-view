@@ -378,6 +378,7 @@ impl Script for MergeButtonScript {
 
     async fn merge_policy(&self, _repo: &str, _target_branch: &str) -> Result<MergePolicy> {
         self.calls.policies.fetch_add(1, Ordering::SeqCst);
+        cv_testkit::signal::notify();
         let allowed = vec![MergeStrategy::Merge, MergeStrategy::Squash, MergeStrategy::Rebase];
         Ok(MergePolicy::reported(allowed, Some(MergeStrategy::Squash))
             .with_settings_url(Some(POLICIES.to_owned())))
@@ -385,6 +386,7 @@ impl Script for MergeButtonScript {
 
     async fn merge(&self, _repo: &str, _number: u64, options: &MergeOptions) -> Result<()> {
         self.calls.merges.lock().unwrap().push(options.clone());
+        cv_testkit::signal::notify();
         Ok(())
     }
 
@@ -400,6 +402,7 @@ impl Script for MergeButtonScript {
             ));
         }
         self.calls.auto_completes.lock().unwrap().push(Some(options.clone()));
+        cv_testkit::signal::notify();
         *self.calls.auto_complete.lock().unwrap() = Some(AutoComplete {
             set_by: Some(person("1", "Ada Lovelace")),
             strategy: Some(options.strategy),
@@ -409,6 +412,7 @@ impl Script for MergeButtonScript {
 
     async fn cancel_auto_complete(&self, _repo: &str, _number: u64) -> Result<()> {
         self.calls.auto_completes.lock().unwrap().push(None);
+        cv_testkit::signal::notify();
         *self.calls.auto_complete.lock().unwrap() = None;
         Ok(())
     }

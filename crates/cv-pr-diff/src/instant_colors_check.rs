@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 use egui::{Color32, Shape};
 use egui_kittest::Harness;
@@ -25,7 +26,7 @@ use cv_pr_threads::ThreadsUi;
 use cv_syntax::color_worker::observe_repaints;
 use cv_syntax::grammar;
 use cv_syntax::pool::Priority;
-use cv_testkit::{WAIT_LIMIT, poll_until};
+use cv_testkit::poll_until;
 
 /// Frames the rows show before the held file versions arrive.
 const FRAMES_BEFORE_CONTENTS: usize = 3;
@@ -84,7 +85,7 @@ fn opening(layout: Layout) -> (Opening, Sender<Arc<FileDiff>>, Sender<FileConten
         view: DiffView::default(),
         // The wait for the first colors is what this checks, not its length: the coloring pool is
         // shared with every other test of the suite.
-        colors: PatchColors::default().with_wait(WAIT_LIMIT),
+        colors: PatchColors::default().with_wait(Duration::MAX),
         diff: None,
         diff_arrives,
         contents: None,
@@ -195,8 +196,7 @@ fn run_until_contents(
     );
     let mut frames: Vec<(bool, bool)> = Vec::new();
     let mut after_contents = 0;
-    poll_until("three frames after the file versions arrived", || {
-        harness.step();
+    cv_testkit::step_until(harness, "three frames after the file versions arrived", |harness| {
         let colors = glyph_colors(harness);
         let has_code = harness.state().diff.is_some() && !colors.is_empty();
         frames.push((has_code, colors.contains(&keyword) && colors.contains(&string)));
@@ -208,6 +208,8 @@ fn run_until_contents(
         if harness.state().contents.is_some() {
             after_contents += 1;
         }
+        // The view at rest asks for no frame; what these frames show is what is checked.
+        harness.ctx.request_repaint();
         after_contents == 3
     });
     frames
@@ -260,9 +262,8 @@ fn late_colors_arrive(is_reduced: bool) {
         .build_ui_state(show, state);
     let diff = fixture_diff();
     diff_sender.send(diff.clone()).expect("the view listens");
-    poll_until("the rows show", || {
-        harness.step();
-        !glyph_colors(&harness).is_empty()
+    cv_testkit::step_until(&mut harness, "the rows show", |harness| {
+        !glyph_colors(harness).is_empty()
     });
     let keyword = syntax::color(TokenKind::Keyword, &Palette::LIGHT);
     assert!(!glyph_colors(&harness).contains(&keyword), "no colors yet");
@@ -352,7 +353,7 @@ fn a_file_opened_right_after_the_pull_request_is_colored_in_its_first_frame() {
     state.key = key_for(TS_PATH);
     // The wait for the warming grammar is what this checks, not its length: the whole suite
     // compiling in parallel can take the grammar longer than `WARMING_WAIT`.
-    state.colors = PatchColors::default().with_warming_wait(WAIT_LIMIT);
+    state.colors = PatchColors::default().with_warming_wait(Duration::MAX);
     // The pull request opens: its changed files are known, the warm-up starts on the start file.
     state
         .colors
@@ -374,12 +375,12 @@ fn a_file_opened_right_after_the_pull_request_is_colored_in_its_first_frame() {
         syntax::color(TokenKind::String, &Palette::LIGHT),
     );
     let mut shown = Vec::new();
-    poll_until("five frames with the diff's rows", || {
-        harness.step();
-        let colors = glyph_colors(&harness);
+    cv_testkit::step_until(&mut harness, "five frames with the diff's rows", |harness| {
+        let colors = glyph_colors(harness);
         if harness.state().diff.is_some() && !colors.is_empty() {
             shown.push(colors.contains(&keyword) && colors.contains(&string));
         }
+        harness.ctx.request_repaint();
         shown.len() == 5
     });
     assert!(

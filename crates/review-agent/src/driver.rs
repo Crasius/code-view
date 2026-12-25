@@ -275,22 +275,16 @@ async fn send_all(process: &mut AgentProcess, messages: Vec<Value>) -> Option<En
 /// fire on Windows, each paused session runs `within_wait`, a limit on real time.
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
 
     use serde_json::{Value, json};
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::mpsc;
     use tokio::time::{Instant, advance};
 
     use super::{Notice, Protocol, Quiet, Reaction, converse};
     use crate::process::{AgentProcess, Env, command};
     use crate::session::Command;
     use crate::{AgentEvent, AskAnswer};
-
-    /// Far above what a session needs on real time; a hang fails instead of blocking the run. On
-    /// the paused clock `next` ends a wait only where the clock moves by itself (Unix), so
-    /// `within_wait` holds a paused session to it on real time.
-    const WAIT: Duration = Duration::from_secs(30);
 
     /// No events.
     const NONE: [AgentEvent; 0] = [];
@@ -415,8 +409,7 @@ mod tests {
     }
 
     async fn next(events: &mut mpsc::UnboundedReceiver<AgentEvent>) -> AgentEvent {
-        let event = tokio::time::timeout(WAIT, events.recv()).await.expect("an event in time");
-        event.expect("the loop runs while the test holds the session")
+        events.recv().await.expect("the loop runs while the test holds the session")
     }
 
     /// The events the loop sent so far, without waiting for more.
@@ -427,27 +420,6 @@ mod tests {
     /// Waits until the loop took its last step and waits again (`Script::settled`).
     async fn settled(settled: &mut mpsc::UnboundedReceiver<()>) {
         settled.recv().await.expect("the loop runs while the test holds the session");
-    }
-
-    /// Runs `work`, a paused session with its check, and fails it once it runs past [`WAIT`] of
-    /// real time. A timer on the paused clock cannot do that: on Windows tokio reads the CLI's
-    /// pipes on blocking threads, and the clock stands still while one of them reads.
-    async fn within_wait<T>(work: impl Future<Output = T>) -> T {
-        let (alarm, alarm_rx) = oneshot::channel();
-        let (done, waiting) = std::sync::mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            if waiting.recv_timeout(WAIT) == Err(RecvTimeoutError::Timeout) {
-                let _test_may_be_over = alarm.send(());
-            }
-        });
-        let output = tokio::select! {
-            biased;
-            output = work => output,
-            Ok(()) = alarm_rx => panic!("the session took no step for {WAIT:?} of real time"),
-        };
-        // Calls the alarm off.
-        drop(done);
-        output
     }
 
     /// Exact notice times on the paused clock; the CLI's line that ends the silence comes on real
@@ -482,7 +454,7 @@ mod tests {
             assert_eq!(event, AgentEvent::Heard, "the CLI's line");
             drop(commands);
         };
-        within_wait(async { tokio::join!(biased; session, check) }).await;
+        tokio::join!(biased; session, check);
     }
 
     #[tokio::test(start_paused = true)]
@@ -498,7 +470,7 @@ mod tests {
             advance(HOUR).await;
             drop(commands);
         };
-        within_wait(async { tokio::join!(biased; session, check) }).await;
+        tokio::join!(biased; session, check);
         assert_eq!(sent(&mut event_rx), NONE, "no turn is open, so no notice");
     }
 
@@ -522,7 +494,7 @@ mod tests {
             advance(HOUR).await;
             drop(commands);
         };
-        within_wait(async { tokio::join!(biased; session, check) }).await;
+        tokio::join!(biased; session, check);
         let ended = AgentEvent::AskEnded { id: "r1".to_owned() };
         assert_eq!(sent(&mut event_rx), [ended], "the request waits for the user, then ends");
     }
@@ -555,7 +527,7 @@ mod tests {
             assert_eq!(answered.elapsed(), secs(40), "the quiet time counts from the answer");
             drop(commands);
         };
-        within_wait(async { tokio::join!(biased; session, check) }).await;
+        tokio::join!(biased; session, check);
     }
 
     /// The user's answer goes to the CLI as the protocol's lines. Real time: the real CLI writes

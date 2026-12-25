@@ -310,11 +310,13 @@ impl ImageStore {
             let stale = result.as_mut().ok().and_then(|loaded| loaded.stale.take());
             settle(&inner, &target, result);
             bump_image_generation(&ctx);
-            if let Some(kept) = stale
-                && let Some(changed) = revalidate(&ctx, &target, kept, pixels_per_point).await
-            {
-                replace(&inner, target.key, changed);
-                bump_image_generation(&ctx);
+            if let Some(kept) = stale {
+                // The end of this task asks for a frame, but the host may take long to answer.
+                ctx.request_repaint();
+                if let Some(changed) = revalidate(&ctx, &target, kept, pixels_per_point).await {
+                    replace(&inner, target.key, changed);
+                    bump_image_generation(&ctx);
+                }
             }
         });
     }

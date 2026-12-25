@@ -241,8 +241,7 @@ fn low_quota(harness: &mut Harness<'_, Scene>, connection_id: &str) -> String {
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let origin = format!("http://{}", listener.local_addr().expect("bound"));
-    let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let reset = since_epoch.expect("after the epoch").as_secs() + 3_600;
+    let reset = review_core::clock::unix_seconds_ahead(Duration::from_secs(3_600));
     // Detached: it ends with its one answer.
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("the request");

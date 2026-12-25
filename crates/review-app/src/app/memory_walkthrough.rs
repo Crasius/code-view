@@ -20,18 +20,11 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::Path;
 #[cfg(any(windows, feature = "measurements"))]
 use std::process::Command;
 use std::sync::atomic::Ordering;
-#[cfg(feature = "measurements")]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, LazyLock, Mutex};
-#[cfg(any(windows, feature = "measurements"))]
-use std::time::Duration;
-#[cfg(feature = "measurements")]
-use std::time::Instant;
 
 #[cfg(feature = "measurements")]
 use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -54,17 +47,19 @@ use super::walkthrough::{
 };
 #[cfg(feature = "measurements")]
 use super::walkthrough::{click_first, filter_checks, pump, scroll_list};
+#[cfg(feature = "measurements")]
+use cv_base::platform::heap;
 #[cfg(any(windows, feature = "measurements"))]
 use cv_base::platform::heap::live_bytes;
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_services::agents::FakeCli;
 #[cfg(feature = "measurements")]
-use cv_syntax::code_colors;
+use cv_syntax::{code_colors, color_worker};
 #[cfg(any(windows, feature = "measurements"))]
 use cv_syntax::{grammar, highlight};
 #[cfg(feature = "measurements")]
 use cv_testkit::Clicks;
-use cv_testkit::{ScratchDir, fast_import, git_in, samples};
+use cv_testkit::{History, ScratchDir, samples};
 
 const PROJECT: &str = "group/app";
 const PIPELINE_ID: u64 = 1001;
@@ -197,7 +192,7 @@ fn memory_stays_flat_while_the_overview_idles() {
             harness.input_mut().time = Some(time);
             harness.step();
             causes.extend(harness.ctx.repaint_causes().iter().map(|cause| cause.file.to_owned()));
-            cv_testkit::let_threads_run(Duration::from_millis(3));
+            walkthrough::land(&harness);
         }
         fixture.forget_requests();
         curve.measure(&mut harness, &format!("idle {} min", round * IDLE_FRAMES / 120));
@@ -485,23 +480,23 @@ fn megabytes(bytes: usize) -> String {
     format!("{:.1}", bytes as f64 / MB as f64)
 }
 
-/// The live bytes once they stopped moving: frames run and background threads work until ten
-/// samples 100 ms apart stay within 1 MB of each other (within [`walkthrough::LIMIT`]).
+/// The live bytes once they stopped moving: frames run, each once the background work and the
+/// coloring thread are done, until ten in a row stay within 1 MB of each other.
 #[cfg(feature = "measurements")]
 fn settled_bytes(harness: &mut Harness<'_, ReviewApp>) -> usize {
     wait_idle(harness);
-    let started = Instant::now();
     let mut samples: Vec<usize> = Vec::new();
     loop {
         harness.step();
-        cv_testkit::let_threads_run(Duration::from_millis(100));
+        walkthrough::land(harness);
+        color_worker::wait_until_done();
         samples.push(live_bytes());
         let recent = &samples[samples.len().saturating_sub(10)..];
         let spread = recent.iter().max().unwrap_or(&0) - recent.iter().min().unwrap_or(&0);
         if recent.len() == 10 && spread < MB {
             return *recent.last().unwrap_or(&0);
         }
-        assert!(started.elapsed() < walkthrough::LIMIT, "the heap never settled");
+        assert!(samples.len() < 1_000, "the heap never settled");
     }
 }
 
@@ -763,43 +758,23 @@ fn long_log() -> String {
 /// changing [`RUST_FILES`] Rust files, [`LARGE_FILE`], [`MARKDOWN_FILE`] and [`IMAGE_FILE`].
 /// Returns the base commit and the heads.
 fn build_repository(git_dir: &Path) -> (String, Vec<String>) {
-    git_in(None, &["init", "--bare", "--quiet", &git_dir.display().to_string()]);
-    let mut stream = Vec::new();
-    let mut commit = |reference: &str, mark: u64, parent: Option<u64>, version: u64| {
-        write!(
-            stream,
-            "commit {reference}\nmark :{mark}\ncommitter Test <test@example.com> {} +0000\ndata 6\nchange\n",
-            1_700_000_000 + mark
-        )
-        .expect("writing to a buffer");
-        if let Some(parent) = parent {
-            writeln!(stream, "from :{parent}").expect("writing to a buffer");
+    let mut history = History::of(git_dir);
+    let mut commit = |reference: &str, parent: Option<&str>, version: u64| {
+        history.commit(reference, "change", parent);
+        for index in 0..RUST_FILES {
+            let path = format!("src/m{}/f{index:02}.rs", index / 10);
+            history.file(&path, &rust_file(index, version));
         }
-        let mut files: Vec<(String, Vec<u8>)> = (0..RUST_FILES)
-            .map(|index| (format!("src/m{}/f{index:02}.rs", index / 10), rust_file(index, version)))
-            .collect();
-        files.push((LARGE_FILE.to_owned(), large_file(version)));
-        files.push((MARKDOWN_FILE.to_owned(), markdown_file(version)));
-        files.push((IMAGE_FILE.to_owned(), image_file(version)));
-        for (path, content) in files {
-            write!(stream, "M 100644 inline {path}\ndata {}\n", content.len())
-                .expect("writing to a buffer");
-            stream.extend_from_slice(&content);
-            stream.push(b'\n');
-        }
+        history.file(LARGE_FILE, &large_file(version));
+        history.file(MARKDOWN_FILE, &markdown_file(version));
+        history.file(IMAGE_FILE, &image_file(version));
     };
-    commit("refs/heads/main", 1, None, 0);
+    commit("refs/heads/main", None, 0);
     for iid in 1..=MERGE_REQUESTS {
-        commit(&format!("refs/merge-requests/{iid}/head"), 1 + iid, Some(1), iid);
+        commit(&format!("refs/merge-requests/{iid}/head"), Some("refs/heads/main"), iid);
     }
-    fast_import(git_dir, &stream);
-    cv_testkit::serve_partial_clones(git_dir);
-    let base = git_in(Some(git_dir), &["rev-parse", "refs/heads/main"]);
-    let heads = (1..=MERGE_REQUESTS)
-        .map(|iid| {
-            git_in(Some(git_dir), &["rev-parse", &format!("refs/merge-requests/{iid}/head")])
-        })
-        .collect();
+    let mut heads = history.write();
+    let base = heads.remove(0);
     (base, heads)
 }
 
@@ -926,17 +901,7 @@ fn memory_of_eight_languages_grammars_stays_small() {
     // The grammar set itself loads once for the process's life.
     grammar::for_language("rust").expect("a Rust grammar");
     let start = live_bytes();
-    let peak = Arc::new(AtomicUsize::new(start));
-    let is_done = Arc::new(AtomicBool::new(false));
-    let sampler = {
-        let (peak, is_done) = (peak.clone(), is_done.clone());
-        std::thread::spawn(move || {
-            while !is_done.load(Ordering::Relaxed) {
-                peak.fetch_max(live_bytes(), Ordering::Relaxed);
-                cv_testkit::let_threads_run(Duration::from_millis(1));
-            }
-        })
-    };
+    heap::start_peak();
     let warm = std::thread::spawn(|| {
         for (language, _) in EIGHT_LANGUAGES {
             highlight::warm_up(grammar::for_language(language).expect("a grammar"));
@@ -944,20 +909,17 @@ fn memory_of_eight_languages_grammars_stays_small() {
     });
     warm.join().expect("the warm-up ran");
     let ctx = egui::Context::default();
+    cv_testkit::signal::watch(&ctx);
     for (language, text) in &code {
-        let started = Instant::now();
         code_colors::colors(&ctx, language, text);
-        while code_colors::computed_count(language, text) == 0 {
-            assert!(started.elapsed() < Duration::from_secs(120), "{language} never colored");
-            cv_testkit::let_threads_run(Duration::from_millis(5));
-        }
+        cv_testkit::poll_until(&format!("the colors of {language}"), || {
+            code_colors::computed_count(language, text) > 0
+        });
     }
     let colored = live_bytes();
-    is_done.store(true, Ordering::Relaxed);
-    sampler.join().expect("the sampler ran");
+    let peak = heap::peak_bytes();
     grammar::release_unused();
     let released = live_bytes();
-    let peak = peak.load(Ordering::Relaxed);
     println!(
         "eight languages: start {} MB, peak {} MB, colored {} MB, grammars dropped {} MB",
         megabytes(start),
@@ -1070,7 +1032,6 @@ fn churn(with_diffs: bool) {
             }
         }
         grammar::release_unused();
-        cv_testkit::let_threads_run(Duration::from_millis(50));
         let (live, private) =
             (live_bytes(), private_bytes().expect("the process's memory counters read"));
         println!(

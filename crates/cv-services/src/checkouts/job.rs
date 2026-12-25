@@ -232,7 +232,7 @@ pub(crate) struct Finished {
 
 impl Job {
     pub(crate) fn start(plan: Plan, background: &Background) -> Self {
-        let progress = Arc::new(Mutex::new(JobProgress::new(&plan, Instant::now())));
+        let progress = Arc::new(Mutex::new(JobProgress::new(&plan, review_core::clock::now())));
         let (cancel, cancelled) = oneshot::channel();
         let request = Request {
             clone: plan.clone.clone(),
@@ -253,7 +253,7 @@ impl Job {
             let events = move |event: Event| {
                 let mut progress = lock(&shared);
                 match event {
-                    Event::Step(step) => progress.enter(job_step(step), Instant::now()),
+                    Event::Step(step) => progress.enter(job_step(step), review_core::clock::now()),
                     Event::Git(event) => progress.log.report_git(event),
                 }
                 ctx.request_repaint();
@@ -308,7 +308,7 @@ impl Job {
         };
         self.task = None;
         self.cancel = None;
-        let now = Instant::now();
+        let now = review_core::clock::now();
         let failure = match ended {
             Some(Ended::Done(done)) => {
                 let mut progress = self.progress();

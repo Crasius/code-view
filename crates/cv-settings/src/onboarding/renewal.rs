@@ -948,6 +948,7 @@ mod tests {
         let seen = Arc::clone(&delays);
         ctx.set_repaint_observer(move |info| {
             seen.lock().unwrap_or_else(PoisonError::into_inner).push(info.delay);
+            cv_testkit::signal::notify();
         });
         delays
     }

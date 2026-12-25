@@ -105,11 +105,9 @@ async fn a_refused_mergeability_check_leaves_the_state_unknown_and_pauses_nothin
 
     let detail = provider.pull_request(REPO, 7).await.expect("the detail");
     assert_eq!(detail.merge_status, MergeStatus::Unknown);
-    let again =
-        tokio::time::timeout(std::time::Duration::from_secs(5), provider.pull_request(REPO, 7))
-            .await
-            .expect("no pause");
-    assert!(again.is_ok());
+    let pauses = review_core::http::rate_limits();
+    assert!(!pauses.iter().any(|pause| pause.origin == server.uri()), "no pause: {pauses:?}");
+    provider.pull_request(REPO, 7).await.expect("the next request goes out");
 }
 
 /// A merged pull request asks no mergeability and names when it closed.

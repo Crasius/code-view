@@ -3,7 +3,7 @@
 //! of the pull request's commits waits for the detail.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui::Role;
 use egui_kittest::Harness;
@@ -11,8 +11,10 @@ use egui_kittest::kittest::Queryable;
 
 use super::ReviewApp;
 use super::github_mock::{ExtraFile, GitHubHost, click_pull_request_row};
-use super::walkthrough::{LIMIT, app, wait_until};
+use super::mock_host::NEVER;
+use super::walkthrough::{Pace, app, wait_until};
 use cv_testkit::ScratchDir;
+use cv_testkit::by_hand::Stopwatch;
 
 /// True once a mirror's bare repository exists in the app's cache.
 fn has_mirror(scratch: &Path) -> bool {
@@ -28,7 +30,7 @@ fn the_mirror_opens_while_the_detail_is_still_loading() {
     let host = GitHubHost::with_pull_request(scratch.path());
     // The held detail outranks the real one and never answers within the test, so a mirror that
     // opens cannot have waited for it.
-    host.delay_detail(LIMIT + Duration::from_secs(60));
+    host.delay_detail(NEVER);
     let mut harness = app(&scratch, &[host.connection("gh", "Acme")]);
     click_pull_request_row(&mut harness);
     wait_until(&mut harness, "the mirror", |_| has_mirror(scratch.path()));
@@ -78,7 +80,7 @@ fn open_path_latency() {
 
 fn time_to_files(harness: &mut Harness<'_, ReviewApp>) -> Duration {
     click_pull_request_row(harness);
-    let started = Instant::now();
+    let (started, mut pace) = (Stopwatch::start(), Pace::new(harness));
     loop {
         harness.step();
         let is_listed = harness
@@ -90,7 +92,6 @@ fn time_to_files(harness: &mut Harness<'_, ReviewApp>) -> Duration {
         if is_listed {
             return started.elapsed();
         }
-        assert!(started.elapsed() < LIMIT, "the files never listed");
-        cv_testkit::let_threads_run(Duration::from_millis(1));
+        pace.wait_for_a_landing(harness, |_| None::<()>);
     }
 }

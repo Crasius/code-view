@@ -43,8 +43,8 @@ outcome below holds after a change to one of them.
   `multiple_unsafe_ops_per_block`, `undocumented_unsafe_blocks`; from rustc `unsafe_code`.
 - `clippy.toml`: at most 80 lines per function, nesting 6 (impl, body and each closure count, so four levels of
   control flow remain), 7 arguments; tests may unwrap, panic, print, `dbg!` and index; the API-shape lints also
-  check `pub` items. `disallowed-methods` bans `std::thread::sleep`, `Command::output` and `Command::status`,
-  each with a reason that names the way out.
+  check `pub` items. `disallowed-methods` bans the std clocks (`Instant::now`, `SystemTime::now` and their `elapsed`; `review_core::clock`
+  is the one place that reads them), `std::thread::sleep`, `Command::output` and `Command::status`, each with a reason that names the way out.
 
 ## The check
 - `sh scripts/check-rust.sh --files <list> --dependents --base <rev>` covers affected owners and consumers. Use `--all --base <rev>` for workspace inputs, CI tooling or changes to the check and its test selection.

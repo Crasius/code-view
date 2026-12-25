@@ -21,11 +21,11 @@
 //! [`allow_system_token_vault`].
 //!
 //! It also holds the few things every test that waits or builds files needs, so each has one
-//! reason written down instead of a copy per test module: [`let_threads_run`] (the one way a test
-//! gives real threads time), [`poll_until`] and [`poll_for`] (the one way a unit test waits for
-//! another thread, bounded by [`WAIT_LIMIT`]), [`git`], [`fast_import`] and [`file_url`] (fixture
-//! repositories), [`ScratchDir`] and [`remove_dir`], [`samples`] (model values a test fills in by
-//! struct update), [`provider`] (the scripted provider of a test that is not about HTTP) and
+//! reason written down instead of a copy per test module: [`poll_until`] and [`poll_for`] (the one
+//! way a test waits for another thread: on the [`signal`], never on a clock), [`by_hand`] (the
+//! clock of the measurements and live checks a person starts), [`History`], [`git`] and
+//! [`file_url`] (fixture repositories), [`ScratchDir`] and [`remove_dir`], [`samples`] (model
+//! values a test fills in by struct update), [`provider`] (the scripted provider of a test that is not about HTTP) and
 //! [`use_bundled_fonts`] (the same text widths on every machine). [`Clicks`] is the one way a
 //! kittest test clicks. [`frame_bench`] holds the headless frame-budget benchmarks.
 //!
@@ -34,30 +34,35 @@
 //! Its statics and thread-locals (the process slots above all) exist once per test binary.
 #![forbid(unsafe_code)]
 
+pub mod by_hand;
 mod clicks;
 pub mod clock;
 pub mod frame_bench;
+mod history;
 pub mod provider;
 pub mod samples;
+pub mod signal;
 mod trace;
 
 pub use clicks::{Clicks, Drags};
-pub use trace::{Spawned, Step, frame_ended, frame_started, in_flight_text, step};
+pub use history::History;
+pub use trace::{Step, frame_ended, frame_started, in_flight_text, step};
 
 use std::cell::{Cell, OnceCell};
 use std::io::Write;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use egui_kittest::Harness;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use review_store::{AppPaths, TokenVault};
 
 /// How long one test may keep its services in real time; `REVIEW_TEST_WATCHDOG_SECS` overrides it.
-/// The slowest walkthrough (`layout_audit_walkthrough`) takes about a minute in a debug build.
+/// The slowest test (`unseen_refresh::idle_hour`) takes about 20 s in a debug build on a busy machine.
 const WATCHDOG_LIMIT: Duration = Duration::from_secs(300);
 
 /// How many tests may build fixture repositories and run the app's services at once; our own
@@ -220,7 +225,7 @@ impl Watchdog {
                          Keychain prompt, a lock, an unmocked host). Stopping the test binary instead of hanging; \
                          REVIEW_TEST_WATCHDOG_SECS raises the limit.{}",
                         limit.as_secs(),
-                        trace.describe(Instant::now())
+                        trace.describe(review_core::clock::now())
                     );
                     std::process::exit(101);
                 }
@@ -230,46 +235,46 @@ impl Watchdog {
     }
 }
 
-/// Lets threads outside the test thread (the background runtime, a mock server, a renderer)
-/// make progress in real time. Polling loops call it between checks. A walkthrough that calls it
-/// for a fixed time with nothing to poll (an idle window, a frame interval) deviates from
-/// RS-TEST-06; an injected clock would remove that wait.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the walkthroughs drive real background threads and mock servers, which progress only in real time"
-)]
-pub fn let_threads_run(duration: Duration) {
-    std::thread::sleep(duration);
-}
-
-/// How long any wait of a test may go on; our own budget. Below the watchdog's limit (300 s), so a
-/// wait that never ends fails its own test and not the test binary. `review-app`'s walkthrough
-/// waits use the same number.
-pub const WAIT_LIMIT: Duration = Duration::from_secs(180);
-
-/// The real time [`poll_for`] gives other threads between two checks.
-const POLL_INTERVAL: Duration = Duration::from_millis(5);
-
-/// Calls `is_done` until it holds, giving real threads 5 ms between checks ([`let_threads_run`]).
-/// Panics with `what` after [`WAIT_LIMIT`]. Labelled for the watchdog's trace ([`step`]).
+/// Blocks until `is_done` holds, checking it each time the [`signal`] was given. Unbounded, so no
+/// load on the machine fails it: a change that never comes is ended by the [`Watchdog`] or the
+/// runner's hang limit. Labelled for the watchdog's trace ([`step`]).
 pub fn poll_until(what: &str, mut is_done: impl FnMut() -> bool) {
     poll_for(what, || is_done().then_some(()));
+}
+
+/// Runs frames of `harness` until `is_done` holds: one more each time something asks for a repaint,
+/// the last frame itself (a tooltip's delay, an animation) or a worker with news. For a component's
+/// harness, whose context no background runtime watches.
+pub fn step_until<S>(
+    harness: &mut Harness<'_, S>,
+    what: &str,
+    mut is_done: impl FnMut(&mut Harness<'_, S>) -> bool,
+) {
+    step_for(harness, what, |harness| is_done(harness).then_some(()));
+}
+
+/// [`step_until`] for a wait that hands something back: the first `Some` of `find`.
+pub fn step_for<S, T>(
+    harness: &mut Harness<'_, S>,
+    what: &str,
+    mut find: impl FnMut(&mut Harness<'_, S>) -> Option<T>,
+) -> T {
+    signal::watch(&harness.ctx);
+    poll_for(what, || {
+        harness.step();
+        find(harness)
+    })
 }
 
 /// [`poll_until`] for a wait that hands something back: the first `Some` of `find`.
 pub fn poll_for<T>(what: &str, mut find: impl FnMut() -> Option<T>) -> T {
     let _step = step(format!("waiting for {what}"));
-    let deadline = Instant::now() + WAIT_LIMIT;
     loop {
+        let seen = signal::given();
         if let Some(found) = find() {
             return found;
         }
-        assert!(
-            Instant::now() < deadline,
-            "{what} did not happen within {} s",
-            WAIT_LIMIT.as_secs()
-        );
-        let_threads_run(POLL_INTERVAL);
+        signal::wait_past(seen);
     }
 }
 
@@ -321,29 +326,6 @@ fn git_output(command: &mut Command, args: &[&str]) -> String {
     let output = command.output().expect("git runs");
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
-}
-
-/// Feeds `stream` to `git fast-import` in the repository `git_dir`. Panics with git's message.
-pub fn fast_import(git_dir: &Path, stream: &[u8]) {
-    take_process_slot();
-    let mut child = Command::new("git")
-        .arg("--git-dir")
-        .arg(git_dir)
-        .args(["fast-import", "--quiet"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("git fast-import runs");
-    // A git that stops early closes its input: its own message says why, not the failed write.
-    let fed = child.stdin.take().expect("git fast-import's input").write_all(stream);
-    let output = child.wait_with_output().expect("git fast-import ends");
-    assert!(
-        output.status.success(),
-        "git fast-import: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    fed.expect("feed git fast-import");
 }
 
 /// `path` as a `file:///` URL git clones from, with forward slashes on every system.
@@ -398,45 +380,21 @@ pub fn remove_dir(path: &Path) {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
     use review_store::{AppPaths, TokenVault};
 
-    use super::{
-        ScratchDir, assert_hermetic, fast_import, file_url, git_in, http_client, poll_for,
-    };
+    use super::{assert_hermetic, http_client, poll_for};
 
     #[test]
     fn poll_for_returns_what_another_thread_hands_over() {
         let answer = Arc::new(Mutex::new(None));
         let writer = Arc::clone(&answer);
         let worker = std::thread::spawn(move || {
-            super::let_threads_run(Duration::from_millis(20));
             *writer.lock().unwrap() = Some(42);
+            super::signal::notify();
         });
         assert_eq!(poll_for("the worker's answer", || *answer.lock().unwrap()), 42);
         worker.join().unwrap();
-    }
-
-    #[test]
-    fn fast_import_writes_the_branch_of_a_two_commit_stream() {
-        let scratch = ScratchDir::new("fast-import");
-        let git_dir = scratch.path().join("origin.git");
-        git_in(None, &["init", "--bare", "--quiet", &git_dir.display().to_string()]);
-        let stream = b"commit refs/heads/main\nmark :1\ncommitter Test <test@example.org> 1700000001 +0000\n\
-            data 5\nfirst\nM 100644 inline a.txt\ndata 2\na\n\n\
-            commit refs/heads/main\nmark :2\ncommitter Test <test@example.org> 1700000002 +0000\n\
-            data 6\nsecond\nfrom :1\nM 100644 inline a.txt\ndata 2\nb\n\n";
-        fast_import(&git_dir, stream);
-
-        let head = git_in(Some(&git_dir), &["rev-parse", "refs/heads/main"]);
-        let parent = git_in(Some(&git_dir), &["rev-parse", "refs/heads/main~1"]);
-        assert_eq!(head.len(), 40, "rev-parse names the branch's commit: {head}");
-        assert_ne!(head, parent, "the branch holds both commits");
-        let content = git_in(Some(&git_dir), &["show", "refs/heads/main:a.txt"]);
-        assert_eq!(content, "b", "the branch's tree is the second commit's");
-        let listed = git_in(None, &["ls-remote", &file_url(&git_dir), "refs/heads/main"]);
-        assert!(listed.starts_with(&head), "git reaches the repository by its URL: {listed}");
     }
 
     #[test]

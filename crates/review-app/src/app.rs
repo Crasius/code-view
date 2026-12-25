@@ -787,7 +787,7 @@ impl eframe::App for ReviewApp {
         // The test watchdog says whether a hung walkthrough was inside a frame or between two.
         #[cfg(test)]
         cv_testkit::frame_started(ui.ctx());
-        let ui_started = std::time::Instant::now();
+        let ui_started = review_core::clock::now();
         let ctx = ui.ctx().clone();
         if self.zoom.handle_input(&ctx, &mut self.services.settings) {
             self.services.save_settings();

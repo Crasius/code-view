@@ -88,7 +88,7 @@ impl FrameLimiter {
             || self.focused != focused;
         self.screen_rect = raw_input.screen_rect;
         self.focused = focused;
-        let wait = self.pacer.wait(Instant::now(), limit, has_input);
+        let wait = self.pacer.wait(review_core::clock::now(), limit, has_input);
         if let Some(fps) = limit.cap() {
             // The first frame after idle steps animations by one capped frame, not by 1/60 s.
             raw_input.predicted_dt = raw_input.predicted_dt.max(1.0 / f32::from(fps));
@@ -97,9 +97,9 @@ impl FrameLimiter {
         if wait.is_zero() {
             return;
         }
-        let started = Instant::now();
+        let started = review_core::clock::now();
         self.hold.wait(wait);
-        self.held = started.elapsed();
+        self.held = review_core::clock::now().saturating_duration_since(started);
         raw_input.time = raw_input.time.map(|time| time + self.held.as_secs_f64());
     }
 
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn input_and_the_first_frame_after_idle_never_wait() {
-        let clock = Clock(Instant::now());
+        let clock = Clock(review_core::clock::origin());
         let mut pacer = FramePacer::default();
         assert_eq!(
             pacer.wait(clock.at(0.0), FrameRateLimit::Fps(45), false),
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn continuous_frames_wait_for_their_slot() {
-        let clock = Clock(Instant::now());
+        let clock = Clock(review_core::clock::origin());
         let mut pacer = FramePacer::default();
         let period = 1000.0 / 45.0;
         pacer.wait(clock.at(0.0), FrameRateLimit::Fps(45), false);
@@ -181,7 +181,7 @@ mod tests {
         for (fps, refresh_hz) in
             [(45_u16, 144.0), (30, 144.0), (60, 144.0), (45, 60.0), (144, 144.0), (240, 144.0)]
         {
-            let clock = Clock(Instant::now());
+            let clock = Clock(review_core::clock::origin());
             let mut pacer = FramePacer::default();
             let refresh = 1000.0 / refresh_hz;
             let mut now = 0.0_f64;
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn match_display_never_waits() {
-        let clock = Clock(Instant::now());
+        let clock = Clock(review_core::clock::origin());
         let mut pacer = FramePacer::default();
         for frame in 0..100 {
             assert_eq!(

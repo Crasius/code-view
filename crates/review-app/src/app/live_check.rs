@@ -15,7 +15,8 @@
 //! The harness clock runs at 60 frames per simulated second, slower than the waits step it, so the
 //! live probe goes out no more often than in the app; anonymous hourly limits are small.
 
-use std::time::{Duration, Instant};
+use cv_testkit::by_hand::{self, Stopwatch};
+use std::time::Duration;
 
 use cv_base::platform::heap;
 use cv_widgets::freshness::action;
@@ -61,7 +62,7 @@ fn live_walkthrough_of_a_public_pull_request() {
         number,
     };
     harness.state_mut().navigator.go(Route::PullRequest(key));
-    let started = Instant::now();
+    let started = Stopwatch::start();
     if std::env::var_os("REVIEW_LIVE_PIPELINES_ONLY").is_some() {
         wait_until(&mut harness, "the pull request", |harness| {
             harness.query_by_role_and_label(Role::Tab, "Overview").is_some()
@@ -87,7 +88,7 @@ fn live_walkthrough_of_a_public_pull_request() {
 
     let before_tab = pipeline_requests();
     harness.click_at(harness.get_by_label("Pipelines").rect());
-    let started = Instant::now();
+    let started = Stopwatch::start();
     // Without a token gitlab.com allows an IP 60 requests an hour; past that the tab waits.
     let is_waiting = |harness: &Harness<'_, ReviewApp>| {
         harness.query_all_by_label_contains("Waiting for ").next().is_some()
@@ -209,7 +210,7 @@ fn report_stage_columns(harness: &Harness<'_, ReviewApp>) {
 /// switches it to Inline and New only and back.
 fn diff_walkthrough(harness: &mut Harness<'_, ReviewApp>) {
     let memory_before = memory();
-    let started = Instant::now();
+    let started = Stopwatch::start();
     let requested = std::env::var("REVIEW_LIVE_FILE");
     // A requested file may be large: its blobs can take a while to fetch before coloring starts.
     let patience = Duration::from_secs(if requested.is_ok() { 60 } else { 3 });
@@ -289,8 +290,8 @@ fn wait_for_colors(
     peak: &mut Memory,
 ) -> Option<Duration> {
     const SAMPLE_EVERY: Duration = Duration::from_secs(2);
-    let started = Instant::now();
-    let mut sampled = Instant::now();
+    let started = Stopwatch::start();
+    let mut sampled = Stopwatch::start();
     let mut has_seen_progress = false;
     loop {
         harness.step();
@@ -301,14 +302,14 @@ fn wait_for_colors(
         }
         if is_coloring && sampled.elapsed() > SAMPLE_EVERY {
             *peak = peak.max(memory());
-            sampled = Instant::now();
+            sampled = Stopwatch::start();
         }
         let is_too_large = harness.query_by_label_contains("Syntax colors are off").is_some();
         if is_too_large || (!has_seen_progress && started.elapsed() > patience) {
             return None;
         }
         assert!(started.elapsed() < NETWORK_TIMEOUT, "timed out while coloring");
-        cv_testkit::let_threads_run(Duration::from_millis(20));
+        by_hand::pause(Duration::from_millis(20));
     }
 }
 
@@ -341,7 +342,7 @@ fn memory() -> Memory {
 
 /// The start page lists the organizations' open pull requests without a token.
 fn overview(harness: &mut Harness<'_, ReviewApp>) {
-    let started = Instant::now();
+    let started = Stopwatch::start();
     // A failed card's note offers Fix for a refused token, else Retry (`list_rows::notes`).
     let has_answer = |harness: &Harness<'_, ReviewApp>| {
         first_row_number(harness).is_some()
@@ -422,7 +423,7 @@ fn live_large_pull_request() {
         number,
     };
     harness.state_mut().navigator.go(Route::PullRequest(key));
-    let started = Instant::now();
+    let started = Stopwatch::start();
     wait_until(&mut harness, "the file list", |harness| files_tab(harness).is_some());
     let files_label =
         files_tab(&harness).and_then(|tab| tab.accesskit_node().label()).unwrap_or_default();
@@ -435,7 +436,7 @@ fn live_large_pull_request() {
     settle(&mut harness, Duration::from_secs(2));
 
     // With no file open, "next file" opens the first one.
-    let first_diff = Instant::now();
+    let first_diff = Stopwatch::start();
     harness.key_press(egui::Key::J);
     wait_until(&mut harness, "the first diff", |harness| diff_label(harness).is_some());
     println!(
@@ -464,7 +465,7 @@ fn live_large_pull_request() {
     }
     println!("tree scrolled to {last_row}: {}", tree_frames.summary());
 
-    let last_diff = Instant::now();
+    let last_diff = Stopwatch::start();
     harness.click_at(harness.get_by_role_and_label(Role::TreeItem, &last_row).rect());
     let expected = format!("Diff of {last_row}");
     wait_until(&mut harness, "the last file's diff", |harness| {
@@ -510,7 +511,7 @@ fn large_diff(harness: &mut Harness<'_, ReviewApp>, path: &str) -> FrameTimes {
         harness.query_by_role_and_label(Role::TreeItem, path).is_some()
     });
     settle(harness, Duration::from_millis(300));
-    let started = Instant::now();
+    let started = Stopwatch::start();
     harness.click_at(harness.get_by_role_and_label(Role::TreeItem, path).rect());
     let expected = format!("Diff of {path}");
     wait_until(harness, "the large diff", |harness| {
@@ -601,7 +602,7 @@ struct FrameTimes {
 
 impl FrameTimes {
     fn step(&mut self, harness: &mut Harness<'_, ReviewApp>) {
-        let started = Instant::now();
+        let started = Stopwatch::start();
         harness.step();
         self.samples.push(started.elapsed());
     }
@@ -682,7 +683,7 @@ fn wait_until(
     what: &str,
     is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
 ) {
-    let started = Instant::now();
+    let started = Stopwatch::start();
     loop {
         harness.step();
         if is_done(harness) {
@@ -695,15 +696,15 @@ fn wait_until(
             let tree: String = format!("{:?}", harness.root()).chars().take(8000).collect();
             panic!("{reason} while waiting for {what}; screen:\n{tree}");
         }
-        cv_testkit::let_threads_run(Duration::from_millis(40));
+        by_hand::pause(Duration::from_millis(40));
     }
 }
 
 /// Keeps stepping so background results that arrive meanwhile get drawn.
 fn settle(harness: &mut Harness<'_, ReviewApp>, duration: Duration) {
-    let started = Instant::now();
+    let started = Stopwatch::start();
     while started.elapsed() < duration {
         harness.step();
-        cv_testkit::let_threads_run(Duration::from_millis(40));
+        by_hand::pause(Duration::from_millis(40));
     }
 }

@@ -16,7 +16,7 @@ use review_core::{
 
 use super::github_mock::FolderBytes;
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{ScratchDir, git};
+use cv_testkit::{History, ScratchDir};
 
 /// One scripted platform's connection and the repository its pull requests live in.
 pub(super) struct ScriptedHost {
@@ -92,17 +92,12 @@ pub(super) fn origin(scratch: &ScratchDir) -> Origin {
 }
 
 fn create_origin(origin: &Path) -> Origin {
-    git(origin, &["init", "-q", "-b", "main"]);
-    cv_testkit::serve_partial_clones(origin);
-    std::fs::write(origin.join("README.md"), "# Widgets\n").expect("write readme");
-    git(origin, &["add", "-A"]);
-    git(origin, &["commit", "-q", "-m", "base"]);
-    let target = git(origin, &["rev-parse", "HEAD"]);
-    git(origin, &["switch", "-q", "-c", "feature"]);
-    std::fs::write(origin.join("README.md"), "# Widgets\n\nFast now.\n").expect("write readme");
-    git(origin, &["add", "-A"]);
-    git(origin, &["commit", "-q", "-m", "Build widgets eagerly"]);
-    let head = git(origin, &["rev-parse", "HEAD"]);
+    let mut history = History::of(origin);
+    history.commit("refs/heads/main", "base", None);
+    history.file("README.md", b"# Widgets\n");
+    history.commit("refs/heads/feature", "Build widgets eagerly", Some("refs/heads/main"));
+    history.file("README.md", b"# Widgets\n\nFast now.\n");
+    let [target, head] = <[String; 2]>::try_from(history.write()).expect("two commits");
     Origin { clone_url: cv_testkit::file_url(origin), target, head }
 }
 

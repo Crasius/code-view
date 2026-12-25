@@ -8,6 +8,13 @@ use super::{
 
 const FLOWCHART: &str = "flowchart LR\n  A[Start] --> B[Done]";
 
+/// The drawing thread asks for a repaint when a diagram is ready, which ends a wait here.
+fn watched_context() -> Context {
+    let ctx = Context::default();
+    cv_testkit::signal::watch(&ctx);
+    ctx
+}
+
 /// Asks until the diagram is no longer being drawn.
 fn settled(
     store: &DiagramStore,
@@ -33,7 +40,7 @@ fn next_pass(ctx: &Context) {
 
 #[test]
 fn draws_off_the_ui_thread_and_rasterizes_at_the_pixel_scale() {
-    let ctx = Context::default();
+    let ctx = watched_context();
     let store = DiagramStore::new(super::MEMORY_LIMIT);
     let theme = DiagramTheme::from_palette(&Palette::LIGHT);
     let request = DiagramRequest { source: FLOWCHART, theme: &theme };
@@ -61,7 +68,7 @@ fn draws_off_the_ui_thread_and_rasterizes_at_the_pixel_scale() {
 
 #[test]
 fn a_theme_switch_draws_again_in_the_same_place() {
-    let ctx = Context::default();
+    let ctx = watched_context();
     let store = DiagramStore::new(super::MEMORY_LIMIT);
     let light = DiagramTheme::from_palette(&Palette::LIGHT);
     let dark = DiagramTheme::from_palette(&Palette::DARK);
@@ -80,7 +87,7 @@ fn a_theme_switch_draws_again_in_the_same_place() {
 
 #[test]
 fn errors_and_oversized_sources_fail_with_their_cause() {
-    let ctx = Context::default();
+    let ctx = watched_context();
     let store = DiagramStore::new(super::MEMORY_LIMIT);
     let theme = DiagramTheme::from_palette(&Palette::LIGHT);
     let DiagramState::Failed(failure) = settled(
@@ -107,7 +114,7 @@ fn errors_and_oversized_sources_fail_with_their_cause() {
 
 #[test]
 fn textures_not_drawn_lately_go_when_memory_runs_out() {
-    let ctx = Context::default();
+    let ctx = watched_context();
     // Room for about one small texture.
     let store = DiagramStore::new(64 * 1024);
     let theme = DiagramTheme::from_palette(&Palette::LIGHT);

@@ -1,16 +1,12 @@
 //! A host on loopback for the gate's tests that holds its answers until the test releases them, and
 //! can break off or hold a body half sent: what wiremock cannot script. Plain threads and blocking
-//! sockets, so it needs no runtime of its own; every wait is bounded by [`BOUND`] (ours), so a test
-//! that fails never leaves a thread waiting for good.
+//! sockets, so it needs no runtime of its own; every wait ends when the host drops.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
-/// The longest any wait here lasts (ours).
-const BOUND: Duration = Duration::from_secs(20);
+use tokio::sync::watch;
 
 /// What the host does after it wrote its answer.
 #[derive(Clone, Copy)]
@@ -30,7 +26,7 @@ pub(super) struct TestHost {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
-    received: AtomicUsize,
+    received: watch::Sender<usize>,
 }
 
 #[derive(Default)]
@@ -44,12 +40,12 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits, bounded, until `done` holds.
+    /// Waits until `done` holds.
     fn wait(&self, done: impl Fn(&State) -> bool) {
         let state = self.state();
-        let _bounded = self
+        let _done = self
             .changed
-            .wait_timeout_while(state, BOUND, |state| !done(state))
+            .wait_while(state, |state| !done(state))
             .unwrap_or_else(PoisonError::into_inner);
     }
 }
@@ -84,7 +80,14 @@ impl TestHost {
 
     /// Requests whose head reached the host.
     pub(super) fn received(&self) -> usize {
-        self.shared.received.load(Ordering::SeqCst)
+        *self.shared.received.borrow()
+    }
+
+    /// Waits until the heads of `count` requests reached the host.
+    pub(super) async fn received_by(&self, count: usize) {
+        let mut received = self.shared.received.subscribe();
+        // The sender lives in the host, so the wait ends only by the count.
+        let _reached = received.wait_for(|received| *received >= count).await;
     }
 }
 
@@ -100,9 +103,6 @@ impl Drop for TestHost {
 }
 
 fn serve(mut stream: TcpStream, shared: &Shared, answer: &str, then: Then) {
-    if stream.set_read_timeout(Some(BOUND)).is_err() {
-        return;
-    }
     let mut head = Vec::new();
     let mut buffer = [0; 1024];
     while !head.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -111,7 +111,7 @@ fn serve(mut stream: TcpStream, shared: &Shared, answer: &str, then: Then) {
             Ok(read) => head.extend_from_slice(buffer.get(..read).unwrap_or_default()),
         }
     }
-    shared.received.fetch_add(1, Ordering::SeqCst);
+    shared.received.send_modify(|received| *received += 1);
     shared.wait(|state| state.is_released || state.is_closed);
     if stream.write_all(answer.as_bytes()).and_then(|()| stream.flush()).is_err() {
         return;

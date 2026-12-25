@@ -23,7 +23,6 @@ use cv_runtime::load::Load;
 use cv_shell::zoom::Zoom;
 use cv_syntax::color_worker::observe_repaints;
 use cv_syntax::highlight::LineSpans;
-use cv_testkit::WAIT_LIMIT;
 use cv_widgets::{focus, surfaces};
 
 /// The window most walkthroughs show the summary in.
@@ -344,7 +343,7 @@ pub(super) fn shop_files() -> Vec<ChangedFile> {
 
 /// Frames until every loaded card on screen has its syntax colors (the coloring runs on its own
 /// thread), one frame per wake-up of the loads and the coloring. Panics naming the cards still
-/// unloaded when no wake-up comes within [`WAIT_LIMIT`] or 400 frames do not settle the summary.
+/// unloaded when 400 frames do not settle the summary.
 pub(super) fn settle(harness: &mut Harness<'_, Scene>) {
     let wakes = observe_repaints(&harness.ctx);
     for _ in 0..400 {
@@ -360,11 +359,7 @@ pub(super) fn settle(harness: &mut Harness<'_, Scene>) {
         if summary.loads.running() > 0 {
             continue;
         }
-        assert!(
-            wakes.recv_timeout(WAIT_LIMIT).is_ok(),
-            "no load or coloring woke the summary within {} s; still unloaded: {unloaded:?}",
-            WAIT_LIMIT.as_secs()
-        );
+        wakes.recv().expect("the context lives as long as the harness");
     }
     let scene = harness.state();
     panic!(

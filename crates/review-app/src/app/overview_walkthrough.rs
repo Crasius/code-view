@@ -4,7 +4,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -17,9 +16,10 @@ use wiremock::{Request, Respond, ResponseTemplate};
 use super::ReviewApp;
 use super::gitlab_mock::{merge_request, merge_request_route};
 use super::mock_host::MockHost;
+use super::relay::PathHold;
 use super::walkthrough::{
-    app_with, frame_and_land, has, pick_role, press, pump, saved_paths, saved_settings,
-    set_minimized, settle_background, wait_until, wait_until_unsettled,
+    LONGEST_WAIT, app_with, frame_and_land, has, pick_role, press, pump, saved_paths,
+    saved_settings, set_minimized, settle_background, wait_until, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::{GROUP_BY_REPOSITORY, LIST_INTERVAL, SEARCH_TOOLTIP};
 use cv_runtime::cache::page_cache::REVISIT_FRESH;
@@ -61,11 +61,11 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
     assert_eq!(host.count(LISTING), 1, "a fresh answer is not asked for again");
     set_minimized(&mut harness, false);
 
-    // Later the host has news, and answers slowly. The overview stays kept behind Settings: its
+    // Later the host has news. The overview stays kept behind Settings: its
     // list is current at the revisit, which asks nothing; the list refreshes at its interval.
     go(&mut harness, Route::Settings);
     pump(&mut harness, REVISIT_FRESH.as_secs_f64() + 5.0);
-    host.publish(2, Duration::from_millis(1500));
+    host.publish(2);
     harness.state_mut().navigator.go(Route::MyPullRequests);
     harness.step();
     assert_eq!(harness.state().route, Route::MyPullRequests);
@@ -81,13 +81,13 @@ fn list_revisit_shows_known_rows_at_once_then_updates() {
     // the lists say no load runs (review of prl-schedule's fix rounds, finding 13).
     assert!(harness.state().services.lists.quiet(), "the revisit starts no load");
 
-    // The card's three units go out together, 200 ms apart (the stagger, ours), and answer slowly;
+    // The card's three units go out together, 200 ms apart (the stagger, ours);
     // the chip tells the oldest answer's age once all three landed. Each frame lets its loads land
     // before the next, so the group listing's ask is dated at the frame that sent it: the time the
     // list's interval counts from (`frame_and_land`).
-    let started = Instant::now();
+    let time = |harness: &Harness<'_, ReviewApp>| harness.ctx.input(|input| input.time);
     while host.count(LISTING) < 2 {
-        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "the list's own refresh never came");
+        assert!(time(&harness) < LONGEST_WAIT, "the list's own refresh never came");
         frame_and_land(&mut harness);
     }
     let asked_at = harness.ctx.input(|input| input.time);
@@ -149,10 +149,13 @@ fn overview_tab_revisit_paints_the_known_detail_even_after_it_was_dropped() {
     wait_until_unsettled(&mut harness, "the detail", |harness| {
         has(harness, "Change 1") && has(harness, "Discussion")
     });
-    // The live-update baseline probe follows each load and reads the merge request once more.
+    // The live-update baseline probe follows each load.
     pump(&mut harness, 2.0);
-    let detail = format!("/api/v4/projects/{}/merge_requests/1", urlencoding::encode(PROJECT));
-    let after_first = host.count(&detail);
+    // Counted by a read nothing else makes: how many of a load's reads of the merge request itself
+    // join one in flight depends on how fast the host answers.
+    let discussions =
+        format!("/api/v4/projects/{}/merge_requests/1/discussions", urlencoding::encode(PROJECT));
+    assert_eq!(host.count(&discussions), 1, "the first load");
 
     // Three other pull requests push the first one out of the open pages.
     for number in 2..=4 {
@@ -162,20 +165,18 @@ fn overview_tab_revisit_paints_the_known_detail_even_after_it_was_dropped() {
         });
     }
     pump(&mut harness, REVISIT_FRESH.as_secs_f64() + 5.0);
-    host.publish(5, Duration::from_millis(1500));
+    host.publish(5);
+    host.answers.close();
     open(&mut harness, 1);
     harness.step();
     assert!(has(&harness, "Change 1"), "the dropped page starts from the page cache: no skeleton");
     assert!(has(&harness, "Updating…"));
+    host.answers.open();
     wait_until_unsettled(&mut harness, "the refreshed detail", |harness| {
         has(harness, "Change 1 (edited)")
     });
     pump(&mut harness, 2.0);
-    assert_eq!(
-        host.count(&detail),
-        after_first * 2,
-        "one refresh: the same requests as the first load, once"
-    );
+    assert_eq!(host.count(&discussions), 2, "one refresh");
 }
 
 #[test]
@@ -476,7 +477,8 @@ fn list_header_is_one_row_at_wide_and_narrow_widths() {
     pump(&mut harness, 0.5);
     let card = || "Mock GitLab, 4 pull requests, expanded";
     let before = harness.get_by_label_contains(card()).rect();
-    host.publish(4, Duration::from_millis(1500));
+    host.publish(4);
+    host.answers.close();
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
     harness.run_steps(3);
     assert!(has(&harness, "Pull requests: Checking…"));
@@ -485,6 +487,7 @@ fn list_header_is_one_row_at_wide_and_narrow_widths() {
         before,
         "the list does not move while checking, and the card says it checks"
     );
+    host.answers.open();
     wait_until_unsettled(&mut harness, "the refresh to end", |harness| !has(harness, "Checking…"));
 
     // A repository filter loads that repository's own list; one the host does not know says so,
@@ -573,6 +576,8 @@ fn selected_tab(harness: &Harness<'_, ReviewApp>) -> String {
 struct GitLabGroup {
     host: MockHost,
     state: Arc<HostState>,
+    /// Keeps every API answer while closed.
+    answers: Arc<PathHold>,
 }
 
 #[derive(Default)]
@@ -581,18 +586,18 @@ struct HostState {
     hits: Mutex<Vec<(String, String)>>,
     count: AtomicUsize,
     edited: AtomicUsize,
-    delay_ms: AtomicUsize,
 }
 
 impl GitLabGroup {
     fn start(count: usize) -> Self {
         let state = Arc::new(HostState::default());
         state.count.store(count, Ordering::SeqCst);
-        let host = MockHost::start(|base_url| Responder {
-            state: state.clone(),
-            base_url: base_url.to_owned(),
-        });
-        Self { host, state }
+        let answers = PathHold::new(|path| path.starts_with("/api/"));
+        let host = MockHost::relayed(
+            |base_url| Responder { state: state.clone(), base_url: base_url.to_owned() },
+            answers.clone(),
+        );
+        Self { host, state, answers }
     }
 
     fn connection(&self, id: &str, name: &str) -> Connection {
@@ -614,11 +619,10 @@ impl GitLabGroup {
         start_app(&self.paths(scratch, id))
     }
 
-    /// From now on the host lists `count` merge requests, titles edited, answering after `delay`.
-    fn publish(&self, count: usize, delay: Duration) {
+    /// From now on the host lists `count` merge requests, titles edited.
+    fn publish(&self, count: usize) {
         self.state.count.store(count, Ordering::SeqCst);
         self.state.edited.store(1, Ordering::SeqCst);
-        self.state.delay_ms.store(delay.as_millis() as usize, Ordering::SeqCst);
     }
 
     /// The requests to `request_path`, reads and writes.
@@ -648,9 +652,9 @@ impl Respond for Responder {
         let path = request.url.path().to_owned();
         let hit = (request.method.to_string(), path.clone());
         self.state.hits.lock().unwrap_or_else(PoisonError::into_inner).push(hit);
+        cv_testkit::signal::notify();
         let count = self.state.count.load(Ordering::SeqCst) as u64;
         let edited = self.state.edited.load(Ordering::SeqCst) == 1;
-        let delay = Duration::from_millis(self.state.delay_ms.load(Ordering::SeqCst) as u64);
         let project = format!("/api/v4/projects/{}", urlencoding::encode(PROJECT));
         let body = if path == LISTING || path == MINE {
             Value::Array((1..=count).rev().map(|iid| self.merge_request(iid, false)).collect())
@@ -679,7 +683,7 @@ impl Respond for Responder {
         } else {
             return ResponseTemplate::new(404).set_body_json(json!({ "message": "404 Not Found" }));
         };
-        ResponseTemplate::new(200).set_body_json(body).set_delay(delay)
+        ResponseTemplate::new(200).set_body_json(body)
     }
 }
 

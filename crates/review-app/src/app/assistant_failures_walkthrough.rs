@@ -5,7 +5,7 @@
 //! folder, never in the checkout. The blocks about the checkout's configuration are in
 //! [`checkout_config`]. No real CLI, no network.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use egui::Role;
 use egui_kittest::Harness;
@@ -17,7 +17,7 @@ use super::assistant_script::{
     answer_text, ask, install_claude, install_codex, models, wait_for_prompts, wait_for_session,
 };
 use super::github_mock::{GitHubHost, open_pull_request};
-use super::walkthrough::{app, has, press_button, pump, type_into, wait_until};
+use super::walkthrough::{app, has, press_button, pump_in_flight, type_into, wait_until};
 use cv_services::agents::{FakeCli, FakeTerminal, account_dir};
 use cv_testkit::ScratchDir;
 
@@ -57,10 +57,11 @@ fn asked(harness: &mut Harness<'_, ReviewApp>) -> (SessionConfig, FakeAgent) {
 fn a_usage_limit_moves_the_question_to_the_other_agent() {
     let (mut harness, _host, _scratch) = opened("assistant-failures-limit", true, None);
     let (_, agent) = asked(&mut harness);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let limit = AgentError::UsageLimit {
         kind: AgentKind::Claude,
-        resets_at: Some(now + 2 * 3_600 + 30),
+        resets_at: Some(review_core::clock::unix_seconds_ahead(Duration::from_secs(
+            2 * 3_600 + 30,
+        ))),
         message: "You've hit your limit".into(),
     };
     agent.emit(AgentEvent::Failed(limit));
@@ -133,7 +134,8 @@ fn stopped_then_followed_up(harness: &mut Harness<'_, ReviewApp>) -> (SessionCon
     agent.emit(AgentEvent::Text("It renames".into()));
     wait_until(harness, "the streaming answer", |harness| has(harness, "It renames"));
     press_button(harness, "Stop");
-    pump(harness, 10.5);
+    // The agent never ends the turn, so its work stays in flight.
+    pump_in_flight(harness, 10.5);
     wait_until(harness, "the stopped turn", |harness| {
         has(harness, "Stopped.") && harness.query_by_role_and_label(Role::Button, "Ask").is_some()
     });

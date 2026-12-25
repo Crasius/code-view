@@ -59,6 +59,7 @@ impl Units {
 impl Script for Units {
     async fn load_unit(&self, request: &UnitRequest) -> review_core::Result<UnitRows> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.unit.id.to_string());
+        cv_testkit::signal::notify();
         let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner).clone();
         answers.answer(request).await
     }
@@ -799,11 +800,7 @@ fn a_low_quota_of_one_connection_does_not_hold_anothers_kept_list() {
         let (low, high) = (answers(), answers());
         let mut rig = Rig::new(&dir, &[("low", &low), ("high", &high)]);
         let server = runtime.block_on(MockServer::start());
-        let reset = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("after the epoch")
-            .as_secs()
-            + 3_000;
+        let reset = review_core::clock::unix_seconds_ahead(Duration::from_mins(50));
         for (path, limit, remaining) in [("/low", 60, 10), ("/high", 5_000, 4_900)] {
             let answer = ResponseTemplate::new(200)
                 .insert_header("x-ratelimit-limit", limit.to_string())

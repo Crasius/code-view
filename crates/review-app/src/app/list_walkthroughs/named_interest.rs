@@ -80,8 +80,8 @@ fn says_loading(harness: &Harness<'_, ReviewApp>, name: &str) -> bool {
 
 /// Ten owners with a repository each on GitHub, nine of them starred, their listings held until
 /// the request gate's six slots are full and three more wait in the gate. The owner picks the
-/// tenth repository in the repository filter: its listing is the first list request after the
-/// pick, ahead of the starred listings queued before it, as soon as one slot frees, and its rows
+/// tenth repository in the repository filter: its listing is the gate's first list request after
+/// the pick, ahead of the starred listings queued before it, as soon as one slot frees, and its rows
 /// show while the rest is held. The gate's aging is switched off for the host
 /// (`review_core::http::set_aging`): the order of classes is asserted, and a run suspended past the
 /// aging (10 s of real time) would let the oldest starred listing take the slot.
@@ -119,14 +119,16 @@ fn a_repository_filter_loads_that_repository_first() {
     wait_until_unsettled(&mut harness, "the filter's listing queued in the gate", |_| {
         queued(Class::User) == 1
     });
-    // The own rows' checks may still reach the host: only list requests count.
-    let held = log.of_kinds("filter", &GITHUB_LISTS);
+    // The own rows' checks and the overview's searches may still reach the host: they pass
+    // GraphQL's gate, not the full one. Only the REST gate's list requests count.
+    let gated = &GITHUB_LISTS[1..];
+    let held = log.of_kinds("filter", gated);
     assert!(held.is_empty(), "the gate's slots are full: {log}");
     listings.release_one();
     wait_until_unsettled(&mut harness, "the filtered repository's rows", |harness| {
         has(harness, &label(filtered, 2)) && has(harness, &label(filtered, 1))
     });
-    let lists = log.of_kinds("filter", &GITHUB_LISTS);
+    let lists = log.of_kinds("filter", gated);
     let first = lists.first().map(|entry| entry.path.clone()).unwrap_or_default();
     assert_eq!(first, format!("/api/v3/repos/{filtered}/pulls"), "the filter's first: {log}");
     assert!(listings.waiting() >= 5, "the rest is held: {log}");

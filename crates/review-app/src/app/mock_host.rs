@@ -8,10 +8,29 @@
 //! [`super::github_mock::GitHubHost`] keeps its own start on its shared runtime.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use wiremock::{Mock, MockServer, Respond};
+use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
 
 use super::relay::{Hold, Relay};
+
+/// The delay of an answer a test never gets to see, for `ResponseTemplate::set_delay`: no test
+/// runs for a day, so the request stays in flight until the app or the server goes.
+pub(super) const NEVER: Duration = Duration::from_hours(24);
+
+/// Gives the test signal when a request reaches the server, before any mock answers it, and
+/// matches none: a wait for a request looks again exactly then. Mount it first, at the highest
+/// priority. The server lists the request by then, and holds its lock until the answer is chosen.
+pub(super) fn announce_requests() -> Mock {
+    struct Announces;
+    impl wiremock::Match for Announces {
+        fn matches(&self, _request: &wiremock::Request) -> bool {
+            cv_testkit::signal::notify();
+            false
+        }
+    }
+    Mock::given(Announces).respond_with(ResponseTemplate::new(500)).with_priority(1)
+}
 
 /// A wiremock server on a runtime of its own that answers every request through the responder
 /// [`MockHost::start`] built, unless a mock [`MockHost::mount`]ed later matches; its origin starts
@@ -58,7 +77,10 @@ impl MockHost {
         let fallback = Mock::given(wiremock::matchers::any())
             .respond_with(responder(&origin))
             .with_priority(u8::MAX);
-        runtime.block_on(fallback.mount(&server));
+        runtime.block_on(async {
+            announce_requests().mount(&server).await;
+            fallback.mount(&server).await;
+        });
         Self { relay, server, runtime }
     }
 
