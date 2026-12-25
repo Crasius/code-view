@@ -1,6 +1,6 @@
 //! Clipping audit: the real app walks every screen and major state with deliberately long data
 //! (organization, repository, branch and file names, titles, job and stage names, many labels and
-//! reviewers, 1,000 changed files, a 100,000-line file) and [`super::clip_check`] inspects each
+//! reviewers, 3,000 changed files, a 100,000-line file) and [`super::clip_check`] inspects each
 //! state at 960, 1280 and 1920 points wide, at 1x and 2x pixels per point, and in a short window
 //! (960 × 540 at 2x, a minimum-size window at a zoom above 100 %); the list of the user's pull
 //! requests, with its empty Favorites card, also at 720 points (a 960-pixel window at 133 %
@@ -24,11 +24,11 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::listing::ListAsk;
 use review_core::{
-    Capabilities, Connection, GitRemote, ItemKind, ItemRef, Label, LinkedItem, LinkedState,
-    MergePolicy, MergeStrategy, PipelineAttempt, PipelineJob, PipelineRun, ProviderError,
-    ProviderKind, PullRequestDetail, PullRequestSummary, RerunAction, RerunKind, Result,
-    ReviewThread, ReviewVote, Reviewer, RunStatus, ThreadAnchor, ThreadComment, ThreadOrigin,
-    ThreadStatus, Timestamp, UserIdentity,
+    Capabilities, Connection, DiffStat, GitRemote, ItemKind, ItemRef, Label, LinkedItem,
+    LinkedState, MergePolicy, MergeStrategy, PipelineAttempt, PipelineJob, PipelineRun,
+    ProviderError, ProviderKind, PullRequestDetail, PullRequestSummary, RerunAction, RerunKind,
+    Result, ReviewThread, ReviewVote, Reviewer, RunStatus, ThreadAnchor, ThreadComment,
+    ThreadOrigin, ThreadStatus, Timestamp, UserIdentity,
 };
 use review_store::{AppPaths, AssistantChats, Chat, ChatTurn, DiffLayout, TurnEnd, chats_dir};
 use time::macros::datetime;
@@ -70,8 +70,12 @@ const LARGE_PATH: &str =
     "data/fixtures/invoices/fabrikam-logistics-invoices-large-regression-fixture.csv";
 const IMAGE_PATH: &str =
     "assets/brand/fabrikam-logistics-logo-with-an-unusually-long-file-name-for-the-preview.png";
-/// Enough for counts of four digits; each costs the app's line counting two downloaded blobs.
-const GENERATED: usize = 1_000;
+const GENERATED: usize = 3_000;
+/// The pull requests in each list.
+const LISTED: usize = 24;
+/// The first rows of a list, counted from git: as many as the app counts at once
+/// (`cv_services::diff_stats`, `MAX_RUNNING`).
+const COUNTED: usize = 4;
 const LARGE_LINES: usize = 100_000;
 const RUN: &str =
     "Fabrikam Logistics Service - Build, Test and Publish Container Images #20261019.47";
@@ -851,12 +855,23 @@ fn wait_for_focus_mode(harness: &mut Harness<'_, ReviewApp>) {
     wait_for_rest(harness);
 }
 
-/// Until every row on screen shows its counted lines. Each row counts them from git on its own, and
-/// a count that lands while the audit hovers a row's cut text moves the row under the pointer.
+/// Waits until every row on screen shows its counted lines: a count that lands while the audit
+/// hovers a row's cut text moves the row under the pointer. Those of the first [`COUNTED`] rows come
+/// from git and must be the ones the other rows list.
 fn wait_for_line_counts(harness: &mut Harness<'_, ReviewApp>) {
     wait_until(harness, "the rows' line counts", |harness| {
         harness.query_all_by_label_contains("Counting the lines of").next().is_none()
     });
+    let counted: Vec<_> = harness
+        .query_all_by(|_| true)
+        .filter_map(|node| node.accesskit_node().value())
+        .filter(|text| text.contains(" lines changed in "))
+        .collect();
+    assert!(counted.len() > COUNTED, "counted and listed rows are on screen: {counted:?}");
+    assert!(
+        counted.windows(2).all(|pair| pair[0] == pair[1]),
+        "git counts the lines the other rows list: {counted:?}"
+    );
 }
 
 /// Waits until no node on screen moved from one frame to the next: the state an audit inspects.
@@ -887,7 +902,7 @@ fn handler(changed: bool) -> String {
 }
 
 /// A repository whose feature branch changes the handler twice, a README, an image, a
-/// 100,000-line fixture and 1,000 generated clients.
+/// 100,000-line fixture and 3,000 generated clients.
 fn create_origin(origin: &Path) -> Fixture {
     let client = |index: usize, version: usize| {
         format!(
@@ -1072,6 +1087,20 @@ fn reviewers() -> Vec<Reviewer> {
             false,
         ),
     ]
+}
+
+/// Row `index` of a list. All rows share the fixture's comparison, so only the first [`COUNTED`]
+/// leave their lines to the count from git; the others list the same numbers ([`changes`]). Every
+/// row counting for itself read the 3,004 files once per row.
+fn listed(repository_key: &str, index: usize) -> PullRequestSummary {
+    let diff_stat = if index < COUNTED { DiffStat::default() } else { changes() };
+    PullRequestSummary { diff_stat, ..summary(NUMBER - index as u64 * 37, repository_key, index) }
+}
+
+/// What the fixture's feature branch changes ([`create_origin`]); [`wait_for_line_counts`] holds
+/// it against the count from git.
+fn changes() -> DiffStat {
+    DiffStat::new(103_174, 3_168, 3_004)
 }
 
 fn summary(number: u64, repository_key: &str, index: usize) -> PullRequestSummary {
@@ -1433,9 +1462,7 @@ impl Script for ClipAuditScript {
             EMPTY | ANONYMOUS => Ok(Vec::new()),
             _ => {
                 let repository = ask.repository.as_deref().unwrap_or(REPOSITORY);
-                Ok((0..24)
-                    .map(|index| summary(NUMBER - index as u64 * 37, repository, index))
-                    .collect())
+                Ok((0..LISTED).map(|index| listed(repository, index)).collect())
             }
         }
     }
@@ -1447,10 +1474,7 @@ impl Script for ClipAuditScript {
             summary,
             description: DESCRIPTION.to_owned(),
             target_sha: self.fixture.target.clone(),
-            // Only the walked pull request has the large change: the list counts every row on
-            // screen from git.
-            head_sha: if number == NUMBER { &self.fixture.head } else { &self.fixture.first }
-                .clone(),
+            head_sha: self.fixture.head.clone(),
             git_fetch_refs: vec!["refs/heads/feature".to_owned(), "refs/heads/main".to_owned()],
             ..samples::detail(repo, number)
         })
