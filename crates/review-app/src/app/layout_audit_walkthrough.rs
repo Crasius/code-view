@@ -15,6 +15,7 @@
 //! the pull requests.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
@@ -25,11 +26,11 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::listing::ListAsk;
 use review_core::{
-    Capabilities, Connection, GitRemote, ItemKind, ItemRef, Label, LinkedItem, LinkedState,
-    MergePolicy, MergeStrategy, PipelineAttempt, PipelineJob, PipelineRun, ProviderError,
-    ProviderKind, PullRequestDetail, PullRequestSummary, RerunAction, RerunKind, Result,
-    ReviewThread, ReviewVote, Reviewer, RunStatus, ThreadAnchor, ThreadComment, ThreadOrigin,
-    ThreadStatus, Timestamp, UserIdentity,
+    Capabilities, Connection, DiffStat, GitRemote, ItemKind, ItemRef, Label, LinkedItem,
+    LinkedState, MergePolicy, MergeStrategy, PipelineAttempt, PipelineJob, PipelineRun,
+    ProviderError, ProviderKind, PullRequestDetail, PullRequestSummary, RerunAction, RerunKind,
+    Result, ReviewThread, ReviewVote, Reviewer, RunStatus, ThreadAnchor, ThreadComment,
+    ThreadOrigin, ThreadStatus, Timestamp, UserIdentity,
 };
 use review_store::{AppPaths, AssistantChats, Chat, ChatTurn, DiffLayout, TurnEnd, chats_dir};
 use time::macros::datetime;
@@ -46,7 +47,7 @@ use cv_pr_diff::find::bar::last_bar as last_find_bar;
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_shell::focus_mode::EXIT_HINT;
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{Clicks, ScratchDir, git, samples};
+use cv_testkit::{Clicks, ScratchDir, fast_import, git_in, samples};
 
 const CONNECTION: &str = "clip-audit";
 /// The same host without a token: its stage cards offer to add one.
@@ -70,6 +71,11 @@ const LARGE_PATH: &str =
 const IMAGE_PATH: &str =
     "assets/brand/fabrikam-logistics-logo-with-an-unusually-long-file-name-for-the-preview.png";
 const GENERATED: usize = 3_000;
+/// The pull requests in each list.
+const LISTED: usize = 24;
+/// The first rows of a list, counted from git: as many as the app counts at once
+/// (`cv_services::diff_stats`, `MAX_RUNNING`).
+const COUNTED: usize = 4;
 const LARGE_LINES: usize = 100_000;
 const RUN: &str =
     "Fabrikam Logistics Service - Build, Test and Publish Container Images #20261019.47";
@@ -104,7 +110,7 @@ struct Fixture {
 #[test]
 fn every_screen_keeps_its_text_and_controls_inside() {
     let scratch = ScratchDir::new("clip-audit");
-    let fixture = create_origin(&scratch.path().join("origin"));
+    let fixture = create_origin(&scratch.path().join("origin.git"));
     let paths = saved_paths(&scratch, &connections());
     keep_older_conversation(&paths, EMPTY);
     let mut audit = Audit { harness: harness(paths, fixture), findings: Vec::new() };
@@ -794,16 +800,27 @@ fn wait_for_focus_mode(harness: &mut Harness<'_, ReviewApp>) {
     wait_for_rest(harness);
 }
 
-/// Waits until no node on screen moved from one frame to the next: the state an audit inspects.
-/// Background work may still run (a mirror that never finishes preparing).
-/// Until every row on screen shows its counted lines. Each row counts them from git on its own, and
-/// a count that lands while the audit hovers a row's cut text moves the row under the pointer.
+/// Waits until every row on screen shows its counted lines: a count that lands while the audit
+/// hovers a row's cut text moves the row under the pointer. Those of the first [`COUNTED`] rows come
+/// from git and must be the ones the other rows list.
 fn wait_for_line_counts(harness: &mut Harness<'_, ReviewApp>) {
     wait_until(harness, "the rows' line counts", |harness| {
         harness.query_all_by_label_contains("Counting the lines of").next().is_none()
     });
+    let counted: Vec<_> = harness
+        .query_all_by(|_| true)
+        .filter_map(|node| node.accesskit_node().value())
+        .filter(|text| text.contains(" lines changed in "))
+        .collect();
+    assert!(counted.len() > COUNTED, "counted and listed rows are on screen: {counted:?}");
+    assert!(
+        counted.windows(2).all(|pair| pair[0] == pair[1]),
+        "git counts the lines the other rows list: {counted:?}"
+    );
 }
 
+/// Waits until no node on screen moved from one frame to the next: the state an audit inspects.
+/// Background work may still run (a mirror that never finishes preparing).
 fn wait_for_rest(harness: &mut Harness<'_, ReviewApp>) {
     wait_until_still(harness, "the screen", |harness| {
         let rects: Vec<_> = harness
@@ -812,12 +829,6 @@ fn wait_for_rest(harness: &mut Harness<'_, ReviewApp>) {
             .collect();
         Some(rects)
     });
-}
-
-fn write(root: &Path, path: &str, bytes: &[u8]) {
-    let full = root.join(path);
-    std::fs::create_dir_all(full.parent().expect("a folder")).expect("file folder");
-    std::fs::write(full, bytes).expect("file");
 }
 
 /// The long handler, every ninth line changed, some lines far wider than any pane.
@@ -835,49 +846,36 @@ fn handler(changed: bool) -> String {
         .collect()
 }
 
-/// A repository whose feature branch changes the handler twice, a README, an image, a
-/// 100,000-line fixture and 3,000 generated clients.
-fn create_origin(origin: &Path) -> Fixture {
-    std::fs::create_dir_all(origin).expect("origin folder");
-    git(origin, &["init", "-q", "-b", "main"]);
-    cv_testkit::serve_partial_clones(origin);
-    write(origin, LONG_PATH, handler(false).as_bytes());
+/// A bare repository whose feature branch changes the handler twice, a README, an image, a
+/// 100,000-line fixture and 3,000 generated clients. Written as one pack (`fast_import`): as files
+/// added with git it took 35 s instead of 0.6 s (seen 2026-12-25, local).
+fn create_origin(git_dir: &Path) -> Fixture {
+    git_in(None, &["init", "--bare", "--quiet", "-b", "main", &git_dir.display().to_string()]);
+    cv_testkit::serve_partial_clones(git_dir);
     let readme = "# Fabrikam Logistics\n\nIssues invoices for every charge.\n\n## Usage\n\nCall `Orchestrator.Start()` once.\n";
-    write(origin, "README.md", readme.as_bytes());
-    let mut logo = Vec::new();
-    image::RgbaImage::from_pixel(48, 48, image::Rgba([40, 90, 200, 255]))
-        .write_to(&mut std::io::Cursor::new(&mut logo), image::ImageFormat::Png)
-        .expect("encode the logo");
-    write(origin, IMAGE_PATH, &logo);
-    let client = |index: usize, version: usize| {
-        format!(
-            "namespace Generated.Clients;\n\npublic sealed partial class FabrikamLogisticsClient{index} {{ public const int Version = {version}; }}\n"
-        )
+    let clients = |version: usize| {
+        (0..GENERATED).map(move |index| {
+            let client = format!(
+                "namespace Generated.Clients;\n\npublic sealed partial class FabrikamLogisticsClient{index} {{ public const int Version = {version}; }}\n"
+            );
+            (generated_path(index), client.into_bytes())
+        })
     };
-    for index in 0..GENERATED {
-        write(origin, &generated_path(index), client(index, 1).as_bytes());
-    }
-    git(origin, &["add", "-A"]);
-    git(origin, &["commit", "-q", "-m", "Add the downloads orchestrator"]);
-    let target = git(origin, &["rev-parse", "HEAD"]);
+    let mut target = vec![
+        (LONG_PATH.to_owned(), handler(false).into_bytes()),
+        ("README.md".to_owned(), readme.as_bytes().to_vec()),
+        (IMAGE_PATH.to_owned(), logo([40, 90, 200, 255])),
+    ];
+    target.extend(clients(1));
 
-    git(origin, &["switch", "-q", "-c", "feature"]);
-    write(
-        origin,
-        LONG_PATH,
-        handler(true).replace("ExecuteAsync(order, 40)", "ExecuteAsync(order, 41)").as_bytes(),
-    );
-    git(origin, &["commit", "-q", "-am", "Issue an invoice for every successful charge"]);
-    let first = git(origin, &["rev-parse", "HEAD"]);
-    write(origin, LONG_PATH, handler(true).as_bytes());
+    let first = handler(true).replace("ExecuteAsync(order, 40)", "ExecuteAsync(order, 41)");
+    let first = vec![(LONG_PATH.to_owned(), first.into_bytes())];
+
     let readme =
         readme.replace("every charge", "every successful charge, keyed by (PackageId, DepotId)");
-    write(origin, "README.md", format!("{readme}\n## Invoices\n\n| Field | Meaning |\n| --- | --- |\n| PackageId | The package bought |\n").as_bytes());
-    let mut logo = Vec::new();
-    image::RgbaImage::from_pixel(48, 48, image::Rgba([220, 120, 30, 255]))
-        .write_to(&mut std::io::Cursor::new(&mut logo), image::ImageFormat::Png)
-        .expect("encode the logo");
-    write(origin, IMAGE_PATH, &logo);
+    let readme = format!(
+        "{readme}\n## Invoices\n\n| Field | Meaning |\n| --- | --- |\n| PackageId | The package bought |\n"
+    );
     let large = (0..LARGE_LINES).fold(String::new(), |mut text, index| {
         writeln!(
             text,
@@ -890,22 +888,59 @@ fn create_origin(origin: &Path) -> Fixture {
         .unwrap();
         text
     });
-    write(origin, LARGE_PATH, large.as_bytes());
-    for index in 0..GENERATED {
-        write(origin, &generated_path(index), client(index, 2).as_bytes());
-    }
-    git(origin, &["add", "-A"]);
-    git(
-        origin,
-        &[
-            "commit",
-            "-q",
-            "-m",
+    let mut head = vec![
+        (LONG_PATH.to_owned(), handler(true).into_bytes()),
+        ("README.md".to_owned(), readme.into_bytes()),
+        (IMAGE_PATH.to_owned(), logo([220, 120, 30, 255])),
+        (LARGE_PATH.to_owned(), large.into_bytes()),
+    ];
+    head.extend(clients(2));
+
+    // On `main`, then on `feature`, each commit the parent of the next.
+    let commits = [
+        ("main", "Add the downloads orchestrator", target),
+        ("feature", "Issue an invoice for every successful charge", first),
+        (
+            "feature",
             "Keep the composition keyed by (PackageId, DepotId) end to end across the downloads orchestrator and its generated clients",
-        ],
-    );
-    let head = git(origin, &["rev-parse", "HEAD"]);
-    Fixture { clone_url: cv_testkit::file_url(origin), target, first, head }
+            head,
+        ),
+    ];
+    let now = Timestamp::now_utc().unix_timestamp();
+    let mut stream = Vec::new();
+    for (index, (branch, message, files)) in commits.into_iter().enumerate() {
+        let (mark, length) = (index + 1, message.len());
+        write!(
+            stream,
+            "commit refs/heads/{branch}\nmark :{mark}\ncommitter Test <test@example.org> {now} +0000\ndata {length}\n{message}\n"
+        )
+        .unwrap();
+        if index > 0 {
+            writeln!(stream, "from :{index}").unwrap();
+        }
+        for (path, content) in files {
+            write!(stream, "M 100644 inline {path}\ndata {}\n", content.len()).unwrap();
+            stream.extend_from_slice(&content);
+            stream.push(b'\n');
+        }
+    }
+    fast_import(git_dir, &stream);
+    let commit = |name: &str| git_in(Some(git_dir), &["rev-parse", name]);
+    Fixture {
+        clone_url: cv_testkit::file_url(git_dir),
+        target: commit("refs/heads/main"),
+        first: commit("refs/heads/feature~1"),
+        head: commit("refs/heads/feature"),
+    }
+}
+
+/// A 48-pixel square of one colour as a PNG.
+fn logo(colour: [u8; 4]) -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(48, 48, image::Rgba(colour))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode the logo");
+    png
 }
 
 fn generated_path(index: usize) -> String {
@@ -1028,6 +1063,20 @@ fn reviewers() -> Vec<Reviewer> {
             false,
         ),
     ]
+}
+
+/// Row `index` of a list. All rows share the fixture's comparison, so only the first [`COUNTED`]
+/// leave their lines to the count from git; the others list the same numbers ([`changes`]). Every
+/// row counting for itself read the 3,004 files once per row.
+fn listed(repository_key: &str, index: usize) -> PullRequestSummary {
+    let diff_stat = if index < COUNTED { DiffStat::default() } else { changes() };
+    PullRequestSummary { diff_stat, ..summary(NUMBER - index as u64 * 37, repository_key, index) }
+}
+
+/// What the fixture's feature branch changes ([`create_origin`]); [`wait_for_line_counts`] holds
+/// it against the count from git.
+fn changes() -> DiffStat {
+    DiffStat::new(103_174, 3_168, 3_004)
 }
 
 fn summary(number: u64, repository_key: &str, index: usize) -> PullRequestSummary {
@@ -1389,9 +1438,7 @@ impl Script for ClipAuditScript {
             EMPTY | ANONYMOUS => Ok(Vec::new()),
             _ => {
                 let repository = ask.repository.as_deref().unwrap_or(REPOSITORY);
-                Ok((0..24)
-                    .map(|index| summary(NUMBER - index as u64 * 37, repository, index))
-                    .collect())
+                Ok((0..LISTED).map(|index| listed(repository, index)).collect())
             }
         }
     }
