@@ -80,9 +80,7 @@ pub(crate) struct World {
     pub sso_blocked: BTreeSet<String>,
     /// Repositories that were deleted or that the token lost: their listings answer 404.
     pub gone: BTreeSet<String>,
-    /// The update time of the generated world's newest pull request: the wall clock's minute
-    /// when the world was made, so the app (which reads the real wall time) sees fresh rows
-    /// whatever the date.
+    /// The first minute of the app's simulated clock.
     pub newest: WallTime,
     /// The newest activity so far; each mutation moves it on.
     activity: WallTime,
@@ -94,7 +92,7 @@ impl World {
     /// request `i` minutes before [`Self::newest`], now floored to the minute; each row asks the
     /// next author in [`samples::AUTHORS`] to review it, so Ada reviews the rows Edsger wrote.
     pub(crate) fn generated(owners: usize, repositories: usize, pull_requests: usize) -> Self {
-        let newest = now();
+        let newest = cv_testkit::clock::APP_START;
         let newest = WallTime::from_unix_millis(
             newest.unix_millis() - newest.unix_millis().rem_euclid(MINUTE_MILLIS),
         );
@@ -206,21 +204,16 @@ impl World {
         row.summary.updated_at = Some(at);
     }
 
-    /// Moves the activity on by [`MUTATION_STEP`], at least to now, and returns it: a mutated row
+    /// Moves the activity on by [`MUTATION_STEP`] and returns it: a mutated row
     /// is newer than any time the app listed at before, so a listing by update time names it first.
     fn touch(&mut self) -> OffsetDateTime {
-        self.activity = self.activity.plus(MUTATION_STEP).max(now());
+        self.activity = self.activity.plus(MUTATION_STEP);
         self.activity.to_date_time().expect("a time in range")
     }
 }
 
 /// Milliseconds in a minute, the grain of [`World::newest`].
 const MINUTE_MILLIS: i64 = 60_000;
-
-/// Now on the wall clock, the clock the app dates its lists by.
-fn now() -> WallTime {
-    WallTime::from_system_time(clock::system_now())
-}
 
 /// A person's id on both hosts: their place in [`samples::AUTHORS`] from 1; 0 for anyone else.
 pub(crate) fn id_of(login: &str) -> u64 {
@@ -255,23 +248,23 @@ pub(crate) enum LimitAnswer {
 }
 
 impl LimitAnswer {
-    fn answer(self) -> ResponseTemplate {
+    fn answer(self, now: u64) -> ResponseTemplate {
         match self {
             Self::GitHubPrimary { status, reset_in, resource } => {
-                spent_quota(ResponseTemplate::new(status), reset_in, resource)
+                spent_quota(ResponseTemplate::new(status), now + reset_in.as_secs(), resource)
                     .set_body_json(json!({ "message": "API rate limit exceeded" }))
             }
             Self::GitHubSecondary { status, retry_after } => ResponseTemplate::new(status)
                 .insert_header("retry-after", retry_after.as_secs().to_string())
                 .set_body_json(json!({ "message": "You have exceeded a secondary rate limit." })),
             Self::GraphQlRateLimited { reset_in } => {
-                spent_quota(ResponseTemplate::new(200), reset_in, "graphql").set_body_json(json!({
+                spent_quota(ResponseTemplate::new(200), now + reset_in.as_secs(), "graphql").set_body_json(json!({
                     "data": null,
                     "errors": [{ "type": "RATE_LIMITED", "message": "API rate limit exceeded" }]
                 }))
             }
             Self::GitLab { retry_after } => {
-                let reset = clock::unix_seconds_ahead(retry_after);
+                let reset = now + retry_after.as_secs();
                 let reset_time = i64::try_from(reset)
                     .ok()
                     .and_then(|reset| OffsetDateTime::from_unix_timestamp(reset).ok())
@@ -292,7 +285,7 @@ impl LimitAnswer {
                 .insert_header("X-RateLimit-Resource", "Core")
                 .insert_header("X-RateLimit-Limit", "200")
                 .insert_header("X-RateLimit-Remaining", "0")
-                .insert_header("X-RateLimit-Reset", clock::unix_seconds_ahead(retry_after).to_string())
+                .insert_header("X-RateLimit-Reset", (now + retry_after.as_secs()).to_string())
                 .set_body_json(json!({ "message": "TF400733: The request has been canceled: Request was blocked due to exceeding usage of resource 'Core'." })),
         }
     }
@@ -308,21 +301,21 @@ struct GitLabQuota {
 }
 
 impl GitLabQuota {
-    fn on(self, answer: ResponseTemplate) -> ResponseTemplate {
+    fn on(self, answer: ResponseTemplate, now: u64) -> ResponseTemplate {
         answer
             .insert_header("RateLimit-Limit", self.limit.to_string())
             .insert_header("RateLimit-Remaining", self.remaining.to_string())
-            .insert_header("RateLimit-Reset", clock::unix_seconds_ahead(self.reset_in).to_string())
+            .insert_header("RateLimit-Reset", (now + self.reset_in.as_secs()).to_string())
     }
 }
 
-/// GitHub's headers of a spent `resource` quota that resets `reset_in` from now.
-fn spent_quota(answer: ResponseTemplate, reset_in: Duration, resource: &str) -> ResponseTemplate {
+/// GitHub's headers of a spent `resource` quota that resets at `reset`.
+fn spent_quota(answer: ResponseTemplate, reset: u64, resource: &str) -> ResponseTemplate {
     answer
         .insert_header("x-ratelimit-limit", "5000")
         .insert_header("x-ratelimit-used", "5000")
         .insert_header("x-ratelimit-remaining", "0")
-        .insert_header("x-ratelimit-reset", clock::unix_seconds_ahead(reset_in).to_string())
+        .insert_header("x-ratelimit-reset", reset.to_string())
         .insert_header("x-ratelimit-resource", resource)
 }
 
@@ -341,6 +334,7 @@ struct Rule {
 
 #[derive(Default)]
 struct Rules {
+    quota_time: Option<u64>,
     answers: Vec<Rule>,
     /// (pattern, quota), the newest first.
     quotas: Vec<(String, GitLabQuota)>,
@@ -438,7 +432,7 @@ impl Script {
     ) -> ResponseTemplate {
         let method = ask.request.method.as_str();
         self.log.record(method, ask.path, ask.query_text(), unit);
-        let (ruled, quota) = {
+        let (ruled, quota, quota_time) = {
             let mut rules = self.rules();
             let ruled = rules
                 .answers
@@ -450,16 +444,17 @@ impl Script {
                 });
             let named = |pattern: &String| matches(pattern, ask.path, unit);
             let quota = rules.quotas.iter().find(|(pattern, _)| named(pattern)).map(|rule| rule.1);
-            (ruled, quota)
+            (ruled, quota, rules.quota_time)
         };
+        let now = || quota_time.unwrap_or_else(|| clock::unix_seconds_ahead(Duration::ZERO));
         match ruled {
             Some(Ruled::Fail(status)) => ResponseTemplate::new(status)
                 .set_body_json(json!({ "message": format!("{status} scripted failure") })),
-            Some(Ruled::Limit(limit)) => limit.answer(),
+            Some(Ruled::Limit(limit)) => limit.answer(now()),
             None => {
                 let answer = answer(&self.world());
                 match quota {
-                    Some(quota) => quota.on(answer),
+                    Some(quota) => quota.on(answer, now()),
                     None => answer,
                 }
             }
@@ -468,6 +463,11 @@ impl Script {
 
     fn add_rule(&self, pattern: &str, answer: Ruled, left: usize) {
         self.rules().answers.push(Rule { pattern: pattern.to_owned(), answer, left });
+    }
+
+    /// Pin the response date when checking the headers without a live HTTP budget.
+    pub(crate) fn set_quota_time(&self, seconds: u64) {
+        self.rules().quota_time = Some(seconds);
     }
 
     fn rules(&self) -> MutexGuard<'_, Rules> {

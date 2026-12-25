@@ -86,10 +86,10 @@ fn motion_install_lines(source: &Source) -> Vec<usize> {
 /// `module::function` pairs that read a clock or sleep.
 const CLOCK_CALLS: &[(&str, &[&str])] = &[
     ("SystemTime", &["now"]),
-    ("clock", &["now"]),
-    ("thread", &["sleep"]),
+    ("clock", &["now", "system_now"]),
+    ("thread", &["sleep", "park_timeout"]),
     ("Instant", &["now"]),
-    ("time", &["sleep", "sleep_until", "timeout", "timeout_at", "interval"]),
+    ("time", &["sleep", "sleep_until", "timeout", "timeout_at", "interval", "interval_at"]),
 ];
 /// Those of tokio's clock too, which a paused runtime moves by itself: no time passes there.
 const TOKIO_CLOCK: &[&str] = &["Instant", "time"];
@@ -97,25 +97,71 @@ const TOKIO_CLOCK: &[&str] = &["Instant", "time"];
 const TIMED_WAITS: &[&str] =
     &["recv_timeout", "wait_timeout", "wait_timeout_while", "wait_timeout_ms"];
 
-/// A test that reads a clock, sleeps or waits for at most a while passes or fails by the machine's
-/// load. It waits for the change itself (`cv_testkit::signal`, a channel), or runs on tokio's
-/// paused clock (`start_paused`, read per file).
+/// Token ranges keep adjacent tests distinct even when they share a line.
+fn paused_tests(source: &Source) -> Vec<std::ops::RangeInclusive<usize>> {
+    let tokens = &source.tokens;
+    let lines: Vec<_> = source.text.lines().collect();
+    let mut ranges = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if token.text != "#" {
+            continue;
+        }
+        let Some((attr, mut start)) = attribute(tokens, i, &lines) else { continue };
+        let body: Vec<_> = tokens[attr.body].iter().map(|t| t.text.as_str()).collect();
+        if attr.inner
+            || !body.starts_with(&["tokio", ":", ":", "test", "("])
+            || !body.windows(3).any(|w| w == ["start_paused", "=", "true"])
+        {
+            continue;
+        }
+        while let Some((_, next)) = attribute(tokens, start, &lines) {
+            start = next;
+        }
+        if tokens.get(start).is_some_and(|t| t.text == "async") {
+            start += 1;
+        }
+        if tokens.get(start).is_some_and(|t| t.text == "fn") {
+            ranges.push(start..=crate::items::last_item_token(tokens, start));
+        }
+    }
+    ranges
+}
+
+/// A test waits for the change itself or runs on tokio's paused clock.
 fn test_clock(path: &str, source: &Source, file_is_test: bool, findings: &mut Vec<Finding>) {
-    let is_paused = source.tokens.iter().any(|token| token.text == "start_paused");
-    let calls = source.tokens.windows(4).filter_map(|window| {
-        let [module, first, second, function] = window else { return None };
-        let is_path = first.text == ":" && second.text == ":";
-        let is_clock = CLOCK_CALLS.iter().any(|(name, functions)| {
-            module.text == *name
-                && functions.contains(&function.text.as_str())
-                && !(is_paused && TOKIO_CLOCK.contains(name))
-        });
-        (is_path && is_clock)
-            .then(|| (function.line, format!("{}::{}", module.text, function.text)))
-    });
+    let tokens = &source.tokens;
+    let paused = paused_tests(source);
+    let mut calls = Vec::new();
+    for (i, window) in tokens.windows(4).enumerate() {
+        let [module, first, second, function] = window else { continue };
+        if first.text != ":" || second.text != ":" {
+            continue;
+        }
+        let Some((name, functions)) = CLOCK_CALLS.iter().find(|(name, _)| module.text == *name)
+        else {
+            continue;
+        };
+        let standard = (i >= 3 && tokens[i - 3].text == "std")
+            || (i >= 6 && tokens[i - 3].text == "time" && tokens[i - 6].text == "std");
+        if !standard && TOKIO_CLOCK.contains(name) && paused.iter().any(|range| range.contains(&i))
+        {
+            continue;
+        }
+        let members = if function.text == "{" {
+            let end = crate::items::last_item_token(tokens, i + 3);
+            &tokens[i + 4..end]
+        } else {
+            std::slice::from_ref(function)
+        };
+        for member in members {
+            if functions.contains(&member.text.as_str()) {
+                calls.push((member.line, format!("{name}::{}", member.text)));
+            }
+        }
+    }
     let waits = source.tokens.iter().filter(|token| TIMED_WAITS.contains(&token.text.as_str()));
     let waits = waits.map(|token| (token.line, token.text.clone()));
-    for (line, name) in calls.chain(waits) {
+    for (line, name) in calls.into_iter().chain(waits) {
         if file_is_test || source.is_test_line(line) {
             findings.push(Finding::at(
                 Rule::TestClock,
@@ -440,8 +486,18 @@ mod tests {
         };
         assert_eq!(lines(text, false), [4, 5, 6, 6]);
         assert_eq!(lines(text, true), [1, 1, 4, 5, 6, 6], "a test-only file is all test");
-        let paused = format!("{text}#[tokio::test(start_paused = true)]\nfn e() {{}}\n");
-        assert_eq!(lines(&paused, false), [4, 5], "tokio's clock is free, the real one is not");
+        let mixed = "#[tokio::test(start_paused = true)] async fn a() { if x { time::sleep(x); } Instant::now(); std::time::Instant::now(); thread::park_timeout(x); }
+\
+            #[tokio::test] async fn b() { time::interval_at(x, y); }
+\
+            #[tokio::test(start_paused = false)] async fn c() { tokio::time::timeout(x,y); }
+\
+            fn d() { clock::system_now(); }
+\
+            use tokio::time::{sleep, timeout};
+\
+            use review_core::clock::{now, system_now};";
+        assert_eq!(lines(mixed, true), [1, 1, 2, 3, 4, 5, 5, 6, 6]);
     }
 
     #[test]

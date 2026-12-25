@@ -248,8 +248,10 @@ mod tests {
         let block = vec![7_u8; 900];
         let age = |kind: &str, key: &str, seconds: u64| {
             let file = std::fs::File::options().write(true).open(cold.path(kind, key)).unwrap();
-            file.set_modified(review_core::clock::system_now() - Duration::from_secs(seconds))
-                .unwrap();
+            file.set_modified(
+                std::time::UNIX_EPOCH + Duration::from_hours(24) - Duration::from_secs(seconds),
+            )
+            .unwrap();
         };
         cold.write("page", 1, "a", &block).unwrap();
         age("page", "a", 30);

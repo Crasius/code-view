@@ -28,6 +28,10 @@ pub struct Background {
     ctx: egui::Context,
     running: Arc<Tally>,
     kept: Kept,
+    #[cfg(any(test, feature = "test-support"))]
+    shutdown_wait: Duration,
+    #[cfg(test)]
+    release_on_wait: Option<std::sync::mpsc::Sender<()>>,
 }
 
 const WORKER_THREADS: usize = 2;
@@ -91,7 +95,17 @@ impl Background {
         let handle = runtime.handle().clone();
         #[cfg(any(test, feature = "test-support"))]
         cv_testkit::signal::watch(&ctx);
-        Self { runtime: Some(runtime), handle, ctx, running: Arc::default(), kept: Kept::default() }
+        Self {
+            runtime: Some(runtime),
+            handle,
+            ctx,
+            running: Arc::default(),
+            kept: Kept::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            shutdown_wait: SHUTDOWN_WAIT,
+            #[cfg(test)]
+            release_on_wait: None,
+        }
     }
 
     #[cfg_attr(any(test, feature = "test-support"), track_caller)]
@@ -242,11 +256,15 @@ impl Drop for Background {
         let open = open.lock().unwrap_or_else(PoisonError::into_inner);
         // The runtime still runs here.
         let _past_the_wait = ended
-            .wait_timeout_while(open, EXIT_WAIT, |open| *open > 0)
+            .wait_timeout_while(open, EXIT_WAIT, |open| {
+                #[cfg(test)]
+                drop(self.release_on_wait.take());
+                *open > 0
+            })
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(runtime) = self.runtime.take() {
             #[cfg(any(test, feature = "test-support"))]
-            runtime.shutdown_timeout(SHUTDOWN_WAIT);
+            runtime.shutdown_timeout(self.shutdown_wait);
             #[cfg(not(any(test, feature = "test-support")))]
             drop(runtime);
         }
@@ -289,7 +307,7 @@ impl<T> Task<T> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Barrier, Mutex};
 
     use super::{Background, Task, TaskPoll, WORKER_THREADS};
 
@@ -319,16 +337,20 @@ mod tests {
     /// A kept task that has not even started when the app exits still runs to its end.
     #[test]
     fn dropping_the_runtime_waits_for_a_kept_task() {
-        let background = Background::new(egui::Context::default());
+        let mut background = Background::new(egui::Context::default());
+        let occupied = Arc::new(Barrier::new(WORKER_THREADS + 1));
         // Every worker is taken, so the kept task cannot start before the exit begins.
         let (free, taken) = std::sync::mpsc::channel::<()>();
         let taken = Arc::new(Mutex::new(taken));
         for _ in 0..WORKER_THREADS {
             let taken = taken.clone();
+            let occupied = occupied.clone();
             background.spawner().spawn(async move {
+                occupied.wait();
                 let _freed = taken.lock().unwrap().recv();
             });
         }
+        occupied.wait();
         let ended = Arc::new(AtomicBool::new(false));
         let done = ended.clone();
         background.spawner().spawn_kept(async move {
@@ -337,10 +359,29 @@ mod tests {
         });
         assert!(!ended.load(Ordering::SeqCst), "no worker is free for it yet");
 
-        drop(free);
+        // Disconnect only inside the kept-task wait, while drop holds the count lock.
+        background.release_on_wait = Some(free);
         drop(background);
 
         assert!(ended.load(Ordering::SeqCst), "the kept task ended before the drop returned");
+    }
+
+    #[test]
+    fn dropping_the_runtime_leaves_a_blocked_thread_behind() {
+        let mut background = Background::new(egui::Context::default());
+        background.shutdown_wait = std::time::Duration::ZERO;
+        let gate = Arc::new(Barrier::new(2));
+        let worker = gate.clone();
+        let (done, ended) = std::sync::mpsc::channel();
+        background.handle.spawn_blocking(move || {
+            worker.wait();
+            worker.wait();
+            done.send(()).unwrap();
+        });
+        gate.wait();
+        drop(background);
+        gate.wait();
+        ended.recv().unwrap();
     }
 
     /// The text the watchdog and the walkthrough waits give: a task held open shows with the

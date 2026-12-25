@@ -93,7 +93,7 @@ impl Pace {
         &mut self,
         ctx: &egui::Context,
         is_busy: impl Fn() -> bool,
-        mut find: impl FnMut() -> Option<T>,
+        find: impl Fn() -> Option<T>,
     ) -> Option<T> {
         self.frames_left = self.frames_left.saturating_sub(1);
         if self.frames_left > 0 {

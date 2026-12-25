@@ -393,7 +393,7 @@ fn a_conversation_just_opened_stays() {
     let opened = cache.chats(key, 91);
     AssistantChats::load(&chats_dir(&cache.paths), key).unwrap();
 
-    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(review_core::clock::system_now());
+    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(now());
     assert!(opened.exists());
 }
 

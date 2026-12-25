@@ -281,7 +281,7 @@ mod tests {
         }
 
         fn is_passed(&self, key: &PullRequestKey) -> bool {
-            passes::contains(&passes::file(&self.paths), key, review_core::clock::system_now())
+            passes::contains(&passes::file(&self.paths), key, std::time::UNIX_EPOCH)
         }
 
         fn hand_over(&self, url: &str) -> io::Result<HandOver> {
@@ -362,8 +362,7 @@ mod tests {
             repository_key: "acme/secret".to_owned(),
             number: 9,
         };
-        passes::record(&passes::file(&app.paths), &key, review_core::clock::system_now())
-            .expect("recorded");
+        passes::record(&passes::file(&app.paths), &key, std::time::UNIX_EPOCH).expect("recorded");
         let requests = [
             json!({ "type": "check", "url": format!("{HIDDEN}/files#r1") }),
             json!({ "type": "check", "url": PULL_REQUEST }),

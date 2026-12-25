@@ -26,7 +26,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use super::ReviewApp;
 use super::walkthrough::{
     SETTLE_FRAMES, app_with, has, opened_urls, pump, saved_paths, saved_settings,
-    settle_background, wait_for, wait_until, wait_until_still, wheel,
+    settle_background, wait_per_frame, wait_until, wait_until_still, wheel,
 };
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::provider::{Script, Scripted};
@@ -661,15 +661,10 @@ fn collect_until(
     what: &str,
     is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
 ) {
-    wait_for(
-        harness,
-        what,
-        |harness| {
-            opened.extend(opened_urls(harness));
-            is_done(harness).then_some(())
-        },
-        |_| {},
-    );
+    wait_per_frame(harness, what, |harness| {
+        opened.extend(opened_urls(harness));
+        is_done(harness).then_some(())
+    });
     for _ in 0..SETTLE_FRAMES {
         harness.step();
         opened.extend(opened_urls(harness));

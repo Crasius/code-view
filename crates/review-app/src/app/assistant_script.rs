@@ -14,7 +14,9 @@ use review_agent::{AgentEvent, AgentKind, FakeAgent, ModelInfo, SessionConfig, U
 
 use super::ReviewApp;
 use super::github_mock::{ExtraFile, GitHubHost, open_pull_request};
-use super::walkthrough::{app, click_now, type_into, wait_for, wait_for_link, wait_until};
+use super::walkthrough::{
+    app, click_now, type_into, wait_for, wait_for_link, wait_per_frame, wait_until,
+};
 use cv_services::agents::FakeCli;
 use cv_testkit::ScratchDir;
 
@@ -60,7 +62,7 @@ pub(super) fn wait_for_prompts(
 ) -> Vec<Option<String>> {
     let take =
         |_: &Harness<'_, ReviewApp>| Some(agent.take_prompts()).filter(|asked| !asked.is_empty());
-    wait_for(harness, "the prompt", take, |_| {})
+    wait_per_frame(harness, "the prompt", take)
 }
 
 /// The agent's whole answer to the running question: `text`, and the turn's end.

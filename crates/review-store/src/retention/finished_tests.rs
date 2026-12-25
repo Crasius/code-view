@@ -45,7 +45,7 @@ fn mirror(paths: &AppPaths, name: &str, pull_requests: &[(&str, &[&str])]) -> Pa
     for (key, names) in pull_requests {
         let local_refs: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
         let usage = MirrorUse { connection_id: "gh-1", pull_request: key, local_refs: &local_refs };
-        mirror_stamp::record_use(&git_dir, &usage, review_core::clock::system_now()).unwrap();
+        mirror_stamp::record_use(&git_dir, &usage, super::sweep_tests::now()).unwrap();
     }
     git_dir
 }
@@ -128,7 +128,7 @@ fn a_mirror_in_use_keeps_its_folder_now_and_goes_at_the_next_sweep() {
     assert!(git_dir.exists());
     assert!(review_refs(&git_dir).is_empty(), "the refs go at once");
 
-    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(review_core::clock::system_now());
+    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(super::sweep_tests::now());
     assert!(!git_dir.exists(), "a mirror without live pull requests goes at the next sweep");
 }
 

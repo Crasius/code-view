@@ -27,8 +27,8 @@ public static class BgStart {
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool inJob);
   [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
-  [DllImport("kernel32.dll")] static extern int ResumeThread(IntPtr thread);
-  [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process, uint code);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr process, uint code);
   [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
   [DllImport("userenv.dll", SetLastError=true)] static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
   [DllImport("userenv.dll")] static extern bool DestroyEnvironmentBlock(IntPtr env);
@@ -77,11 +77,21 @@ public static class BgStart {
         if (error == ERROR_ACCESS_DENIED) return 0;
         throw new System.ComponentModel.Win32Exception(error);
       }
-      // It has run nothing yet. An outer job of a chain may still hold it.
-      bool inJob = InJob(pi.hp);
-      if (inJob) TerminateProcess(pi.hp, 1); else ResumeThread(pi.ht);
-      CloseHandle(pi.hp); CloseHandle(pi.ht);
-      return inJob ? 0 : pi.pid;
+      try {
+        bool resumed = false;
+        try {
+          // It has run nothing yet. An outer job of a chain may still hold it.
+          if (InJob(pi.hp)) return 0;
+          if (ResumeThread(pi.ht) == uint.MaxValue) throw new System.ComponentModel.Win32Exception();
+          resumed = true;
+          return pi.pid;
+        } finally {
+          if (!resumed && !TerminateProcess(pi.hp, 1)) throw new System.ComponentModel.Win32Exception();
+        }
+      } finally {
+        CloseHandle(pi.ht);
+        CloseHandle(pi.hp);
+      }
     } finally { DestroyEnvironmentBlock(env); }
   }
   public static int ForegroundPid() { int p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }

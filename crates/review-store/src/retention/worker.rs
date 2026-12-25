@@ -267,12 +267,12 @@ mod tests {
         let paths = dir.paths();
         std::fs::create_dir_all(paths.trash_dir().join("1-0-left.git")).unwrap();
         let old_log = write_file(&paths.logs_dir().join("c").join("old.log"), b"log");
-        let month_ago = review_core::clock::system_now() - DAY * 30;
+        let old_stamp = std::time::UNIX_EPOCH + DAY * 10_000;
         std::fs::File::options()
             .write(true)
             .open(&old_log)
             .unwrap()
-            .set_modified(month_ago)
+            .set_modified(old_stamp)
             .unwrap();
 
         let schedule = Schedule {
@@ -282,7 +282,7 @@ mod tests {
         };
         let (notify, passes) = Passes::new();
         let retention = Retention::start(paths, Arc::new(NothingInUse), notify, schedule);
-        // The scheduled sweep removes the week-old log.
+        // The scheduled sweep removes the old log.
         passes.wait_until(|| !old_log.exists());
         retention.trash.wait_until_purged();
         assert!(retention.trash.is_empty(), "the leftovers and the old log are deleted");

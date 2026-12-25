@@ -300,8 +300,8 @@ mod tests {
     const NOTICE: Notice =
         Notice { first: Duration::from_secs(40), every: Duration::from_secs(10) };
 
-    #[test]
-    fn the_first_notice_comes_after_its_own_time_and_the_next_ones_at_the_interval() {
+    #[tokio::test(start_paused = true)]
+    async fn the_first_notice_comes_after_its_own_time_and_the_next_ones_at_the_interval() {
         let start = Instant::now();
         let mut quiet = Quiet::new(start);
         assert_eq!(quiet.due(NOTICE), start + secs(40));
@@ -311,8 +311,8 @@ mod tests {
         assert_eq!(quiet.due(NOTICE), start + secs(60));
     }
 
-    #[test]
-    fn a_line_starts_the_quiet_over_and_says_whether_a_notice_was_out() {
+    #[tokio::test(start_paused = true)]
+    async fn a_line_starts_the_quiet_over_and_says_whether_a_notice_was_out() {
         let start = Instant::now();
         let mut quiet = Quiet::new(start);
         assert!(!quiet.heard(start + secs(10)), "no notice was out");

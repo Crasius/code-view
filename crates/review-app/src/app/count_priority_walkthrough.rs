@@ -25,7 +25,7 @@ use super::github_mock::{
 };
 use super::walkthrough::{
     app, files_tab, has_cached_diff, open_in_tree, settle_background, shows_file_view,
-    shows_folder_view, wait_for, wait_until, wait_until_unsettled,
+    shows_folder_view, wait_per_frame, wait_until, wait_until_unsettled,
 };
 use cv_testkit::Clicks;
 use cv_testkit::ScratchDir;
@@ -187,16 +187,11 @@ fn click_row_until_shown(
 ) -> (usize, bool) {
     harness.click_at(thread_row(harness, text).expect("the thread's row").rect());
     let (mut frames, mut skeleton) = (0, false);
-    wait_for(
-        harness,
-        &format!("{path}'s diff"),
-        |harness| {
-            frames += 1;
-            skeleton |= harness.query_by_label("Loading the diff").is_some();
-            shows_file_view(harness, path).then_some(())
-        },
-        |_| {},
-    );
+    wait_per_frame(harness, &format!("{path}'s diff"), |harness| {
+        frames += 1;
+        skeleton |= harness.query_by_label("Loading the diff").is_some();
+        shows_file_view(harness, path).then_some(())
+    });
     (frames, skeleton)
 }
 

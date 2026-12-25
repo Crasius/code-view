@@ -181,11 +181,11 @@ mod tests {
         let folder = ScratchDir::new("image-disk-touch");
         let path = folder.path().join("a");
         write(&path, b"png", None, &Validators::NONE, None);
-        let month_ago = review_core::clock::system_now() - Duration::from_hours(24 * 30);
-        File::options().write(true).open(&path).unwrap().set_modified(month_ago).unwrap();
+        let old_stamp = std::time::UNIX_EPOCH + Duration::from_hours(24 * 10_000);
+        File::options().write(true).open(&path).unwrap().set_modified(old_stamp).unwrap();
         read(&path).expect("kept");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
-        assert!(modified > month_ago + Duration::from_hours(24), "stamped anew: {modified:?}");
+        assert!(modified > old_stamp + Duration::from_hours(24), "stamped anew: {modified:?}");
     }
 
     #[test]

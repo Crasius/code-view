@@ -17,6 +17,9 @@ use std::time::Duration;
 
 use review_core::{Clock, WallTime};
 
+/// The common start of walkthrough frames and the lists their scripted hosts serve.
+pub const APP_START: WallTime = WallTime::from_unix_millis(1_796_040_000_000);
+
 /// A clock that stands still until the test moves it. Clones share one time, so the test keeps a
 /// clone and hands the other to the code under test.
 #[derive(Clone, Debug)]

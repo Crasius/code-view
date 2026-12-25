@@ -285,6 +285,10 @@ fn list_entries<'a>(list: &'a [&'a str]) -> Vec<&'a [&'a str]> {
     entries
 }
 
+pub(crate) fn last_item_token(tokens: &[Token], start: usize) -> usize {
+    item_end(tokens, start).index
+}
+
 struct ItemEnd {
     index: usize,
     line: usize,

@@ -103,7 +103,7 @@ Ids are stable: a rule keeps its id, a retired id is never reused, and a retired
 - Enforced by: repo-lint on code tokens (the path `motion::install`, strings and comments excluded); the test `app::motion_check` proves that a harness-built app animates with the setting unset.
 
 ### RL017 test-clock
-- Rule: test code reads no clock, sleeps for no time and waits for no limited time: no `SystemTime::now`, `clock::now`, `Instant::now`, `thread::sleep`, tokio's `time::sleep`, `sleep_until`, `timeout`, `timeout_at` or `interval`, and no `recv_timeout` or `wait_timeout`. In a file whose tests run on tokio's paused clock (`start_paused`) tokio's names are free, since no time passes there. No comment waives it.
+- Rule: test code reads no clock, sleeps for no time and waits for no limited time. RL017 checks direct paths and grouped imports for `SystemTime::now`, `clock::{now, system_now}`, `Instant::now`, `thread::{sleep, park_timeout}` and Tokio's `time::{sleep, sleep_until, timeout, timeout_at, interval, interval_at}`. It also checks `recv_timeout` and the `wait_timeout` family. Only the body of a `#[tokio::test(start_paused = true)]` function may use Tokio's clock. No comment waives it.
 - Why: such a test passes or fails by the load of the machine, and each one costs the suite its wait. A test blocks on the change it waits for (`cv_testkit::poll_until` on `cv_testkit::signal`, a channel, a condition variable); the runner ends a hang, not the test. Clippy's `disallowed-methods` bans the clocks and `thread::sleep` in all code, but cannot tell a test's `recv_timeout` from a worker's.
 - Enforced by: repo-lint on code tokens of test lines. The measurements and live checks a person starts use `cv_testkit::by_hand`, which panics in an ordinary run.
 

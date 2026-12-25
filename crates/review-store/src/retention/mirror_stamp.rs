@@ -173,7 +173,7 @@ mod tests {
                         local_refs: &local_refs,
                     };
                     start.wait();
-                    record_use(&git_dir, &usage, review_core::clock::system_now())
+                    record_use(&git_dir, &usage, UNIX_EPOCH + Duration::from_secs(1_000))
                 })
             })
             .collect();

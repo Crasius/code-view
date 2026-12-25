@@ -70,16 +70,19 @@ impl Trash {
             // Items moved in while a pass ran are picked up by the next one. An item that cannot
             // be deleted now (held open) waits for the next sweep or start.
             let mut is_clean = true;
-            while is_clean && !trash.is_empty() {
-                is_clean = trash.purge().is_ok();
+            loop {
+                while is_clean && !trash.is_empty() {
+                    is_clean = trash.purge().is_ok();
+                }
+                // A concurrent sweep either joins this pass or starts a new worker under this lock.
+                let mut running = trash.purging.lock();
+                if is_clean && !trash.is_empty() {
+                    continue;
+                }
+                *running = false;
+                trash.purging.ended.notify_all();
+                return;
             }
-            // Something moved in between the last check and the flag going down starts the next
-            // thread, before the waiters look at the flag again.
-            *trash.purging.lock() = false;
-            if is_clean {
-                trash.purge_in_background();
-            }
-            trash.purging.ended.notify_all();
         });
         if started.is_err() {
             self.purging.end();

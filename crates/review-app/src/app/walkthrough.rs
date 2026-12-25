@@ -8,7 +8,8 @@
 //! read), [`wait_idle`] (twenty such frames, for chains of work), [`pump`] (simulated seconds) and
 //! `harness.run_steps(n)` (only after pure UI input on data already loaded).
 //!
-//! No wait looks at a clock. With work in flight it runs [`WAITING_FRAMES`], then blocks until
+//! A motion wait advances frames even with a held request. Other waits with work in flight
+//! run [`WAITING_FRAMES`], then block until
 //! something lands ([`Pace`]), so a loaded machine costs real time and never simulated time. With
 //! nothing in flight only the frames' own time can bring what it waits for: it fails after
 //! [`IDLE_FRAMES`] and names what it waited for and what the screen showed. Work that never ends is
@@ -114,10 +115,10 @@ pub(super) fn scroll_list(harness: &mut Harness<'_, ReviewApp>, points: f32) {
 pub(super) fn wait_for<T>(
     harness: &mut Harness<'_, ReviewApp>,
     what: &str,
-    find: impl FnMut(&Harness<'_, ReviewApp>) -> Option<T>,
+    find: impl Fn(&Harness<'_, ReviewApp>) -> Option<T>,
     each: impl Fn(&mut Harness<'_, ReviewApp>),
 ) -> T {
-    wait_in_frames(harness, what, find, each, step)
+    wait_in_frames(harness, what, &find, &find, each, step)
 }
 
 /// [`wait_until_unsettled`] for a minimized window, in frames it is asked to paint
@@ -128,7 +129,16 @@ pub(super) fn paint_until(
     is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
 ) {
     let find = |harness: &Harness<'_, ReviewApp>| is_done(harness).then_some(());
-    wait_in_frames(harness, what, find, |_| {}, paint_while_hidden);
+    wait_in_frames(harness, what, find, find, |_| {}, paint_while_hidden);
+}
+
+/// Stateful readers consume output exactly once after each frame, never on a signal alone.
+pub(super) fn wait_per_frame<T>(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
+    find: impl FnMut(&Harness<'_, ReviewApp>) -> Option<T>,
+) -> T {
+    wait_in_frames(harness, what, find, |_| None, |_| {}, step)
 }
 
 /// [`wait_for`] with `run_frame` as each frame.
@@ -136,6 +146,7 @@ fn wait_in_frames<T>(
     harness: &mut Harness<'_, ReviewApp>,
     what: &str,
     mut find: impl FnMut(&Harness<'_, ReviewApp>) -> Option<T>,
+    on_signal: impl Fn(&Harness<'_, ReviewApp>) -> Option<T>,
     each: impl Fn(&mut Harness<'_, ReviewApp>),
     run_frame: fn(&mut Harness<'_, ReviewApp>),
 ) -> T {
@@ -153,7 +164,7 @@ fn wait_in_frames<T>(
         // that work.
         idle_frames += usize::from(!was_busy);
         assert!(idle_frames <= IDLE_FRAMES, "{what} never came; screen: {:?}", labels(harness));
-        if let Some(found) = pace.wait_for_a_landing(harness, &mut find) {
+        if let Some(found) = pace.wait_for_a_landing(harness, &on_signal) {
             return found;
         }
     }
@@ -191,7 +202,7 @@ impl Pace {
     pub(super) fn wait_for_a_landing<T>(
         &mut self,
         harness: &Harness<'_, ReviewApp>,
-        mut find: impl FnMut(&Harness<'_, ReviewApp>) -> Option<T>,
+        find: impl Fn(&Harness<'_, ReviewApp>) -> Option<T>,
     ) -> Option<T> {
         self.0.after_frame(&harness.ctx, || is_busy(harness), || find(harness))
     }
@@ -255,20 +266,20 @@ pub(super) fn wait_until_still<T: PartialEq>(
     what: &str,
     measure: impl Fn(&Harness<'_, ReviewApp>) -> Option<T>,
 ) -> T {
+    let _step = cv_testkit::step(format!("waiting for {what} to hold still"));
     let mut last = None;
-    wait_for(
-        harness,
-        &format!("{what} to hold still"),
-        |harness| {
-            let now = measure(harness);
-            if now.is_some() && now == last {
-                return now;
-            }
-            last = now;
-            None
-        },
-        |_| {},
-    )
+    for _ in 0..IDLE_FRAMES {
+        // A held background request need never land while the UI scrolls or resizes.
+        step(harness);
+        let now = measure(harness);
+        if now == last
+            && let Some(value) = now
+        {
+            return value;
+        }
+        last = now;
+    }
+    panic!("{what} never held still; screen: {:?}", labels(harness))
 }
 
 /// The frames [`wait_until`] runs after its condition held.
@@ -893,6 +904,24 @@ pub(super) fn has_cached_diff(harness: &Harness<'_, ReviewApp>, path: &str) -> b
 #[cfg(test)]
 mod tests {
     use super::{NeighbourWrites, SharingWindow};
+
+    #[test]
+    fn motion_outlasts_the_frame_budget_with_a_request_held() {
+        let scratch = cv_testkit::ScratchDir::new("motion-held");
+        let mut harness = super::app(&scratch, &[]);
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let _task = harness.state().services.background.spawn(held);
+        let frames = std::cell::Cell::new(0);
+        let stop = super::WAITING_FRAMES + 3;
+        let position = super::wait_until_still(&mut harness, "motion", |harness| {
+            frames.set(frames.get() + 1);
+            let time = harness.ctx.input(|input| input.time.to_bits());
+            Some((frames.get() < stop).then_some(time))
+        });
+        release.send(()).unwrap();
+        assert_eq!(position, None);
+        assert_eq!(frames.get(), stop + 1);
+    }
 
     /// Without a neighbour's write the count is exact; each write lets one more GET miss its join,
     /// up to the GETs that join, and never fewer requests are sent.

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use reqwest::RequestBuilder;
 use reqwest::header::HeaderMap;
-use review_core::{PullRequestState, PullRequestSummary, WallTime, clock};
+use review_core::{PullRequestState, PullRequestSummary, WallTime};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
@@ -80,10 +80,7 @@ async fn answer(request: RequestBuilder) -> Answer {
     Answer { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
 }
 
-/// Now on the wall clock.
-fn now() -> WallTime {
-    WallTime::from_system_time(clock::system_now())
-}
+const QUOTA_TIME: u64 = 1_796_040_000;
 
 /// `{repository}#{number}` of a list entry whose key `reference` holds before `separator`, or
 /// whose search node names its repository.
@@ -136,7 +133,7 @@ fn eighty_repositories_under_ten_owners_are_generated() {
     let first = &world.listed()[0].summary;
     assert_eq!(first.repository_key, "org-01/repo-01", "repository 1 is newest");
     assert_eq!(first.updated_at, world.newest.to_date_time());
-    let age = now().since(world.newest);
+    let age = cv_testkit::clock::APP_START.since(world.newest);
     assert!(
         world.newest.unix_millis() % 60_000 == 0 && age < Duration::from_mins(2),
         "the newest row is of this minute: {age:?} old"
@@ -167,6 +164,7 @@ fn a_failure_rule_fails_the_path_the_given_times() {
 fn a_limit_answer_carries_the_hosts_headers() {
     let github = GitHubListHost::start(World::generated(1, 1, 1));
     let client = Client::to(github.uri());
+    github.script().set_quota_time(QUOTA_TIME);
     let minute = Duration::from_mins(1);
     for status in [403, 429] {
         let primary = LimitAnswer::GitHubPrimary { status, reset_in: minute, resource: "core" };
@@ -224,9 +222,8 @@ fn a_limit_answer_carries_the_hosts_headers() {
 
 /// The answer's `x-ratelimit-reset` lies about a minute from now, in Unix seconds.
 fn assert_reset_in_a_minute(answer: &Answer) {
-    let reset: i64 = answer.header("x-ratelimit-reset").parse().expect("Unix seconds");
-    let now = now().unix_millis() / 1000;
-    assert!(reset >= now + 50, "{reset} is a minute on from {now}");
+    let reset: u64 = answer.header("x-ratelimit-reset").parse().expect("Unix seconds");
+    assert_eq!(reset, QUOTA_TIME + 60);
 }
 
 #[test]
@@ -638,14 +635,14 @@ fn a_quota_rule_reports_the_quota_on_the_usual_answers() {
     let client = Client::to(host.uri());
     let listing = "/api/v4/merge_requests?scope=created_by_me";
     assert_eq!(client.get(listing).header("RateLimit-Remaining"), "", "no quota before the rule");
+    host.script().set_quota_time(QUOTA_TIME);
     host.script().gitlab_quota("/api/v4/*merge_requests", 2_000, 100, Duration::from_mins(10));
     let reported = client.get(listing);
     assert_eq!((reported.status, reported.rows().len()), (200, 1), "the usual answer");
     let quota = ["RateLimit-Limit", "RateLimit-Remaining"].map(|name| reported.header(name));
     assert_eq!(quota, ["2000", "100"]);
-    let reset: i64 = reported.header("RateLimit-Reset").parse().expect("Unix seconds");
-    let now = now().unix_millis() / 1000;
-    assert!((now + 590..=now + 600).contains(&reset), "{reset} is ten minutes on from {now}");
+    let reset: u64 = reported.header("RateLimit-Reset").parse().expect("Unix seconds");
+    assert_eq!(reset, QUOTA_TIME + 600);
     assert_eq!(client.get("/api/v4/user").header("RateLimit-Remaining"), "", "other paths");
 
     host.script().gitlab_quota("/api/v4/*merge_requests", 2_000, 1_900, Duration::from_mins(10));

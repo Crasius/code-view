@@ -464,7 +464,7 @@ mod tests {
     async fn eviction_passes_over_a_changed_checkout() {
         let fixture = fixture("checkout-eviction").await;
         let changed = fixture.changed("a").await;
-        let used = review_core::clock::system_now() - Duration::from_secs(3_600);
+        let used = std::time::UNIX_EPOCH + Duration::from_hours(24 * 10_000);
         let stamp = |dest: &Path, minutes: u64| {
             let file = std::fs::File::options().write(true).open(dest.join(".git")).unwrap();
             file.set_modified(used + Duration::from_secs(minutes * 60)).unwrap();
