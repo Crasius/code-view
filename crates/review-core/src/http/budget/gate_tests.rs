@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use reqwest::Client;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{DEFAULT_LIMITED_WAIT, Gate, Pass, Slot};
+use crate::clock::unix_seconds_ahead;
 use crate::error::ProviderError;
 use crate::http;
 use crate::http::budget::test_host::{TestHost, Then};
@@ -427,8 +428,8 @@ async fn a_reported_limit_names_its_connection() {
     budget::resume(origin);
 }
 
-/// Through the real send path, on real time: the host answers, so it is not the tokio clock
-/// that decides when. The pause is 40 minutes; nothing here waits it out.
+/// Through the real send path: the host answers, so it is not the tokio clock that decides when.
+/// The pause is 40 minutes; nothing here waits it out.
 #[tokio::test]
 async fn a_probe_that_succeeds_lifts_the_pause() {
     let server = MockServer::start().await;
@@ -445,20 +446,12 @@ async fn a_probe_that_succeeds_lifts_the_pause() {
         tokio::spawn(async move { budget::execute(&Client::new(), request).await })
     };
     let (first, second) = (get("/a"), get("/b"));
-    let started = std::time::Instant::now();
-    while gate.lock().waiting_open < 2 {
-        assert!(started.elapsed() < Duration::from_secs(10), "both wait out the pause");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    waiting_open(&origin, Api::Rest, 2).await;
     assert!(server.received_requests().await.unwrap_or_default().is_empty());
 
     budget::probe(&origin);
     for request in [first, second] {
-        let answer = tokio::time::timeout(Duration::from_secs(10), request)
-            .await
-            .expect("the probe's success let both go")
-            .expect("ran");
-        answer.expect("answered");
+        request.await.expect("the probe's success let both go").expect("answered");
     }
     assert_eq!(server.received_requests().await.unwrap_or_default().len(), 2);
     assert!(budget::pause_of(&origin, Api::Rest).is_none(), "the pause is over");
@@ -469,11 +462,7 @@ async fn a_probe_that_succeeds_lifts_the_pause() {
 /// comes back with its port, and so with the readings an earlier test left on its origin's gate.
 async fn quota_host() -> MockServer {
     let server = MockServer::builder().start().await;
-    let reset = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("after the epoch")
-        .as_secs()
-        + 3_000;
+    let reset = unix_seconds_ahead(Duration::from_mins(50));
     for (path, limit, remaining) in [("/low", 60, 10), ("/high", 5_000, 4_900)] {
         let answer = ResponseTemplate::new(200)
             .insert_header("x-ratelimit-limit", limit.to_string())
@@ -558,13 +547,9 @@ async fn a_reading_whose_window_reset_leaves_the_gate() {
     assert_eq!(kept, [Some("b".to_owned())]);
 }
 
-/// Waits in real time until `count` requests wait out `gate`'s pause.
-async fn waiting_open(gate: &Gate, count: usize) {
-    let started = std::time::Instant::now();
-    while gate.lock().waiting_open != count {
-        assert!(started.elapsed() < Duration::from_secs(10), "{count} wait out the pause");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+/// Waits until `count` requests wait out the pause of `origin`'s `api`.
+async fn waiting_open(origin: &str, api: Api, count: usize) {
+    budget::slots_when(origin, api, |slots| slots.waiting_open == count).await;
 }
 
 /// What a GraphQL reader does (`provider-github`'s `graphql.rs`): a `RATE_LIMITED` body is
@@ -586,7 +571,7 @@ async fn read_graphql(origin: String) -> crate::error::Result<()> {
 
 /// Regression: a GraphQL probe answered `200` with a `RATE_LIMITED` body (GitHub's spent
 /// quota, here without a header) ended the pause on its status, before its body was read, and
-/// every request waiting the pause out went to the limited host. Real time, as above.
+/// every request waiting the pause out went to the limited host.
 #[tokio::test]
 async fn a_graphql_probe_answered_rate_limited_keeps_the_pause() {
     let server = MockServer::start().await;
@@ -600,34 +585,25 @@ async fn a_graphql_probe_answered_rate_limited_keeps_the_pause() {
     budget::resume(&origin);
     let gate = super::of(&origin, Api::GraphQl);
     gate.pause(Duration::from_mins(40), None);
-    let ask = || tokio::spawn(read_graphql(origin.clone()));
-    let mut waiters = vec![ask(), ask()];
-    waiting_open(&gate, 2).await;
+    let mut waiters = JoinSet::new();
+    waiters.spawn(read_graphql(origin.clone()));
+    waiters.spawn(read_graphql(origin.clone()));
+    waiting_open(&origin, Api::GraphQl, 2).await;
 
     budget::probe(&origin);
-    let started = std::time::Instant::now();
-    let probe = loop {
-        if let Some(index) = waiters.iter().position(JoinHandle::is_finished) {
-            break waiters.swap_remove(index);
-        }
-        assert!(started.elapsed() < Duration::from_secs(10), "the probe is answered");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    };
-    let answer = probe.await.expect("the probe's reader ran");
+    let answer = waiters.join_next().await.expect("one is the probe").expect("its reader ran");
     assert!(matches!(answer, Err(ProviderError::RateLimited { .. })), "{answer:?}");
     settle().await;
-    assert!(!waiters.iter().any(JoinHandle::is_finished), "the other request still waits");
+    assert!(waiters.try_join_next().is_none(), "the other request still waits");
     assert_eq!(gate.lock().waiting_open, 1);
     assert_eq!(server.received_requests().await.unwrap_or_default().len(), 1, "one probe");
     let pause = budget::pause_of(&origin, Api::GraphQl).expect("the pause holds");
     assert_eq!(pause.probe, ProbeState::None, "the limit answered the probe");
-    for waiter in waiters {
-        waiter.abort();
-    }
+    waiters.shutdown().await;
     budget::resume(&origin);
 }
 
-/// A GraphQL probe whose body says nothing of a limit ends the pause. Real time, as above.
+/// A GraphQL probe whose body says nothing of a limit ends the pause.
 #[tokio::test]
 async fn a_graphql_probe_with_a_readable_body_lifts_the_pause() {
     let server = MockServer::start().await;
@@ -641,15 +617,6 @@ async fn a_graphql_probe_with_a_readable_body_lifts_the_pause() {
     budget::probe(&origin);
     read_graphql(origin.clone()).await.expect("answered");
     assert!(budget::pause_of(&origin, Api::GraphQl).is_none(), "the pause is over");
-}
-
-/// Waits in real time until `done` holds.
-async fn until(what: &str, done: impl Fn() -> bool) {
-    let started = std::time::Instant::now();
-    while !done() {
-        assert!(started.elapsed() < Duration::from_secs(10), "{what}");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
 }
 
 /// A GraphQL read through `origin`'s paused gate with its probe armed, as "Retry now" leaves
@@ -693,10 +660,10 @@ async fn a_graphql_probe_cancelled_during_its_body_is_armed_again() {
     let half = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"data\":";
     let host = TestHost::start(half, Then::Hold);
     let read = probe_graphql(&host.origin);
-    until("the probe reaches the host", || host.received() == 1).await;
+    host.received_by(1).await;
     host.release();
     // The slot is let go once the headers are in: the read is in the body now.
-    until("the headers arrive", || budget::slots(&host.origin, Api::GraphQl).held == [0; 4]).await;
+    budget::slots_when(&host.origin, Api::GraphQl, |slots| slots.held == [0; 4]).await;
     read.abort();
     assert!(read.await.is_err_and(|error| error.is_cancelled()));
     assert_eq!(probe_of(&host.origin), Some(ProbeState::Armed), "paused, probe armed again");
@@ -724,14 +691,11 @@ async fn queued_requests_are_not_sent_into_a_pause() {
                 }
             })
             .collect();
-        until("six at the host, three queued", || {
-            host.received() == 6 && budget::slots(&origin, Api::Rest).queued == 3
-        })
-        .await;
+        host.received_by(6).await;
+        budget::slots_when(&origin, Api::Rest, |slots| slots.queued == 3).await;
         host.release();
         if may_wait {
-            let gate = super::of(&origin, Api::Rest);
-            until("all nine wait out the pause", || gate.lock().waiting_open == 9).await;
+            waiting_open(&origin, Api::Rest, 9).await;
             for request in requests {
                 request.abort();
             }
@@ -757,10 +721,11 @@ async fn an_error_answer_frees_its_slot_before_its_body() {
     let request = Client::new().get(format!("{}/broken", host.origin)).build().expect("request");
     let send =
         tokio::spawn(async move { budget::execute(&Client::new(), request).await.map(drop) });
-    let slots = || budget::slots(&host.origin, Api::Rest);
-    until("the request at the host", || host.received() == 1 && slots().held == [0, 0, 0, 1]).await;
+    host.received_by(1).await;
+    assert_eq!(budget::slots(&host.origin, Api::Rest).held, [0, 0, 0, 1], "it holds a slot");
     host.release();
-    until("the slot freed at the headers", || slots().held == [0; 4]).await;
+    // Freed at the headers.
+    budget::slots_when(&host.origin, Api::Rest, |slots| slots.held == [0; 4]).await;
     assert!(!send.is_finished(), "the body is still on its way");
     send.abort();
 }
@@ -771,13 +736,10 @@ const RATE_LIMITED: &str =
 
 /// The `graphql` quota spent until `reset_in` from now, as GitHub's headers name it (documented).
 fn spent_for(reset_in: Duration) -> Vec<(&'static str, String)> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("after the epoch");
     vec![
         ("x-ratelimit-limit", "5000".to_owned()),
         ("x-ratelimit-remaining", "0".to_owned()),
-        ("x-ratelimit-reset", (now + reset_in).as_secs().to_string()),
+        ("x-ratelimit-reset", unix_seconds_ahead(reset_in).to_string()),
         ("x-ratelimit-resource", "graphql".to_owned()),
     ]
 }

@@ -9,7 +9,9 @@ use egui_kittest::kittest::Queryable;
 use review_core::PullRequestSummary;
 
 use super::super::super::ReviewApp;
-use super::super::super::walkthrough::{has, pump, step, wait_until, wait_until_unsettled};
+use super::super::super::walkthrough::{
+    has, pump, pump_in_flight, step, wait_until, wait_until_unsettled,
+};
 use super::super::frames::{STEP, label};
 use super::super::hosts::{GitLabListHost, World};
 use super::started;
@@ -89,7 +91,11 @@ fn a_refresh_that_adds_a_pull_request_above_moves_nothing_on_screen() {
     let (first_log, second_log) = (first.script().log(), second.script().log());
     first_log.enter("refresh");
     second_log.enter("refresh");
-    pump(&mut harness, LIST_INTERVAL.as_secs_f64() * (1.0 + Schedule::unseen().interval_jitter));
+    // Its answer is held, so nothing here waits for work to end.
+    pump_in_flight(
+        &mut harness,
+        LIST_INTERVAL.as_secs_f64() * (1.0 + Schedule::unseen().interval_jitter),
+    );
     wait_until_unsettled(&mut harness, "the first card's refresh at the host", |_| {
         first_log.count("refresh", GROUP_LISTING) == 1
     });

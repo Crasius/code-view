@@ -18,7 +18,6 @@
 //! searches at a time (`REQUESTS_IN_FLIGHT`, `policy/cross.rs`; both ours).
 
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 use cv_base::frame::{BUDGET_165_HZ_MS, Percentiles};
 use egui_kittest::Harness;
@@ -26,11 +25,12 @@ use review_store::AppSettings;
 
 use super::super::ReviewApp;
 use super::super::walkthrough::{
-    app_with, has, pump, saved_paths, settle_background, step, wait_until_unsettled,
+    app_with, has, pump_in_flight, saved_paths, settle_background, step, wait_until_unsettled,
 };
 use super::frames::{journal, label, rows, slot};
 use super::hosts::{GitHubListHost, GitLabListHost, World};
 use cv_testkit::ScratchDir;
+use cv_testkit::by_hand::Stopwatch;
 
 /// A GitHub owner search ("org:" or "user:" qualifiers), told apart from the role searches by
 /// its query only.
@@ -129,7 +129,7 @@ fn first_rows_show_after_one_round_trip_with_80_repositories() {
         },
     );
     // The bound holds: more frames while the three are held send no fourth.
-    pump(&mut harness, 2.0);
+    pump_in_flight(&mut harness, 2.0);
     // The owner units by unit id: the signed-in user's own (`user:ada`) sorts before the 40
     // organizations, so five batches, the last of one owner.
     let units: Vec<String> =
@@ -227,9 +227,9 @@ const BENCH_FRAMES: usize = 60;
 
 /// One whole-app frame (`Harness::step`), timed in milliseconds.
 fn timed_frame(harness: &mut Harness<'_, ReviewApp>) -> f32 {
-    let frame = Instant::now();
+    let frame = Stopwatch::start();
     step(harness);
-    frame.elapsed().as_secs_f32() * 1000.0
+    frame.millis() as f32
 }
 
 /// `frames` whole-app frames, each timed in milliseconds.
@@ -296,14 +296,12 @@ fn frame_budget_eighty_favorites_land() {
 
     listings.release();
     let landed = "Favorites (80 repositories), 80 pull requests";
-    let started = Instant::now();
     let (mut landing, mut merging) = (Vec::new(), Vec::new());
     // A landing journaled at the end of one frame's tick merges its rows in the next frame's sync:
     // a frame counts as merging when the journal grew in it or in the frame before, or when the
     // rows on screen changed in it. `journaled` counts the frames whose own tick grew the journal.
     let (mut grew_before, mut journaled) = (false, 0);
     while !has(&harness, landed) {
-        assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "the 80 rows never landed");
         let (before, shown) = (journal_end(&harness), rows(&harness).len());
         let frame = timed_frame(&mut harness);
         landing.push(frame);

@@ -18,7 +18,8 @@ use super::super::assistant_script::{
     wait_for_session,
 };
 use super::super::walkthrough::{
-    click_now, has, has_group, is_disabled, press, press_button, type_into, wait_for, wait_until,
+    click_now, has, has_group, is_disabled, press, press_button, type_into, wait_per_frame,
+    wait_until,
 };
 use super::{QUESTION, asked, buttons};
 use cv_pr_assistant::mini::{ANSWER, FOLLOW_UP, FULL, WAITING as WAITING_HINT};
@@ -47,7 +48,7 @@ fn wait_for_answers(
     let take = |_: &Harness<'_, ReviewApp>| {
         Some(agent.take_answers()).filter(|answers| !answers.is_empty())
     };
-    wait_for(harness, "the answer", take, |_| {})
+    wait_per_frame(harness, "the answer", take)
 }
 
 /// A command, a file change and the CLI's variants: each card's buttons, its answer, its outcome

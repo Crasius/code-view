@@ -25,17 +25,19 @@ use cv_runtime::lists::policy::{LIST_INTERVAL, Schedule};
 use cv_testkit::ScratchDir;
 
 /// The simulated seconds a frame of the hour moves on by (ours): every time bound below is that
-/// coarse.
-const STEP: f64 = 1.0;
+/// coarse. Each frame draws a window 14,000 points tall, so the test takes as long as the hour has
+/// frames.
+const STEP: f64 = 5.0;
+/// The simulated seconds a frame of the first load moves on by (ours). The load takes as many
+/// frames as its answers need, some dozens on a loaded machine, and has to end before the
+/// interval ([`LIST_INTERVAL`]) makes its own first searches due again.
+const LOAD_STEP: f32 = 1.0;
 /// Tall enough that the Favorites lane (80 rows) and the connection card below it are on screen:
 /// a card off screen leases nothing.
 const WINDOW: [f32; 2] = [1440.0, 14_000.0];
 const HOUR: f64 = 3_600.0;
 /// The idle ceiling (ours, `Schedule::unseen().ceiling`).
 const CEILING: usize = 1_000;
-/// The simulated seconds of one bounded piece of the hour (ours): each piece has its own wait
-/// limit, so a slow machine passes while a hang still fails.
-const PIECE: f64 = 600.0;
 const CONNECTION: &str = "idle";
 
 /// Every list request of the GitHub host: the searches, the repositories' pull requests, the user,
@@ -68,7 +70,7 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
         settings.favorites.toggle(CONNECTION, repository);
     }
     settings.save(&paths.settings_file()).expect("save the stars");
-    let builder = Harness::builder().with_size(WINDOW).with_step_dt(STEP as f32);
+    let builder = Harness::builder().with_size(WINDOW).with_step_dt(LOAD_STEP);
     let mut harness = app_with(builder, paths, cv_providers::create_provider);
     let log = host.script().log();
     let involved = |query: &str| query.contains("involves:@me");
@@ -105,13 +107,13 @@ fn an_idle_hour_with_80_stars_and_10_owners_stays_under_the_ceiling() {
 
     log.enter("hour");
     let mut dates = Dates::new(&harness, requests());
-    let start = time(&harness);
-    let mut end = start;
-    while end < start + HOUR {
-        end = (end + PIECE).min(start + HOUR);
-        let what = format!("an idle hour, to {} s", end - start);
-        dates.frames_until(&mut harness, requests, &what, |harness| time(harness) >= end);
+    let end = time(&harness) + HOUR;
+    let step = cv_testkit::step("framing through an idle hour");
+    while time(&harness) < end {
+        harness.input_mut().time = Some(time(&harness) + STEP);
+        dates.frame(&mut harness, requests);
     }
+    drop(step);
     let hour = log.in_phase("hour");
     let known = LISTS.iter().chain(&ROWS);
     let strays: Vec<_> =

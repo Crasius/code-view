@@ -17,6 +17,12 @@ Code written by agents fails in ways a normal review misses: it calls members th
 
 A topic a check already reports (size, format, names, placement) is not a review topic, and neither is an edge case nobody can reach or hardening nobody asked for. A red check ends the review: the log goes back.
 
+## Risk-tiered review depth
+This section is the single home for review depth; match review independence and human gatekeeping to blast radius and reversibility (respecting the project's merge policy):
+- **Low risk** (reversible, outside `AGENTS.md` Risk): green affected checks suffice; no fixed review step.
+- **Medium risk** (shared hooks, core infrastructure, cross-cutting refactors, `AGENTS.md` Risk areas): run two independent reviewers from distinct model families/providers on the same commit diff so shared blind spots do not pass (when only one model family is available, run two independent fresh-context reviews); fix BLOCKERs and re-verify only the new commits before integrating.
+- **High risk** (irreversible data/schema migrations, auth, money, data-loss paths, public contracts): pair independent cross-model review (or two fresh reviews + owner escalation when only one family exists) with a visual decision brief (a concise summary or interactive review page showing options, trade-offs and impact) for the owner; never auto-merge.
+
 ## Findings
 - A finding names a pattern once, with every place it occurs. Why: one comment per place hides the pattern and costs a round per place.
 - Severity: BLOCKER (a failing input, a broken caller, a second path, a broken invariant, a secret or a hidden failure) or SHOULD-FIX (names the caller or the next change that gets harder). Anything smaller is left out.

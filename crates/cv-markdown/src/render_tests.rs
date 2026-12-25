@@ -185,10 +185,11 @@ fn fenced_code_takes_its_language_colors_once() {
             },
         )
     };
-    cv_testkit::poll_until("keyword, number and plain text to take their own colors", || {
-        harness.step();
-        colors_of_code(&harness).unwrap_or(0) > 2
-    });
+    cv_testkit::step_until(
+        &mut harness,
+        "keyword, number and plain text to take their own colors",
+        |harness| colors_of_code(harness).unwrap_or(0) > 2,
+    );
     let code = CODE_LINE;
     harness.hover_at(harness.get_by_label(code).rect().center());
     harness.run_steps(10);

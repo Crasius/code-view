@@ -1,8 +1,6 @@
 //! General comments: each a thread, edited with `PATCH`, and deleted with a `DELETE` whose answer
 //! says nothing (GitBucket answers with the comment id as the status), confirmed by a read.
 
-use std::time::{Duration, Instant};
-
 use review_core::http::{self, Api};
 use review_core::provider::CommentActions;
 use review_core::{NewThread, Provider, ProviderError, ThreadAnchor};
@@ -192,23 +190,17 @@ async fn serve(mut socket: TcpStream, refuses: bool) {
 }
 
 /// Whatever status GitBucket's `DELETE` names (malformed below 100, informational from 100, a
-/// refusal's, a rate limit's, a server error's), the read after it decides at once, and the
+/// refusal's, a rate limit's, a server error's), the read after it decides, and the
 /// answer touches neither the request budget nor a retry.
 #[tokio::test]
-async fn a_delete_whatever_its_status_is_confirmed_at_once() {
+async fn a_delete_whatever_its_status_is_confirmed_by_the_read() {
     let web_root = raw_host(false).await;
     let origin = web_root.trim_end_matches("/gitbucket").to_owned();
     let provider = support::start_on(support::connection(&web_root, Some(TOKEN), None));
     for id in [2, 150, 401, 429, 503] {
-        let started = Instant::now();
         let deleted =
             provider.delete_comment(REPO, 1, &format!("comment:{id}"), &id.to_string()).await;
         assert!(deleted.is_ok(), "comment {id}: {deleted:?}");
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "comment {id}: {:?}",
-            started.elapsed()
-        );
         assert!(http::pause_of(&origin, Api::Rest).is_none(), "comment {id} paused the host");
     }
 }

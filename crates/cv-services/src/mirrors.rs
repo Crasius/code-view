@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use review_core::{GitRemote, Result};
 use review_git::GitMirror;
@@ -46,7 +45,8 @@ impl MirrorRegistry {
     /// Stamps `mirror` as used now by `usage`, as `Self::open` does.
     pub fn record_use(mirror: &GitMirror, usage: &MirrorUse<'_>) {
         // A missing stamp only lets the mirror age out by its folder time; never worth failing the page for.
-        let _unstamped = retention::record_mirror_use(mirror.git_dir(), usage, SystemTime::now());
+        let _unstamped =
+            retention::record_mirror_use(mirror.git_dir(), usage, review_core::clock::system_now());
     }
 
     /// The mirror of `remote` when a pull request page made one before; never creates one, and

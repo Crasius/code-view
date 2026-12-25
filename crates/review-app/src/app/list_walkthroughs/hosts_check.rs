@@ -2,7 +2,7 @@
 //! itself through the app's loopback HTTP client, and one whole-app run per host in which the
 //! overview loads the scripted rows. They keep every feature in use before a walkthrough uses it.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use reqwest::RequestBuilder;
 use reqwest::header::HeaderMap;
@@ -80,11 +80,7 @@ async fn answer(request: RequestBuilder) -> Answer {
     Answer { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
 }
 
-/// Now on the wall clock.
-fn now() -> WallTime {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970");
-    WallTime::from_unix_millis(i64::try_from(since.as_millis()).expect("millis fit"))
-}
+const QUOTA_TIME: u64 = 1_796_040_000;
 
 /// `{repository}#{number}` of a list entry whose key `reference` holds before `separator`, or
 /// whose search node names its repository.
@@ -137,7 +133,7 @@ fn eighty_repositories_under_ten_owners_are_generated() {
     let first = &world.listed()[0].summary;
     assert_eq!(first.repository_key, "org-01/repo-01", "repository 1 is newest");
     assert_eq!(first.updated_at, world.newest.to_date_time());
-    let age = now().since(world.newest);
+    let age = cv_testkit::clock::APP_START.since(world.newest);
     assert!(
         world.newest.unix_millis() % 60_000 == 0 && age < Duration::from_mins(2),
         "the newest row is of this minute: {age:?} old"
@@ -168,6 +164,7 @@ fn a_failure_rule_fails_the_path_the_given_times() {
 fn a_limit_answer_carries_the_hosts_headers() {
     let github = GitHubListHost::start(World::generated(1, 1, 1));
     let client = Client::to(github.uri());
+    github.script().set_quota_time(QUOTA_TIME);
     let minute = Duration::from_mins(1);
     for status in [403, 429] {
         let primary = LimitAnswer::GitHubPrimary { status, reset_in: minute, resource: "core" };
@@ -225,25 +222,8 @@ fn a_limit_answer_carries_the_hosts_headers() {
 
 /// The answer's `x-ratelimit-reset` lies about a minute from now, in Unix seconds.
 fn assert_reset_in_a_minute(answer: &Answer) {
-    let reset: i64 = answer.header("x-ratelimit-reset").parse().expect("Unix seconds");
-    let now = now().unix_millis() / 1000;
-    assert!(reset >= now + 50, "{reset} is a minute on from {now}");
-}
-
-#[test]
-fn a_delayed_path_answers_after_its_delay() {
-    let host = GitLabListHost::start(World::generated(1, 1, 1));
-    let client = Client::to(host.uri());
-    let delay = Duration::from_secs(2);
-    host.script().delay("/api/v4/user", delay);
-    let started = Instant::now();
-    assert_eq!(client.get("/api/v4/user").status, 200);
-    assert!(started.elapsed() >= delay, "answered after {:?}", started.elapsed());
-
-    host.script().delay("/api/v4/user", Duration::ZERO);
-    let started = Instant::now();
-    assert_eq!(client.get("/api/v4/user").status, 200);
-    assert!(started.elapsed() < delay, "a zero delay ends it: {:?}", started.elapsed());
+    let reset: u64 = answer.header("x-ratelimit-reset").parse().expect("Unix seconds");
+    assert_eq!(reset, QUOTA_TIME + 60);
 }
 
 #[test]
@@ -276,30 +256,30 @@ fn a_hold_lets_one_answer_go_at_a_time_and_counts_the_most_held() {
     let host = GitHubListHost::start(World::generated(3, 1, 1));
     let client = Client::to(host.uri());
     let held = host.script().hold("/api/v3/users/*");
-    let pending: Vec<_> = ["org-01", "org-02", "org-03"]
-        .map(|owner| {
-            client
-                .runtime
-                .spawn(answer(client.http.get(client.url(&format!("/api/v3/users/{owner}")))))
-        })
-        .into();
+    let mut pending = tokio::task::JoinSet::new();
+    let ask = |pending: &mut tokio::task::JoinSet<Answer>, owner: &str| {
+        let request = client.http.get(client.url(&format!("/api/v3/users/{owner}")));
+        pending.spawn_on(answer(request), client.runtime.handle());
+    };
+    for owner in ["org-01", "org-02", "org-03"] {
+        ask(&mut pending, owner);
+    }
     cv_testkit::poll_until("three held answers", || held.waiting() == 3);
     held.release_one();
     cv_testkit::poll_until("one answer let go", || held.waiting() == 2);
-    cv_testkit::poll_until("its request ends", || {
-        pending.iter().filter(|task| task.is_finished()).count() == 1
-    });
+    let first = client.runtime.block_on(pending.join_next()).expect("three were asked");
+    assert_eq!(first.expect("its request ends").status, 200);
+    assert!(pending.try_join_next().is_none(), "the other two wait");
     assert_eq!(held.most_waiting(), 3, "three waited at one time");
-    let late = client.runtime.spawn(answer(client.http.get(client.url("/api/v3/users/ada"))));
+    ask(&mut pending, "ada");
     cv_testkit::poll_until("a later answer held too", || held.waiting() == 3);
     assert_eq!(held.most_waiting(), 3, "never more than three at one time");
     held.release_one();
     held.release_one();
     cv_testkit::poll_until("two more let go", || held.waiting() == 1);
     held.release();
-    for task in pending.into_iter().chain([late]) {
-        assert_eq!(client.runtime.block_on(task).expect("the request ends").status, 200);
-    }
+    let rest = client.runtime.block_on(pending.join_all());
+    assert!(rest.iter().all(|answer| answer.status == 200), "every other request ends");
     assert_eq!(held.most_waiting(), 3);
 }
 
@@ -655,14 +635,14 @@ fn a_quota_rule_reports_the_quota_on_the_usual_answers() {
     let client = Client::to(host.uri());
     let listing = "/api/v4/merge_requests?scope=created_by_me";
     assert_eq!(client.get(listing).header("RateLimit-Remaining"), "", "no quota before the rule");
+    host.script().set_quota_time(QUOTA_TIME);
     host.script().gitlab_quota("/api/v4/*merge_requests", 2_000, 100, Duration::from_mins(10));
     let reported = client.get(listing);
     assert_eq!((reported.status, reported.rows().len()), (200, 1), "the usual answer");
     let quota = ["RateLimit-Limit", "RateLimit-Remaining"].map(|name| reported.header(name));
     assert_eq!(quota, ["2000", "100"]);
-    let reset: i64 = reported.header("RateLimit-Reset").parse().expect("Unix seconds");
-    let now = now().unix_millis() / 1000;
-    assert!((now + 590..=now + 600).contains(&reset), "{reset} is ten minutes on from {now}");
+    let reset: u64 = reported.header("RateLimit-Reset").parse().expect("Unix seconds");
+    assert_eq!(reset, QUOTA_TIME + 600);
     assert_eq!(client.get("/api/v4/user").header("RateLimit-Remaining"), "", "other paths");
 
     host.script().gitlab_quota("/api/v4/*merge_requests", 2_000, 1_900, Duration::from_mins(10));

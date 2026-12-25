@@ -17,11 +17,15 @@ doctest = false
 # Probes other crates' tests read (the kept grammar sets, how often a block was colored, the
 # repaints of the coloring threads); forwards to the cv crates below. Enabled only from
 # [dev-dependencies] and from the test-support features above.
-test-support = ["cv-base/test-support", "cv-runtime/test-support"]
+test-support = ["cv-base/test-support", "cv-runtime/test-support", "dep:cv-testkit"]
 
 [dependencies]
 cv-base.workspace = true
 cv-runtime.workspace = true
+# Test support only (feature test-support): the coloring threads give its signal, which waiting
+# tests block on; the shipped build never links it.
+cv-testkit = { workspace = true, optional = true }
+review-core.workspace = true
 review-grammars.workspace = true
 egui.workspace = true
 syntect.workspace = true
@@ -30,3 +34,4 @@ syntect.workspace = true
 cv-base = { workspace = true, features = ["test-support"] }
 cv-runtime = { workspace = true, features = ["test-support"] }
 cv-testkit.workspace = true
+review-core = { workspace = true, features = ["test-support"] }

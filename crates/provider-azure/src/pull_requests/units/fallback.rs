@@ -53,12 +53,15 @@ impl Memory {
     /// (both routes 404: no such organization) remembers nothing.
     async fn projects(&self, client: &Client, organization: &str) -> Result<Arc<[String]>> {
         let kept = lock(&self.projects).get(organization).cloned();
-        if let Some((_, names)) = kept.filter(|(read, _)| read.elapsed() < PROJECTS_TTL) {
+        if let Some((_, names)) = kept.filter(|(read, _)| {
+            review_core::clock::now().saturating_duration_since(*read) < PROJECTS_TTL
+        }) {
             return Ok(names);
         }
         let names = list_projects(client, organization).await?;
         self.note_no_route(organization);
-        lock(&self.projects).insert(organization.to_owned(), (Instant::now(), Arc::clone(&names)));
+        lock(&self.projects)
+            .insert(organization.to_owned(), (review_core::clock::now(), Arc::clone(&names)));
         Ok(names)
     }
 }
@@ -109,6 +112,7 @@ pub(super) async fn per_project(
 
 #[cfg(test)]
 mod tests {
+    use review_core::clock::origin;
     use review_core::{Connection, ProviderKind};
     use serde_json::json;
     use wiremock::matchers::path;
@@ -141,7 +145,7 @@ mod tests {
         };
         let client = Client::new(connection, reqwest::Client::new());
         let memory = Memory::default();
-        let read_at = |age: Duration| Instant::now().checked_sub(age).expect("an uptime past it");
+        let read_at = |age: Duration| origin().checked_sub(age).expect("an uptime past it");
         let kept: Arc<[String]> = vec!["Kept".to_owned()].into();
         lock(&memory.projects)
             .insert("north".to_owned(), (read_at(PROJECTS_TTL), Arc::clone(&kept)));

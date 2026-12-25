@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use review_core::{Clock, SystemClock, WallTime};
+use review_core::{Clock, WallTime};
 
 use super::super::super::walkthrough::{has, wait_until};
 use super::super::frames::{STEP, frames_to, frames_until, time};
@@ -53,7 +53,7 @@ fn a_wall_clock_jump_loads_what_is_due_staggered() {
     let window = ([1440.0, 1600.0], STEP as f32);
     let connections = [host.connection("jump", "Scripted GitLab")];
     let mut harness = started(&scratch, &connections, &stars, window, move |app, ctx| {
-        let frames = FrameClock::new(ctx.clone(), SystemClock::new().wall());
+        let frames = FrameClock::new(ctx.clone(), cv_testkit::clock::APP_START);
         app.services.set_clock(Arc::new(JumpingClock { frames, jumped_ms: jump }));
     });
     let row = host.script().read(|world| label(world, "org-01/repo-05", 2));

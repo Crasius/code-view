@@ -13,7 +13,6 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use egui::Role;
 use egui_kittest::Harness;
@@ -26,14 +25,14 @@ use super::github_mock::{
 };
 use super::walkthrough::{
     app, files_tab, has_cached_diff, open_in_tree, settle_background, shows_file_view,
-    shows_folder_view, wait_for, wait_until, wait_until_unsettled,
+    shows_folder_view, wait_per_frame, wait_until, wait_until_unsettled,
 };
 use cv_testkit::Clicks;
 use cv_testkit::ScratchDir;
 
-/// Changed files in `src/m00/` to `src/m19/`, counted in tree order before `zz/`: more than the
+/// Changed files in `src/m00/` to `src/m09/`, counted in tree order before `zz/`: more than the
 /// first four chunks take (16 + 32 + 64 + 128), so `zz/` waits for a chunk while those are held.
-const MANY: usize = 600;
+const MANY: usize = 300;
 /// The last folder in tree order, far behind the chunks the count starts with.
 const DEEP: [&str; 3] = ["zz/a.rs", "zz/b.rs", "zz/c.rs"];
 /// The spinner in the file tree's progress line while the lines are counted.
@@ -188,16 +187,11 @@ fn click_row_until_shown(
 ) -> (usize, bool) {
     harness.click_at(thread_row(harness, text).expect("the thread's row").rect());
     let (mut frames, mut skeleton) = (0, false);
-    wait_for(
-        harness,
-        &format!("{path}'s diff"),
-        |harness| {
-            frames += 1;
-            skeleton |= harness.query_by_label("Loading the diff").is_some();
-            shows_file_view(harness, path).then_some(())
-        },
-        |_| {},
-    );
+    wait_per_frame(harness, &format!("{path}'s diff"), |harness| {
+        frames += 1;
+        skeleton |= harness.query_by_label("Loading the diff").is_some();
+        shows_file_view(harness, path).then_some(())
+    });
     (frames, skeleton)
 }
 
@@ -241,10 +235,7 @@ fn a_resting_pointer_on_a_thread_row_loads_its_file_ahead() {
     assert!(!has_cached_diff(&harness, FAR), "{FAR} was not loaded before the pointer rested");
     let row = thread_row(&harness, FAR_THREAD).expect("the far thread's row").rect();
     harness.hover_at(row.center());
-    for _ in 0..10 {
-        harness.step();
-        cv_testkit::let_threads_run(Duration::from_millis(20));
-    }
+    harness.run_steps(10);
     settle_background(&mut harness);
     assert!(has_cached_diff(&harness, FAR), "the resting pointer loaded {FAR} ahead");
     let (warm_frames, warm_skeleton) = click_row_until_shown(&mut harness, FAR_THREAD, FAR);

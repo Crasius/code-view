@@ -3,8 +3,6 @@
 //! A pull request opens once its token read it; one the token cannot see opens no page and says
 //! why. Needs `git` on PATH, no network.
 
-use std::time::Duration;
-
 use egui::Role;
 use egui_kittest::kittest::Queryable;
 
@@ -20,7 +18,7 @@ const CONNECTION_ID: &str = "gh";
 fn opens_only_what_its_token_reads() {
     let scratch = ScratchDir::new("forwarded-link");
     let host = GitHubHost::with_pull_request(scratch.path());
-    host.add_linked_pull_requests(Duration::ZERO);
+    host.add_linked_pull_requests();
     let connection = host.connection(CONNECTION_ID, "Acme");
     let mut harness = app(&scratch, std::slice::from_ref(&connection));
 

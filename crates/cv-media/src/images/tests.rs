@@ -4,6 +4,7 @@
 //! budget; "Copy image" gets the full-resolution pixels the textures were scaled down from.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cv_runtime::background::Background;
@@ -13,7 +14,7 @@ use egui::{ColorImage, Context, TextureOptions, vec2};
 use review_core::http::image::{self as remote, Validators};
 use review_core::http::{self, Api, Class};
 use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use super::decode::{decode, decode_raster, full_pixels, spawn_frames};
 use super::{
@@ -44,16 +45,33 @@ fn gif(width: u32, height: u32, frames: u8) -> Vec<u8> {
     bytes
 }
 
+/// A PNG of 40 × 20 for every request, once nobody holds `answers`.
+struct Picture40 {
+    answers: Arc<Mutex<()>>,
+}
+
+impl Respond for Picture40 {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        drop(self.answers.lock());
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "image/png")
+            .set_body_bytes(png(40, 20))
+    }
+}
+
 struct Fixture {
     runtime: tokio::runtime::Runtime,
     server: MockServer,
+    /// The host gives no picture while a test holds this lock.
+    answers: Arc<Mutex<()>>,
     ctx: Context,
     store: ImageStore,
     _background: Background,
 }
 
 impl Fixture {
-    fn new(delay: Duration) -> Self {
+    fn new() -> Self {
+        let answers = Arc::new(Mutex::new(()));
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let server = runtime.block_on(MockServer::start());
         runtime.block_on(
@@ -64,18 +82,13 @@ impl Fixture {
         );
         runtime.block_on(
             Mock::given(method("GET"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .insert_header("content-type", "image/png")
-                        .set_body_bytes(png(40, 20))
-                        .set_delay(delay),
-                )
+                .respond_with(Picture40 { answers: answers.clone() })
                 .mount(&server),
         );
         let ctx = Context::default();
         let background = Background::new(ctx.clone());
         let store = ImageStore::new(background.spawner());
-        Self { runtime, server, ctx, store, _background: background }
+        Self { runtime, server, answers, ctx, store, _background: background }
     }
 
     fn target(&self, name: &str) -> Target {
@@ -104,9 +117,16 @@ impl Fixture {
         self.runtime.block_on(self.server.received_requests()).map_or(0, |requests| requests.len())
     }
 
+    /// An empty pass, for each step of a wait: between two passes egui hands on only the first
+    /// repaint request. The input time stands still, as the tests count it themselves.
+    fn frame(&self) {
+        pass(&self.ctx, true, Some(self.ctx.input(|input| input.time)), |_| {});
+    }
+
     /// The state once the load settled (ready or failed).
     fn settled(&self, target: &Target) -> ImageState {
         cv_testkit::poll_for("the image load to settle", || {
+            self.frame();
             let state = self.store.state(&self.ctx, target, false);
             (!matches!(state, ImageState::Waiting { .. })).then_some(state)
         })
@@ -131,7 +151,7 @@ fn pass(ctx: &Context, is_focused: bool, time: Option<f64>, run: impl FnMut(&Con
 
 #[test]
 fn only_wanted_images_load_once_and_none_while_the_window_is_inactive() {
-    let fixture = Fixture::new(Duration::ZERO);
+    let fixture = Fixture::new();
     let target = fixture.target("shot.png");
     for _ in 0..3 {
         assert!(matches!(
@@ -166,14 +186,17 @@ fn only_wanted_images_load_once_and_none_while_the_window_is_inactive() {
 
 #[test]
 fn at_most_four_images_load_at_once() {
-    let fixture = Fixture::new(Duration::from_millis(400));
+    let fixture = Fixture::new();
     let targets: Vec<Target> =
         (0..7).map(|index| fixture.target(&format!("{index}.png"))).collect();
+    // No answer frees a slot while the seven are asked for.
+    let held = fixture.answers.lock().expect("no test panicked with it");
     pass(&fixture.ctx, true, None, |ctx| {
         for target in &targets {
             fixture.store.state(ctx, target, true);
         }
     });
+    drop(held);
     let first: Vec<ImageState> =
         targets.iter().map(|target| fixture.settled(target)).take(4).collect();
     assert!(first.iter().all(|state| matches!(state, ImageState::Ready { .. })));
@@ -186,7 +209,7 @@ fn at_most_four_images_load_at_once() {
 
 #[test]
 fn failures_say_why_and_retry_loads_again() {
-    let fixture = Fixture::new(Duration::ZERO);
+    let fixture = Fixture::new();
     let missing = fixture.target("missing.png");
     pass(&fixture.ctx, true, None, |ctx| {
         fixture.store.state(ctx, &missing, true);
@@ -302,7 +325,7 @@ fn textures_drawn_longest_ago_leave_memory_first_and_keep_their_size() {
 /// goes, keeping its size, while one drawn meanwhile stays.
 #[test]
 fn textures_nobody_drew_lately_leave_memory_and_keep_their_size() {
-    let fixture = Fixture::new(Duration::ZERO);
+    let fixture = Fixture::new();
     let (left, shown) = (fixture.target("left.png"), fixture.target("shown.png"));
     pass(&fixture.ctx, true, Some(1.0), |ctx| {
         fixture.store.state(ctx, &left, true);
@@ -385,8 +408,7 @@ fn svgs_never_load_files_they_point_to() {
 /// `304` only renews it, and a changed body replaces file and texture.
 #[test]
 fn stale_copies_show_at_once_and_are_asked_about_behind_them() {
-    // The changed body arrives late, so the stale copy is seen first however fast the host is.
-    let fixture = Fixture::new(Duration::from_millis(500));
+    let fixture = Fixture::new();
     let folder = ScratchDir::new("image-store-stale");
     let validators = Validators { etag: Some("\"v1\"".into()), last_modified: None };
     fixture.runtime.block_on(
@@ -405,6 +427,8 @@ fn stale_copies_show_at_once_and_are_asked_about_behind_them() {
         let file = folder.path().join(name);
         disk::write(&file, &png(10, 10), Some("image/png"), &validators, Some(Duration::ZERO));
         let target = fixture.kept_target(name, &file);
+        // The changed body is held until the stale copy was seen, however fast the host is.
+        let held = fixture.answers.lock().expect("no test panicked with it");
         pass(&fixture.ctx, true, None, |ctx| {
             fixture.store.state(ctx, &target, true);
         });
@@ -412,10 +436,13 @@ fn stale_copies_show_at_once_and_are_asked_about_behind_them() {
             panic!("{name}: the stale copy shows")
         };
         assert_eq!(size, vec2(10.0, 10.0), "{name}: the kept copy, not a download");
+        drop(held);
         cv_testkit::poll_until(&format!("{name}: the host's answer renewing the copy"), || {
+            fixture.frame();
             disk::read(&file).is_some_and(|kept| kept.is_fresh)
         });
         cv_testkit::poll_until(&format!("{name}: the image shown at {after:?}"), || {
+            fixture.frame();
             size_of(&target) == Some(after)
         });
         assert_eq!(fixture.requests_for(name), 1, "{name}: one question to the host");
@@ -429,7 +456,7 @@ fn stale_copies_show_at_once_and_are_asked_about_behind_them() {
 /// instead of failing from the kept file.
 #[test]
 fn a_downloaded_body_that_does_not_decode_is_not_kept() {
-    let fixture = Fixture::new(Duration::ZERO);
+    let fixture = Fixture::new();
     let folder = ScratchDir::new("image-store-broken");
     fixture.runtime.block_on(
         Mock::given(method("GET"))
@@ -478,7 +505,7 @@ fn animations_over_their_budget_stream_at_their_full_size() {
     let frames = spawn_frames(decoded.stream.expect("a stream plays it"));
     let shades: Vec<u8> = (0..12)
         .map(|_| {
-            let (image, delay) = frames.recv_timeout(Duration::from_secs(5)).expect("a frame");
+            let (image, delay) = frames.recv().expect("a frame");
             assert_eq!((image.size, delay), ([100, 100], 0.05), "full size, own delay");
             image.pixels[0].r()
         })
@@ -490,7 +517,7 @@ fn animations_over_their_budget_stream_at_their_full_size() {
 /// when the next frame is due, and holds still under reduced motion.
 #[test]
 fn animations_play_from_their_first_frame_and_hold_still_under_reduced_motion() {
-    let fixture = Fixture::new(Duration::ZERO);
+    let fixture = Fixture::new();
     fixture.runtime.block_on(
         Mock::given(method("GET"))
             .and(path("/clip.gif"))
@@ -539,7 +566,7 @@ fn animations_play_from_their_first_frame_and_hold_still_under_reduced_motion() 
 #[test]
 #[ignore = "needs ffmpeg and ffprobe installed"]
 fn a_video_downloads_into_its_file_and_shows_its_first_frame() {
-    let fixture = Fixture::new(Duration::ZERO);
+    let fixture = Fixture::new();
     let folder = ScratchDir::new("image-store-video");
     let tools = crate::video::Tools::locate().expect("ffmpeg installed");
     let encoded = fixture.runtime.block_on(crate::video::tests::clip_file(&tools, &folder));
@@ -611,7 +638,7 @@ fn copied_animations_give_their_first_frame_and_svgs_their_drawing() {
 /// [`super::AHEAD_SECONDS`].
 #[test]
 fn images_read_ahead_wait_in_memory_and_show_without_a_request() {
-    let fixture = Fixture::new(Duration::ZERO);
+    let fixture = Fixture::new();
     let scratch = ScratchDir::new("images-ahead");
     let shown = fixture.kept_target("shown.png", &scratch.path().join("shown"));
     let left = fixture.kept_target("left.png", &scratch.path().join("left"));
@@ -641,7 +668,7 @@ fn images_read_ahead_wait_in_memory_and_show_without_a_request() {
 /// once a slot of it frees.
 #[test]
 fn images_read_ahead_wait_in_the_background_room() {
-    let fixture = Fixture::new(Duration::ZERO);
+    let fixture = Fixture::new();
     // Answers that never come in the test's time: two read-aheads hold the room until aborted.
     fixture.runtime.block_on(
         Mock::given(method("GET"))
@@ -661,13 +688,15 @@ fn images_read_ahead_wait_in_the_background_room() {
             }))
         })
         .collect();
-    let slots = || http::slots(&origin, Api::Rest);
-    cv_testkit::poll_until("the background room full", || slots().held == [2, 0, 0, 0]);
+    let slots_when = |is_met: fn(&http::Slots) -> bool| {
+        fixture.runtime.block_on(http::slots_when(&origin, Api::Rest, is_met));
+    };
+    slots_when(|slots| slots.held == [2, 0, 0, 0]);
 
     let scratch = ScratchDir::new("images-ahead-room");
     let ahead = fixture.kept_target("ahead.png", &scratch.path().join("ahead"));
     fixture.store.fetch_ahead(0.0, vec![ahead]);
-    cv_testkit::poll_until("the read-ahead queued", || slots().queued == 1);
+    slots_when(|slots| slots.queued == 1);
     assert_eq!(fixture.requests_for("ahead.png"), 0, "four free slots, none of them its room's");
 
     holders.into_iter().next().expect("a holder").abort();

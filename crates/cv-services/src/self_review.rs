@@ -743,6 +743,7 @@ mod tests {
     impl Script for Reads {
         async fn current_user(&self) -> review_core::Result<UserIdentity> {
             let read = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+            cv_testkit::signal::notify();
             let gate =
                 self.gates.lock().unwrap_or_else(PoisonError::into_inner).get(&read).cloned();
             if let Some(gate) = gate {
@@ -888,6 +889,7 @@ mod tests {
         let seen = Arc::clone(&delays);
         services.background.ctx().set_repaint_observer(move |info| {
             seen.lock().unwrap_or_else(PoisonError::into_inner).push(info.delay);
+            cv_testkit::signal::notify();
         });
         let waits = || -> Vec<Duration> {
             let taken = std::mem::take(&mut *delays.lock().unwrap_or_else(PoisonError::into_inner));

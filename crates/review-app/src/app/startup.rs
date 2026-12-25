@@ -9,17 +9,21 @@
 //! every frame.
 //!
 //! [`start`] lets kittest run its first [`KITTEST_FRAMES`], then steps on the same way itself:
-//! labelled for the watchdog, and failing after [`LIMIT`] with what kept asking for frames.
+//! labelled for the watchdog, paced by what lands ([`Pace`]), and failing after [`MAX_FRAMES`] with
+//! what kept asking for them.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui_kittest::{Harness, HarnessBuilder};
 
 use super::ReviewApp;
-use super::walkthrough::LIMIT;
+use super::walkthrough::{Pace, land};
 
 /// The frames kittest itself runs when it builds the harness; its default.
 const KITTEST_FRAMES: u64 = 4;
+
+/// The frames a start may take to settle; our own bound, far over what any start here needs.
+const MAX_FRAMES: usize = 3_000;
 
 /// Builds the app with `build` and runs frames until none asks for the next at once.
 pub(super) fn start(
@@ -42,32 +46,23 @@ pub(super) fn first_frames(
 }
 
 /// Runs frames back to back, as kittest's own run does, until one asks for no next frame at once
-/// (animations done, no answer just landed) and no image is still loading; while only images load
-/// the image loaders get a moment of real time between frames.
+/// (animations done, no answer just landed) and no image is still loading.
 pub(super) fn settle(harness: &mut Harness<'_, ReviewApp>) {
     let _step = cv_testkit::step("starting the app: frames until none asks for the next at once");
-    let started = Instant::now();
-    let mut frames: u64 = 0;
-    loop {
-        let has_pending_images = harness.ctx.has_pending_images();
+    let mut pace = Pace::new(harness);
+    for _ in 0..MAX_FRAMES {
         if !asks_for_the_next_frame(harness) {
-            if !has_pending_images {
+            if !harness.ctx.has_pending_images() {
                 return;
             }
-            cv_testkit::let_threads_run(Duration::from_millis(10));
-        }
-        if started.elapsed() > LIMIT {
-            let causes: Vec<String> =
-                harness.ctx.repaint_causes().iter().map(ToString::to_string).collect();
-            panic!(
-                "the app's start did not settle in {frames} frames ({:?}): the last frame was asked \
-                 for by {causes:?}, images still loading: {has_pending_images}",
-                started.elapsed()
-            );
+            land(harness);
         }
         harness.step();
-        frames += 1;
+        pace.wait_for_a_landing(harness, |_| None::<()>);
     }
+    let causes: Vec<String> =
+        harness.ctx.repaint_causes().iter().map(ToString::to_string).collect();
+    panic!("the start did not settle in {MAX_FRAMES} frames; the last was asked for by {causes:?}");
 }
 
 fn asks_for_the_next_frame(harness: &Harness<'_, ReviewApp>) -> bool {

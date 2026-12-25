@@ -408,7 +408,8 @@ impl Wizard {
 
     fn start_pending_check(&mut self, ctx: &egui::Context, services: &mut Services) {
         if let Some(edited_at) = self.token_edited_at {
-            if let Some(left) = CHECK_DELAY.checked_sub(edited_at.elapsed())
+            if let Some(left) = CHECK_DELAY
+                .checked_sub(review_core::clock::now().saturating_duration_since(edited_at))
                 && !left.is_zero()
             {
                 ctx.request_repaint_after(left);

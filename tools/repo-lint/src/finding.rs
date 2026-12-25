@@ -21,10 +21,11 @@ pub(crate) enum Rule {
     Expectation,
     TestSupportFeature,
     MotionInstall,
+    TestClock,
 }
 
 impl Rule {
-    pub(crate) const ALL: [Rule; 16] = [
+    pub(crate) const ALL: [Rule; 17] = [
         Rule::FileLength,
         Rule::LengthAllowlist,
         Rule::RoleSuffix,
@@ -41,6 +42,7 @@ impl Rule {
         Rule::Expectation,
         Rule::TestSupportFeature,
         Rule::MotionInstall,
+        Rule::TestClock,
     ];
 
     pub(crate) fn id(self) -> &'static str {
@@ -61,6 +63,7 @@ impl Rule {
             Rule::Expectation => "RL014",
             Rule::TestSupportFeature => "RL015",
             Rule::MotionInstall => "RL016",
+            Rule::TestClock => "RL017",
         }
     }
 
@@ -82,6 +85,7 @@ impl Rule {
             Rule::Expectation => "expectation",
             Rule::TestSupportFeature => "test-support-feature",
             Rule::MotionInstall => "motion-install",
+            Rule::TestClock => "test-clock",
         }
     }
 

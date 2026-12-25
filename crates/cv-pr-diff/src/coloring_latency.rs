@@ -4,9 +4,10 @@
 //! (the colors by diff line). `#[ignore]`d, numbers only make sense in release:
 //! `cargo test --release -p cv-pr-diff coloring_latency -- --ignored --nocapture`.
 
+use cv_testkit::by_hand::{self, Stopwatch};
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use review_git::FileDiff;
 
@@ -16,8 +17,8 @@ use cv_syntax::blob_text::BlobText;
 use cv_syntax::grammar;
 use cv_syntax::highlight::{self, LineSpans};
 
-fn ms(start: Instant) -> f64 {
-    start.elapsed().as_secs_f64() * 1000.0
+fn ms(start: Stopwatch) -> f64 {
+    start.millis()
 }
 
 fn typescript_source() -> String {
@@ -99,7 +100,7 @@ fn time_highlight(
     grammar: grammar::Grammar,
     working: &Arc<grammar::WorkingSet>,
 ) -> Timing {
-    let start = Instant::now();
+    let start = Stopwatch::start();
     let mut first_chunk = None;
     let mut spans = LineSpans::default();
     highlight::highlight(text, grammar.syntax, working, |chunk| {
@@ -137,7 +138,7 @@ fn time_patch(
     working: &Arc<grammar::WorkingSet>,
     diff: &FileDiff,
 ) -> f64 {
-    let start = Instant::now();
+    let start = Stopwatch::start();
     patch_colors::highlight_patch(grammar, working, diff, |_| true);
     ms(start)
 }
@@ -147,7 +148,7 @@ fn time_both_sides(text: &BlobText, grammar: grammar::Grammar, line: usize) -> f
     let working = grammar.working_set();
     highlight::highlight(text, grammar.syntax, &working, |_| true);
     let side = |working: &Arc<grammar::WorkingSet>| {
-        let start = Instant::now();
+        let start = Stopwatch::start();
         let mut done = 0;
         let mut reached = None;
         highlight::highlight(text, grammar.syntax, working, |chunk| {
@@ -173,12 +174,8 @@ fn time_open(grammar: grammar::Grammar, diff: &FileDiff, warmed_before: Duration
     let working = grammar.working_set();
     std::thread::scope(|scope| {
         scope.spawn(|| highlight::warm_up_set(grammar.syntax, &working));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the probe's own thread stands in for the time between the warm-up and the click"
-        )]
-        std::thread::sleep(warmed_before);
-        let start = Instant::now();
+        by_hand::pause(warmed_before);
+        let start = Stopwatch::start();
         let mut first = None;
         patch_colors::highlight_patch(grammar, &working, diff, |_| {
             first.get_or_insert_with(|| ms(start));
@@ -200,7 +197,7 @@ fn git_cat_file(path: &str) -> std::process::Command {
 
 fn time_blobs(concurrent: bool) -> f64 {
     let paths = ["crates/cv-pr-diff/src/diff_view.rs", "Cargo.lock"];
-    let start = Instant::now();
+    let start = Stopwatch::start();
     if concurrent {
         let children: Vec<_> = paths
             .iter()
@@ -252,11 +249,11 @@ fn run_patch(
     working: &Arc<grammar::WorkingSet>,
     diff: &FileDiff,
 ) -> Run {
-    let start = Instant::now();
+    let start = Stopwatch::start();
     let (mut first, mut hand_off, mut spans) = (None, 0.0, LineSpans::default());
     patch_colors::highlight_patch(grammar, working, diff, |chunk| {
         first.get_or_insert_with(|| ms(start));
-        let handing = Instant::now();
+        let handing = Stopwatch::start();
         spans.append(chunk);
         hand_off += ms(handing);
         true
@@ -266,11 +263,11 @@ fn run_patch(
 }
 
 fn run_file(text: &BlobText, grammar: grammar::Grammar, working: &Arc<grammar::WorkingSet>) -> Run {
-    let start = Instant::now();
+    let start = Stopwatch::start();
     let (mut first, mut hand_off, mut spans) = (None, 0.0, LineSpans::default());
     highlight::highlight(text, grammar.syntax, working, |chunk| {
         first.get_or_insert_with(|| ms(start));
-        let handing = Instant::now();
+        let handing = Stopwatch::start();
         spans.append(chunk);
         hand_off += ms(handing);
         true
@@ -290,7 +287,7 @@ const LARGE_DIFF_LINES: usize = 15_000;
 #[test]
 #[ignore = "release-mode numbers for a large diff's colors; prints them"]
 fn large_diff_coloring() {
-    let start = Instant::now();
+    let start = Stopwatch::start();
     grammar::for_path("src/main.rs", "").expect("a Rust grammar");
     println!("grammar set load (first lookup): {:.1} ms", ms(start));
     // Every fifth line of the source becomes two diff lines.
@@ -312,7 +309,7 @@ fn large_diff_coloring() {
         let compiled = run_patch(grammar, &compiled_set, &diff);
         let file_cold = run_file(&text, grammar, &grammar.working_set());
         let file = run_file(&text, grammar, &compiled_set);
-        let words_start = Instant::now();
+        let words_start = Stopwatch::start();
         let mut words = WordHighlights::new(&diff);
         for (index, line) in diff.lines().iter().enumerate() {
             words.compute(&diff, u32::try_from(index).expect("fits"), line.kind);
@@ -338,7 +335,7 @@ fn large_diff_coloring() {
 #[test]
 #[ignore = "release-mode latency breakdown; prints numbers"]
 fn coloring_latency() {
-    let start = Instant::now();
+    let start = Stopwatch::start();
     grammar::for_path("src/main.rs", "").expect("a Rust grammar");
     println!("grammar set load (first lookup): {:.1} ms", ms(start));
     let best = |runs: &mut dyn FnMut() -> f64| (0..5).map(|_| runs()).fold(f64::MAX, f64::min);
@@ -361,7 +358,7 @@ fn coloring_latency() {
         let hunk = middle_hunk(source);
         let patch_cold = time_patch(grammar, &grammar.working_set(), &hunk);
         let warmed_set = grammar.working_set();
-        let warming = Instant::now();
+        let warming = Stopwatch::start();
         highlight::warm_up_set(grammar.syntax, &warmed_set);
         let warm_up = ms(warming);
         let patch_warmed = time_patch(grammar, &warmed_set, &hunk);

@@ -339,6 +339,7 @@ fn gitlab_stages_stand_in_columns_even_when_jobs_use_needs() {
     );
     // The pointer rests on the job until its tooltip shows, put back when the card moved the job.
     let mut pointer = None;
+    cv_testkit::signal::watch(&harness.ctx);
     poll_until("the expanded card names what a job needs", || {
         let job = harness.get_by_label("release:dry-run").rect().center();
         if pointer != Some(job) {

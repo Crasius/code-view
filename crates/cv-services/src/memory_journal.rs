@@ -42,10 +42,10 @@ pub fn start(file: PathBuf, ctx: egui::Context) {
     let journal = Journal { file, rotate_at: ROTATE_AT };
     // Without the thread there is no journal; the app works the same.
     let _no_journal = std::thread::Builder::new().name("memory-journal".into()).spawn(move || {
-        let started = Instant::now();
+        let started = review_core::clock::now();
         let mut schedule = Schedule::new(started);
         loop {
-            let now = Instant::now();
+            let now = review_core::clock::now();
             if let Some(reason) = schedule.due(now, heap::private_bytes()) {
                 let line =
                     Reading::take(&ctx).line(OffsetDateTime::now_utc(), now - started, reason);
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn writes_at_start_every_tick_and_on_each_new_rise_step() {
         const MB: usize = 1024 * 1024;
-        let started = Instant::now();
+        let started = review_core::clock::origin();
         let mut schedule = Schedule::new(started);
         let at = |seconds: u64| started + Duration::from_secs(seconds);
         assert_eq!(schedule.due(at(0), Some(100 * MB)), Some(Reason::Start));

@@ -1,11 +1,10 @@
 //! What the crate's tests share: a temporary folder per test with the app's folders in it, the
-//! connection list and other files written as the app writes them, a bounded wait for work a
-//! background thread does, and the problem of a token store that refuses every token.
+//! connection list and other files written as the app writes them, a wait for the passes of
+//! the retention thread, and the problem of a token store that refuses every token.
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock, mpsc};
 
 use crate::retention::remove_tree;
 use crate::{AppPaths, LINUX_HELP_URL, VaultProblem};
@@ -65,21 +64,26 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> PathBuf {
     path.to_owned()
 }
 
-/// The same limit as `cv_testkit::WAIT_LIMIT`, which this crate cannot name: review-store sits
-/// below cv-testkit.
-const WAIT_LIMIT: Duration = Duration::from_secs(180);
+/// The passes of a [`Retention`](crate::Retention) thread, each told through its `notify`: what a
+/// test blocks on until the thread did its work.
+pub(crate) struct Passes(mpsc::Receiver<()>);
 
-/// Polls `condition` until it holds; panics naming `what` when [`WAIT_LIMIT`] runs out first.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "waits for a background thread that reports to nobody; returns as soon as the \
-              condition holds"
-)]
-pub(crate) fn wait_until(what: &str, condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT_LIMIT;
-    while !condition() {
-        assert!(Instant::now() < deadline, "{what} did not happen within {WAIT_LIMIT:?}");
-        std::thread::sleep(Duration::from_millis(10));
+impl Passes {
+    /// The `notify` to start the thread with, and the passes it tells.
+    pub(crate) fn new() -> (Arc<dyn Fn() + Send + Sync>, Self) {
+        let (told, passes) = mpsc::channel();
+        let notify = move || {
+            // The test may be over while the thread still ends its pass.
+            let _test_over = told.send(());
+        };
+        (Arc::new(notify), Self(passes))
+    }
+
+    /// Looks at `is_done` now and after every pass until it holds.
+    pub(crate) fn wait_until(&self, is_done: impl Fn() -> bool) {
+        while !is_done() {
+            self.0.recv().expect("the retention thread runs while the test waits for it");
+        }
     }
 }
 

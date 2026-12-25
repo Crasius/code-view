@@ -20,7 +20,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cv_base::theme::syntax::TokenKind;
 use cv_runtime::cache::cold::ColdTier;
@@ -301,7 +301,7 @@ impl Colorer {
             } else if let Some(grammar) =
                 grammar_for(&key.path, &diff).filter(|_| !cancel.load(Ordering::Relaxed))
             {
-                let started = Instant::now();
+                let started = review_core::clock::now();
                 let mut all = cold.as_ref().map(|_| LineSpans::default());
                 highlight_patch(grammar, &grammar::compiled(grammar), &diff, |chunk| {
                     if let Some(all) = &mut all {
@@ -321,7 +321,7 @@ impl Colorer {
                     .as_ref()
                     .is_some_and(|all| all.line_count() == diff.lines().len().min(MAX_LINES));
                 if let (Some(cold), Some(all), true) = (&cold, all, is_complete)
-                    && started.elapsed() >= cold_worthy
+                    && review_core::clock::now().saturating_duration_since(started) >= cold_worthy
                 {
                     cold.write(COLD_KIND, COLD_VERSION, cold_key(&key), move || encode(&all));
                 }
@@ -552,22 +552,19 @@ impl PatchColors {
     }
 
     /// Test driver: polls on every repaint request of the workers (see
-    /// [`cv_syntax::color_worker::observe_repaints`]) until all colors of `key` are worked out,
-    /// for at most [`cv_testkit::WAIT_LIMIT`].
+    /// [`cv_syntax::color_worker::observe_repaints`]) until all colors of `key` are worked out.
     #[cfg(test)]
     pub(crate) fn wait_finished(
         &mut self,
         repaints: &Receiver<()>,
         key: &DiffKey,
     ) -> Option<Arc<LineSpans>> {
-        let deadline = Instant::now() + cv_testkit::WAIT_LIMIT;
         loop {
             self.poll();
             if let Some(spans) = self.finished(key) {
                 return Some(spans);
             }
-            let left = deadline.checked_duration_since(Instant::now())?;
-            repaints.recv_timeout(left).ok()?;
+            repaints.recv().ok()?;
         }
     }
 
@@ -772,7 +769,7 @@ mod tests {
     #[test]
     fn a_diff_load_hands_over_its_first_colors_before_it_finishes() {
         let ctx = egui::Context::default();
-        let mut colors = PatchColors::default().with_wait(cv_testkit::WAIT_LIMIT);
+        let mut colors = PatchColors::default().with_wait(Duration::MAX);
         let colorer = colors.colorer(&ctx);
         let diff =
             Arc::new(FileDiff::parse_unified(b"@@ -1,1 +1,1 @@\n-fn old() {}\n+fn new() {}\n"));

@@ -15,10 +15,8 @@
 //! the pull requests.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
-use std::time::Instant;
 
 use async_trait::async_trait;
 use egui::{Modifiers, Role, Vec2, vec2};
@@ -37,9 +35,10 @@ use time::macros::datetime;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::assistant_script::{chip, chips, install_claude, open_chip_menu};
+use super::github_mock::{FolderBytes, solid_png};
 use super::walkthrough::{
-    app_with, files_tab, has, has_group, press_role, pump, saved_paths, settle_background, shows,
-    shows_file_view, tab_rect, wait_until, wait_until_still, wheel,
+    app_with, files_tab, has, has_group, press_role, pump, pump_in_flight, saved_paths,
+    settle_background, shows, shows_file_view, tab_rect, wait_until, wait_until_still, wheel,
 };
 use super::{ReviewApp, clip_check};
 use cv_base::platform::FOCUS_MODE_KEY;
@@ -47,12 +46,13 @@ use cv_pr_diff::find::bar::last_bar as last_find_bar;
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_shell::focus_mode::EXIT_HINT;
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{Clicks, ScratchDir, fast_import, git_in, samples};
+use cv_testkit::{Clicks, History, ScratchDir, samples};
 
 const CONNECTION: &str = "clip-audit";
 /// The same host without a token: its stage cards offer to add one.
 const ANONYMOUS: &str = "clip-audit-anonymous";
-/// Hosts whose lists never answer, fail and come back empty: the list's other card states.
+/// Hosts whose lists never answer, fail and come back empty: the list's other card states. Only the
+/// lists' part has the first: its load stays in flight, and the others wait for work to end.
 const SLOW: &str = "clip-audit-slow";
 const BROKEN: &str = "clip-audit-broken";
 const EMPTY: &str = "clip-audit-empty";
@@ -107,23 +107,47 @@ struct Fixture {
     head: String,
 }
 
+/// Each part of the app is a test of its own, so they run beside each other.
 #[test]
-fn every_screen_keeps_its_text_and_controls_inside() {
-    let scratch = ScratchDir::new("clip-audit");
-    let fixture = create_origin(&scratch.path().join("origin.git"));
-    let paths = saved_paths(&scratch, &connections());
-    keep_older_conversation(&paths, EMPTY);
-    let mut audit = Audit { harness: harness(paths, fixture), findings: Vec::new() };
+fn the_lists_keep_their_text_and_controls_inside() {
+    let mut connections = connections();
+    connections.insert(2, connection(SLOW, "Fabrikam Slow Host Behind A Very Distant Proxy", true));
+    Audit::run_with("clip-audit-lists", &connections, Audit::walk_lists);
+}
 
-    audit.walk_lists();
-    audit.walk_overview();
-    audit.walk_files();
-    audit.walk_pipelines();
-    audit.walk_shell();
-    audit.walk_assistant();
+#[test]
+fn the_overview_keeps_its_text_and_controls_inside() {
+    Audit::run("clip-audit-overview", Audit::walk_overview);
+}
 
-    let report = audit.findings.join("\n");
-    assert!(audit.findings.is_empty(), "{} layout problems:\n{report}", audit.findings.len());
+#[test]
+fn the_files_and_diffs_keep_their_text_and_controls_inside() {
+    Audit::run("clip-audit-files", Audit::walk_files);
+}
+
+#[test]
+fn the_previews_and_commits_keep_their_text_and_controls_inside() {
+    Audit::run("clip-audit-previews", Audit::walk_previews);
+}
+
+#[test]
+fn the_pipelines_keep_their_text_and_controls_inside() {
+    Audit::run("clip-audit-pipelines", Audit::walk_pipelines);
+}
+
+#[test]
+fn a_connection_without_a_token_keeps_its_text_and_controls_inside() {
+    Audit::run("clip-audit-no-token", Audit::walk_without_token);
+}
+
+#[test]
+fn the_shell_and_settings_keep_their_text_and_controls_inside() {
+    Audit::run("clip-audit-shell", Audit::walk_shell);
+}
+
+#[test]
+fn the_assistant_keeps_its_text_and_controls_inside() {
+    Audit::run("clip-audit-assistant", Audit::walk_assistant);
 }
 
 struct Audit {
@@ -132,6 +156,23 @@ struct Audit {
 }
 
 impl Audit {
+    /// Walks one part of a freshly started app, whose folders go into the scratch folder `name`,
+    /// and fails with every layout problem found.
+    fn run(name: &str, walk: fn(&mut Self)) {
+        Self::run_with(name, &connections(), walk);
+    }
+
+    fn run_with(name: &str, connections: &[Connection], walk: fn(&mut Self)) {
+        let scratch = ScratchDir::new(name);
+        let fixture = remote(&scratch);
+        let paths = saved_paths(&scratch, connections);
+        keep_older_conversation(&paths, EMPTY);
+        let mut audit = Self { harness: harness(paths, fixture), findings: Vec::new() };
+        walk(&mut audit);
+        let report = audit.findings.join("\n");
+        assert!(audit.findings.is_empty(), "{} layout problems:\n{report}", audit.findings.len());
+    }
+
     /// Inspects the state on screen at every size.
     fn check(&mut self, state: &str) {
         self.check_at(state, &SIZES);
@@ -139,7 +180,6 @@ impl Audit {
 
     /// Inspects the state on screen at `sizes`; the first also for elided text without a tooltip.
     fn check_at(&mut self, state: &str, sizes: &[(f32, f32, f32)]) {
-        let started = Instant::now();
         for (index, &(width, height, pixels_per_point)) in sizes.iter().enumerate() {
             resize(&mut self.harness, vec2(width, height), pixels_per_point);
             wait_for_rest(&mut self.harness);
@@ -161,7 +201,7 @@ impl Audit {
         }
         resize(&mut self.harness, BASE_SIZE, 1.0);
         wait_for_rest(&mut self.harness);
-        println!("checked {state} in {:.1} s", started.elapsed().as_secs_f32());
+        println!("checked {state}");
     }
 
     fn walk_lists(&mut self) {
@@ -200,12 +240,17 @@ impl Audit {
         self.check("03-list-repository");
     }
 
-    fn walk_overview(&mut self) {
+    /// Opens the long pull request on its overview.
+    fn open_overview(&mut self) {
         let harness = &mut self.harness;
         open(harness, CONNECTION, REPOSITORY);
         wait_until(harness, "the overview", |harness| {
             has(harness, "Fabrikam Logistics Platform Reviewers")
         });
+    }
+
+    fn walk_overview(&mut self) {
+        self.open_overview();
         self.check("04-overview");
         let harness = &mut self.harness;
         // Over the main column, below the header.
@@ -231,7 +276,9 @@ impl Audit {
         wait_for_rest(&mut self.harness);
     }
 
-    fn walk_files(&mut self) {
+    /// Opens the long pull request's Files tab, every line counted.
+    fn open_files(&mut self) {
+        self.open_overview();
         let harness = &mut self.harness;
         files_tab(harness);
         wait_until(harness, "the file tree", |harness| {
@@ -242,6 +289,10 @@ impl Audit {
             harness.state().pull_requests.iter().all(|(_, page)| !page.is_counting_lines())
         });
         pump(harness, 2.0);
+    }
+
+    fn walk_files(&mut self) {
+        self.open_files();
         self.check("07-files-summary");
         filter_tree(&mut self.harness, "Handlers");
         let harness = &mut self.harness;
@@ -289,9 +340,10 @@ impl Audit {
         harness.key_press_modifiers(FOCUS_MODE_KEY.modifiers, FOCUS_MODE_KEY.logical_key);
         wait_for_focus_mode(harness);
         self.check("12-focus-files");
-        let harness = &mut self.harness;
-        harness.key_press(egui::Key::Escape);
-        wait_for_rest(harness);
+    }
+
+    fn walk_previews(&mut self) {
+        self.open_files();
         for (filter, name, state) in [
             ("README", "README.md", "13-preview-markdown"),
             ("logo", IMAGE_PATH, "14-preview-image"),
@@ -331,6 +383,7 @@ impl Audit {
     }
 
     fn walk_pipelines(&mut self) {
+        self.open_overview();
         let harness = &mut self.harness;
         harness.click_at(harness.get_by_role_and_label(Role::Tab, "Pipelines").rect());
         wait_until(harness, "the checks table", |harness| {
@@ -390,7 +443,9 @@ impl Audit {
         harness.click_at(harness.get_by_role_and_label(Role::TreeItem, WAITING_JOB).rect());
         wait_until(harness, "the waiting job", |harness| has(harness, "Waiting for an agent"));
         self.check("24-job-state");
+    }
 
+    fn walk_without_token(&mut self) {
         let harness = &mut self.harness;
         open(harness, ANONYMOUS, REPOSITORY);
         wait_until(harness, "the anonymous pull request", |harness| {
@@ -445,7 +500,8 @@ impl Audit {
             tab_rect(harness, "Files").is_some()
         });
         files_tab(harness);
-        pump(harness, 2.0);
+        // The mirror never finishes preparing: it stays in flight up to the end of this walk.
+        pump_in_flight(harness, 2.0);
         self.check("26-files-preparing");
         let harness = &mut self.harness;
         harness.key_press_modifiers(Modifiers::COMMAND, egui::Key::K);
@@ -470,7 +526,7 @@ impl Audit {
         self.check("28-toasts");
         let harness = &mut self.harness;
         harness.state_mut().navigator.go(Route::Settings);
-        pump(harness, 1.0);
+        pump_in_flight(harness, 1.0);
         self.check("29-settings");
     }
 
@@ -489,9 +545,6 @@ impl Audit {
         self.check("30-settings-assistant");
 
         let harness = &mut self.harness;
-        // The toasts of "28-toasts" stay until dismissed and sit over the side column's lower
-        // corner, where the card's chip is.
-        harness.state_mut().services.toasts = cv_runtime::toasts::Toasts::default();
         // Below its least width: the side column clamps it to its narrowest.
         harness.state_mut().services.settings.panes.overview_side = 0.0;
         open(harness, CONNECTION, REPOSITORY);
@@ -558,7 +611,9 @@ fn show_prompt_view(harness: &mut Harness<'_, ReviewApp>, is_panel: bool) {
     if has_group(harness, "Conversation prompt") {
         return;
     }
-    // The card sits low in the side column: its chip may be below the window.
+    // The card sits low in the side column: its chip may be below the window, and what still loads
+    // above it moves it.
+    settle_background(harness);
     assert!(
         wheel_into_sight(harness, chip),
         "the card's chip is out of reach: {:?}",
@@ -846,36 +901,40 @@ fn handler(changed: bool) -> String {
         .collect()
 }
 
-/// A bare repository whose feature branch changes the handler twice, a README, an image, a
-/// 100,000-line fixture and 3,000 generated clients. Written as one pack (`fast_import`): as files
-/// added with git it took 35 s instead of 0.6 s (seen 2026-12-25, local).
-fn create_origin(git_dir: &Path) -> Fixture {
-    git_in(None, &["init", "--bare", "--quiet", "-b", "main", &git_dir.display().to_string()]);
-    cv_testkit::serve_partial_clones(git_dir);
-    let readme = "# Fabrikam Logistics\n\nIssues invoices for every charge.\n\n## Usage\n\nCall `Orchestrator.Start()` once.\n";
-    let clients = |version: usize| {
-        (0..GENERATED).map(move |index| {
-            let client = format!(
-                "namespace Generated.Clients;\n\npublic sealed partial class FabrikamLogisticsClient{index} {{ public const int Version = {version}; }}\n"
-            );
-            (generated_path(index), client.into_bytes())
-        })
+/// A repository whose feature branch changes the handler twice, a README, an image, a
+/// 100,000-line fixture and 3,000 generated clients.
+fn create_origin(origin: &Path) -> Fixture {
+    let client = |index: usize, version: usize| {
+        format!(
+            "namespace Generated.Clients;\n\npublic sealed partial class FabrikamLogisticsClient{index} {{ public const int Version = {version}; }}\n"
+        )
     };
-    let mut target = vec![
-        (LONG_PATH.to_owned(), handler(false).into_bytes()),
-        ("README.md".to_owned(), readme.as_bytes().to_vec()),
-        (IMAGE_PATH.to_owned(), logo([40, 90, 200, 255])),
-    ];
-    target.extend(clients(1));
+    let readme = "# Fabrikam Logistics\n\nIssues invoices for every charge.\n\n## Usage\n\nCall `Orchestrator.Start()` once.\n";
+    let mut history = History::of(origin);
+    history.commit("refs/heads/main", "Add the downloads orchestrator", None);
+    history.file(LONG_PATH, handler(false).as_bytes());
+    history.file("README.md", readme.as_bytes());
+    history.file(IMAGE_PATH, &solid_png(48, [40, 90, 200, 255]));
+    for index in 0..GENERATED {
+        history.file(&generated_path(index), client(index, 1).as_bytes());
+    }
 
-    let first = handler(true).replace("ExecuteAsync(order, 40)", "ExecuteAsync(order, 41)");
-    let first = vec![(LONG_PATH.to_owned(), first.into_bytes())];
+    let feature = "refs/heads/feature";
+    let invoices = "Issue an invoice for every successful charge";
+    history.commit(feature, invoices, Some("refs/heads/main"));
+    let first_try = handler(true).replace("ExecuteAsync(order, 40)", "ExecuteAsync(order, 41)");
+    history.file(LONG_PATH, first_try.as_bytes());
 
+    let keyed = "Keep the composition keyed by (PackageId, DepotId) end to end across the downloads orchestrator and its generated clients";
+    history.commit(feature, keyed, Some(feature));
+    history.file(LONG_PATH, handler(true).as_bytes());
     let readme =
         readme.replace("every charge", "every successful charge, keyed by (PackageId, DepotId)");
     let readme = format!(
         "{readme}\n## Invoices\n\n| Field | Meaning |\n| --- | --- |\n| PackageId | The package bought |\n"
     );
+    history.file("README.md", readme.as_bytes());
+    history.file(IMAGE_PATH, &solid_png(48, [220, 120, 30, 255]));
     let large = (0..LARGE_LINES).fold(String::new(), |mut text, index| {
         writeln!(
             text,
@@ -888,59 +947,25 @@ fn create_origin(git_dir: &Path) -> Fixture {
         .unwrap();
         text
     });
-    let mut head = vec![
-        (LONG_PATH.to_owned(), handler(true).into_bytes()),
-        ("README.md".to_owned(), readme.into_bytes()),
-        (IMAGE_PATH.to_owned(), logo([220, 120, 30, 255])),
-        (LARGE_PATH.to_owned(), large.into_bytes()),
-    ];
-    head.extend(clients(2));
-
-    // On `main`, then on `feature`, each commit the parent of the next.
-    let commits = [
-        ("main", "Add the downloads orchestrator", target),
-        ("feature", "Issue an invoice for every successful charge", first),
-        (
-            "feature",
-            "Keep the composition keyed by (PackageId, DepotId) end to end across the downloads orchestrator and its generated clients",
-            head,
-        ),
-    ];
-    let now = Timestamp::now_utc().unix_timestamp();
-    let mut stream = Vec::new();
-    for (index, (branch, message, files)) in commits.into_iter().enumerate() {
-        let (mark, length) = (index + 1, message.len());
-        write!(
-            stream,
-            "commit refs/heads/{branch}\nmark :{mark}\ncommitter Test <test@example.org> {now} +0000\ndata {length}\n{message}\n"
-        )
-        .unwrap();
-        if index > 0 {
-            writeln!(stream, "from :{index}").unwrap();
-        }
-        for (path, content) in files {
-            write!(stream, "M 100644 inline {path}\ndata {}\n", content.len()).unwrap();
-            stream.extend_from_slice(&content);
-            stream.push(b'\n');
-        }
+    history.file(LARGE_PATH, large.as_bytes());
+    for index in 0..GENERATED {
+        history.file(&generated_path(index), client(index, 2).as_bytes());
     }
-    fast_import(git_dir, &stream);
-    let commit = |name: &str| git_in(Some(git_dir), &["rev-parse", name]);
-    Fixture {
-        clone_url: cv_testkit::file_url(git_dir),
-        target: commit("refs/heads/main"),
-        first: commit("refs/heads/feature~1"),
-        head: commit("refs/heads/feature"),
-    }
+    let [target, first, head] = <[String; 3]>::try_from(history.write()).expect("three commits");
+    Fixture { clone_url: cv_testkit::file_url(origin), target, first, head }
 }
 
-/// A 48-pixel square of one colour as a PNG.
-fn logo(colour: [u8; 4]) -> Vec<u8> {
-    let mut png = Vec::new();
-    image::RgbaImage::from_pixel(48, 48, image::Rgba(colour))
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .expect("encode the logo");
-    png
+/// The origin of a test in `scratch/origin`, which goes with `scratch`. Its repository is built
+/// once per test run and copied in as bytes: no test pushes to it.
+fn remote(scratch: &ScratchDir) -> Fixture {
+    static BUILT: LazyLock<(FolderBytes, Fixture)> = LazyLock::new(|| {
+        let folder = ScratchDir::new("clip-audit-origin");
+        let fixture = create_origin(folder.path());
+        (FolderBytes::read(folder.path()), fixture)
+    });
+    let root = scratch.path().join("origin");
+    BUILT.0.write(&root);
+    Fixture { clone_url: cv_testkit::file_url(&root), ..BUILT.1.clone() }
 }
 
 fn generated_path(index: usize) -> String {
@@ -951,23 +976,22 @@ fn generated_path(index: usize) -> String {
 }
 
 fn connections() -> Vec<Connection> {
-    let hosts = [
-        (CONNECTION, "Contoso Fabrikam Industries Enterprise (dev.azure.com)", true),
-        (ANONYMOUS, "Contoso Fabrikam Industries Enterprise without a token", false),
-        (SLOW, "Fabrikam Slow Host Behind A Very Distant Proxy", true),
-        (BROKEN, "Northwind Broken Host With An Expired Certificate", true),
-        (EMPTY, "Tailspin Toys Host Without Any Pull Requests", true),
-    ];
+    vec![
+        connection(CONNECTION, "Contoso Fabrikam Industries Enterprise (dev.azure.com)", true),
+        connection(ANONYMOUS, "Contoso Fabrikam Industries Enterprise without a token", false),
+        connection(BROKEN, "Northwind Broken Host With An Expired Certificate", true),
+        connection(EMPTY, "Tailspin Toys Host Without Any Pull Requests", true),
+    ]
+}
+
+fn connection(id: &str, name: &str, has_token: bool) -> Connection {
     let base_url = format!("https://dev.azure.com/{ORGANIZATION}");
-    hosts
-        .into_iter()
-        .map(|(id, name, has_token)| Connection {
-            name: name.to_owned(),
-            organizations: vec![ORGANIZATION.to_owned()],
-            token: has_token.then(|| "scripted".to_owned()),
-            ..samples::connection(id, ProviderKind::AzureDevOps, &base_url)
-        })
-        .collect()
+    Connection {
+        name: name.to_owned(),
+        organizations: vec![ORGANIZATION.to_owned()],
+        token: has_token.then(|| "scripted".to_owned()),
+        ..samples::connection(id, ProviderKind::AzureDevOps, &base_url)
+    }
 }
 
 struct ClipAuditScript {

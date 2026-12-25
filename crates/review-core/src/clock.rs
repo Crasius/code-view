@@ -14,6 +14,9 @@
 //! (`ManualClock`, which moves only when the test moves it, and `FrameClock`, which follows the
 //! harness's input time for whole-app walkthroughs). Nothing sleeps on a clock: whoever needs a
 //! later frame asks egui for it.
+//!
+//! Every other shipped reading of the machine's clocks goes through [`now`] and [`system_now`];
+//! clippy bans `Instant::now` and `SystemTime::now` everywhere else.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -57,13 +60,40 @@ impl WallTime {
         OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()
     }
 
-    fn from_system_time(at: SystemTime) -> Self {
+    /// `at` as the milliseconds a saved answer carries.
+    pub fn from_system_time(at: SystemTime) -> Self {
         let millis = |duration: Duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
         match at.duration_since(UNIX_EPOCH) {
             Ok(after) => Self(millis(after)),
             Err(before) => Self(-millis(before.duration())),
         }
     }
+}
+
+/// Now on the monotonic clock. Read through tokio, so code on it runs on the paused clock of a
+/// test's runtime (`start_paused`, `tokio::time::advance`) like its timers do.
+pub fn now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+/// Now on the machine's wall clock: file times, saved stamps, the reset times hosts name.
+#[expect(clippy::disallowed_methods, reason = "the one reading of the system's wall clock")]
+pub fn system_now() -> SystemTime {
+    SystemTime::now()
+}
+
+/// One fixed instant of the process: what a test of code that is handed its times counts from. It
+/// is the same at every call, so it measures nothing.
+#[cfg(any(test, feature = "test-support"))]
+pub fn origin() -> Instant {
+    static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *ORIGIN.get_or_init(now)
+}
+
+/// The Unix second `by` from now, as a test's host names the reset of a quota in its headers.
+#[cfg(any(test, feature = "test-support"))]
+pub fn unix_seconds_ahead(by: Duration) -> u64 {
+    (system_now() + by).duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 /// The time source of list code (module doc).
@@ -85,7 +115,7 @@ pub struct SystemClock {
 impl SystemClock {
     /// A clock whose monotonic time starts now.
     pub fn new() -> Self {
-        Self { started: Instant::now() }
+        Self { started: now() }
     }
 }
 
@@ -97,11 +127,11 @@ impl Default for SystemClock {
 
 impl Clock for SystemClock {
     fn wall(&self) -> WallTime {
-        WallTime::from_system_time(SystemTime::now())
+        WallTime::from_system_time(system_now())
     }
 
     fn mono(&self) -> Duration {
-        self.started.elapsed()
+        now().saturating_duration_since(self.started)
     }
 }
 

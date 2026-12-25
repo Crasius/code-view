@@ -102,6 +102,11 @@ Ids are stable: a rule keeps its id, a retired id is never reused, and a retired
 - Why: `motion::install` reads the machine's reduced-motion setting. A test that calls it runs differently on a machine with Reduce Motion on: GitHub's macOS runners have it on, and a fling test and four whole-app walkthroughs failed only there.
 - Enforced by: repo-lint on code tokens (the path `motion::install`, strings and comments excluded); the test `app::motion_check` proves that a harness-built app animates with the setting unset.
 
+### RL017 test-clock
+- Rule: test code reads no clock, sleeps for no time and waits for no limited time. RL017 checks direct paths and grouped imports for `SystemTime::now`, `clock::{now, system_now}`, `Instant::now`, `thread::{sleep, park_timeout}` and Tokio's `time::{sleep, sleep_until, timeout, timeout_at, interval, interval_at}`. It also checks `recv_timeout` and the `wait_timeout` family. Only the body of a `#[tokio::test(start_paused = true)]` function may use Tokio's clock. No comment waives it.
+- Why: such a test passes or fails by the load of the machine, and each one costs the suite its wait. A test blocks on the change it waits for (`cv_testkit::poll_until` on `cv_testkit::signal`, a channel, a condition variable); the runner ends a hang, not the test. Clippy's `disallowed-methods` bans the clocks and `thread::sleep` in all code, but cannot tell a test's `recv_timeout` from a worker's.
+- Enforced by: repo-lint on code tokens of test lines. The measurements and live checks a person starts use `cv_testkit::by_hand`, which panics in an ordinary run.
+
 ## Adding a rule
 
 Add a `Rule` variant with the next free id in `src/finding.rs`, a check with focused tests for its parsing or decision logic, and an entry here (Rule, Why, Enforced by). Land it together with the fixes or registry entries for its existing findings, so the repository stays clean.

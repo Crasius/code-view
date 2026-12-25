@@ -20,7 +20,7 @@ pub mod writes;
 
 use std::sync::Arc;
 
-use review_core::{Clock, Connection, Provider, SystemClock, WallTime};
+use review_core::{Clock, Connection, Provider, WallTime};
 use review_store::retention::{Retention, Schedule};
 use review_store::{AppPaths, AppSettings, ConnectionStore};
 
@@ -64,7 +64,7 @@ pub struct Services {
     /// Every automatic refresh asks here; nothing fires while the window is inactive.
     pub refresh: RefreshScheduler,
     /// The time source of list code (`review_core::clock`): the wall-clock time an answer is
-    /// stamped with, which survives a restart. The shipped app runs on [`SystemClock`]; tests run
+    /// stamped with, which survives a restart. The shipped app runs on [`review_core::SystemClock`]; tests run
     /// on `cv_testkit::clock::FrameClock` over the harness's input time, or on the clock they set
     /// (`Self::set_clock`, test builds only). The page cache holds the same clock.
     pub clock: Arc<dyn Clock>,
@@ -94,6 +94,19 @@ pub struct Services {
     /// The signed-in user of each connection, read again after a save of the connection or a
     /// failed read's wait (type doc).
     pub identities: self_review::Identities,
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn clock_of(_ctx: &egui::Context, _paths: &AppPaths) -> Arc<dyn Clock> {
+    Arc::new(review_core::SystemClock::new())
+}
+
+/// Walkthroughs move list time the way they move the frames (plan D16); the wall time starts at
+/// a fixed date, or after the run before on the same folders, so its saved answers read as older.
+#[cfg(any(test, feature = "test-support"))]
+fn clock_of(ctx: &egui::Context, paths: &AppPaths) -> Arc<dyn Clock> {
+    let start = cv_testkit::clock::APP_START;
+    Arc::new(cv_testkit::clock::FrameClock::of_app(ctx.clone(), start, paths.config_dir()))
 }
 
 impl Services {
@@ -153,13 +166,7 @@ impl Services {
             Arc::new(move || repaint.request_repaint()),
             Schedule::APP,
         );
-        #[cfg(not(any(test, feature = "test-support")))]
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-        // Walkthroughs move list time the way they move the frames (plan D16); the wall time starts
-        // at the machine's, so saved answers of an earlier run read as older.
-        #[cfg(any(test, feature = "test-support"))]
-        let clock: Arc<dyn Clock> =
-            Arc::new(cv_testkit::clock::FrameClock::new(ctx.clone(), SystemClock::new().wall()));
+        let clock = clock_of(&ctx, &paths);
         let mut cache = PageCache::with_cold(cold.clone());
         cache.set_clock(clock.clone());
         let background = Background::new(ctx);

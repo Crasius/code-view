@@ -169,7 +169,7 @@ fn git_dir_of(checkout: &Path) -> Option<PathBuf> {
 fn mark_used(checkout: &Path) {
     if let Ok(file) = std::fs::File::options().write(true).open(checkout.join(".git")) {
         // A checkout without the stamp only goes earlier when the budget is full.
-        let _unstamped = file.set_modified(SystemTime::now());
+        let _unstamped = file.set_modified(review_core::clock::system_now());
     }
 }
 
@@ -464,7 +464,7 @@ mod tests {
     async fn eviction_passes_over_a_changed_checkout() {
         let fixture = fixture("checkout-eviction").await;
         let changed = fixture.changed("a").await;
-        let used = SystemTime::now() - Duration::from_secs(3_600);
+        let used = std::time::UNIX_EPOCH + Duration::from_hours(24 * 10_000);
         let stamp = |dest: &Path, minutes: u64| {
             let file = std::fs::File::options().write(true).open(dest.join(".git")).unwrap();
             file.set_modified(used + Duration::from_secs(minutes * 60)).unwrap();

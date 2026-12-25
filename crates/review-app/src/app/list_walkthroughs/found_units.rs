@@ -8,7 +8,9 @@ use egui_kittest::Harness;
 use review_core::{PullRequestScope, StateFilter};
 use review_store::AppPaths;
 
-use super::super::walkthrough::{app_with, has, saved_paths, wait_idle, wait_until};
+use super::super::walkthrough::{
+    app_with, has, saved_paths, wait_idle, wait_until, wait_until_saved,
+};
 use super::super::{ReviewApp, startup};
 use super::hosts::{GitHubListHost, World};
 use cv_runtime::lists::{ListKey, ListView};
@@ -82,7 +84,7 @@ fn first_run(host: &GitHubListHost, scratch: &ScratchDir) -> AppPaths {
         std::fs::read_dir(paths.cold_cache_dir().join(kind)).map_or(0, Iterator::count)
     };
     // The user's two role searches, the reach, and the units of the user and the two organizations.
-    wait_until(&mut harness, "the lists on the disk", |_| {
+    wait_until_saved(&mut harness, "the lists on the disk", |_| {
         files("list-unit") >= 6 && saves_found(&paths, &format!("owner:{LEFT}:open"))
     });
     paths

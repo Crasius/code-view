@@ -6,8 +6,8 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 /// Bytes of one line a [`Hold`] sees at most: request and header lines are short, and a longer
 /// line never holds an answer.
@@ -22,6 +22,53 @@ pub(super) trait Hold: Send + Sync + 'static {
 
     /// Blocks the relay's thread until a held answer may go out.
     fn release(&self);
+}
+
+/// Holds, while it is closed, the answers to the requests whose path (without the query) `picks`
+/// names: a slow host for as long as the test looks. It starts open.
+pub(super) struct PathHold {
+    picks: fn(&str) -> bool,
+    is_closed: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl PathHold {
+    pub(super) fn new(picks: fn(&str) -> bool) -> Arc<Self> {
+        Arc::new(Self { picks, is_closed: Mutex::new(false), opened: Condvar::new() })
+    }
+
+    /// From now on the answers wait for [`Self::open`].
+    pub(super) fn close(&self) {
+        *self.is_closed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+
+    /// Lets the held answers go out, and the later ones at once.
+    pub(super) fn open(&self) {
+        *self.is_closed.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.opened.notify_all();
+    }
+}
+
+impl Hold for PathHold {
+    fn holds(&self, line: &[u8]) -> bool {
+        let line = String::from_utf8_lossy(line);
+        let mut parts = line.split(' ');
+        let (Some(_method), Some(target), Some("HTTP/1.1")) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        (self.picks)(path) && *self.is_closed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn release(&self) {
+        let is_closed = self.is_closed.lock().unwrap_or_else(PoisonError::into_inner);
+        let _opened = self
+            .opened
+            .wait_while(is_closed, |is_closed| *is_closed)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
 }
 
 /// The relay; requests sent to [`Self::uri`] reach the server.

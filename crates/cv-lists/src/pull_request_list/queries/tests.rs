@@ -232,6 +232,7 @@ impl Script for Host {
         Self: 'async_trait,
     {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.unit.id.to_string());
+        cv_testkit::signal::notify();
         let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner).clone();
         Box::pin(async move { answers.answer(request).await })
     }

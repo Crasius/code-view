@@ -143,7 +143,7 @@ impl Recorder {
         self.spawner.spawn_kept(async move {
             let _unreported = tokio::task::spawn_blocking(move || {
                 let _one_at_a_time = writing.lock().unwrap_or_else(PoisonError::into_inner);
-                record(&path, &key, SystemTime::now())
+                record(&path, &key, review_core::clock::system_now())
             })
             .await;
         });
@@ -188,7 +188,7 @@ mod tests {
     fn a_recorded_pull_request_matches_every_form_of_its_link() {
         let scratch = ScratchDir::new("passes-forms");
         let path = list(&scratch);
-        let now = SystemTime::now();
+        let now = SystemTime::UNIX_EPOCH + TTL * 2;
         record(&path, &key_of("https://github.com/acme/widgets/pull/7"), now).expect("recorded");
         record(&path, &key_of("https://dev.azure.com/acme/app/_git/app/pullrequest/12"), now)
             .expect("recorded");
@@ -211,7 +211,7 @@ mod tests {
         let scratch = ScratchDir::new("passes-expiry");
         let path = list(&scratch);
         let old = key_of("https://github.com/acme/widgets/pull/1");
-        let start = SystemTime::now();
+        let start = SystemTime::UNIX_EPOCH + TTL * 2;
         record(&path, &old, start).expect("recorded");
         let second = Duration::from_secs(1);
         assert!(contains(&path, &old, start + TTL - second));
@@ -232,7 +232,7 @@ mod tests {
         let scratch = ScratchDir::new("passes-corrupt");
         let path = list(&scratch);
         let key = key_of("https://github.com/acme/widgets/pull/7");
-        let now = SystemTime::now();
+        let now = SystemTime::UNIX_EPOCH + TTL * 2;
         assert!(!contains(&path, &key, now), "no list yet");
         std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
         std::fs::write(&path, b"{ not json").expect("corrupt");

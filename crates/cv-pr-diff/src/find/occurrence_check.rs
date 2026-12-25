@@ -62,10 +62,7 @@ fn multi_click(harness: &mut Harness<'_, Fixture>, pos: Pos2, count: usize) {
 
 /// Steps until the occurrences are found; their rows and overview ticks.
 fn wait_for_occurrences(harness: &mut Harness<'_, Fixture>) -> OccurrenceRows {
-    cv_testkit::poll_for("the occurrences", || {
-        harness.step();
-        harness.state().view.occurrences()
-    })
+    cv_testkit::step_for(harness, "the occurrences", |harness| harness.state().view.occurrences())
 }
 
 fn has_occurrences(harness: &Harness<'_, Fixture>) -> bool {
@@ -123,8 +120,7 @@ fn a_selected_word_marks_its_other_occurrences_in_the_whole_file() {
 
 /// Steps until the find widget's count ends in `suffix`.
 fn wait_for_count(harness: &mut Harness<'_, Fixture>, suffix: &str) {
-    cv_testkit::poll_until(&format!("the find count to end in {suffix:?}"), || {
-        harness.step();
+    cv_testkit::step_until(harness, &format!("the find count to end in {suffix:?}"), |harness| {
         last_bar(&harness.ctx).is_some_and(|shown| shown.count.ends_with(suffix))
     });
 }

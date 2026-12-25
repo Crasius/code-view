@@ -43,10 +43,7 @@ fn run_until(
     what: &str,
     done: impl Fn(&Harness<'_, Scene>) -> bool,
 ) {
-    cv_testkit::poll_until(what, || {
-        harness.step();
-        done(harness)
-    });
+    cv_testkit::step_until(harness, what, |harness| done(harness));
     harness.run_steps(2);
 }
 

@@ -269,7 +269,7 @@ const REVIEW: &str = r#""q":"is:pr is:open review-requested:@me sort:updated""#;
 #[tokio::test]
 async fn own_rows_arrive_after_one_round_trip() {
     let server = MockServer::start().await;
-    let held = |body: Value| ok_json(body).set_delay(Duration::from_secs(60));
+    let held = |body: Value| ok_json(body).set_delay(Duration::from_hours(24));
     Mock::given(method("GET"))
         .and(path("/api/v3/user"))
         .respond_with(held(json!({ "id": 1, "login": "mona" })))
@@ -311,9 +311,8 @@ async fn own_rows_arrive_after_one_round_trip() {
     let owner = tokio::spawn(async move { owner_provider.load_units(&[owner_request]).await });
 
     let roles = [request("mine:involved:acme:open"), request("mine:review:acme:open")];
-    let answers = tokio::time::timeout(Duration::from_secs(10), provider.load_units(&roles))
-        .await
-        .expect("the role searches wait for nothing else");
+    // They wait for nothing else: an answer they needed would hold them for good.
+    let answers = provider.load_units(&roles).await;
     let rows: Vec<Vec<u64>> = answers
         .iter()
         .map(|answer| numbers(&answer.outcome.as_ref().expect("own rows").rows))
@@ -805,11 +804,7 @@ async fn user_orgs_stop_at_their_page_bound() {
     let provider = provider(&server, &[], Some(TOKEN));
     let reach = unit(&provider, &query(PullRequestScope::Visible), "reach:open");
 
-    let lookup = answer(&provider, UnitRequest::full(reach));
-    let found = tokio::time::timeout(Duration::from_secs(30), lookup)
-        .await
-        .expect("the lookup ends")
-        .expect("the reach");
+    let found = answer(&provider, UnitRequest::full(reach)).await.expect("the reach");
     assert_eq!(found.found.len(), 51, "mona and fifty organizations");
     assert_eq!(found.found[50].id.as_str(), "owner:org-50:open");
 }

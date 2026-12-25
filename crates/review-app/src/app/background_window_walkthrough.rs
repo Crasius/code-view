@@ -2,8 +2,6 @@
 //! what waits for the window to be active asks for no frames meanwhile.
 //! `cargo test -p review-app --bin CodeView background_window_walkthrough`
 
-use std::time::Duration;
-
 use super::gitlab_mock::{GitLabProject, PROJECT};
 use super::walkthrough::{app, has, set_focus, wait_until, wait_until_unsettled};
 use cv_runtime::route::{PullRequestKey, Route};
@@ -38,7 +36,6 @@ fn an_unfocused_overview_holds_its_skeletons_still() {
         harness.input_mut().time = Some(time);
         harness.step();
         causes.extend(harness.ctx.repaint_causes().iter().map(|cause| cause.file.to_owned()));
-        cv_testkit::let_threads_run(Duration::from_millis(3));
     }
     assert!(!has(&harness, "Merge type: "), "the merge type is still a placeholder");
     let sweeps: Vec<_> = causes

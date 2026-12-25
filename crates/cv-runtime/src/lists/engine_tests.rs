@@ -895,6 +895,7 @@ fn the_tick_asks_egui_for_the_frame_of_the_next_due_time() {
     let seen = Arc::clone(&delays);
     rig.ctx.set_repaint_observer(move |info| {
         seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(info.delay);
+        cv_testkit::signal::notify();
     });
     let take =
         || std::mem::take(&mut *delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner));

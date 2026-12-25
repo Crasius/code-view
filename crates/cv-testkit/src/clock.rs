@@ -9,11 +9,16 @@
 //!   the schedule walkthroughs move list time the way they already move the frames. Only this test
 //!   clock reads egui's time; list code reads its [`Clock`].
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use review_core::{Clock, WallTime};
+
+/// The common start of walkthrough frames and the lists their scripted hosts serve.
+pub const APP_START: WallTime = WallTime::from_unix_millis(1_796_040_000_000);
 
 /// A clock that stands still until the test moves it. Clones share one time, so the test keeps a
 /// clone and hands the other to the code under test.
@@ -78,19 +83,41 @@ pub struct FrameClock {
     start: WallTime,
     /// The latest monotonic time handed out, in nanoseconds.
     latest: AtomicU64,
+    /// The latest wall time handed out, in Unix milliseconds; shared by the apps of one folder.
+    last_wall: Arc<AtomicI64>,
 }
 
 impl FrameClock {
     /// `start` is the wall time at egui input time zero; the wall time reads `start` plus the
     /// input time.
     pub fn new(ctx: egui::Context, start: WallTime) -> Self {
-        Self { ctx, start, latest: AtomicU64::new(0) }
+        let last_wall = Arc::new(AtomicI64::new(i64::MIN));
+        Self { ctx, start, latest: AtomicU64::new(0), last_wall }
+    }
+
+    /// The clock of an app whose data is in `folder`: it starts at `start`, but never before the
+    /// last time the app before it on the same folder read. Frames move that one's clock ahead of
+    /// the machine's, so a restart at the machine's time would find saved answers dated in its
+    /// future, as after a wall clock set back.
+    pub fn of_app(ctx: egui::Context, start: WallTime, folder: &Path) -> Self {
+        static LAST_WALLS: Mutex<Option<HashMap<PathBuf, Arc<AtomicI64>>>> = Mutex::new(None);
+        let last_wall = LAST_WALLS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_default()
+            .entry(folder.to_owned())
+            .or_insert_with(|| Arc::new(AtomicI64::new(i64::MIN)))
+            .clone();
+        let next = last_wall.load(Ordering::Relaxed).saturating_add(1);
+        Self { last_wall, ..Self::new(ctx, start.max(WallTime::from_unix_millis(next))) }
     }
 }
 
 impl Clock for FrameClock {
     fn wall(&self) -> WallTime {
-        self.start.plus(self.mono())
+        let wall = self.start.plus(self.mono());
+        self.last_wall.fetch_max(wall.unix_millis(), Ordering::Relaxed);
+        wall
     }
 
     fn mono(&self) -> Duration {
@@ -151,6 +178,22 @@ mod tests {
         assert_eq!(clock.wall().since(asked), Duration::ZERO, "an age never turns negative");
         clock.advance(Duration::from_secs(5));
         assert_eq!(clock.mono(), mono_before + Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_restarted_apps_clock_starts_after_the_one_before() {
+        let scratch = crate::ScratchDir::new("frame-clock-restart");
+        let mut harness = Harness::builder().with_step_dt(60.0).build_ui(|_ui| {});
+        let first = FrameClock::of_app(harness.ctx.clone(), START, scratch.path());
+        harness.step();
+        let last = first.wall();
+        assert!(last > START, "the frames moved it ahead");
+
+        let restarted = FrameClock::of_app(egui::Context::default(), START, scratch.path());
+        assert!(restarted.wall() > last);
+        let elsewhere = scratch.path().join("elsewhere");
+        let other = FrameClock::of_app(egui::Context::default(), START, &elsewhere);
+        assert_eq!(other.wall(), START, "another app's folder starts at its own time");
     }
 
     #[test]

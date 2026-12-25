@@ -10,6 +10,11 @@
 //!
 //! The window must stay visible (not minimized, not covered) for vsync to pace it.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a probe run by hand measures real time; cv-base is below review_core::clock"
+)]
+
 use std::time::{Duration, Instant};
 
 use cv_base::frame::Percentiles;

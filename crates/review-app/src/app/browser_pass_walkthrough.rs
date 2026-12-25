@@ -4,11 +4,8 @@
 //! app and the real host side against the mocked GitHub Enterprise host
 //! ([`super::github_mock`]). Needs `git` on PATH, no network.
 
-use std::time::{Duration, SystemTime};
-
 use cv_runtime::route::PullRequestKey;
-use cv_shell::browser::host::{self, InstalledApp};
-use cv_shell::browser::passes;
+use cv_shell::browser::host::{self, AppSide, InstalledApp};
 use cv_shell::single_instance::queue_link;
 use cv_testkit::ScratchDir;
 use egui::Role;
@@ -25,11 +22,16 @@ const CONNECTION_ID: &str = "gh";
 fn open_on_github_keeps_that_pull_request_in_the_browser() {
     let scratch = ScratchDir::new("browser-pass");
     let host = GitHubHost::with_pull_request(scratch.path());
-    host.add_linked_pull_requests(Duration::ZERO);
+    host.add_linked_pull_requests();
     let connection = host.connection(CONNECTION_ID, "Acme");
     let mut harness = app(&scratch, std::slice::from_ref(&connection));
     let paths = scratch.app_paths();
-    let list = passes::file(&paths);
+    // The host, as the browser starts it, on the same data folders.
+    let side = InstalledApp {
+        paths,
+        http: cv_testkit::http_client(),
+        factory: cv_providers::create_provider,
+    };
 
     // A link the token cannot read: its toast offers the page on GitHub.
     let hidden = format!("{}/{REPOSITORY}/pull/{HIDDEN_NUMBER}", connection.base_url);
@@ -38,20 +40,12 @@ fn open_on_github_keeps_that_pull_request_in_the_browser() {
         harness.query_by_role_and_label(Role::Button, "Open on GitHub").is_some()
     });
     harness.click_at(harness.get_by_role_and_label(Role::Button, "Open on GitHub").rect());
-    wait_until(&mut harness, "the pass", |_| {
-        passes::contains(&list, &key(HIDDEN_NUMBER), SystemTime::now())
-    });
+    wait_until(&mut harness, "the pass", |_| side.is_passed(&key(HIDDEN_NUMBER)));
     assert!(
-        !passes::contains(&list, &key(READABLE_NUMBER), SystemTime::now()),
+        !side.is_passed(&key(READABLE_NUMBER)),
         "only the pull request the app opened has a pass"
     );
 
-    // The host, as the browser starts it, on the same data folders.
-    let side = InstalledApp {
-        paths,
-        http: cv_testkit::http_client(),
-        factory: cv_providers::create_provider,
-    };
     let hidden_reads = detail_reads(&host, HIDDEN_NUMBER);
     let check = |url: &str| {
         let answer = host::answer(&json!({ "type": "check", "url": url }), &side);

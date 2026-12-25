@@ -283,7 +283,7 @@ impl GitHubClient {
     /// of time or tried. A yes books the try.
     pub(crate) fn takes_page_trial(&self, query: &str) -> bool {
         let mut trials = lock(&self.page_trials);
-        let now = Instant::now();
+        let now = review_core::clock::now();
         let is_due = trials.get(query).is_some_and(|next| now >= *next);
         if is_due || !trials.contains_key(query) {
             trials.insert(query.to_owned(), now + PAGE_TRIAL_WAIT);
@@ -293,14 +293,14 @@ impl GitHubClient {
 
     /// The search `query` ran out of time at a page size: no larger one for [`PAGE_TRIAL_WAIT`].
     pub(crate) fn note_page_timeout(&self, query: &str) {
-        lock(&self.page_trials).insert(query.to_owned(), Instant::now() + PAGE_TRIAL_WAIT);
+        lock(&self.page_trials)
+            .insert(query.to_owned(), review_core::clock::now() + PAGE_TRIAL_WAIT);
     }
 
     /// Makes every page size trial due, as if [`PAGE_TRIAL_WAIT`] had passed for each.
     #[cfg(test)]
     pub(crate) fn age_page_trials(&self) {
-        let now = Instant::now();
-        lock(&self.page_trials).values_mut().for_each(|next| *next = now);
+        lock(&self.page_trials).values_mut().for_each(|next| *next -= PAGE_TRIAL_WAIT);
     }
 
     /// Why the batch member `scope` is asked outside its group, while it is.
@@ -310,7 +310,7 @@ impl GitHubClient {
 
     /// The host refused the batch member `scope` alone with `error` ([`ALONE_TTL`]).
     pub(crate) fn keep_refused(&self, scope: &str, error: ProviderError) {
-        let alone = Alone::Refused { until: Instant::now() + ALONE_TTL, error };
+        let alone = Alone::Refused { until: review_core::clock::now() + ALONE_TTL, error };
         lock(&self.alone).insert(scope.to_ascii_lowercase(), alone);
     }
 
@@ -327,10 +327,9 @@ impl GitHubClient {
     /// Ends every refusal's time, as if [`ALONE_TTL`] had passed for each.
     #[cfg(test)]
     pub(crate) fn age_refusals(&self) {
-        let now = Instant::now();
         for alone in lock(&self.alone).values_mut() {
             if let Alone::Refused { until, .. } = alone {
-                *until = now;
+                *until -= ALONE_TTL;
             }
         }
     }

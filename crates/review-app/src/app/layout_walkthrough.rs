@@ -4,7 +4,6 @@
 
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use eframe::App as _;
@@ -20,7 +19,7 @@ use review_core::{
 use review_store::{AppPaths, AppSettings, DiffLayout, PaneSizes, TreeSide};
 
 use super::ReviewApp;
-use super::github_mock::FolderBytes;
+use super::github_mock::{FolderBytes, solid_png};
 use super::walkthrough::{
     app_with, pump, saved_paths, saved_settings, settle_background, shows_file_view,
     shows_folder_view, wait_until, wait_until_still,
@@ -28,7 +27,7 @@ use super::walkthrough::{
 use cv_pr_rendered::file_header::NEXT_CHANGE_HINT;
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::provider::{Script, Scripted};
-use cv_testkit::{Clicks, Drags, ScratchDir, git, samples};
+use cv_testkit::{Clicks, Drags, History, ScratchDir, samples};
 use cv_widgets::skeleton;
 
 const CONNECTION_ID: &str = "local-layout";
@@ -354,8 +353,6 @@ fn switching_files_keeps_the_header_still_without_placeholders() {
         let clicked = harness.ctx.input(|input| input.time);
         for step in 0..WATCHED_FRAMES {
             harness.step();
-            // Wall time at least as long as the frames say, so a slow load really is late.
-            cv_testkit::let_threads_run(Duration::from_millis(16));
             let waited = harness.ctx.input(|input| input.time) - clicked;
             // The click's frame still draws the file it left, with that file's placeholder if its
             // own load is late; a placeholder counts for `path` once the header names it.
@@ -514,47 +511,34 @@ fn hooked_frame(harness: &mut Harness<'_, ReviewApp>, events: Vec<Event>) {
 /// A repository with a long Rust file changed every few lines, a small one, a changed README and a
 /// recolored image.
 fn create_origin(origin: &Path) -> Fixture {
-    std::fs::create_dir_all(origin.join("src")).expect("origin folder");
-    std::fs::create_dir_all(origin.join("assets")).expect("assets folder");
     let gadgets = "pub fn gadget() -> u32 {\n    1\n}\n";
-    std::fs::write(origin.join(GADGETS_PATH), gadgets).expect("write gadgets");
-    image::RgbaImage::from_pixel(24, 24, image::Rgba([40, 90, 200, 255]))
-        .save(origin.join(LOGO_PATH))
-        .expect("write logo");
-    git(origin, &["init", "-q", "-b", "main"]);
-    cv_testkit::serve_partial_clones(origin);
     let line = |index: usize, changed: bool| {
         let value = if changed { index * 3 } else { index };
         format!(
             "    let widget_{index} = Widget::new(\"widget {index}\", {value}); // keeps the layout stable\n"
         )
     };
-    let original: String = (0..900).map(|index| line(index, false)).collect();
-    let changed: String = (0..900).map(|index| line(index, index % 12 == 5)).collect();
-    std::fs::write(origin.join(CODE_PATH), format!("fn build() {{\n{original}}}\n"))
-        .expect("write code");
+    let code = |is_head: bool| {
+        let lines: String = (0..900).map(|index| line(index, is_head && index % 12 == 5)).collect();
+        format!("fn build() {{\n{lines}}}\n")
+    };
     let readme = "# Widgets\n\nA small library of widgets.\n\n## Usage\n\nCall `build()` once at start-up.\n";
-    std::fs::write(origin.join("README.md"), readme).expect("write readme");
-    git(origin, &["add", "-A"]);
-    git(origin, &["commit", "-q", "-m", "base"]);
-    let target = git(origin, &["rev-parse", "HEAD"]);
+    let mut history = History::of(origin);
+    history.commit("refs/heads/main", "base", None);
+    history.file(GADGETS_PATH, gadgets.as_bytes());
+    history.file(LOGO_PATH, &solid_png(24, [40, 90, 200, 255]));
+    history.file(CODE_PATH, code(false).as_bytes());
+    history.file("README.md", readme.as_bytes());
 
-    git(origin, &["switch", "-q", "-c", "feature"]);
-    std::fs::write(origin.join(CODE_PATH), format!("fn build() {{\n{changed}}}\n"))
-        .expect("write code");
     let readme = readme
         .replace("A small library", "A small, fast library")
         .replace("once at start-up", "once at start-up, then `run()`");
-    std::fs::write(origin.join("README.md"), format!("{readme}\n## License\n\nMIT\n"))
-        .expect("write readme");
-    std::fs::write(origin.join(GADGETS_PATH), gadgets.replace("    1\n", "    2\n"))
-        .expect("write gadgets");
-    image::RgbaImage::from_pixel(24, 24, image::Rgba([220, 120, 30, 255]))
-        .save(origin.join(LOGO_PATH))
-        .expect("write logo");
-    git(origin, &["add", "-A"]);
-    git(origin, &["commit", "-q", "-m", "feature"]);
-    let head = git(origin, &["rev-parse", "HEAD"]);
+    history.commit("refs/heads/feature", "feature", Some("refs/heads/main"));
+    history.file(CODE_PATH, code(true).as_bytes());
+    history.file("README.md", format!("{readme}\n## License\n\nMIT\n").as_bytes());
+    history.file(GADGETS_PATH, gadgets.replace("    1\n", "    2\n").as_bytes());
+    history.file(LOGO_PATH, &solid_png(24, [220, 120, 30, 255]));
+    let [target, head] = <[String; 2]>::try_from(history.write()).expect("two commits");
     Fixture { clone_url: cv_testkit::file_url(origin), target, head }
 }
 

@@ -12,7 +12,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use review_core::PullRequestState;
 
-use super::super::walkthrough::{app_with, has, pump, saved_paths, wait_idle, wait_until};
+use super::super::walkthrough::{
+    app_with, has, pump, saved_paths, wait_idle, wait_until, wait_until_saved,
+};
 use super::super::{ReviewApp, startup};
 use super::frames::{STEP, app_on, frames_to, frames_until};
 use super::hosts::{GitLabListHost, START, World};
@@ -154,13 +156,16 @@ fn one_failing_repository_fails_alone_and_names_its_way_out() {
     let stars = ["org-01/repo-01", "org-01/repo-02"];
     let mut harness = app_on(&host, &scratch, CONNECTION, &stars);
     let row = row_label(&host, "org-01/repo-01", 2);
-    wait_until(&mut harness, "the starred rows and the gone one", |harness| {
-        has(harness, &row) && has(harness, "Repository not found")
-    });
-    assert!(has(&harness, "Remove star"), "the failure names its way out");
     let log = host.script().log();
     let repository_one = "/api/v4/projects/org-01%2Frepo-01/merge_requests";
-    assert!(log.count(START, repository_one) >= 1, "{log}");
+    // The group's listing brings the row too, so the row alone does not show that the star's own
+    // listing was asked.
+    wait_until(&mut harness, "the starred rows and the gone one", |harness| {
+        has(harness, &row)
+            && has(harness, "Repository not found")
+            && log.count(START, repository_one) >= 1
+    });
+    assert!(has(&harness, "Remove star"), "the failure names its way out");
     assert!(!has(&harness, "Not updated"), "the other sources did not fail");
 }
 
@@ -211,7 +216,7 @@ fn rows_survive_an_exit_with_their_age() {
         let files = |kind: &str| {
             std::fs::read_dir(paths.cold_cache_dir().join(kind)).map_or(0, Iterator::count)
         };
-        wait_until(&mut harness, "the rows on the disk", |_| {
+        wait_until_saved(&mut harness, "the rows on the disk", |_| {
             files("list-unit") >= 1 && files("list-entry") >= 1
         });
     }

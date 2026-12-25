@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use cv_testkit::{Clicks, poll_until};
+use cv_testkit::Clicks;
 use egui::accesskit::Role;
 use egui::{
     Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase,
@@ -695,9 +695,8 @@ fn a_changed_diagram_pairs_draws_side_by_side_and_switches_to_source() {
             [1100.0, 520.0],
         );
         // The diagrams are drawn on a worker thread, so frames alone do not bring them.
-        poll_until(&format!("{case}: both versions drawn"), || {
-            harness.step();
-            diagrams(&harness).len() >= 2
+        cv_testkit::step_until(&mut harness, &format!("{case}: both versions drawn"), |harness| {
+            diagrams(harness).len() >= 2
         });
         harness.run_steps(4);
         let drawn = diagrams(&harness);
@@ -711,10 +710,11 @@ fn a_changed_diagram_pairs_draws_side_by_side_and_switches_to_source() {
             );
         }
 
-        poll_until(&format!("{case}: the diagrams' buttons"), || {
-            harness.step();
-            harness.query_all_by_role_and_label(Role::Button, "Show source").count() >= 2
-        });
+        cv_testkit::step_until(
+            &mut harness,
+            &format!("{case}: the diagrams' buttons"),
+            |harness| harness.query_all_by_role_and_label(Role::Button, "Show source").count() >= 2,
+        );
         for _ in 0..2 {
             let switch = harness
                 .get_all_by_role_and_label(Role::Button, "Show source")
@@ -1144,8 +1144,7 @@ fn a_five_thousand_line_readme_lays_out_only_the_rows_in_view() {
     assert!(new.lines().count() >= 5_000, "{} lines", new.lines().count());
     let mut harness =
         harness(Scene::new(&old, &new, DiffLayout::SideBySide, FULL_FILE_CONTEXT), [1280.0, 900.0]);
-    poll_until("every row of the README measured", || {
-        harness.step();
+    cv_testkit::step_until(&mut harness, "every row of the README measured", |harness| {
         harness.state().view.heights.is_all_measured()
     });
     harness.input_mut().events.push(Event::PointerMoved(pos2(640.0, 450.0)));

@@ -1,8 +1,9 @@
 //! Probing: size, upright turn, frame rate and length from `ffprobe`'s answer, and frames that fit
 //! the pipe. With ffmpeg installed, a real clip prepares and plays to its end.
 
+use cv_testkit::by_hand::{self, Stopwatch};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cv_testkit::ScratchDir;
 
@@ -63,7 +64,7 @@ fn a_webm_prepares_and_plays_to_its_end() {
 
     let ctx = egui::Context::default();
     let mut player = Player::new(Arc::clone(&clip));
-    let started = Instant::now();
+    let started = Stopwatch::start();
     player.toggle(0.0);
     let mut frames = 0;
     while player.status() == Status::Playing && started.elapsed() < Duration::from_secs(20) {
@@ -71,7 +72,7 @@ fn a_webm_prepares_and_plays_to_its_end() {
         if player.update(&ctx, now).0.is_some() {
             frames += 1;
         }
-        cv_testkit::let_threads_run(Duration::from_millis(10));
+        by_hand::pause(Duration::from_millis(10));
     }
     assert_eq!(player.status(), Status::Ended, "plays to its end");
     assert!(frames > 0, "frames arrived");

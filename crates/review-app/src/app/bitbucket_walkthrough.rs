@@ -299,6 +299,7 @@ impl Script for PageScript {
         _comment: Option<&str>,
     ) -> Result<()> {
         self.calls.votes.lock().unwrap().push(vote);
+        cv_testkit::signal::notify();
         Ok(())
     }
 
@@ -329,6 +330,7 @@ impl Script for PageScript {
         status: ThreadStatus,
     ) -> Result<()> {
         self.calls.statuses.lock().unwrap().push(status);
+        cv_testkit::signal::notify();
         Ok(())
     }
 

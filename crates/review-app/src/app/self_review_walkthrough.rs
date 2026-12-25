@@ -384,6 +384,7 @@ impl Script for SelfReviewScript {
 
     async fn add_reviewer(&self, _repo: &str, number: u64, user: &str) -> Result<()> {
         self.calls.adds.lock().unwrap().push((number, user.to_owned()));
+        cv_testkit::signal::notify();
         let mut held = self.calls.holds_adds.subscribe();
         held.wait_for(|held| !held).await.map(drop).expect("the test holds the sender");
         if self.calls.refuses_next.swap(false, Ordering::SeqCst) {
@@ -400,6 +401,7 @@ impl Script for SelfReviewScript {
             is_group: false,
         };
         self.calls.reviewers.lock().unwrap().entry(number).or_default().push(reviewer);
+        cv_testkit::signal::notify();
         Ok(())
     }
 }

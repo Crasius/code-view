@@ -66,7 +66,8 @@ fn wheel(harness: &mut Harness<'_, Fixture>, delta: f32) {
 
 /// Steps until the view requests no more frames.
 fn rest(harness: &mut Harness<'_, Fixture>, what: &str) {
-    cv_testkit::poll_until(what, || harness.run_ok().is_some());
+    let _step = cv_testkit::step(what);
+    while harness.run_ok().is_none() {}
 }
 
 /// Nothing repaints once the view rests: the frames settle within the harness's few steps.

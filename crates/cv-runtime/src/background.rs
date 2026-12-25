@@ -1,17 +1,18 @@
 //! The background runtime: network and git work off the UI thread.
 //!
-//! Test builds (`test` and the `test-support` feature) also note where and when each task in
+//! Test builds (`test` and the `test-support` feature) also note where each task in
 //! flight was spawned (`Background::in_flight`), so the test watchdog and the walkthrough waits
 //! name the work a hung test waits on; the shipped build has neither the note nor its cost. They
-//! also bound the runtime's shutdown (`SHUTDOWN_WAIT`): a task blocked on a thread would hold a
-//! test's drop, and with it the test binary, forever.
+//! give the test signal (`cv_testkit::signal`) when a task starts or ends, so a waiting test looks
+//! again exactly then. They also bound the runtime's shutdown (`SHUTDOWN_WAIT`): a task blocked on
+//! a thread would hold a test's drop, and with it the test binary, forever.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 #[cfg(any(test, feature = "test-support"))]
-use std::{collections::BTreeMap, panic::Location, time::Instant};
+use std::{collections::BTreeMap, panic::Location};
 
 use tokio::sync::oneshot;
 
@@ -27,6 +28,10 @@ pub struct Background {
     ctx: egui::Context,
     running: Arc<Tally>,
     kept: Kept,
+    #[cfg(any(test, feature = "test-support"))]
+    shutdown_wait: Duration,
+    #[cfg(test)]
+    release_on_wait: Option<std::sync::mpsc::Sender<()>>,
 }
 
 const WORKER_THREADS: usize = 2;
@@ -44,10 +49,6 @@ pub(crate) const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 /// The kept tasks not ended yet, and the signal each one gives when it ends.
 type Kept = Arc<(Mutex<usize>, Condvar)>;
 
-/// Where a task was spawned and when, as [`Background::in_flight`] lists it.
-#[cfg(any(test, feature = "test-support"))]
-pub type Spawned = (&'static Location<'static>, Instant);
-
 /// The tasks started and not ended yet.
 #[derive(Default)]
 struct Tally {
@@ -61,7 +62,7 @@ struct Tally {
 #[derive(Default)]
 struct Spawns {
     next: u64,
-    open: BTreeMap<u64, Spawned>,
+    open: BTreeMap<u64, &'static Location<'static>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -74,7 +75,7 @@ impl Tally {
         let mut spawns = self.spawns();
         let id = spawns.next;
         spawns.next += 1;
-        spawns.open.insert(id, (place, Instant::now()));
+        spawns.open.insert(id, place);
         id
     }
 
@@ -92,7 +93,19 @@ impl Background {
             .build()
             .expect("tokio runtime must start");
         let handle = runtime.handle().clone();
-        Self { runtime: Some(runtime), handle, ctx, running: Arc::default(), kept: Kept::default() }
+        #[cfg(any(test, feature = "test-support"))]
+        cv_testkit::signal::watch(&ctx);
+        Self {
+            runtime: Some(runtime),
+            handle,
+            ctx,
+            running: Arc::default(),
+            kept: Kept::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            shutdown_wait: SHUTDOWN_WAIT,
+            #[cfg(test)]
+            release_on_wait: None,
+        }
     }
 
     #[cfg_attr(any(test, feature = "test-support"), track_caller)]
@@ -134,9 +147,9 @@ impl Background {
         self.running.count.load(Ordering::SeqCst)
     }
 
-    /// Test builds: the tasks of [`Self::running`], where and when each was spawned, oldest first.
+    /// Test builds: the tasks of [`Self::running`], where each was spawned, oldest first.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn in_flight(&self) -> Vec<Spawned> {
+    pub fn in_flight(&self) -> Vec<&'static Location<'static>> {
         self.running.spawns().open.values().copied().collect()
     }
 }
@@ -194,12 +207,15 @@ impl Running {
     #[cfg_attr(any(test, feature = "test-support"), track_caller)]
     fn start(tally: &Arc<Tally>, ctx: &egui::Context) -> Self {
         tally.count.fetch_add(1, Ordering::SeqCst);
-        Self {
+        let running = Self {
             tally: tally.clone(),
             ctx: ctx.clone(),
             #[cfg(any(test, feature = "test-support"))]
             id: tally.note_start(Location::caller()),
-        }
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        cv_testkit::signal::notify();
+        running
     }
 }
 
@@ -208,6 +224,7 @@ impl Drop for Running {
         #[cfg(any(test, feature = "test-support"))]
         self.tally.note_end(self.id);
         self.tally.count.fetch_sub(1, Ordering::SeqCst);
+        // Also what a waiting test looks again on: its context gives the test signal.
         self.ctx.request_repaint();
     }
 }
@@ -239,11 +256,15 @@ impl Drop for Background {
         let open = open.lock().unwrap_or_else(PoisonError::into_inner);
         // The runtime still runs here.
         let _past_the_wait = ended
-            .wait_timeout_while(open, EXIT_WAIT, |open| *open > 0)
+            .wait_timeout_while(open, EXIT_WAIT, |open| {
+                #[cfg(test)]
+                drop(self.release_on_wait.take());
+                *open > 0
+            })
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(runtime) = self.runtime.take() {
             #[cfg(any(test, feature = "test-support"))]
-            runtime.shutdown_timeout(SHUTDOWN_WAIT);
+            runtime.shutdown_timeout(self.shutdown_wait);
             #[cfg(not(any(test, feature = "test-support")))]
             drop(runtime);
         }
@@ -285,12 +306,10 @@ impl<T> Task<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::RecvTimeoutError;
-    use std::time::{Duration, Instant};
+    use std::sync::{Arc, Barrier, Mutex};
 
-    use super::{Background, EXIT_WAIT, SHUTDOWN_WAIT, Task, TaskPoll};
+    use super::{Background, Task, TaskPoll, WORKER_THREADS};
 
     #[test]
     fn a_ready_task_is_done_at_the_first_poll() {
@@ -298,7 +317,7 @@ mod tests {
     }
 
     /// A task that panics counts out like one that ends, whichever way it started; a kept one
-    /// no longer holds the app's exit for the whole [`EXIT_WAIT`].
+    /// leaves nothing for the app's exit to wait for.
     #[test]
     fn a_panicking_task_leaves_the_running_count() {
         let background = Background::new(egui::Context::default());
@@ -310,55 +329,63 @@ mod tests {
         cv_testkit::poll_until("the panicked tasks count out", || background.running() == 0);
         assert!(matches!(task.poll(), TaskPoll::Lost), "the owner sees the task lost");
 
-        let took = run_time_of(|| drop(background));
-        assert!(took < EXIT_WAIT / 2, "the exit waited {took:?} for a kept task that panicked");
-    }
-
-    /// How long `work` takes in time this process ran, counted by a thread that ticks beside it.
-    /// Each tick counts for at most `STEP_CAP`, so seconds in which the machine holds the process
-    /// suspended count as one step, and a paused test cannot look slow.
-    fn run_time_of(work: impl FnOnce()) -> Duration {
-        const TICK: Duration = Duration::from_millis(10);
-        const STEP_CAP: Duration = Duration::from_millis(50);
-        let (done, finished) = std::sync::mpsc::channel::<()>();
-        let ticker = std::thread::spawn(move || {
-            let mut counted = Duration::ZERO;
-            let mut last = Instant::now();
-            loop {
-                let is_done =
-                    !matches!(finished.recv_timeout(TICK), Err(RecvTimeoutError::Timeout));
-                let now = Instant::now();
-                counted += (now - last).min(STEP_CAP);
-                last = now;
-                if is_done {
-                    return counted;
-                }
-            }
+        cv_testkit::poll_until("the panicked kept task to let the exit go", || {
+            *background.kept.0.lock().unwrap() == 0
         });
-        work();
-        let _ticker_gone = done.send(());
-        ticker.join().expect("the ticker ends")
     }
 
     /// A kept task that has not even started when the app exits still runs to its end.
     #[test]
     fn dropping_the_runtime_waits_for_a_kept_task() {
-        let background = Background::new(egui::Context::default());
+        let mut background = Background::new(egui::Context::default());
+        let occupied = Arc::new(Barrier::new(WORKER_THREADS + 1));
+        // Every worker is taken, so the kept task cannot start before the exit begins.
+        let (free, taken) = std::sync::mpsc::channel::<()>();
+        let taken = Arc::new(Mutex::new(taken));
+        for _ in 0..WORKER_THREADS {
+            let taken = taken.clone();
+            let occupied = occupied.clone();
+            background.spawner().spawn(async move {
+                occupied.wait();
+                let _freed = taken.lock().unwrap().recv();
+            });
+        }
+        occupied.wait();
         let ended = Arc::new(AtomicBool::new(false));
         let done = ended.clone();
         background.spawner().spawn_kept(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::task::yield_now().await;
             done.store(true, Ordering::SeqCst);
         });
+        assert!(!ended.load(Ordering::SeqCst), "no worker is free for it yet");
 
+        // Disconnect only inside the kept-task wait, while drop holds the count lock.
+        background.release_on_wait = Some(free);
         drop(background);
 
         assert!(ended.load(Ordering::SeqCst), "the kept task ended before the drop returned");
     }
 
+    #[test]
+    fn dropping_the_runtime_leaves_a_blocked_thread_behind() {
+        let mut background = Background::new(egui::Context::default());
+        background.shutdown_wait = std::time::Duration::ZERO;
+        let gate = Arc::new(Barrier::new(2));
+        let worker = gate.clone();
+        let (done, ended) = std::sync::mpsc::channel();
+        background.handle.spawn_blocking(move || {
+            worker.wait();
+            worker.wait();
+            done.send(()).unwrap();
+        });
+        gate.wait();
+        drop(background);
+        gate.wait();
+        ended.recv().unwrap();
+    }
+
     /// The text the watchdog and the walkthrough waits give: a task held open shows with the
-    /// place it was spawned and its age, a finished one does not, and past ten the rest are
-    /// counted.
+    /// place it was spawned, a finished one does not, and past ten the rest are counted.
     #[test]
     fn the_tasks_in_flight_name_where_they_were_spawned() {
         let background = Background::new(egui::Context::default());
@@ -369,11 +396,10 @@ mod tests {
         let _finished = background.spawn(async {});
         cv_testkit::poll_until("the finished task to count out", || background.running() == 1);
 
-        let text = cv_testkit::in_flight_text(&background.in_flight(), Instant::now());
+        let text = cv_testkit::in_flight_text(&background.in_flight());
         assert!(text.starts_with("1 background tasks in flight, oldest first:"), "{text}");
-        assert!(text.contains(&format!("\n  - {}:{held_line} (for ", file!())), "{text}");
-        assert!(text.ends_with(" s)"), "the age in seconds: {text}");
-        assert!(!text.contains(&format!(":{finished_line} ")), "the finished task: {text}");
+        assert!(text.ends_with(&format!("\n  - {}:{held_line}", file!())), "{text}");
+        assert!(!text.contains(&format!(":{finished_line}")), "the finished task: {text}");
 
         release.send(()).expect("the held task waits");
         cv_testkit::poll_until("the held task to count out", || background.running() == 0);
@@ -387,55 +413,10 @@ mod tests {
                 let _released = held.await;
             });
         }
-        let text = cv_testkit::in_flight_text(&background.in_flight(), Instant::now());
+        let text = cv_testkit::in_flight_text(&background.in_flight());
         assert!(text.starts_with("11 background tasks in flight"), "{text}");
-        let named = format!("{}:{spawn_line} (for ", file!());
+        let named = format!("{}:{spawn_line}\n", file!());
         assert_eq!(text.matches(&named).count(), 10, "ten named: {text}");
         assert!(text.ends_with("\n  - and 1 more"), "{text}");
-    }
-
-    /// Regression: tokio's drop waited without a bound for a thread that never returned, so a
-    /// test whose background work hung hung in its drop until the watchdog stopped the binary.
-    #[test]
-    fn dropping_the_runtime_leaves_a_blocked_thread_behind() {
-        let limit = SHUTDOWN_WAIT + EXIT_WAIT;
-        let background = Background::new(egui::Context::default());
-        let (release, blocked) = std::sync::mpsc::channel::<()>();
-        let started = Arc::new(AtomicBool::new(false));
-        let ended = Arc::new(AtomicBool::new(false));
-        let (is_started, has_ended) = (started.clone(), ended.clone());
-        background.spawner().spawn(async move {
-            let _ended = tokio::task::spawn_blocking(move || {
-                is_started.store(true, Ordering::SeqCst);
-                let released = blocked.recv();
-                has_ended.store(true, Ordering::SeqCst);
-                released
-            })
-            .await;
-        });
-        cv_testkit::poll_until("the blocking thread to start", || started.load(Ordering::SeqCst));
-        // The thread stays blocked until the drop returned. Should the drop wait for it, this
-        // frees it after the limit, so the test fails below instead of hanging. The limit is
-        // counted in ticks of this thread, not on the wall clock: a process the machine suspends
-        // ticks no further, so a pause cannot free the thread while the drop is still running.
-        let (dropped, drop_returned) = std::sync::mpsc::channel::<()>();
-        let freeing = std::thread::spawn(move || {
-            const TICK: Duration = Duration::from_millis(10);
-            let ticks = limit.as_millis() / TICK.as_millis();
-            for _ in 0..ticks {
-                if !matches!(drop_returned.recv_timeout(TICK), Err(RecvTimeoutError::Timeout)) {
-                    break;
-                }
-            }
-            let _thread_gone = release.send(());
-        });
-
-        drop(background);
-        // Judged by the outcome, not by how long the drop took: the thread is still blocked.
-        let is_left_behind = !ended.load(Ordering::SeqCst);
-
-        let _freeing_gone = dropped.send(());
-        freeing.join().expect("the freeing thread ends");
-        assert!(is_left_behind, "the drop waited until the blocked thread ended");
     }
 }

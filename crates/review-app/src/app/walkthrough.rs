@@ -8,8 +8,12 @@
 //! read), [`wait_idle`] (twenty such frames, for chains of work), [`pump`] (simulated seconds) and
 //! `harness.run_steps(n)` (only after pure UI input on data already loaded).
 //!
-//! Every wait is bounded: it fails after [`IDLE_LIMIT`] with nothing in flight in the background,
-//! or after [`LIMIT`] at all, and names what it waited for and what the screen showed.
+//! A motion wait advances frames even with a held request. Other waits with work in flight
+//! run [`WAITING_FRAMES`], then block until
+//! something lands ([`Pace`]), so a loaded machine costs real time and never simulated time. With
+//! nothing in flight only the frames' own time can bring what it waits for: it fails after
+//! [`IDLE_FRAMES`] and names what it waited for and what the screen showed. Work that never ends is
+//! a hang, which the test watchdog stops, naming the wait and the work.
 //!
 //! While the window is minimized ([`set_minimized`]) every frame of these waits and of [`pump`]
 //! runs `App::logic` alone, as eframe runs a minimized window ([`step`]); the screen stays as the
@@ -22,7 +26,6 @@
 use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use egui::{
     CursorIcon, Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect,
@@ -36,21 +39,20 @@ use review_store::{AppPaths, AppSettings, ConnectionStore, DiffLayout};
 use super::{ReviewApp, startup};
 use cv_testkit::{Clicks, ScratchDir};
 
-/// How long a wait may go on at all. Work in flight counts only here: it goes at the pace of git
-/// and the machine, which the whole suite and whatever else runs there share (a git start took
-/// 1 s at the median while another project's tests kept the machine 83 % busy).
-pub(super) use cv_testkit::WAIT_LIMIT as LIMIT;
+/// The frames a wait runs with nothing in flight in the background before it fails: the app is
+/// idle, and what the wait is for did not come. Our own bound, over twelve simulated minutes.
+const IDLE_FRAMES: usize = 3_000;
 
-/// How long a wait may go on while nothing is in flight in the background: the app is idle, and
-/// what it waits for did not come.
-const IDLE_LIMIT: Duration = Duration::from_secs(60);
+/// The frames a wait runs while work is in flight before it blocks until something lands: three
+/// simulated seconds, past a hover's dwell and a placeholder's grace period.
+const WAITING_FRAMES: usize = 12;
 
-/// The most one frame adds to the idle time; our own bound. A frame that took longer was not the
-/// app sitting idle: the test process was stopped (the resource guard pauses a test run while
-/// the machine is over its load limit, once for 31 s here) or starved. What the wait is for often
-/// comes due on the frames' simulated time, so a stopped process must not use the idle time up.
-/// [`LIMIT`] still bounds the whole wait in real time.
-const IDLE_FRAME_CAP: Duration = Duration::from_secs(1);
+/// The simulated seconds a loop of landed frames may take (ours): one that waits longer waits for
+/// something that never falls due.
+pub(super) const LONGEST_WAIT: f64 = 3_600.0;
+
+/// The frames each landing buys a wait that blocked: the answer is taken in, laid out and read.
+const FRAMES_PER_LANDING: usize = 4;
 
 /// `scratch`'s data folders with `connections` saved.
 pub(super) fn saved_paths(scratch: &ScratchDir, connections: &[Connection]) -> AppPaths {
@@ -108,15 +110,15 @@ pub(super) fn scroll_list(harness: &mut Harness<'_, ReviewApp>, points: f32) {
 }
 
 /// Steps the app until `find` finds something and returns it on the frame it came, without
-/// settling; `each` runs before every frame (a hover, a click). Fails after [`IDLE_LIMIT`] with
-/// nothing in flight in the background, or after [`LIMIT`].
+/// settling; `each` runs before every frame (a hover, a click). Fails after [`IDLE_FRAMES`] with
+/// nothing in flight in the background.
 pub(super) fn wait_for<T>(
     harness: &mut Harness<'_, ReviewApp>,
     what: &str,
-    find: impl FnMut(&Harness<'_, ReviewApp>) -> Option<T>,
+    find: impl Fn(&Harness<'_, ReviewApp>) -> Option<T>,
     each: impl Fn(&mut Harness<'_, ReviewApp>),
 ) -> T {
-    wait_in_frames(harness, what, find, each, step)
+    wait_in_frames(harness, what, &find, &find, each, step)
 }
 
 /// [`wait_until_unsettled`] for a minimized window, in frames it is asked to paint
@@ -127,7 +129,16 @@ pub(super) fn paint_until(
     is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
 ) {
     let find = |harness: &Harness<'_, ReviewApp>| is_done(harness).then_some(());
-    wait_in_frames(harness, what, find, |_| {}, paint_while_hidden);
+    wait_in_frames(harness, what, find, find, |_| {}, paint_while_hidden);
+}
+
+/// Stateful readers consume output exactly once after each frame, never on a signal alone.
+pub(super) fn wait_per_frame<T>(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
+    find: impl FnMut(&Harness<'_, ReviewApp>) -> Option<T>,
+) -> T {
+    wait_in_frames(harness, what, find, |_| None, |_| {}, step)
 }
 
 /// [`wait_for`] with `run_frame` as each frame.
@@ -135,43 +146,72 @@ fn wait_in_frames<T>(
     harness: &mut Harness<'_, ReviewApp>,
     what: &str,
     mut find: impl FnMut(&Harness<'_, ReviewApp>) -> Option<T>,
+    on_signal: impl Fn(&Harness<'_, ReviewApp>) -> Option<T>,
     each: impl Fn(&mut Harness<'_, ReviewApp>),
     run_frame: fn(&mut Harness<'_, ReviewApp>),
 ) -> T {
     let _step = cv_testkit::step(format!("waiting for {what}"));
-    let (started, mut idle) = (Instant::now(), Duration::ZERO);
+    let mut pace = Pace::new(harness);
+    let mut idle_frames = 0;
     loop {
-        let (is_busy, frame) = (harness.state().services.background.running() > 0, Instant::now());
+        let was_busy = is_busy(harness);
         each(harness);
         run_frame(harness);
         if let Some(found) = find(harness) {
             return found;
         }
-        // The idle limit ends a wait only on a frame that started idle: one with work in flight
-        // waits for that work, which [`LIMIT`] bounds.
-        if (!is_busy && idle > IDLE_LIMIT) || started.elapsed() > LIMIT {
-            let labels: Vec<String> = harness
-                .query_all_by(|_| true)
-                .filter_map(|node| {
-                    let node = node.accesskit_node();
-                    let text = match (node.label(), node.value()) {
-                        (Some(label), Some(value)) => Some(format!("{label} = {value:?}")),
-                        (label, value) => label.or(value),
-                    };
-                    let state =
-                        [(node.is_disabled(), " (disabled)"), (node.is_focused(), " (focused)")];
-                    text.map(|text| {
-                        state.iter().filter(|(is, _)| *is).fold(text, |text, (_, tag)| text + tag)
-                    })
-                })
-                .collect();
-            panic!("timed out waiting for {what}; screen: {labels:?}");
-        }
-        cv_testkit::let_threads_run(Duration::from_millis(20));
-        if !is_busy {
-            idle += frame.elapsed().min(IDLE_FRAME_CAP);
+        // The idle limit counts only frames that started idle: one with work in flight waits for
+        // that work.
+        idle_frames += usize::from(!was_busy);
+        assert!(idle_frames <= IDLE_FRAMES, "{what} never came; screen: {:?}", labels(harness));
+        if let Some(found) = pace.wait_for_a_landing(harness, &on_signal) {
+            return found;
         }
     }
+}
+
+/// Whether background work (git, the provider) is in flight.
+fn is_busy(harness: &Harness<'_, ReviewApp>) -> bool {
+    harness.state().services.background.running() > 0
+}
+
+/// Every text on the screen, for the message of a wait that failed.
+fn labels(harness: &Harness<'_, ReviewApp>) -> Vec<String> {
+    let texts = harness.query_all_by(|_| true).filter_map(|node| {
+        let node = node.accesskit_node();
+        let text = match (node.label(), node.value()) {
+            (Some(label), Some(value)) => Some(format!("{label} = {value:?}")),
+            (label, value) => label.or(value),
+        };
+        let state = [(node.is_disabled(), " (disabled)"), (node.is_focused(), " (focused)")];
+        text.map(|text| state.iter().filter(|(is, _)| *is).fold(text, |text, (_, tag)| text + tag))
+    });
+    texts.collect()
+}
+
+/// The pace of a wait of the app's frames ([`cv_testkit::signal::Pace`]).
+pub(super) struct Pace(cv_testkit::signal::Pace);
+
+impl Pace {
+    pub(super) fn new(harness: &Harness<'_, ReviewApp>) -> Self {
+        Self(cv_testkit::signal::Pace::new(&harness.ctx, WAITING_FRAMES, FRAMES_PER_LANDING))
+    }
+
+    /// Call after each frame: blocks once the wait ran out of frames while work is in flight,
+    /// until something landed or `find` found something.
+    pub(super) fn wait_for_a_landing<T>(
+        &mut self,
+        harness: &Harness<'_, ReviewApp>,
+        find: impl Fn(&Harness<'_, ReviewApp>) -> Option<T>,
+    ) -> Option<T> {
+        self.0.after_frame(&harness.ctx, || is_busy(harness), || find(harness))
+    }
+}
+
+/// Blocks, without a frame, until no background work is in flight: what the last frame sent has
+/// been answered and landed, and no simulated time passed meanwhile.
+pub(super) fn land(harness: &Harness<'_, ReviewApp>) {
+    cv_testkit::poll_until("the background work to end, without a frame", || !is_busy(harness));
 }
 
 /// Steps the app until `is_done` holds, then four more frames.
@@ -193,6 +233,21 @@ pub(super) fn wait_until_unsettled(
     wait_for(harness, what, |harness| is_done(harness).then_some(()), |_| {});
 }
 
+/// Steps the app until `is_saved` holds for the files of the cold tier, and returns on that frame.
+/// The tier's writer is no background work, so its queue is waited out in each frame: a wait that
+/// ran frames past a slow disk would reach the lists' next refresh, whose requests then go out as
+/// the app closes.
+pub(super) fn wait_until_saved(
+    harness: &mut Harness<'_, ReviewApp>,
+    what: &str,
+    is_saved: impl Fn(&Harness<'_, ReviewApp>) -> bool,
+) {
+    wait_until_unsettled(harness, what, |harness| {
+        harness.state().services.cold.flush();
+        is_saved(harness)
+    });
+}
+
 /// [`wait_for`], then the four frames of [`wait_until`].
 pub(super) fn wait_until_found<T>(
     harness: &mut Harness<'_, ReviewApp>,
@@ -211,20 +266,20 @@ pub(super) fn wait_until_still<T: PartialEq>(
     what: &str,
     measure: impl Fn(&Harness<'_, ReviewApp>) -> Option<T>,
 ) -> T {
+    let _step = cv_testkit::step(format!("waiting for {what} to hold still"));
     let mut last = None;
-    wait_for(
-        harness,
-        &format!("{what} to hold still"),
-        |harness| {
-            let now = measure(harness);
-            if now.is_some() && now == last {
-                return now;
-            }
-            last = now;
-            None
-        },
-        |_| {},
-    )
+    for _ in 0..IDLE_FRAMES {
+        // A held background request need never land while the UI scrolls or resizes.
+        step(harness);
+        let now = measure(harness);
+        if now == last
+            && let Some(value) = now
+        {
+            return value;
+        }
+        last = now;
+    }
+    panic!("{what} never held still; screen: {:?}", labels(harness))
 }
 
 /// The frames [`wait_until`] runs after its condition held.
@@ -242,22 +297,7 @@ fn settle(harness: &mut Harness<'_, ReviewApp>) {
 /// egui's clock on by a quarter second, past the dwell of a hover.
 pub(super) fn settle_background(harness: &mut Harness<'_, ReviewApp>) {
     let _step = cv_testkit::step("waiting for the background work to end over 3 frames");
-    let started = Instant::now();
-    let mut idle_frames = 0;
-    while idle_frames < 3 {
-        step(harness);
-        let is_idle = harness.state().services.background.running() == 0;
-        idle_frames = if is_idle { idle_frames + 1 } else { 0 };
-        assert!(
-            started.elapsed() < LIMIT,
-            "background work never ended; {}",
-            cv_testkit::in_flight_text(
-                &harness.state().services.background.in_flight(),
-                Instant::now()
-            )
-        );
-        cv_testkit::let_threads_run(Duration::from_millis(5));
-    }
+    run_until_idle_for(harness, 3);
 }
 
 /// Waits until no background task ran for a stretch of frames: one finished task (the mirror)
@@ -265,21 +305,17 @@ pub(super) fn settle_background(harness: &mut Harness<'_, ReviewApp>) {
 /// frame.
 pub(super) fn wait_idle(harness: &mut Harness<'_, ReviewApp>) {
     let _step = cv_testkit::step("waiting for the background work to end over 20 frames");
-    let started = Instant::now();
-    let mut idle_frames = 0;
-    while idle_frames < 20 {
+    run_until_idle_for(harness, 20);
+}
+
+/// Steps until `count` frames in a row left nothing in flight; what a frame started lands
+/// ([`land`]) before the next one.
+fn run_until_idle_for(harness: &mut Harness<'_, ReviewApp>, count: usize) {
+    let mut idle = 0;
+    while idle < count {
         step(harness);
-        cv_testkit::let_threads_run(Duration::from_millis(10));
-        idle_frames =
-            if harness.state().services.background.running() == 0 { idle_frames + 1 } else { 0 };
-        assert!(
-            started.elapsed() < LIMIT,
-            "background work did not finish; {}",
-            cv_testkit::in_flight_text(
-                &harness.state().services.background.in_flight(),
-                Instant::now()
-            )
-        );
+        idle = if is_busy(harness) { 0 } else { idle + 1 };
+        land(harness);
     }
 }
 
@@ -660,24 +696,35 @@ pub(super) fn shows_folder_view(harness: &Harness<'_, ReviewApp>) -> bool {
     harness.query_all_by_label_contains(" (current folder)").next().is_some()
 }
 
-/// Advances simulated time; each frame also gives background work a moment of real time. Each
-/// frame moves egui's clock on by the harness's step unless the test pinned the next frames' time
-/// (`harness.input_mut().time`), which would hold the clock still. A minimized window's frames are
-/// passes of `App::logic` alone ([`step`]).
+/// Lets `seconds` of simulated time pass; what a frame started lands ([`land`]) before the next, so
+/// a slow machine moves no answer to a later simulated time. Each frame moves egui's clock on by
+/// the harness's step; a test that pinned the next frames' time (`harness.input_mut().time`) moves
+/// it itself. A minimized window's frames are passes of `App::logic` alone ([`step`]). For work
+/// that stays in flight (a held answer, a paused host) use [`pump_in_flight`].
 pub(super) fn pump(harness: &mut Harness<'_, ReviewApp>, seconds: f64) {
     let _step = cv_testkit::step(format!("letting {seconds} s of simulated time pass"));
-    let time = |harness: &Harness<'_, ReviewApp>| harness.ctx.input(|input| input.time);
-    let (started, end) = (Instant::now(), time(harness) + seconds);
-    while time(harness) < end {
-        assert!(
-            started.elapsed() < LIMIT,
-            "{seconds} s of simulated time did not pass: egui's clock stands at {} s, the next frame's \
-             time is pinned to {:?}",
-            time(harness),
-            harness.input().time
-        );
+    pump_frames(harness, seconds, |harness| {
         step(harness);
-        cv_testkit::let_threads_run(Duration::from_millis(3));
+        land(harness);
+    });
+}
+
+/// [`pump`] over work that stays in flight: its frames run back to back and wait for nothing.
+pub(super) fn pump_in_flight(harness: &mut Harness<'_, ReviewApp>, seconds: f64) {
+    let _step = cv_testkit::step(format!("letting {seconds} s pass over the work in flight"));
+    pump_frames(harness, seconds, step);
+}
+
+fn pump_frames(
+    harness: &mut Harness<'_, ReviewApp>,
+    seconds: f64,
+    run_frame: impl Fn(&mut Harness<'_, ReviewApp>),
+) {
+    assert_eq!(harness.input().time, None, "egui's clock is pinned: no simulated time would pass");
+    let time = |harness: &Harness<'_, ReviewApp>| harness.ctx.input(|input| input.time);
+    let end = time(harness) + seconds;
+    while time(harness) < end {
+        run_frame(harness);
     }
 }
 
@@ -857,6 +904,24 @@ pub(super) fn has_cached_diff(harness: &Harness<'_, ReviewApp>, path: &str) -> b
 #[cfg(test)]
 mod tests {
     use super::{NeighbourWrites, SharingWindow};
+
+    #[test]
+    fn motion_outlasts_the_frame_budget_with_a_request_held() {
+        let scratch = cv_testkit::ScratchDir::new("motion-held");
+        let mut harness = super::app(&scratch, &[]);
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let _task = harness.state().services.background.spawn(held);
+        let frames = std::cell::Cell::new(0);
+        let stop = super::WAITING_FRAMES + 3;
+        let position = super::wait_until_still(&mut harness, "motion", |harness| {
+            frames.set(frames.get() + 1);
+            let time = harness.ctx.input(|input| input.time.to_bits());
+            Some((frames.get() < stop).then_some(time))
+        });
+        release.send(()).unwrap();
+        assert_eq!(position, None);
+        assert_eq!(frames.get(), stop + 1);
+    }
 
     /// Without a neighbour's write the count is exact; each write lets one more GET miss its join,
     /// up to the GETs that join, and never fewer requests are sent.

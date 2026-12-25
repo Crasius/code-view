@@ -71,6 +71,7 @@ impl Fetcher for Scripted {
     fn load(&self, _connection: &ConnectionStamp, requests: &[UnitRequest]) -> Answers {
         let ids = requests.iter().map(|request| request.unit.id.to_string()).collect();
         self.calls.lock().unwrap_or_else(PoisonError::into_inner).push(ids);
+        cv_testkit::signal::notify();
         let answers = (self.answer)(requests);
         let units: Vec<_> = requests.iter().map(|request| request.unit.id.clone()).collect();
         let (hold, through) = (self.hold.clone(), self.through.clone());

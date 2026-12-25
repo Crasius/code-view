@@ -1,7 +1,7 @@
 //! Selecting, copying and commenting on several lines in the diff, driven with the pointer and
 //! keyboard like a user.
 
-use cv_testkit::{Clicks, Drags, poll_until};
+use cv_testkit::{Clicks, Drags};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -361,8 +361,7 @@ fn github_ranges_stay_within_one_block_of_changes() {
     let plus = harness.get_by_label(&label);
     assert!(plus.accesskit_node().is_disabled(), "GitHub takes no comment across collapsed lines");
     plus.hover();
-    poll_until("the muted + says what to select instead", || {
-        harness.step();
+    cv_testkit::step_until(&mut harness, "the muted + says what to select instead", |harness| {
         harness.query_by_label_contains("only within one block of changes").is_some()
     });
 

@@ -171,12 +171,9 @@ async fn a_rate_limited_graphql_neither_holds_back_the_jobs_nor_pauses_rest() {
         .mount(&server)
         .await;
     let provider = support::provider(&server, None);
-    let patience = std::time::Duration::from_secs(10);
 
-    let stages = tokio::time::timeout(patience, provider.pipeline_jobs("group/project", 1, RUN))
-        .await
-        .expect("the jobs do not wait for the GraphQL limit")
-        .expect("jobs");
+    // Jobs that waited for the GraphQL limit would wait 2,391 s.
+    let stages = provider.pipeline_jobs("group/project", 1, RUN).await.expect("jobs");
     assert_eq!(
         stage_dependencies(&stages),
         vec![vec![], vec!["stage:99:build"], vec!["stage:99:test"]],
@@ -195,10 +192,8 @@ async fn a_rate_limited_graphql_neither_holds_back_the_jobs_nor_pauses_rest() {
         "REST is not paused"
     );
 
-    let again = tokio::time::timeout(patience, provider.pipeline_jobs("group/project", 1, RUN))
-        .await
-        .expect("a reload does not wait either");
-    assert_eq!(again.expect("jobs").len(), 3);
+    let again = provider.pipeline_jobs("group/project", 1, RUN).await;
+    assert_eq!(again.expect("a reload does not wait either").len(), 3);
     review_core::http::resume(&server.uri());
 }
 

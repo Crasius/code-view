@@ -765,6 +765,7 @@ impl Script for GitBucketScript {
         thread: &NewThread,
     ) -> Result<ReviewThread> {
         self.calls.comments.lock().unwrap().push(thread.clone());
+        cv_testkit::signal::notify();
         let Some(anchor) = &thread.anchor else {
             return Ok(general_comment("5", &thread.body));
         };
@@ -817,17 +818,20 @@ impl Script for GitBucketScript {
     async fn add_reviewer(&self, _repo: &str, _number: u64, user: &str) -> Result<()> {
         self.calls.assignee_changes.lock().unwrap().push(format!("add {user}"));
         self.calls.assignees.lock().unwrap().push(user.to_owned());
+        cv_testkit::signal::notify();
         Ok(())
     }
 
     async fn remove_reviewer(&self, _repo: &str, _number: u64, reviewer_id: &str) -> Result<()> {
         self.calls.assignee_changes.lock().unwrap().push(format!("remove {reviewer_id}"));
+        cv_testkit::signal::notify();
         self.calls.assignees.lock().unwrap().retain(|login| format!("id-{login}") != reviewer_id);
         Ok(())
     }
 
     async fn set_draft(&self, _repo: &str, _number: u64, is_draft: bool) -> Result<()> {
         self.calls.drafts.lock().unwrap().push(is_draft);
+        cv_testkit::signal::notify();
         Ok(())
     }
 
@@ -835,6 +839,7 @@ impl Script for GitBucketScript {
     /// answers a merge that failed, read as its provider reads it.
     async fn merge(&self, _repo: &str, number: u64, options: &MergeOptions) -> Result<()> {
         self.calls.merges.lock().unwrap().push(options.clone());
+        cv_testkit::signal::notify();
         if number == 2 {
             return Err(ProviderError::Status {
                 status: 405,

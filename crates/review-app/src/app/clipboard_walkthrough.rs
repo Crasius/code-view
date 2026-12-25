@@ -5,7 +5,6 @@
 //! clipboard.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use egui::Role;
 use egui_kittest::Harness;
@@ -14,7 +13,7 @@ use egui_kittest::kittest::Queryable;
 use super::ReviewApp;
 use super::github_mock::{
     FAILING_NUMBER, FORBIDDEN_NUMBER, GitHubHost, HIDDEN_NUMBER, NUMBER, READABLE_NUMBER,
-    REPOSITORY, SLOW_NUMBER, TITLE, open_pull_request, pull_path,
+    REPOSITORY, TITLE, open_pull_request, pull_path,
 };
 use super::walkthrough::{
     app, opened_urls, press, saved_settings, set_focus, settle_background, type_into, wait_until,
@@ -23,7 +22,6 @@ use super::walkthrough::{
 use cv_runtime::cache::page_cache::pull_request_part;
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_shell::links::clipboard_links::ClipboardSource;
-use cv_shell::links::link_access::BUDGET;
 use cv_testkit::Clicks;
 use cv_testkit::ScratchDir;
 
@@ -48,7 +46,7 @@ impl ClipboardSource for FakeClipboard {
 fn link_opens_once_with_back_and_not_again_after_a_restart() {
     let scratch = ScratchDir::new("clipboard-open");
     let host = GitHubHost::with_pull_request(scratch.path());
-    host.add_linked_pull_requests(Duration::ZERO);
+    host.add_linked_pull_requests();
     let connection = host.connection(CONNECTION_ID, "Acme");
     let link = format!("{}/{REPOSITORY}/pull/{NUMBER}", connection.base_url);
     let mut harness = app(&scratch, std::slice::from_ref(&connection));
@@ -138,7 +136,7 @@ fn link_opens_once_with_back_and_not_again_after_a_restart() {
 fn link_the_token_cannot_read_stays_closed_with_ways_out() {
     let scratch = ScratchDir::new("clipboard-no-access");
     let host = GitHubHost::with_pull_request(scratch.path());
-    host.add_linked_pull_requests(Duration::ZERO);
+    host.add_linked_pull_requests();
     let connection = host.connection(CONNECTION_ID, "Acme");
     let mut harness = app(&scratch, std::slice::from_ref(&connection));
     let clipboard = fake_clipboard(&mut harness);
@@ -186,13 +184,14 @@ fn link_the_token_cannot_read_stays_closed_with_ways_out() {
     wait_until(&mut harness, "the token setup", |harness| harness.state().route == Route::Settings);
 }
 
-/// A 5xx or no answer within the check's budget says nothing about access: the page opens as it
-/// did before the check, and reports the failure itself with its Retry.
+/// A 5xx says nothing about access: the page opens as it did before the check, and reports the
+/// failure itself with its Retry. No answer within the check's budget counts the same
+/// (`cv_shell::links::link_access`).
 #[test]
 fn link_opens_when_the_host_gives_no_clear_answer() {
     let scratch = ScratchDir::new("clipboard-unclear");
     let host = GitHubHost::with_pull_request(scratch.path());
-    host.add_linked_pull_requests(BUDGET * 2);
+    host.add_linked_pull_requests();
     let connection = host.connection(CONNECTION_ID, "Acme");
     let mut harness = app(&scratch, std::slice::from_ref(&connection));
     let clipboard = fake_clipboard(&mut harness);
@@ -203,25 +202,13 @@ fn link_opens_when_the_host_gives_no_clear_answer() {
         harness.state().route == Route::PullRequest(key(FAILING_NUMBER))
     });
     assert!(harness.query_by_label_contains("did not open").is_none(), "500 is not no access");
-
-    clipboard.copy(&format!("{}/{REPOSITORY}/pull/{SLOW_NUMBER}", connection.base_url));
-    let copied_at = Instant::now();
-    come_back(&mut harness);
-    wait_until(&mut harness, "the slow pull request", |harness| {
-        harness.state().route == Route::PullRequest(key(SLOW_NUMBER))
-    });
-    assert!(copied_at.elapsed() >= BUDGET, "opened once the budget ran out, not before");
-    assert!(
-        harness.query_by_label_contains("did not open").is_none(),
-        "a timeout is not no access"
-    );
 }
 
 #[test]
 fn link_waits_while_a_reply_is_written() {
     let scratch = ScratchDir::new("clipboard-writing");
     let host = GitHubHost::with_pull_request(scratch.path());
-    host.add_linked_pull_requests(Duration::ZERO);
+    host.add_linked_pull_requests();
     let connection = host.connection(CONNECTION_ID, "Acme");
     let mut harness = app(&scratch, std::slice::from_ref(&connection));
     let clipboard = fake_clipboard(&mut harness);

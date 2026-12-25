@@ -16,14 +16,11 @@ use crate::overview::{
 };
 use crate::support::{TOKEN, provider};
 
-/// How long a held answer waits before the mock sends it: far past [`ARRIVAL_BOUND`], so no held
-/// answer reaches the provider while the test watches. The test never waits for it; the held
-/// requests keep flying (the client shares identical GETs in flight) until nextest ends the
-/// test's process, so nothing after the hold may ask the same URL.
-const HOLD: Duration = Duration::from_mins(5);
-
-/// How long a test waits for the requests it expects to arrive: a bound for a failing run only.
-const ARRIVAL_BOUND: Duration = Duration::from_secs(30);
+/// How long a held answer waits before the mock sends it: longer than any test runs, so none
+/// reaches the provider while the test watches. The test never waits for it; the held requests
+/// keep flying (the client shares identical GETs in flight) until nextest ends the test's process,
+/// so nothing after the hold may ask the same URL.
+const HOLD: Duration = Duration::from_hours(24);
 
 /// Counts each request that arrives and holds its answer ([`HOLD`]). The mock server answers on
 /// one thread, so the hold cannot wait on a signal; instead the test ends the load as soon as the
@@ -40,18 +37,16 @@ impl Respond for Held {
 }
 
 /// Runs `load` until `count` requests reached [`Held`] while none of them was answered, which
-/// proves they were in flight together; a load that ends first or a missing arrival fails.
+/// proves they were in flight together; a load that ends first fails.
 async fn arrive_together(
     load: impl Future<Output = Vec<review_core::listing::UnitAnswer>>,
     mut arrived: watch::Receiver<usize>,
     count: usize,
 ) {
-    let together = tokio::time::timeout(ARRIVAL_BOUND, arrived.wait_for(|seen| *seen >= count));
     tokio::select! {
         answers = load => panic!("the load ended before its requests were in flight together: {answers:?}"),
-        waited = together => {
-            let seen = waited.map(|seen| seen.map(|seen| *seen));
-            assert!(matches!(seen, Ok(Ok(_))), "{count} requests in flight together: {seen:?}");
+        seen = arrived.wait_for(|seen| *seen >= count) => {
+            assert!(seen.is_ok(), "the mock went before {count} requests were in flight together");
         }
     }
 }

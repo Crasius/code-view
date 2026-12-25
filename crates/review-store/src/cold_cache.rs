@@ -165,7 +165,9 @@ impl ColdCache {
                     let is_stale = metadata
                         .modified()
                         .ok()
-                        .and_then(|modified| modified.elapsed().ok())
+                        .and_then(|modified| {
+                            review_core::clock::system_now().duration_since(modified).ok()
+                        })
                         .is_some_and(|age| age > STALE_TEMP);
                     if is_stale {
                         let _gone_or_locked = std::fs::remove_file(&path);
@@ -246,7 +248,10 @@ mod tests {
         let block = vec![7_u8; 900];
         let age = |kind: &str, key: &str, seconds: u64| {
             let file = std::fs::File::options().write(true).open(cold.path(kind, key)).unwrap();
-            file.set_modified(SystemTime::now() - Duration::from_secs(seconds)).unwrap();
+            file.set_modified(
+                std::time::UNIX_EPOCH + Duration::from_hours(24) - Duration::from_secs(seconds),
+            )
+            .unwrap();
         };
         cold.write("page", 1, "a", &block).unwrap();
         age("page", "a", 30);

@@ -88,11 +88,8 @@ mod tests {
     fn settle(saver: &mut Saver, chats: &AssistantChats, background: &Background) -> usize {
         let mut failures = 0;
         poll_until("the writes' end", || {
-            if saver.writing.is_none() && !saver.is_dirty {
-                return true;
-            }
             failures += usize::from(saver.poll(chats, background).is_err());
-            false
+            saver.writing.is_none() && !saver.is_dirty
         });
         failures
     }

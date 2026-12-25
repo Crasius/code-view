@@ -138,6 +138,7 @@ impl GitHubHost {
             next_priority: Cell::new(4),
             relay: None,
         };
+        host.mount(super::mock_host::announce_requests());
         host.mount(
             api("GET", &format!("/users/{owner}"))
                 .respond_with(ok(json!({ "login": owner, "type": "Organization" }))),
@@ -657,8 +658,8 @@ impl GitHubHost {
     /// Answers for links to other pull requests of [`REPOSITORY`], detail and reviews alike:
     /// [`READABLE_NUMBER`] reads like [`NUMBER`]; [`HIDDEN_NUMBER`] gets 404 and
     /// [`FORBIDDEN_NUMBER`] 403, as GitHub answers a token that cannot see or read a private
-    /// repository; [`FAILING_NUMBER`] gets 500, and [`SLOW_NUMBER`] reads after `slow_by`.
-    pub(super) fn add_linked_pull_requests(&self, slow_by: std::time::Duration) {
+    /// repository; [`FAILING_NUMBER`] gets 500.
+    pub(super) fn add_linked_pull_requests(&self) {
         let origin = self.origin.as_ref().expect("a host with a pull request");
         let readable = |number: u64| {
             let mut pull = pull_json(&self.server.uri(), &origin.base, self.head_sha(), TIMESTAMP);
@@ -666,10 +667,7 @@ impl GitHubHost {
             pull["html_url"] = json!(format!("{}/{REPOSITORY}/pull/{number}", self.server.uri()));
             pull
         };
-        let answers = [
-            (READABLE_NUMBER, ok(readable(READABLE_NUMBER)), ok(json!([]))),
-            (SLOW_NUMBER, ok(readable(SLOW_NUMBER)).set_delay(slow_by), ok(json!([]))),
-        ];
+        let answers = [(READABLE_NUMBER, ok(readable(READABLE_NUMBER)), ok(json!([])))];
         let refusals = [
             (HIDDEN_NUMBER, 404, "Not Found"),
             (FORBIDDEN_NUMBER, 403, "Resource not accessible by personal access token"),
@@ -981,6 +979,7 @@ impl Gate {
     fn wait(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.waiting += 1;
+        cv_testkit::signal::notify();
         while !state.is_open && state.passes == 0 {
             state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
@@ -988,6 +987,7 @@ impl Gate {
         if !state.is_open {
             state.passes -= 1;
         }
+        cv_testkit::signal::notify();
     }
 }
 
@@ -1246,6 +1246,15 @@ impl Template {
     }
 }
 
+/// A PNG of `edge` × `edge` points in one color, for a fixture repository.
+pub(super) fn solid_png(edge: u32, color: [u8; 4]) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(edge, edge, image::Rgba(color))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("encode a PNG");
+    bytes.into_inner()
+}
+
 /// A folder's subfolders and files as bytes. A repository built once per test run is kept this
 /// way and written into each test's own [`ScratchDir`], which removes it when the test ends.
 pub(super) struct FolderBytes {
@@ -1299,4 +1308,3 @@ pub(super) const READABLE_NUMBER: u64 = 8;
 pub(super) const HIDDEN_NUMBER: u64 = 9;
 pub(super) const FORBIDDEN_NUMBER: u64 = 10;
 pub(super) const FAILING_NUMBER: u64 = 11;
-pub(super) const SLOW_NUMBER: u64 = 12;

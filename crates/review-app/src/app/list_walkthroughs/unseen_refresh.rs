@@ -29,13 +29,12 @@ mod limits;
 mod visible;
 
 use std::collections::BTreeMap;
-use std::time::Instant;
 
 use egui_kittest::Harness;
 use review_core::Connection;
 use review_store::AppSettings;
 
-use super::super::walkthrough::{frame_and_land, saved_paths};
+use super::super::walkthrough::{LONGEST_WAIT, frame_and_land, saved_paths};
 use super::super::{ReviewApp, startup};
 use super::frames::{journal, slot, time};
 use super::hosts::{GitLabListHost, World};
@@ -110,9 +109,9 @@ impl Dates {
         is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
     ) -> f64 {
         let _step = cv_testkit::step(format!("framing until {what}"));
-        let started = Instant::now();
+        let end = time(harness) + LONGEST_WAIT;
         while !is_done(harness) {
-            assert!(started.elapsed() < cv_testkit::WAIT_LIMIT, "timed out waiting for {what}");
+            assert!(time(harness) < end, "{what} never came");
             self.frame(harness, &requests);
         }
         time(harness)

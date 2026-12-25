@@ -25,11 +25,8 @@ fn frames_until(
     done: impl Fn(&ImageClipboard, &Toasts) -> bool,
 ) {
     cv_testkit::poll_until("the copy to end", || {
-        if done(clipboard, toasts) {
-            return true;
-        }
         clipboard.update(ctx, toasts);
-        false
+        done(clipboard, toasts)
     });
 }
 

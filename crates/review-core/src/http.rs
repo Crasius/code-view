@@ -42,7 +42,7 @@ pub use budget::{
 };
 /// The gate's slots, for tests that wait on it, and its aging, for tests that switch it off.
 #[cfg(any(test, feature = "test-support"))]
-pub use budget::{Slots, set_aging, slots};
+pub use budget::{Slots, set_aging, slots, slots_when};
 pub use cache::{cached_bytes, write_epoch};
 pub use traffic::{ConnectionTraffic, for_connection};
 

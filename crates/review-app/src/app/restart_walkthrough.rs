@@ -6,7 +6,9 @@
 use egui_kittest::Harness;
 
 use super::gitlab_mock::{GitLabProject, PROJECT};
-use super::walkthrough::{app_with, has, saved_paths, wait_idle, wait_until, wait_until_unsettled};
+use super::walkthrough::{
+    app_with, has, saved_paths, wait_idle, wait_until, wait_until_saved, wait_until_unsettled,
+};
 use super::{ReviewApp, startup};
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::ScratchDir;
@@ -36,7 +38,7 @@ fn saved_pages_show_at_once_after_a_restart() {
         };
         // The overview and its threads, and the list's unit and entry, written on the cold tier's
         // own thread.
-        wait_until_unsettled(&mut harness, "the pages on the disk tier", |_| {
+        wait_until_saved(&mut harness, "the pages on the disk tier", |_| {
             files("page") >= 2 && files("list-unit") >= 1 && files("list-entry") >= 1
         });
     }

@@ -2,9 +2,9 @@
 //! `{base}/api/v3`). Behaviour as documented on
 //! docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use review_core::{Provider, ProviderError};
+use review_core::{Provider, ProviderError, http};
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -30,7 +30,7 @@ async fn secondary_limit_403_waits_for_retry_after() {
         .and(path("/api/v3/user"))
         .respond_with(
             ResponseTemplate::new(403)
-                .insert_header("retry-after", "1")
+                .insert_header("retry-after", "600")
                 .set_body_json(json!({ "message": "You have exceeded a secondary rate limit." })),
         )
         .up_to_n_times(1)
@@ -39,11 +39,19 @@ async fn secondary_limit_403_waits_for_retry_after() {
         .await;
     mount_user(&server).await;
 
-    let started = Instant::now();
-    let user =
-        provider(&server, Some(TOKEN)).current_user().await.expect("retried after the pause");
+    let provider = provider(&server, Some(TOKEN));
+    let call = tokio::spawn(async move { provider.current_user().await });
+    // The retry waits at the gate for the time the host named; that a pause ends then is tested on
+    // the gate (`review_core::http::budget`), so here the test ends it.
+    let origin = server.uri();
+    http::slots_when(&origin, http::Api::Rest, |slots| slots.waiting_open == 1).await;
+    let pause = http::pause_of(&origin, http::Api::Rest).expect("the host is paused");
+    assert!(pause.resumes_in > Duration::from_secs(60), "for the time it named: {pause:?}");
+    assert_eq!(server.received_requests().await.expect("recorded").len(), 1);
+    http::resume(&origin);
+
+    let user = call.await.expect("task").expect("retried after the pause");
     assert_eq!(user.login.as_deref(), Some("ada"));
-    assert!(started.elapsed() >= Duration::from_millis(900));
     assert_eq!(server.received_requests().await.expect("recorded").len(), 2);
 }
 

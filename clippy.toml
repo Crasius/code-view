@@ -30,7 +30,12 @@ avoid-breaking-exported-api = false
 # tokio::runtime::Runtime::block_on is not listed: every #[tokio::test] and #[tokio::main]
 # expands to it with the user's span (161 of 185 findings were such expansions). repo-lint
 # rule RL013 checks the real calls in review-app and the cv-* crates instead.
+# The clocks: review_core::clock is the one place that reads one, so a test runs code at a time it names.
 disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "reads the real clock; use review_core::clock::now, which a paused tokio runtime controls" },
+    { path = "std::time::Instant::elapsed", reason = "reads the real clock; subtract from review_core::clock::now" },
+    { path = "std::time::SystemTime::now", reason = "reads the real clock; use review_core::clock::system_now" },
+    { path = "std::time::SystemTime::elapsed", reason = "reads the real clock; subtract from review_core::clock::system_now" },
     { path = "std::thread::sleep", reason = "blocks the thread; wake on the event or use request_repaint_after (RS-DONT-06)" },
     { path = "tokio::runtime::Handle::block_on", reason = "blocks the thread on async work; spawn on cv_runtime::background (RS-DONT-06)" },
     { path = "std::process::Command::output", reason = "waits for the child; run it as tokio::process on the background runtime (RS-DONT-06)" },

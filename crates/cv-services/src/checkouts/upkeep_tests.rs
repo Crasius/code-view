@@ -28,15 +28,14 @@ fn lock_failure() -> UpdateResult {
     result(Err(CheckoutError::Git("cannot lock ref 'refs/codeview/pull/7/head'".into())))
 }
 
-/// A context that records the delay of every repaint request made on it.
-fn watched_context() -> (egui::Context, Arc<Mutex<Vec<Duration>>>) {
-    let ctx = egui::Context::default();
+/// Records the delay of every repaint request made on `ctx` from now on.
+fn delays_asked(ctx: &egui::Context) -> Arc<Mutex<Vec<Duration>>> {
     let delays = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&delays);
     ctx.set_repaint_observer(move |info| {
         seen.lock().unwrap_or_else(PoisonError::into_inner).push(info.delay);
     });
-    (ctx, delays)
+    delays
 }
 
 fn taken(delays: &Mutex<Vec<Duration>>) -> Vec<Duration> {
@@ -51,7 +50,8 @@ fn taken(delays: &Mutex<Vec<Duration>>) -> Vec<Duration> {
 #[test]
 fn an_update_without_a_verdict_is_tried_again_after_its_backoff() {
     let (key, mut upkeep) = (key(), Upkeep::default());
-    let (ctx, delays) = watched_context();
+    let ctx = egui::Context::default();
+    let delays = delays_asked(&ctx);
     upkeep.starts(&key, "def");
     upkeep.updated(key.clone(), Some(lock_failure()), &ctx, 100.0);
     assert_eq!(taken(&delays), [Duration::from_secs(10)], "the window wakes at the retry");
@@ -93,7 +93,8 @@ fn an_update_without_a_verdict_is_tried_again_after_its_backoff() {
 #[test]
 fn a_head_that_keeps_failing_stops_retrying_on_a_timer() {
     let (key, mut upkeep) = (key(), Upkeep::default());
-    let (ctx, delays) = watched_context();
+    let ctx = egui::Context::default();
+    let delays = delays_asked(&ctx);
     let mut now = 100.0;
     let mut waits = Vec::new();
     for _ in 0..=MAX_RETRIES {
@@ -142,8 +143,10 @@ fn following_a_head_before_its_retry_asks_for_the_wake_at_the_retry() {
         .block_on(GitMirror::open(&dir.path().join("mirrors"), &remote))
         .expect("mirror");
     let mirror = Arc::new(mirror);
-    let (ctx, delays) = watched_context();
+    let ctx = egui::Context::default();
     let background = Background::new(ctx.clone());
+    // After the runtime, which installs an observer of its own.
+    let delays = delays_asked(&ctx);
     let (mut checkouts, error) = Checkouts::open(&paths);
     assert_eq!(error, None);
     checkouts.records.put(record(&[])).expect("saved");
@@ -209,7 +212,8 @@ fn the_retry_backoff_doubles_from_10_s_and_stops_at_5_min() {
 #[test]
 fn a_frame_before_the_retry_asks_for_the_wake_at_its_time() {
     let (key, mut upkeep) = (key(), Upkeep::default());
-    let (ctx, delays) = watched_context();
+    let ctx = egui::Context::default();
+    let delays = delays_asked(&ctx);
     upkeep.starts(&key, "def");
     upkeep.updated(key.clone(), Some(lock_failure()), &ctx, 100.0);
     assert_eq!(taken(&delays), [Duration::from_secs(10)], "the landing frame asks first");

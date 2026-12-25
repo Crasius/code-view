@@ -43,8 +43,8 @@ outcome below holds after a change to one of them.
   `multiple_unsafe_ops_per_block`, `undocumented_unsafe_blocks`; from rustc `unsafe_code`.
 - `clippy.toml`: at most 80 lines per function, nesting 6 (impl, body and each closure count, so four levels of
   control flow remain), 7 arguments; tests may unwrap, panic, print, `dbg!` and index; the API-shape lints also
-  check `pub` items. `disallowed-methods` bans `std::thread::sleep`, `Command::output` and `Command::status`,
-  each with a reason that names the way out.
+  check `pub` items. `disallowed-methods` bans the std clocks (`Instant::now`, `SystemTime::now` and their `elapsed`; `review_core::clock`
+  is the one place that reads them), `std::thread::sleep`, `Command::output` and `Command::status`, each with a reason that names the way out.
 
 ## The check
 - `sh scripts/check-rust.sh --files <list> --dependents --base <rev>` covers affected owners and consumers. Use `--all --base <rev>` for workspace inputs, CI tooling or changes to the check and its test selection.
@@ -70,3 +70,5 @@ outcome below holds after a change to one of them.
 - `CARGO_HOME` lies in the project folder, so the cache reaches it; `CARGO_INCREMENTAL=0`, since a CI build starts clean.
 - The cache holds only `registry/index`, `registry/cache` and `git/db` of that Cargo home, keyed by `Cargo.lock`.
   Never `target/`: it changes in every run, so its archive would upload every time.
+- Generate workspace documentation in parallel across crates into isolated per-crate output directories instead of one serial workspace doc pass.
+- Shard heavy test suites by measured crate durations only when parallel wall-clock savings beat extra runner startup and queue wait (see `.agents/guides/ci-optimization.md`).

@@ -30,6 +30,8 @@ impl ColdTier {
                 writer.enforce_budget();
                 while let Ok(write) = queued.recv() {
                     write(&writer);
+                    #[cfg(any(test, feature = "test-support"))]
+                    cv_testkit::signal::notify();
                 }
             });
         Self { cache, writes }

@@ -141,8 +141,7 @@ fn keep_copies(ctx: &egui::Context) {
 
 /// Steps until a pass copied text, and takes it. The text is built on the background runtime.
 pub(super) fn wait_for_copy(harness: &mut Harness<'_, State>) -> String {
-    cv_testkit::poll_for("the log to reach the clipboard", || {
-        harness.step();
+    cv_testkit::step_for(harness, "the log to reach the clipboard", |harness| {
         harness.ctx.data_mut(|data| data.remove_temp::<String>(egui::Id::unique(COPIED)))
     })
 }

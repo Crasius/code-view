@@ -10,7 +10,7 @@
 //! organizations unknown, not empty: the reach lists the own account and says why the others are
 //! missing, with the way out ([`Reach::problem`]).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use reqwest::Method;
 use reqwest::header::LINK;
@@ -164,12 +164,15 @@ pub(crate) const REACH_TTL: Duration = Duration::from_secs(600);
 /// `GET /user`; a refresh of an expired reach reads it again, so the remembered user stays fresh.
 pub(crate) async fn reach(client: &GitHubClient) -> Result<Reach> {
     let mut cached = client.reach_cache().lock().await;
-    if let Some((_, reach)) = cached.as_ref().filter(|(at, _)| at.elapsed() < REACH_TTL) {
+    if let Some((_, reach)) = cached
+        .as_ref()
+        .filter(|(at, _)| review_core::clock::now().saturating_duration_since(*at) < REACH_TTL)
+    {
         return Ok(reach.clone());
     }
     let known = cached.is_none().then(|| client.login()).flatten();
     let fresh = look_up_reach(client, known).await?;
-    *cached = Some((Instant::now(), fresh.clone()));
+    *cached = Some((review_core::clock::now(), fresh.clone()));
     Ok(fresh)
 }
 

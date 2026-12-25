@@ -19,7 +19,7 @@ const LOG_HEIGHT: f32 = 180.0;
 
 pub(super) fn running(ui: &mut Ui, job: &Job, is_log_open: &mut bool) -> Option<Act> {
     let progress = job.progress();
-    let now = Instant::now();
+    let now = review_core::clock::now();
     let palette = theme::palette(ui.ctx());
     let title = progress.current().map_or("Starting", |row| row.label.as_str());
     ui.horizontal(|ui| {

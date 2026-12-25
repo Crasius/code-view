@@ -16,11 +16,14 @@ doctest = false
 [features]
 # Test probes other crates' tests read (toast texts and the opened folder, cache sizes, the
 # refresh queue, the history's back routes) and the stubbed "Open folder"; forwards to the cv
-# crates below. Enabled only from [dev-dependencies] and from the test-support features above.
-test-support = ["cv-base/test-support", "cv-widgets/test-support"]
+# crates below. The background runtime gives cv-testkit's signal, which waiting tests block on.
+# Enabled only from [dev-dependencies] and from the test-support features above.
+test-support = ["cv-base/test-support", "cv-widgets/test-support", "dep:cv-testkit"]
 
 [dependencies]
 cv-base.workspace = true
+# Test support only (feature test-support); the shipped build never links it.
+cv-testkit = { workspace = true, optional = true }
 cv-widgets.workspace = true
 review-core.workspace = true
 review-git.workspace = true

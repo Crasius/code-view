@@ -26,7 +26,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use super::ReviewApp;
 use super::walkthrough::{
     SETTLE_FRAMES, app_with, has, opened_urls, pump, saved_paths, saved_settings,
-    settle_background, wait_for, wait_until, wait_until_still, wheel,
+    settle_background, wait_per_frame, wait_until, wait_until_still, wheel,
 };
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::provider::{Script, Scripted};
@@ -661,15 +661,10 @@ fn collect_until(
     what: &str,
     is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
 ) {
-    wait_for(
-        harness,
-        what,
-        |harness| {
-            opened.extend(opened_urls(harness));
-            is_done(harness).then_some(())
-        },
-        |_| {},
-    );
+    wait_per_frame(harness, what, |harness| {
+        opened.extend(opened_urls(harness));
+        is_done(harness).then_some(())
+    });
     for _ in 0..SETTLE_FRAMES {
         harness.step();
         opened.extend(opened_urls(harness));
@@ -1327,6 +1322,7 @@ impl Script for PipelinesScript {
         target: &str,
     ) -> Result<PipelineJob> {
         self.calls.lock().unwrap_or_else(PoisonError::into_inner).attempts.push(target.to_owned());
+        cv_testkit::signal::notify();
         attempt_1639558(target).ok_or_else(|| ProviderError::Local(format!("No attempt {target}.")))
     }
 
@@ -1340,6 +1336,7 @@ impl Script for PipelinesScript {
         let (requests, is_finished) = {
             let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
             calls.logs.push(log_id.to_owned());
+            cv_testkit::signal::notify();
             (calls.logs.iter().filter(|logged| *logged == log_id).count(), calls.is_job_finished)
         };
         let written = |error: std::io::Error| ProviderError::Local(error.to_string());

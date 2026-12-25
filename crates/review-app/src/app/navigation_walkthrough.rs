@@ -365,6 +365,7 @@ impl Script for NavigationScript {
 
     async fn linked_items(&self, references: &[ItemRef]) -> Result<Vec<LinkedItem>> {
         self.linked_calls.fetch_add(1, Ordering::SeqCst);
+        cv_testkit::signal::notify();
         Ok(references.iter().filter_map(linked_item).collect())
     }
 }

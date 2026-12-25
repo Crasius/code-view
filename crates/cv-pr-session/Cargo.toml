@@ -49,3 +49,4 @@ cv-services = { workspace = true, features = ["test-support"] }
 cv-widgets = { workspace = true, features = ["test-support"] }
 cv-testkit.workspace = true
 egui_kittest.workspace = true
+review-core = { workspace = true, features = ["test-support"] }

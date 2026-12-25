@@ -3,27 +3,30 @@
 //! resting on a row reads the pages around it ahead, so the click then fetches no commits again
 //! and joins a detail request still on its way.
 
-use std::time::Duration;
-
 use egui::{Key, Modifiers, Pos2, Rect, Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use review_core::http::traffic;
 use serde_json::json;
 
 use super::ReviewApp;
 use super::github_mock::{GitHubHost, NUMBER, OWNER, REPOSITORY, TITLE, pull_path, search_row};
+use super::mock_host::NEVER;
 use super::walkthrough::{SharingWindow, app, set_focus, wait_idle, wait_until};
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_testkit::{Clicks, ScratchDir};
 
-/// Longer than any test runs: the detail never arrives while the header is checked.
-const DETAIL_DELAY: Duration = Duration::from_secs(120);
+/// The connection of the test that counts joined requests: the app counts them per connection for
+/// the whole process, so no other test may use its id.
+const JOINING: &str = "list-warm-join";
 
-/// A host whose "mine" search lists pull request [`NUMBER`], and whose detail answers only after
-/// [`DETAIL_DELAY`].
+/// The reads of the detail around that test's click: the list's read-ahead and the page's two.
+const DETAIL_READS: usize = 3;
+
+/// A host whose "mine" search lists pull request [`NUMBER`], and whose detail never answers.
 fn slow_detail() -> GitHubHost {
     let host = GitHubHost::start(OWNER, &[search_row(NUMBER, TITLE, REPOSITORY)]);
-    host.delay_detail(DETAIL_DELAY);
+    host.delay_detail(NEVER);
     host
 }
 
@@ -165,18 +168,24 @@ fn a_resting_pointer_warms_the_page_so_the_click_fetches_nothing_again() {
 fn a_click_while_the_detail_is_read_ahead_joins_its_request() {
     let scratch = ScratchDir::new("list-warm-join");
     let host = slow_detail();
-    let mut harness = app(&scratch, &[host.connection("gh", "Acme")]);
+    let mut harness = app(&scratch, &[host.connection(JOINING, "Acme")]);
     let row = row_rect(&mut harness);
     let window = SharingWindow::open(host.writes());
     harness.hover_at(on_title(row));
     wait_until(&mut harness, "the read ahead of the rested row", |_| was_detail_asked(&host));
     harness.click_at(harness.get_by_label(&format!("{NUMBER} {TITLE}")).rect());
-    for _ in 0..10 {
-        harness.step();
-    }
-    // Time for a second request to reach the mock, would the page send one.
-    cv_testkit::let_threads_run(Duration::from_millis(300));
-    harness.step();
+    // A join shows nothing on screen and reaches no host: it gives the signal of the wait below.
+    let mut joins = traffic::joins();
+    let _joins = harness.state().services.background.spawn(async move {
+        while joins.changed().await.is_ok() {
+            cv_testkit::signal::notify();
+        }
+    });
+    // Each of the page's reads joined the request in flight or went out on its own.
+    wait_until(&mut harness, "the page's reads of the detail", |_| {
+        let joined = traffic::of(JOINING).map_or(0, |traffic| traffic.shared as usize);
+        joined + detail_requests(&host, NUMBER) >= DETAIL_READS
+    });
     assert!(matches!(harness.state().route, Route::PullRequest(_)), "the click opened the page");
     assert!(harness.query_by_label("Updating…").is_some(), "which waits for the detail");
     // Counted before the window closes: a write that finishes after the count cannot have added

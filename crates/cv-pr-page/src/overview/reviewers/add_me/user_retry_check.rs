@@ -51,7 +51,9 @@ fn bob() -> UserIdentity {
 #[async_trait]
 impl Script for Platform {
     async fn current_user(&self) -> Result<UserIdentity> {
-        if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+        let reads = self.reads.fetch_add(1, Ordering::SeqCst);
+        cv_testkit::signal::notify();
+        if reads == 0 {
             return Err(review_core::ProviderError::Status {
                 status: 503,
                 path: "/user".to_owned(),

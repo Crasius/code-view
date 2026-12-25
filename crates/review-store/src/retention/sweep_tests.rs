@@ -12,7 +12,7 @@ use super::sweep::{CacheLimits, Sweeper};
 use super::{DAY, Limits, MirrorUse, mirror_stamp};
 use crate::assistant::chats::{chat_file, chats_dir};
 use crate::flat_layout::{FlatLayout, pull_request_file};
-use crate::test_support::{TestDir, wait_until, write_connections, write_file};
+use crate::test_support::{TestDir, write_connections, write_file};
 use crate::{
     AppPaths, AssistantChats, Draft, ThreadStore, ViewedFiles, agent_checkouts_dir,
     clear_agent_work, stable_hash,
@@ -201,7 +201,8 @@ fn a_mirror_with_read_only_packs_is_deleted_completely() {
     assert!(!git_dir.exists());
     // The sweep started the purge thread; a second purge here would race it for the same files
     // (Windows then refuses one of the deletes).
-    wait_until("the purge thread deletes the read-only pack", || sweeper.trash().is_empty());
+    sweeper.trash().wait_until_purged();
+    assert!(sweeper.trash().is_empty(), "the purge thread deletes the read-only pack");
 }
 
 #[test]
@@ -392,7 +393,7 @@ fn a_conversation_just_opened_stays() {
     let opened = cache.chats(key, 91);
     AssistantChats::load(&chats_dir(&cache.paths), key).unwrap();
 
-    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(SystemTime::now());
+    cache.sweeper(Arc::new(NothingInUse), CacheLimits::APP).sweep(now());
     assert!(opened.exists());
 }
 

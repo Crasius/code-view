@@ -65,3 +65,4 @@ cv-providers.workspace = true
 egui_kittest.workspace = true
 wiremock.workspace = true
 async-trait.workspace = true
+review-core = { workspace = true, features = ["test-support"] }

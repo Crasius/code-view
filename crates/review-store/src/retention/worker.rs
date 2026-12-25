@@ -6,13 +6,15 @@
 use std::collections::HashSet;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use super::DAY;
 use super::leases::{Lease, Leases};
 use super::mirrors::MirrorGuard;
 use super::policy::Outcome;
 use super::sweep::{CacheLimits, FinishedPullRequest, Sweeper};
+#[cfg(test)]
+use super::trash::Trash;
 use super::usage::{self, StorageUsage};
 use crate::{AppPaths, platform};
 
@@ -57,11 +59,14 @@ pub struct Retention {
     status: Arc<Mutex<StorageStatus>>,
     leases: Leases,
     open_pull_requests: Leases<String>,
+    #[cfg(test)]
+    trash: Trash,
 }
 
 impl Retention {
     /// Starts the thread; leftovers in the trash from an earlier run are deleted right away.
-    /// `notify` runs after each status change (the app repaints).
+    /// `notify` runs after each status change (the app repaints), each sweep and each clean-up of a
+    /// finished pull request.
     pub fn start(
         paths: AppPaths,
         guard: Arc<dyn MirrorGuard>,
@@ -81,11 +86,20 @@ impl Retention {
             pending: Vec::new(),
             done: HashSet::new(),
         };
+        #[cfg(test)]
+        let trash = worker.sweeper.trash().clone();
         // Without the thread nothing is swept this run; the app works the same.
         let _started = std::thread::Builder::new()
             .name("retention".into())
             .spawn(move || worker.run(&receiver, schedule));
-        Self { requests, status, leases, open_pull_requests }
+        Self {
+            requests,
+            status,
+            leases,
+            open_pull_requests,
+            #[cfg(test)]
+            trash,
+        }
     }
 
     /// Held by a pull request page while it lives: its data (and the drafts on it) never goes
@@ -160,16 +174,16 @@ impl Worker {
     fn run(mut self, requests: &mpsc::Receiver<Request>, schedule: Schedule) {
         platform::enter_background_priority();
         self.sweeper.trash().purge_in_background();
-        let mut next_sweep = Instant::now() + schedule.first;
-        let mut next_retry = Instant::now() + schedule.retry;
+        let mut next_sweep = review_core::clock::now() + schedule.first;
+        let mut next_retry = review_core::clock::now() + schedule.retry;
         loop {
-            if !self.pending.is_empty() && Instant::now() >= next_retry {
+            if !self.pending.is_empty() && review_core::clock::now() >= next_retry {
                 self.retry_pending();
-                next_retry = Instant::now() + schedule.retry;
+                next_retry = review_core::clock::now() + schedule.retry;
             }
             let wake =
                 if self.pending.is_empty() { next_sweep } else { next_sweep.min(next_retry) };
-            match requests.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+            match requests.recv_timeout(wake.saturating_duration_since(review_core::clock::now())) {
                 Ok(Request::Measure) => self.measure(),
                 Ok(Request::Clear) => {
                     let outcome = self.sweeper.clear();
@@ -188,13 +202,14 @@ impl Worker {
                     if !self.done.contains(&finished) && !self.pending.contains(&finished) {
                         self.pending.push(finished);
                         self.retry_pending();
-                        next_retry = Instant::now() + schedule.retry;
+                        next_retry = review_core::clock::now() + schedule.retry;
                     }
                 }
-                Err(RecvTimeoutError::Timeout) if Instant::now() >= next_sweep => {
-                    self.sweeper.sweep(SystemTime::now());
-                    next_sweep = Instant::now() + schedule.every;
+                Err(RecvTimeoutError::Timeout) if review_core::clock::now() >= next_sweep => {
+                    self.sweeper.sweep(review_core::clock::system_now());
+                    next_sweep = review_core::clock::now() + schedule.every;
                     self.measure_if_shown();
+                    (self.notify)();
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 // The app dropped its handle (closing, or a test ended).
@@ -217,6 +232,7 @@ impl Worker {
         }
         if is_cleaned {
             self.measure_if_shown();
+            (self.notify)();
         }
     }
 
@@ -243,7 +259,7 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::retention::mirrors::NothingInUse;
-    use crate::test_support::{TestDir, wait_until, write_file};
+    use crate::test_support::{Passes, TestDir, write_file};
 
     #[test]
     fn sweeps_on_schedule_and_resumes_the_trash() {
@@ -251,12 +267,12 @@ mod tests {
         let paths = dir.paths();
         std::fs::create_dir_all(paths.trash_dir().join("1-0-left.git")).unwrap();
         let old_log = write_file(&paths.logs_dir().join("c").join("old.log"), b"log");
-        let month_ago = SystemTime::now() - DAY * 30;
+        let old_stamp = std::time::UNIX_EPOCH + DAY * 10_000;
         std::fs::File::options()
             .write(true)
             .open(&old_log)
             .unwrap()
-            .set_modified(month_ago)
+            .set_modified(old_stamp)
             .unwrap();
 
         let schedule = Schedule {
@@ -264,12 +280,12 @@ mod tests {
             every: Duration::from_secs(3600),
             retry: Duration::from_secs(3600),
         };
-        let retention =
-            Retention::start(paths.clone(), Arc::new(NothingInUse), Arc::new(|| {}), schedule);
-        wait_until("the scheduled sweep removes the week-old log", || !old_log.exists());
-        wait_until("the trash emptied", || {
-            std::fs::read_dir(paths.trash_dir()).is_ok_and(|mut entries| entries.next().is_none())
-        });
+        let (notify, passes) = Passes::new();
+        let retention = Retention::start(paths, Arc::new(NothingInUse), notify, schedule);
+        // The scheduled sweep removes the old log.
+        passes.wait_until(|| !old_log.exists());
+        retention.trash.wait_until_purged();
+        assert!(retention.trash.is_empty(), "the leftovers and the old log are deleted");
         drop(retention);
     }
 
@@ -283,10 +299,11 @@ mod tests {
             every: Duration::from_secs(3600),
             retry: Duration::from_secs(3600),
         };
-        let retention = Retention::start(paths, Arc::new(NothingInUse), Arc::new(|| {}), schedule);
+        let (notify, passes) = Passes::new();
+        let retention = Retention::start(paths, Arc::new(NothingInUse), notify, schedule);
 
         retention.clear_cache();
-        wait_until("the usage measured", || retention.status().usage.is_some());
+        passes.wait_until(|| retention.status().usage.is_some());
         let status = retention.status();
         assert_eq!(status.cleared.map(|cleared| cleared.freed), Some(64));
         assert_eq!(status.usage.map(|usage| usage.logs), Some(0));
@@ -304,6 +321,7 @@ mod tests {
             status: Arc::default(),
             leases: Leases::default(),
             open_pull_requests: Leases::default(),
+            trash: Trash::new(std::path::PathBuf::new()),
         };
 
         retention.measure();

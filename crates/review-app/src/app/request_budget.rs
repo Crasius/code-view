@@ -8,10 +8,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -22,22 +21,23 @@ use serde_json::{Value, json};
 use wiremock::{Request, Respond, ResponseTemplate};
 
 use super::ReviewApp;
+use super::github_mock::FolderBytes;
 use super::gitlab_mock::{diff_stats_summaries, user};
 use super::mock_host::MockHost;
 use super::recording::{Recorder, iids, template};
 use super::relay::Hold;
 use super::startup;
 use super::walkthrough::{
-    self, LIMIT, NeighbourWrites, SharingWindow, click_first, filter_checks, has,
-    long_session_builder, paint_while_hidden, pump, restore_unfocused, saved_paths, scroll_list,
-    set_focus, set_minimized, wait_idle, wait_until_unsettled,
+    self, LONGEST_WAIT, NeighbourWrites, Pace, SharingWindow, click_first, filter_checks, has,
+    land, long_session_builder, paint_while_hidden, pump, pump_in_flight, restore_unfocused,
+    saved_paths, scroll_list, set_focus, set_minimized, wait_idle, wait_until_unsettled,
 };
 use cv_lists::pull_request_list::LIST_INTERVAL;
 use cv_runtime::cache::page_cache::REVISIT_FRESH;
 use cv_runtime::lists::policy::{Schedule, UNSEEN_INTERVAL};
 use cv_runtime::route::{PullRequestKey, Route};
 use cv_shell::attention::{Attention, PAUSE};
-use cv_testkit::{Clicks, ScratchDir, fast_import, file_url, git_in, samples};
+use cv_testkit::{Clicks, History, ScratchDir, file_url, samples};
 
 const MOCK_TOKEN: &str = "glpat-mock-only";
 const PROJECT: &str = "group/app";
@@ -79,18 +79,18 @@ fn files_tab_opening_on_the_first_file() {
     wait_until_unsettled(&mut harness, "a live-update probe", |_| {
         fixture.recorder.endpoints("Until a probe").contains_key(PROBE_APPROVALS)
     });
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     fixture.recorder.enter("Files, first file (30 s)");
     let started = harness_time(&harness);
     harness.click_at(harness.get_by_label(&files_label).rect());
-    wait_in_real_time(&mut harness, "the first file's diff", |harness| {
+    wait_in_short_frames(&mut harness, "the first file's diff", |harness| {
         assert!(!has(harness, "300 changed files"), "the folder view showed before the first file");
         has(harness, "Diff of ")
     });
     let shown_after = harness_time(&harness) - started;
     assert!(shown_after < 30.0, "the first file's diff took {shown_after} s of the 30 s window");
     pump(&mut harness, 30.0 - shown_after);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let hits = fixture.recorder.endpoints("Files, first file (30 s)");
     assert_eq!(
         hits.get(PROBE_APPROVALS).copied(),
@@ -129,7 +129,7 @@ fn an_unfocused_visible_window_keeps_its_lists_current_and_holds_the_rest() {
     // A full live interval passes, so the pipeline refresh is due while the window is unfocused.
     set_focus(&mut harness, false);
     fixture.recorder.enter("unfocused");
-    pump_landed(&mut harness, 300.0);
+    pump(&mut harness, 300.0);
     let hits = fixture.recorder.endpoints("unfocused");
     assert_eq!(hits.get(GROUP_LISTING).copied(), Some(2), "the kept overview: {hits:?}");
     let pipelines = "GET /api/v4/projects/:project/merge_requests/:id/pipelines".to_owned();
@@ -138,7 +138,7 @@ fn an_unfocused_visible_window_keeps_its_lists_current_and_holds_the_rest() {
 
     fixture.recorder.enter("refocused");
     set_focus(&mut harness, true);
-    pump_landed(&mut harness, 2.0);
+    pump(&mut harness, 2.0);
     let hits = fixture.recorder.endpoints("refocused");
     let jobs = "GET /api/v4/projects/:id/pipelines/:id/jobs".to_owned();
     assert_eq!(
@@ -158,7 +158,7 @@ fn an_unfocused_visible_window_keeps_its_lists_current_and_holds_the_rest() {
     // running load would not join it: it goes out once that load landed). The click comes about
     // 306 s after the anchor, well before the third beat (360 s at the earliest).
     harness.state_mut().navigator.go(Route::MyPullRequests);
-    pump_landed(&mut harness, 3.0);
+    pump(&mut harness, 3.0);
     let since = harness_time(&harness) - anchor;
     let third_beat = 3.0 * LIST_INTERVAL.as_secs_f64();
     assert!(since + 2.0 < third_beat, "the Refresh {since} s after the anchor meets a beat");
@@ -166,7 +166,7 @@ fn an_unfocused_visible_window_keeps_its_lists_current_and_holds_the_rest() {
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
     landed_frame(&mut harness);
     set_focus(&mut harness, false);
-    pump_landed(&mut harness, 1.0);
+    pump(&mut harness, 1.0);
     let hits = fixture.recorder.endpoints("user refresh");
     assert_eq!(hits.get("GET /api/v4/groups/group/merge_requests").copied(), Some(1), "{hits:?}");
 }
@@ -191,13 +191,13 @@ fn a_minimized_window_refreshes_slowly_and_catches_up_on_return() {
     // 10 s clear of the slow interval's edge: the listing reached the host a few frames after its
     // ask.
     pump(&mut harness, UNSEEN_INTERVAL.as_secs_f64() - 10.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let early = fixture.recorder.endpoints("minimized");
     assert_eq!(early.get(GROUP_LISTING), None, "nothing before the slow interval: {early:?}");
     // 460 s minimized: the slow load at 300 s to 330 s, the next not before 600 s; the card is
     // older than its normal interval at the return.
     pump(&mut harness, 170.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let minimized = fixture.recorder.endpoints("minimized");
     let journal = fixture.journal();
     assert_eq!(
@@ -209,7 +209,7 @@ fn a_minimized_window_refreshes_slowly_and_catches_up_on_return() {
     fixture.recorder.enter("restored");
     set_minimized(&mut harness, false);
     pump(&mut harness, 60.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let restored = fixture.recorder.endpoints("restored");
     assert_eq!(restored.get(GROUP_LISTING).copied(), Some(1), "caught up once: {restored:?}");
 }
@@ -334,7 +334,7 @@ fn an_azure_cli_sign_in_that_lapses_while_minimized_keeps_its_list_current() {
     for minute in 1..=55 {
         harness.input_mut().time = Some(started + f64::from(minute) * 60.0);
         walkthrough::frame_and_land(&mut harness);
-        wait_background_idle_without_frames(&harness);
+        land(&harness);
         walkthrough::frame_and_land(&mut harness);
     }
     let (listed, refused) = sign_ins.listed();
@@ -367,7 +367,7 @@ fn a_start_in_the_background_loads_the_lists() {
     wait_until_unsettled(&mut harness, "the pull request list", |harness| {
         has(harness, "Change 27")
     });
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let started = fixture.recorder.endpoints("started");
     assert_eq!(started.get(GROUP_LISTING).copied(), Some(1), "one listing: {started:?}");
 }
@@ -382,11 +382,11 @@ fn a_click_on_the_shown_lists_entry_refreshes_it() {
         has(harness, "Change 27")
     });
     wait_idle(&mut harness);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     fixture.recorder.enter("clicked");
     harness.click_at(harness.get_by_role_and_label(egui::Role::Button, "Pull requests").rect());
     pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     assert_before_the_first_beat(&harness);
     let clicked = fixture.recorder.endpoints("clicked");
     assert_eq!(clicked.get(GROUP_LISTING).copied(), Some(1), "a refresh: {clicked:?}");
@@ -408,7 +408,7 @@ fn the_list_shown_asked_for_from_elsewhere_loads_nothing() {
         has(harness, "Change 27")
     });
     wait_idle(&mut harness);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     fixture.recorder.enter("asked again");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
     harness.event(egui::Event::Text("no such thing".to_owned()));
@@ -417,7 +417,7 @@ fn the_list_shown_asked_for_from_elsewhere_loads_nothing() {
     });
     harness.key_press(egui::Key::Enter);
     pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     assert!(!has(&harness, "Show all pull requests"), "the search closed");
     assert_before_the_first_beat(&harness);
     let asked = fixture.recorder.endpoints("asked again");
@@ -443,11 +443,11 @@ fn a_click_on_the_shown_settings_entry_loads_no_list() {
         harness.state().route == Route::Settings
     });
     pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     fixture.recorder.enter("clicked again");
     harness.click_at(harness.get_by_role_and_label(egui::Role::Button, entry).rect());
     pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     assert_before_the_first_beat(&harness);
     let clicked = fixture.recorder.endpoints("clicked again");
     assert_eq!(clicked.get(GROUP_LISTING), None, "no list loads: {clicked:?}");
@@ -471,11 +471,11 @@ fn a_list_stopped_by_our_budget_says_slowed_and_a_click_checks_now() {
     fixture.report_quota(100);
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
     pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     set_minimized(&mut harness, true);
     fixture.recorder.enter("minimized");
     pump(&mut harness, UNSEEN_INTERVAL.as_secs_f64() * 1.2);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     pump(&mut harness, 1.0);
     let minimized = fixture.recorder.endpoints("minimized");
     assert_eq!(minimized.get(GROUP_LISTING), None, "the guard holds it: {minimized:?}");
@@ -496,7 +496,7 @@ fn a_list_stopped_by_our_budget_says_slowed_and_a_click_checks_now() {
     harness.click_at(at);
     paint_while_hidden(&mut harness);
     pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let clicked = fixture.recorder.endpoints("clicked");
     assert_eq!(clicked.get(GROUP_LISTING).copied(), Some(1), "checked now: {clicked:?}");
 }
@@ -524,12 +524,12 @@ fn a_return_after_a_pause_refreshes_ahead() {
     wait_idle(&mut harness);
     // No input for longer than a pause; the probe goes on meanwhile, the list asks nothing.
     pump(&mut harness, PAUSE.as_secs_f64() + 5.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
 
     fixture.recorder.enter("returned");
     harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(400.0, 300.0)));
     pump(&mut harness, 1.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let hits = fixture.recorder.endpoints("returned");
     assert_eq!(hits.get(PROBE_APPROVALS).copied(), Some(1), "the probe at once: {hits:?}");
     assert_eq!(hits.get(listing), None, "the kept overview is current: {hits:?}");
@@ -537,7 +537,7 @@ fn a_return_after_a_pause_refreshes_ahead() {
     fixture.recorder.enter("back to the list");
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 1.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let hits = fixture.recorder.endpoints("back to the list");
     assert_eq!(hits.get(listing), None, "the kept rows are current: {hits:?}");
 }
@@ -634,7 +634,7 @@ fn graphql_limit_does_not_hold_back_the_pipelines() {
     wait_until_unsettled(&mut harness, "the banner saying the next request is the test", |h| {
         has(h, "the next request to GitLab goes out as a test")
     });
-    pump(&mut harness, 1.0);
+    pump_in_flight(&mut harness, 1.0);
     let pause = review_core::http::pause_of(&origin, review_core::http::Api::GraphQl);
     assert!(pause.is_some_and(|pause| pause.probe == ProbeState::Armed), "armed: {pause:?}");
     let sent = fixture.recorder.endpoints("probe armed");
@@ -720,7 +720,7 @@ fn rows_held_by_a_rate_limit_let_the_app_rest() {
         has(harness, "Change 27")
     });
     // The banner and the rows fade in; then nothing changes until the countdown's next minute.
-    pump(&mut harness, 5.0);
+    pump_in_flight(&mut harness, 5.0);
     let mut soon = Vec::new();
     for _ in 0..40 {
         harness.step();
@@ -764,10 +764,13 @@ fn repaint_delay(harness: &Harness<'_, ReviewApp>) -> Duration {
 #[test]
 fn a_click_held_while_the_banner_opens_still_counts() {
     let fixture = Fixture::with_token("banner-click", 30, None);
-    fixture.limit_once_after("/api/graphql", 2391, Duration::from_secs(2));
-    let mut harness = fixture.harness();
+    fixture.limit_once("/api/graphql", 2391);
+    fixture.opening.hold_each(&["/api/graphql"]);
+    let mut harness = fixture.loading_harness();
     harness.state_mut().navigator.go(Route::PullRequest(fixture.key()));
-    wait_until_unsettled(&mut harness, "the overview", |harness| has(harness, "Budget scenario"));
+    wait_until_unsettled(&mut harness, "the overview and a GraphQL read", |harness| {
+        has(harness, "Budget scenario") && fixture.opening.is_holding()
+    });
     assert!(!has(&harness, "is rate-limiting"), "the limit is still on its way");
     // egui's clock stands still while the button is down, so the press stays a click.
     let time = harness_time(&harness);
@@ -779,12 +782,12 @@ fn a_click_held_while_the_banner_opens_still_counts() {
         modifiers: egui::Modifiers::NONE,
     };
     harness.event(button(true));
-    let started = Instant::now();
+    fixture.opening.let_go();
+    let mut pace = Pace::new(&harness);
     while !has(&harness, "is rate-limiting") {
-        assert!(started.elapsed() < LIMIT, "the banner never opened");
         harness.input_mut().time = Some(time);
         harness.step();
-        cv_testkit::let_threads_run(Duration::from_millis(10));
+        pace.wait_for_a_landing(&harness, |_| None::<()>);
     }
     harness.event(button(false));
     harness.input_mut().time = Some(time);
@@ -964,12 +967,12 @@ fn favorites_load_while_open_and_visible() {
     harness.state_mut().navigator.go(Route::Settings);
     fixture.recorder.enter("kept");
     wait_until_unsettled(&mut harness, "the kept lane's load", |_| hits("kept") == 1);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     set_focus(&mut harness, false);
     fixture.recorder.enter("unfocused revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, LIST_INTERVAL.as_secs_f64() + 15.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     assert!(
         has(&harness, "Favorites (1 repository), 30 pull requests, expanded"),
         "the known rows stay"
@@ -1039,19 +1042,19 @@ fn the_overview_asks_only_for_cards_on_screen() {
         has(harness, "Favorites (1 repository), 30 pull requests, expanded")
     });
     wait_idle(&mut harness);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
 
     fixture.recorder.enter("refresh");
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
     pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
 
     harness.state_mut().navigator.go(Route::Settings);
     pump(&mut harness, REVISIT_FRESH.as_secs_f64() + 5.0);
     fixture.recorder.enter("revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 5.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
 
     fixture.recorder.enter("periodic");
     let beat = landed_frames_until(&mut harness, "the lane's beat", |_| hits("periodic").0 >= 1);
@@ -1059,7 +1062,7 @@ fn the_overview_asks_only_for_cards_on_screen() {
     // interval `keep_behind_a_page` checks.
     let rest = beat + LIST_INTERVAL.as_secs_f64() / 2.0 - harness_time(&harness);
     pump(&mut harness, rest.max(0.0));
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
 
     fixture.recorder.enter("kept");
     let route = Route::PullRequest(fixture.key());
@@ -1071,16 +1074,16 @@ fn the_overview_asks_only_for_cards_on_screen() {
     // what the scroll asks. This does not explain the one failure seen ("scrolled 0 + 4"): one
     // card asked twice by the owner during the scroll, in the app's own journal. That double ask
     // is open (handover, "Timing findings of walkthroughs, open"; `Leasing::follow_asks`).
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     fixture.recorder.enter("scrolled");
     scroll_list(&mut harness, 20_000.0);
     pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
 
     fixture.recorder.enter("refresh below");
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
     pump(&mut harness, 2.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
 
     let phases = ["opened", "refresh", "revisit", "periodic", "kept", "scrolled", "refresh below"];
     let mut report = String::from("\n=== Overview listings (starred project, connections) ===\n");
@@ -1147,7 +1150,7 @@ fn keep_behind_a_page(
     assert!(since <= latest, "the lane loaded {since} s after its beat");
     wait_until_unsettled(harness, "the merge request", |harness| has(harness, "Budget scenario"));
     wait_idle(harness);
-    wait_background_idle_without_frames(harness);
+    land(harness);
     let kept_for = harness_time(harness) - kept;
     (1 + (kept_for / longest) as usize)..=(1 + (kept_for / interval) as usize)
 }
@@ -1164,10 +1167,9 @@ fn an_answer_that_lands_on_another_page_ages_from_its_arrival() {
         has(harness, "Change 27")
     });
     wait_idle(&mut harness);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
 
-    // Long enough for the three frames below on a busy machine.
-    fixture.delay_listing(Duration::from_secs(2));
+    fixture.opening.hold_next(&["/api/v4/groups/group/merge_requests"]);
     fixture.recorder.enter("refresh");
     harness.click_at(harness.get_by_label("Refresh (F5)").rect());
     harness.step();
@@ -1175,16 +1177,16 @@ fn an_answer_that_lands_on_another_page_ages_from_its_arrival() {
     harness.step();
     assert!(harness.state().services.background.running() > 0, "Refresh's answer is on its way");
     // It arrives while Settings shows, between two frames.
-    wait_background_idle_without_frames(&harness);
+    fixture.opening.let_go();
+    land(&harness);
     let refresh = fixture.recorder.endpoints("refresh");
     assert_eq!(refresh.get(GROUP_LISTING).copied(), Some(1), "Refresh asked: {refresh:?}");
-    fixture.delay_listing(Duration::ZERO);
     pump(&mut harness, REVISIT_FRESH.as_secs_f64() + 5.0);
 
     fixture.recorder.enter("revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, 5.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     // The list stayed kept behind Settings and took the answer in as it arrived: at the revisit it
     // is younger than its interval and asks nothing.
     let revisit = fixture.recorder.endpoints("revisit");
@@ -1211,7 +1213,7 @@ fn a_return_loads_only_what_is_older_than_its_interval() {
         has(harness, "Change 27")
     });
     wait_idle(&mut harness);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let returned = |harness: &mut Harness<'_, ReviewApp>, away: f64, phase: &str| {
         set_minimized(harness, true);
         // eframe runs no `ui` while minimized: simulated time jumps.
@@ -1221,9 +1223,9 @@ fn a_return_loads_only_what_is_older_than_its_interval() {
         set_minimized(harness, false);
         harness.input_mut().time = None;
         pump(harness, 2.0);
-        wait_background_idle_without_frames(harness);
+        land(harness);
         pump(harness, 1.0);
-        wait_background_idle_without_frames(harness);
+        land(harness);
         fixture.recorder.endpoints(phase)
     };
     let short = returned(&mut harness, 20.0, "short");
@@ -1265,12 +1267,12 @@ fn line_counts_are_one_graphql_request_per_project() {
         fixture.recorder.endpoints("minimized").contains_key(GROUP_LISTING)
     });
     pump(&mut harness, 60.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     assert_eq!(graphql("minimized"), 0, "a minimized window counts nothing");
     // A frame the hidden window is asked to paint shows the rows, which still ask nothing.
     paint_while_hidden(&mut harness);
     assert!(has(&harness, "Counting the lines of !27"), "the rows wait, reserving their place");
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let minimized = fixture.recorder.endpoints("minimized");
     assert_eq!(graphql("minimized"), 0, "nor does a painted hidden window: {minimized:?}");
     assert_eq!(minimized.get(STATUSES), None, "the rows' checks wait too: {minimized:?}");
@@ -1284,7 +1286,7 @@ fn line_counts_are_one_graphql_request_per_project() {
         has(harness, "297 lines changed in 2 files: 270 added, 27 deleted")
     });
     pump(&mut harness, 30.0);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     let unfocused = fixture.recorder.endpoints("unfocused");
     assert_eq!(
         graphql("unfocused"),
@@ -1319,7 +1321,7 @@ fn line_counts_are_one_graphql_request_per_project() {
     fixture.recorder.enter("revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
     pump(&mut harness, REVISIT_STAY);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     // The list stayed kept behind Settings: the revisit asks nothing of its own.
     let revisit = fixture.recorder.endpoints("revisit");
     let journal = fixture.journal();
@@ -1351,7 +1353,7 @@ fn azure_devops_lines_are_counted_from_git_for_the_rows_on_screen() {
     wait_until_unsettled(&mut harness, "every row on screen counted", |harness| {
         !has(harness, "Counting the lines of !")
     });
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     assert!(!has(&harness, "not counted"), "no row waits for Count lines");
     let endpoints = fixture.recorder.endpoints("listed");
     assert!(
@@ -1374,7 +1376,7 @@ fn azure_devops_lines_are_counted_from_git_for_the_rows_on_screen() {
     scroll_list(&mut harness, 1200.0);
     pump(&mut harness, 30.0);
     paint_while_hidden(&mut harness);
-    wait_background_idle_without_frames(&harness);
+    land(&harness);
     assert_eq!(
         fixture.recorder.count("minimized"),
         0,
@@ -1404,12 +1406,12 @@ fn azure_devops_lines_are_counted_from_git_for_the_rows_on_screen() {
 /// and the count of exactly three failed).
 fn assert_azure_revisit_asks_nothing(harness: &mut Harness<'_, ReviewApp>, recorder: &Recorder) {
     let listing = "GET /north/_apis/git/pullrequests";
-    wait_background_idle_without_frames(harness);
+    land(harness);
     recorder.enter("beat");
     landed_frames_until(harness, "the list's beat", |_| {
         recorder.endpoints("beat").contains_key(listing)
     });
-    pump_landed(harness, 2.0);
+    pump(harness, 2.0);
     let beat = recorder.endpoints("beat");
     let listed = beat.get(listing).copied().unwrap_or(0);
     assert!((1..=3).contains(&listed), "one beat's listings: {beat:?}");
@@ -1419,10 +1421,10 @@ fn assert_azure_revisit_asks_nothing(harness: &mut Harness<'_, ReviewApp>, recor
         "unchanged pull requests keep their files: {beat:?}"
     );
     harness.state_mut().navigator.go(Route::Settings);
-    pump_landed(harness, REVISIT_FRESH.as_secs_f64() + 5.0);
+    pump(harness, REVISIT_FRESH.as_secs_f64() + 5.0);
     recorder.enter("revisit");
     harness.state_mut().navigator.go(Route::MyPullRequests);
-    pump_landed(harness, REVISIT_STAY);
+    pump(harness, REVISIT_STAY);
     // The list stayed kept behind Settings: the revisit asks nothing of its own.
     let revisit = recorder.endpoints("revisit");
     let relisted = revisit.get(listing).copied().unwrap_or(0);
@@ -1459,7 +1461,9 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
     // after them, well before the next beat (120 s after the ask and its jitter), however long a
     // loaded machine takes to answer the first listing.
     let started = harness_time(&harness);
-    wait_in_real_time(&mut harness, "the pull request list", |harness| has(harness, "Change 27"));
+    wait_in_short_frames(&mut harness, "the pull request list", |harness| {
+        has(harness, "Change 27")
+    });
     let waited = harness_time(&harness) - started;
     pump(&mut harness, (60.0 - waited).max(0.0));
     phases.push(("My pull requests (60 s)", 60.0));
@@ -1530,7 +1534,7 @@ fn drive_scenario(file_count: usize) -> (Fixture, ScenarioFetches, NeighbourWrit
     let since_beat = harness_time(&harness) - beat;
     // Landed frames: each relist's answer lands, and its rows ask their checks, before the next
     // frame, so the phase holds the same requests on every machine.
-    pump_landed(&mut harness, (300.0 - since_beat).max(0.0));
+    pump(&mut harness, (300.0 - since_beat).max(0.0));
     phases.push(("Back to list + idle (5 min)", 300.0));
 
     let report = fixture.report(&phases);
@@ -1559,7 +1563,7 @@ fn kept_beat(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture) -> f64 {
     let beat = landed_frames_until(harness, "the kept overview's beat", |_| {
         fixture.recorder.endpoints("Kept beat").keys().any(is_listing)
     });
-    pump_landed(harness, 2.0);
+    pump(harness, 2.0);
     beat
 }
 
@@ -1679,7 +1683,7 @@ fn assert_blob_chunks(file_count: usize, fetches: &ScenarioFetches) {
 /// listing reached the host in it; the frames' time of the frame that sent it. A phase that starts
 /// after that knows when the list's next load is due, on every machine.
 fn wait_for_listing(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture, phase: &str) -> f64 {
-    wait_background_idle_without_frames(harness);
+    land(harness);
     fixture.recorder.enter(phase);
     landed_frames_until(harness, "the overview's next listing", |_| {
         fixture.recorder.endpoints(phase).contains_key(GROUP_LISTING)
@@ -1696,10 +1700,10 @@ fn open_pipelines(harness: &mut Harness<'_, ReviewApp>, fixture: &Fixture) {
 }
 
 /// Starts `phase` once the background work in flight has finished
-/// ([`wait_background_idle_without_frames`]): what the last phase started (a job log's download, a
+/// ([`walkthrough::land`]): what the last phase started (a job log's download, a
 /// probe) reaches the host in that phase, however long a loaded machine takes to send it.
 fn enter_phase(recorder: &Recorder, harness: &Harness<'_, ReviewApp>, phase: &str) {
-    wait_background_idle_without_frames(harness);
+    land(harness);
     recorder.enter(phase);
 }
 
@@ -1716,24 +1720,13 @@ fn assert_before_the_first_beat(harness: &Harness<'_, ReviewApp>) {
     );
 }
 
-/// Waits in real time, without a frame, until the background work in flight has finished, so the
-/// requests it sends land in the current phase and no simulated time passes.
-fn wait_background_idle_without_frames(harness: &Harness<'_, ReviewApp>) {
-    let _step = cv_testkit::step("waiting without a frame for the background work to end");
-    let started = Instant::now();
-    while harness.state().services.background.running() > 0 {
-        assert!(started.elapsed() < LIMIT, "background work did not finish");
-        cv_testkit::let_threads_run(Duration::from_millis(2));
-    }
-}
-
-/// Waits in real time, without a frame, until no request to `origin`'s `api` holds a slot of its
+/// Blocks, without a frame, until no request to `origin`'s `api` holds a slot of its
 /// paused gate or waits for one. A request let through before the pause holds its slot until the
 /// head of its answer is back, so it has reached the host by then; every later one waits out the
 /// pause or fails at the gate. So the next request of this `api` that the host sees is "Retry
 /// now"'s probe, for as long as the pause lasts; requests of the host's other API are not covered.
 /// A hold or a phase of this `api` armed after this one meets no request of an earlier phase still
-/// on its way. Not [`wait_background_idle_without_frames`]: a request that waits out the pause
+/// on its way. Not [`walkthrough::land`]: a request that waits out the pause
 /// keeps its work running until the pause ends.
 fn wait_for_the_paused_gate_to_drain(origin: &str, api: review_core::http::Api) {
     let _step = cv_testkit::step(format!("waiting without a frame for {origin}'s {api:?} gate"));
@@ -1741,15 +1734,10 @@ fn wait_for_the_paused_gate_to_drain(origin: &str, api: review_core::http::Api) 
         review_core::http::pause_of(origin, api).is_some(),
         "{origin}'s {api:?} gate is paused"
     );
-    let started = Instant::now();
-    loop {
-        let slots = review_core::http::slots(origin, api);
-        if slots.held.iter().all(|held| *held == 0) && slots.queued == 0 {
-            return;
-        }
-        assert!(started.elapsed() < LIMIT, "requests stayed at the paused gate: {slots:?}");
-        cv_testkit::let_threads_run(Duration::from_millis(2));
-    }
+    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+    runtime.block_on(review_core::http::slots_when(origin, api, |slots| {
+        slots.held.iter().all(|held| *held == 0) && slots.queued == 0
+    }));
 }
 
 /// One frame ([`walkthrough::step`]), then real time without a frame until the background work in
@@ -1761,18 +1749,7 @@ fn wait_for_the_paused_gate_to_drain(origin: &str, api: review_core::http::Api) 
 /// jobs an answer starts, which run as background work after the list load landed.
 fn landed_frame(harness: &mut Harness<'_, ReviewApp>) {
     walkthrough::step(harness);
-    wait_background_idle_without_frames(harness);
-}
-
-/// [`pump`] in landed frames ([`landed_frame`]): `seconds` of simulated time pass, and every
-/// request they sent, and every request an answer of theirs led to, went out at a fixed time.
-fn pump_landed(harness: &mut Harness<'_, ReviewApp>, seconds: f64) {
-    let _step = cv_testkit::step(format!("letting {seconds} s pass in landed frames"));
-    let (started, end) = (Instant::now(), harness_time(harness) + seconds);
-    while harness_time(harness) < end {
-        assert!(started.elapsed() < LIMIT, "{seconds} s of simulated time did not pass");
-        landed_frame(harness);
-    }
+    land(harness);
 }
 
 /// Landed frames ([`landed_frame`]) until `is_done` holds; the frames' time of the frame it held
@@ -1784,9 +1761,9 @@ fn landed_frames_until(
     is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
 ) -> f64 {
     let _step = cv_testkit::step(format!("landed frames until {what}"));
-    let started = Instant::now();
+    let end = harness_time(harness) + LONGEST_WAIT;
     while !is_done(harness) {
-        assert!(started.elapsed() < LIMIT, "timed out waiting for {what}");
+        assert!(harness_time(harness) < end, "{what} never came");
         landed_frame(harness);
     }
     harness_time(harness)
@@ -1808,25 +1785,26 @@ fn harness_time(harness: &Harness<'_, ReviewApp>) -> f64 {
     harness.ctx.input(|input| input.time)
 }
 
-/// [`wait_until_unsettled`] for work that takes real time, such as git reading a diff: egui's time
-/// follows the wall clock meanwhile instead of going on by [`walkthrough::LONG_SESSION_STEP`] a
-/// frame, so a loaded machine does not stretch the work over simulated minutes. Afterwards it goes
-/// on by the step again.
-fn wait_in_real_time(
+/// [`wait_until_unsettled`] in frames of a sixtieth of a second, for a phase whose simulated
+/// seconds are counted: at [`walkthrough::LONG_SESSION_STEP`] a frame, the frames of the wait
+/// itself would use the phase up. Afterwards egui's time goes on by the step again.
+fn wait_in_short_frames(
     harness: &mut Harness<'_, ReviewApp>,
     what: &str,
     is_done: impl Fn(&Harness<'_, ReviewApp>) -> bool,
 ) {
-    let _step = cv_testkit::step(format!("waiting in real time for {what}"));
-    let (started, time) = (Instant::now(), harness_time(harness));
+    let _step = cv_testkit::step(format!("waiting in short frames for {what}"));
+    let (mut time, mut pace) = (harness_time(harness), Pace::new(harness));
+    let end = time + 60.0;
     loop {
-        harness.input_mut().time = Some(time + started.elapsed().as_secs_f64());
+        time += 1.0 / 60.0;
+        harness.input_mut().time = Some(time);
         harness.step();
         if is_done(harness) {
             break;
         }
-        assert!(started.elapsed() < LIMIT, "timed out waiting for {what}");
-        cv_testkit::let_threads_run(Duration::from_millis(10));
+        assert!(time < end, "{what} never came");
+        pace.wait_for_a_landing(harness, |_| None::<()>);
     }
     harness.input_mut().time = None;
 }
@@ -1837,8 +1815,6 @@ struct Fixture {
     paths: AppPaths,
     /// Unique per test: request counters and rate-limit notices are kept per connection id.
     connection_id: String,
-    /// Real time the group listing takes to answer.
-    listing_delay: Arc<Mutex<Duration>>,
     /// The requests left the group listing reports of [`QUOTA`]; nothing reported while `None`.
     quota_left: Arc<Mutex<Option<u64>>>,
     /// Holds the merge request read the page's loads share as it opens.
@@ -1866,7 +1842,6 @@ impl Fixture {
         let (repository, base, head) =
             build_repository(&scratch.path().join("remote.git"), file_count);
         let recorder = Arc::new(Recorder::default());
-        let listing_delay = Arc::new(Mutex::new(Duration::ZERO));
         let quota_left = Arc::new(Mutex::new(None));
         let opening = Arc::new(OpeningReads::default());
         let mock = |base_url: &str| MockGitLab {
@@ -1876,7 +1851,6 @@ impl Fixture {
             base,
             head,
             older_pipelines,
-            listing_delay: listing_delay.clone(),
             quota_left: quota_left.clone(),
         };
         let host = MockHost::relayed(mock, opening.clone());
@@ -1888,16 +1862,7 @@ impl Fixture {
             ..samples::connection(&connection_id, ProviderKind::GitLab, &host.uri())
         };
         let paths = saved_paths(&scratch, &[connection]);
-        Self {
-            host,
-            recorder,
-            paths,
-            connection_id,
-            listing_delay,
-            quota_left,
-            opening,
-            _scratch: scratch,
-        }
+        Self { host, recorder, paths, connection_id, quota_left, opening, _scratch: scratch }
     }
 
     /// The app on the fixture. Its phases let simulated minutes pass without a pointer, which
@@ -1944,14 +1909,17 @@ impl Fixture {
         *self.quota_left.lock().unwrap_or_else(PoisonError::into_inner) = Some(left);
     }
 
-    /// Lets the group listing answer after `delay` of real time from now on.
-    fn delay_listing(&self, delay: Duration) {
-        *self.listing_delay.lock().unwrap_or_else(PoisonError::into_inner) = delay;
-    }
-
     /// The next request to `path` gets a 429 with `Retry-After` (not counted by the recorder).
     fn limit_once(&self, path: &str, retry_after_secs: u64) {
-        self.limit_once_after(path, retry_after_secs, Duration::ZERO);
+        let limited = ResponseTemplate::new(429)
+            .insert_header("Retry-After", retry_after_secs.to_string().as_str())
+            .insert_header("RateLimit-Remaining", "0")
+            .set_body_string("Retry later");
+        let mock = wiremock::Mock::given(wiremock::matchers::path(path))
+            .respond_with(limited)
+            .up_to_n_times(1)
+            .with_priority(1);
+        self.host.mount(mock);
     }
 
     /// The next GraphQL request for the list rows' checks gets a 429 with `Retry-After`.
@@ -1961,20 +1929,6 @@ impl Fixture {
             .set_body_string("Retry later");
         let mock = wiremock::Mock::given(wiremock::matchers::path("/api/graphql"))
             .and(wiremock::matchers::body_string_contains("headPipeline"))
-            .respond_with(limited)
-            .up_to_n_times(1)
-            .with_priority(1);
-        self.host.mount(mock);
-    }
-
-    /// [`Self::limit_once`] with the 429 arriving `delay` after the request.
-    fn limit_once_after(&self, path: &str, retry_after_secs: u64, delay: Duration) {
-        let limited = ResponseTemplate::new(429)
-            .insert_header("Retry-After", retry_after_secs.to_string().as_str())
-            .insert_header("RateLimit-Remaining", "0")
-            .set_body_string("Retry later")
-            .set_delay(delay);
-        let mock = wiremock::Mock::given(wiremock::matchers::path(path))
             .respond_with(limited)
             .up_to_n_times(1)
             .with_priority(1);
@@ -2191,7 +2145,7 @@ fn row_statuses(request: &Request) -> Value {
 /// answer until both loads asked for their other half (discussions, pipelines), which each sends
 /// right after its merge request read joined or went out: the join no longer rests on timing.
 ///
-/// It also holds, on request, the answer to the next GET of a path the test names until the test
+/// It also holds, on request, the answer to the next request to a path the test names until the test
 /// lets it go ([`Self::hold_next`], [`Self::let_go`]): a "Retry now" probe stays out for as long
 /// as the test looks at it.
 #[derive(Default)]
@@ -2205,10 +2159,21 @@ struct OpeningState {
     stage: OpeningStage,
     has_discussions: bool,
     has_pipelines: bool,
-    /// The paths whose next GET is held, the first of them to reach the relay.
-    next: Vec<String>,
-    /// A GET of one of those paths is held now.
+    /// The paths whose requests are held.
+    named: Vec<String>,
+    scope: HoldScope,
+    /// A request to one of those paths is held now.
     is_holding: bool,
+}
+
+/// Which requests to the named paths are held.
+#[derive(Default, PartialEq, Eq)]
+enum HoldScope {
+    /// The first one that reaches the relay.
+    #[default]
+    Next,
+    /// Every one.
+    Each,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -2232,42 +2197,59 @@ impl OpeningReads {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Holds the answer to the next GET of any of `paths` (with any query) from now on: the first
+    /// Holds the answer to the next request to any of `paths` (with any query) from now on: the first
     /// that comes is held, the others go out.
     fn hold_next(&self, paths: &[&str]) {
-        self.state().next = paths.iter().map(|path| (*path).to_owned()).collect();
+        self.hold(paths, HoldScope::Next);
     }
 
-    /// Whether a GET of a named path is held now.
+    fn hold(&self, paths: &[&str], scope: HoldScope) {
+        let mut state = self.state();
+        state.scope = scope;
+        state.named = paths.iter().map(|path| (*path).to_owned()).collect();
+    }
+
+    /// Holds the answer to every request to `paths` from now on, until [`Self::let_go`].
+    fn hold_each(&self, paths: &[&str]) {
+        self.hold(paths, HoldScope::Each);
+    }
+
+    /// Whether a request to a named path is held now.
     fn is_holding(&self) -> bool {
         self.state().is_holding
     }
 
-    /// Lets the held answer go out.
+    /// Lets the held answers go out, and those still to come.
     fn let_go(&self) {
-        self.state().is_holding = false;
+        let mut state = self.state();
+        state.named.clear();
+        state.is_holding = false;
+        drop(state);
         self.changed.notify_all();
     }
 
-    /// Whether `target` (a request line's) is the next GET of a named path; it is held from now on.
+    /// Whether `target` (a request line's) is the next request to a named path; it is held from now on.
     fn holds_named(state: &mut OpeningState, target: &[u8]) -> bool {
-        let is_named = state.next.iter().any(|path| {
+        let is_named = state.named.iter().any(|path| {
             let rest = target.strip_prefix(path.as_bytes());
             rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(b"?"))
         });
         if !is_named {
             return false;
         }
-        state.next.clear();
+        if state.scope == HoldScope::Next {
+            state.named.clear();
+        }
         state.is_holding = true;
+        cv_testkit::signal::notify();
         true
     }
 }
 
 impl Hold for OpeningReads {
     fn holds(&self, line: &[u8]) -> bool {
-        if let Some(target) =
-            line.strip_prefix(b"GET ").and_then(|rest| rest.strip_suffix(b" HTTP/1.1"))
+        let named = line.strip_prefix(b"GET ").or_else(|| line.strip_prefix(b"POST "));
+        if let Some(target) = named.and_then(|rest| rest.strip_suffix(b" HTTP/1.1"))
             && Self::holds_named(&mut self.state(), target)
         {
             return true;
@@ -2296,13 +2278,13 @@ impl Hold for OpeningReads {
         false
     }
 
-    /// Bounded, so an app that stopped asking for one of the halves, or a test that never lets
-    /// go, fails its test (the held load times out) instead of leaving the relay's thread waiting.
+    /// Unbounded: an app that stopped asking for one of the halves, or a test that never lets go,
+    /// leaves the held load in flight, and the wait that needs it names what it waits for.
     fn release(&self) {
         let state = self.state();
-        let _bounded = self
+        let _released = self
             .changed
-            .wait_timeout_while(state, LIMIT, |state| {
+            .wait_while(state, |state| {
                 state.is_holding
                     || (state.stage == OpeningStage::Held
                         && !(state.has_discussions && state.has_pipelines))
@@ -2353,15 +2335,13 @@ struct MockGitLab {
     base: String,
     head: String,
     older_pipelines: u64,
-    listing_delay: Arc<Mutex<Duration>>,
     quota_left: Arc<Mutex<Option<u64>>>,
 }
 
 /// GitLab's quota of `QUOTA` requests reported on `answer` with `left` of them left, resetting in
 /// an hour of real time (`RateLimit-*`, epoch seconds (documented)).
 fn with_quota(answer: ResponseTemplate, left: u64) -> ResponseTemplate {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let reset = now.map_or(0, |now| now.as_secs()) + 3_600;
+    let reset = review_core::clock::unix_seconds_ahead(Duration::from_hours(1));
     answer
         .insert_header("RateLimit-Limit", QUOTA.to_string().as_str())
         .insert_header("RateLimit-Remaining", left.to_string().as_str())
@@ -2399,8 +2379,7 @@ impl Respond for MockGitLab {
             p if p.starts_with("/api/v4/groups/") && p.ends_with("/merge_requests") => {
                 let rows =
                     Value::Array((1..=30).rev().map(|iid| self.merge_request(iid)).collect());
-                let delay = *self.listing_delay.lock().unwrap_or_else(PoisonError::into_inner);
-                let answer = ResponseTemplate::new(200).set_body_json(rows).set_delay(delay);
+                let answer = ResponseTemplate::new(200).set_body_json(rows);
                 let left = *self.quota_left.lock().unwrap_or_else(PoisonError::into_inner);
                 return match left {
                     Some(left) => with_quota(answer, left),
@@ -2530,39 +2509,44 @@ fn file_path(index: usize) -> String {
 }
 
 /// A bare repository with `main` (base) and `refs/merge-requests/7/head` changing `file_count` files.
-fn build_repository(git_dir: &Path, file_count: usize) -> (PathBuf, String, String) {
-    git_in(None, &["init", "--bare", "--quiet", &git_dir.display().to_string()]);
-    let mut stream = Vec::new();
-    let mut commit = |reference: &str,
-                      mark: u32,
-                      parent: Option<u32>,
-                      contents: &dyn Fn(usize) -> String| {
-        write!(
-            stream,
-            "commit {reference}\nmark :{mark}\ncommitter Test <test@example.com> {} +0000\ndata 6\nchange\n",
-            1_700_000_000 + mark
-        ).unwrap();
-        if let Some(parent) = parent {
-            writeln!(stream, "from :{parent}").unwrap();
-        }
+fn create_repository(git_dir: &Path, file_count: usize) -> (String, String) {
+    let mut history = History::of(git_dir);
+    let mut commit = |reference: &str, parent: Option<&str>, is_head: bool| {
+        history.commit(reference, "change", parent);
         for index in 0..file_count {
-            let content = contents(index);
-            write!(
-                stream,
-                "M 100644 inline {}\ndata {}\n{content}\n",
-                file_path(index),
-                content.len()
-            )
-            .unwrap();
+            history.file(&file_path(index), body(index, is_head).as_bytes());
         }
     };
-    commit("refs/heads/main", 1, None, &|index| body(index, false));
-    commit(&format!("refs/merge-requests/{IID}/head"), 2, Some(1), &|index| body(index, true));
-    fast_import(git_dir, &stream);
-    cv_testkit::serve_partial_clones(git_dir);
-    let base = git_in(Some(git_dir), &["rev-parse", "refs/heads/main"]);
-    let head = git_in(Some(git_dir), &["rev-parse", &format!("refs/merge-requests/{IID}/head")]);
-    (git_dir.to_path_buf(), base, head)
+    commit("refs/heads/main", None, false);
+    commit(&format!("refs/merge-requests/{IID}/head"), Some("refs/heads/main"), true);
+    let [base, head] = <[String; 2]>::try_from(history.write()).expect("two commits");
+    (base, head)
+}
+
+/// A repository of [`create_repository`] as bytes, with its base and head.
+struct Built {
+    file_count: usize,
+    folder: FolderBytes,
+    base: String,
+    head: String,
+}
+
+/// [`create_repository`]'s repository in `git_dir`. It is built once per test run and number of
+/// files and copied in as bytes: no test pushes to it.
+fn build_repository(git_dir: &Path, file_count: usize) -> (PathBuf, String, String) {
+    static BUILT: Mutex<Vec<Built>> = Mutex::new(Vec::new());
+    let mut built = BUILT.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = built.iter().position(|known| known.file_count == file_count);
+    let index = known.unwrap_or_else(|| {
+        let scratch = ScratchDir::new(&format!("budget-origin-{file_count}"));
+        let origin = scratch.path().join("remote.git");
+        let (base, head) = create_repository(&origin, file_count);
+        built.push(Built { file_count, folder: FolderBytes::read(&origin), base, head });
+        built.len() - 1
+    });
+    let Built { folder, base, head, .. } = &built[index];
+    folder.write(git_dir);
+    (git_dir.to_path_buf(), base.clone(), head.clone())
 }
 
 fn body(index: usize, is_head: bool) -> String {

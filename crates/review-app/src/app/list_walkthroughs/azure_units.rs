@@ -17,8 +17,8 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 
 use super::super::walkthrough::{
-    app_with, has, hover_until, pick_role, pump, saved_paths, set_minimized, wait_idle, wait_until,
-    wait_until_unsettled,
+    app_with, has, hover_until, pick_role, pump, pump_in_flight, saved_paths, set_minimized,
+    wait_idle, wait_until, wait_until_saved, wait_until_unsettled,
 };
 use super::super::{ReviewApp, startup};
 use super::hosts::azure::{
@@ -133,8 +133,8 @@ fn a_limit_answer_carries_retry_after() {
     let quota = ["X-RateLimit-Resource", "X-RateLimit-Limit", "X-RateLimit-Remaining"];
     assert_eq!(quota.map(|name| limited.header(name)), ["Core", "200", "0"]);
     let reset: u64 = limited.header("X-RateLimit-Reset").parse().expect("Unix seconds");
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    assert!(reset >= now.expect("after 1970").as_secs() + 25, "reset in 30 s: {reset}");
+    let soonest = review_core::clock::unix_seconds_ahead(Duration::from_secs(25));
+    assert!(reset >= soonest, "reset in 30 s: {reset}");
     let message = limited.body["message"].as_str().unwrap_or_default();
     assert!(message.starts_with("TF400733: "), "Azure DevOps' message: {message}");
     assert_eq!(client.get(&project_listing("org-01")).status, 200, "one answer only");
@@ -381,11 +381,11 @@ fn first_run(host: &AzureListHost, scratch: &ScratchDir) -> AppPaths {
     let files = |kind: &str| {
         std::fs::read_dir(paths.cold_cache_dir().join(kind)).map_or(0, Iterator::count)
     };
-    wait_until(&mut harness, "the lists on the disk", |_| files("list-unit") >= 3);
+    wait_until_saved(&mut harness, "the lists on the disk", |_| files("list-unit") >= 3);
     wait_idle(&mut harness);
     let entries = files("list-entry");
     pick_role(&mut harness, "Created by me");
-    wait_until(&mut harness, "the role's list on the disk", |harness| {
+    wait_until_saved(&mut harness, "the role's list on the disk", |harness| {
         row_count(harness, PullRequestScope::CreatedByMe) > 0 && files("list-entry") > entries
     });
     paths
@@ -508,7 +508,7 @@ fn azure_projects_load_two_at_a_time_and_one_failure_stays_alone() {
     let scratch = ScratchDir::new("azure-units-two-at-a-time");
     let mut harness = host.harness(&scratch);
     wait_until_unsettled(&mut harness, "two project lists in flight", |_| held.waiting() == 2);
-    pump(&mut harness, 3.0);
+    pump_in_flight(&mut harness, 3.0);
     assert_eq!(held.waiting(), 2, "never more than two project lists in flight");
 
     held.release();
@@ -532,12 +532,12 @@ fn azure_projects_load_two_at_a_time_and_one_failure_stays_alone() {
     });
     to_background(&mut harness);
     wait_idle(&mut harness);
-    // Each project once per part (all, created, review); the organization route never again
-    // after its 404s.
+    // Each project once per part (all, created, review); the organization route at most as often,
+    // as the parts leave it out once one of them brought its 404.
     for project in projects {
         assert_eq!(log.count(START, &project_listing(project)), 3, "{project}: {log}");
     }
-    assert_eq!(log.count(START, ORGANIZATION_LISTING), 3, "{log}");
+    assert!((1..=3).contains(&log.count(START, ORGANIZATION_LISTING)), "{log}");
 
     to_foreground(&mut harness);
     let failure = format!("{ORGANIZATION}/org-03");
@@ -571,8 +571,9 @@ fn a_project_that_is_gone_leaves_with_its_rows() {
     let log = host.script().log();
     log.enter("refresh");
     harness.key_press(egui::Key::F5);
-    wait_until(&mut harness, "the project's lists refused", |_| {
-        log.count("refresh", &project_listing("org-02")) >= 3
+    // The first refusal drops the kept project names, so the project's other lists may go unasked.
+    wait_until(&mut harness, "a list of the project refused", |_| {
+        log.count("refresh", &project_listing("org-02")) >= 1
     });
     wait_idle(&mut harness);
     log.enter("again");

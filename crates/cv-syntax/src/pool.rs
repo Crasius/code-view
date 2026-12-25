@@ -66,6 +66,8 @@ impl Pool {
             };
             drop(queue);
             job();
+            #[cfg(any(test, feature = "test-support"))]
+            cv_testkit::signal::notify();
         }
     }
 }

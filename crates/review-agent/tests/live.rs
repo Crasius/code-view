@@ -3,13 +3,10 @@
 //! `cargo test -p review-agent --test live -- --ignored --test-threads=1`.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use review_agent::{
     AgentEvent, AgentKind, ModelChoice, Session, SessionConfig, detect, list_models, resolve_model,
 };
-
-const WAIT: Duration = Duration::from_secs(180);
 
 /// An empty folder outside any repository, so the agent reads nothing of ours.
 fn empty_folder(name: &str) -> PathBuf {
@@ -37,10 +34,7 @@ async fn one_turn(kind: AgentKind) {
     session.ask("Say hello.");
     let mut seen = Vec::new();
     loop {
-        let event = tokio::time::timeout(WAIT, events.recv())
-            .await
-            .expect("an event in time")
-            .expect("events until Closed");
+        let event = events.recv().await.expect("events until Closed");
         let done = matches!(event, AgentEvent::TurnDone(_) | AgentEvent::Closed);
         seen.push(event);
         if done {

@@ -38,7 +38,7 @@ mod threads;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cv_base::theme;
 use cv_code::diff_paint;
@@ -541,7 +541,7 @@ impl MarkdownDiff {
         if self.heights.is_all_measured() {
             return;
         }
-        let deadline = Instant::now() + MEASURE_BUDGET;
+        let deadline = review_core::clock::now() + MEASURE_BUDGET;
         let center = self.heights.row_at(self.view_top() + view_height / 2.0);
         let mut measured = false;
         for row in outward(center, self.rows.len()) {
@@ -550,7 +550,7 @@ impl MarkdownDiff {
             }
             self.heights.measure(ui, model, lanes, options, self.rows[row].cells(), id);
             measured = true;
-            if Instant::now() > deadline {
+            if review_core::clock::now() > deadline {
                 break;
             }
         }
