@@ -209,11 +209,13 @@ fn memory_stays_flat_while_the_overview_idles() {
         "the idle Overview uploads no texture and grows no font atlas: {curve}"
     );
     // The list engine asks for the frame of its next due decision: the list the page was opened
-    // from stays leased behind it.
+    // from stays leased behind it. On slower runs, retention's one-time 30 s startup sweep also
+    // finishes during the idle loop and notifies from `cv-services/src/lib.rs`.
     let timers = [
         "cv-runtime/src/refresh.rs",
         "cv-runtime/src/background.rs",
         "cv-runtime/src/lists/engine.rs",
+        "cv-services/src/lib.rs",
     ];
     let others: Vec<_> = causes
         .iter()
